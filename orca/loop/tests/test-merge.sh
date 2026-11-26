@@ -17,7 +17,7 @@ export PROJECTS_JSON=$T/alpha.json BOT_HOME=$T/home
 cat > "$T/bin/gh" <<'GH'
 #!/bin/bash
 echo "$*" >> "$T/log"
-case "$*" in *"-R ${FAKE_REPO:-o/alpha}"*) ;; *) echo "fake gh: wrong repo: $*" >&2; exit 1 ;; esac
+case "$*" in *"-R ${FAKE_REPO:-o/alpha}"*|*"repos/${FAKE_REPO:-o/alpha}/"*) ;; *) echo "fake gh: wrong repo: $*" >&2; exit 1 ;; esac
 c() { local f="$T/$1"; local n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo $n > "$f"; echo $n; }
 tick=$(c clock)
 [ "$tick" -gt "$FAKE_HEAD_AFTER" ] && head=new || head=old
@@ -40,7 +40,17 @@ case "$1 $2" in
     [ -n "${FAKE_MERGE_ERR:-}" ] && { echo "$FAKE_MERGE_ERR" >&2; exit 1; }
     [ "$(c merges)" -le "${FAKE_STALE:-0}" ] &&
       { echo "${FAKE_STALE_MSG:-X Pull request o/alpha#622 is not mergeable: the head branch is not up to date with the base branch}" >&2; exit 1; }
-    echo $head > "$T/merged"; exit 0 ;;
+    # GitHub refuses a merge whose --match-head-commit is not the head.
+    case "$*" in *"--match-head-commit $head"*) echo $head > "$T/merged"; exit 0 ;; *) exit 1 ;; esac ;;
+  # The review check (tools/review_verdict.py). FAKE_REVIEWS sets the reviews.
+  # Every commit has the same change, so a PASS on the old head holds on the new one.
+  "api repos/"*)
+    case "$2" in
+      */reviews) v=${FAKE_REVIEWS:-'[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old"}]'} ;;
+      */pulls/*) v='{"head":{"sha":"'$head'"},"base":{"ref":"main"}}' ;;
+      */compare/*) v='{"files":[{"filename":"a","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b"}]}' ;;
+    esac
+    case "$*" in *--slurp*) echo "[$v]" ;; *) echo "$v" ;; esac ;;
 esac
 GH
 printf '#!/bin/bash\nexit ${FAKE_ORCA_RC:-0}\n' > "$T/bin/orca"
@@ -64,7 +74,15 @@ FAKE_HEAD_AFTER=0 FAKE_CHECKS_AFTER=999 run "no checks ever: stops" 1 "no checks
 grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no checks"; fail=1; }
 # Branch already up to date: the head never moves, no wait for a new head.
 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 run "already up to date: merges" 0 "merged #622"
-[ "$(cat "$T/head")" = 1 ] || { echo "FAIL waited for a new head on an up-to-date branch"; fail=1; }
+# Two head reads: one before the update, one before the merge. A wait would add more.
+[ "$(cat "$T/head")" = 2 ] || { echo "FAIL waited for a new head on an up-to-date branch"; fail=1; }
+# The newest verdict is not PASS (#344): stop, do not merge.
+FAKE_REVIEWS='[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old"},{"id":2,"state":"COMMENTED","body":"BLOCK 1","commit_id":"old"}]' \
+  FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "newest verdict BLOCK 1: stops" 1 "no PASS review"
+grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no PASS"; fail=1; }
+# No verdict review at all: stop, do not merge.
+FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "no verdict: stops" 1 "no PASS review"
+grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no verdict"; fail=1; }
 
 # Several merges at once (#365): each merge moves the base, so the others fail "not up to date".
 # The bound is pr_cap + 1 tries (alpha: pr_cap 2, so 3 tries).

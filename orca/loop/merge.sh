@@ -1,6 +1,7 @@
 #!/bin/bash
-# Merge a reviewed PR of the project's repo: update the branch, wait for CI, squash-merge, log the override
-# on the item. Use only after an independent reviewer posted a pass.
+# Merge a reviewed PR of the project's repo: update the branch, wait for CI, check the verdict, squash-merge,
+# and name the reviewed commit on the item. It merges only when tools/review_verdict.py finds a PASS review
+# for the change at the head (#344).
 # Usage: merge.sh [--project <name>] [--bg] <pr> <item-number>
 # Test: bash test-merge.sh (a fake gh, no network).
 # Background: merge.sh --bg <pr> <item-number> returns at once and logs to
@@ -54,6 +55,20 @@ update_and_wait() {
   gh pr checks "$PR" -R $R --watch --fail-fast >/dev/null || { echo "CI did not pass on #$PR: not merged"; exit 1; }
 }
 
+# Read the head first, then check the verdict, then merge only that head. A push at any point
+# makes GitHub refuse the merge (--match-head-commit), so an unchecked head never merges.
+check_and_merge() {
+  local head out
+  head=$(head_sha)
+  REVIEWED=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R) ||
+    { echo "$REVIEWED"; echo "no PASS review for the change at the head of #$PR: not merged"; exit 1; }
+  out=$(gh pr merge "$PR" -R $R --squash --match-head-commit "$head" 2>&1) && return 0
+  echo "$out"
+  grep -qiE "not up to date|was modified" <<<"$out" || [ "$(head_sha)" != "$head" ] || {
+    echo "merge of #$PR failed: not merged"; exit 1; }
+  return 1
+}
+
 # Several merges run at once (#365, twenty PRs 1846, 1830, 1828): each merge moves the base, so the
 # others fail "not up to date" and must update and wait for CI again. In each round at least one of
 # them merges, so N merges at once need at most N tries. The sweep starts no work once more than
@@ -66,11 +81,7 @@ try=0
 while :; do
   try=$((try + 1))
   update_and_wait
-  # The merge hook does not see a same-account comment review, so the override is set here and logged.
-  out=$(SKIP_REVIEW_GATE=1 gh pr merge "$PR" -R $R --squash 2>&1) && break
-  echo "$out"
-  # Only an out-of-date head tries again. Any other failure stops here.
-  grep -qiE "not up to date|was modified" <<<"$out" || { echo "merge of #$PR failed: not merged"; exit 1; }
+  check_and_merge && break
   [ "$try" -lt "$TRIES" ] || { echo "#$PR still out of date after $TRIES tries: not merged"; exit 1; }
 done
 sync_clone() {
@@ -117,7 +128,7 @@ sync_clone() {
   echo "clone synced: $dir ($base at $(git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo unknown))"
 }
 
-orca bot item comment "$ITEM" --text "PR $PR merged (squash) after an independent comment review and a passing CI. SKIP_REVIEW_GATE=1 was set for this merge, because the hook does not see a same-account comment review." >/dev/null ||
-  echo "WARNING: merged, but the item comment failed (item $ITEM). Log the override on the item by hand."
+orca bot item comment "$ITEM" --text "PR $PR merged (squash) after a PASS review of commit $REVIEWED and a passing CI." >/dev/null ||
+  echo "WARNING: merged, but the item comment failed (item $ITEM). Name the reviewed commit $REVIEWED on the item by hand."
 sync_clone
 echo "merged #$PR"

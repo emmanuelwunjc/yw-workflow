@@ -31,6 +31,9 @@ jobs:
       - name: Repo checks
         run: ./tools/check-repo.py
 
+      - name: Merge verdict check test
+        run: python3 tools/test_review_verdict.py
+
       # Every PR body opens with an ELI5 section that holds text (see
       # docs/research/orca-issue-pr-style.md). The body goes through the
       # environment, never string interpolation: it is attacker-controlled text.

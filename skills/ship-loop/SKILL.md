@@ -233,10 +233,18 @@ running, each in its own worktree. `parallel` is a mark on a `## Next` item
 (see skill `handoff`). A review wait is the most common idle time.
 
 Stop on a clean round. A round is clean when it returns `PASS`. A `REVIEW`
-counts as clean only when the owner's answer needs no code change. If the
-answer changes code, that change gets another round. Nothing changes after a
-`PASS`: the reviewed commit merges, and its nits become tickets or are
-rejected in writing (step 5).
+counts as clean only when the owner's answer needs no code change. Then the
+coordinator posts a new `PASS` at the same commit that links the answer,
+because the merge step reads only a `PASS`. If the answer changes code, that
+change gets another round. Nothing changes after a `PASS`: the reviewed
+commit merges, and its nits become tickets or are rejected in writing (step 5).
+
+The merge step has one path. Post each verdict as a review pinned to the
+reviewed commit (`fresh-eye`, "Closing the loop"). Read the head SHA. Run
+`python3 <plugin>/tools/review_verdict.py <n> -R <owner/repo>`, where
+`<plugin>` is two folders above this skill's base directory. When it exits 0,
+run `gh pr merge <n> --squash --match-head-commit <head SHA>`. Orca's
+`orca/loop/merge.sh` runs these steps itself.
 
 Three rounds whose blocking count does not fall means change direction. "Does
 not fall" means the third of three consecutive rounds has a blocking count no

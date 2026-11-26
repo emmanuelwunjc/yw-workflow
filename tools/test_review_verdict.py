@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Test tools/review_verdict.py against a fake gh. No network.
+
+Usage: python3 tools/test_review_verdict.py. Exit 1 when a case fails.
+Each case writes the answers of the fake gh to a JSON file: one key per API
+path, e.g. "repos/o/r/pulls/7/reviews". A missing path makes the fake gh fail
+like an API error.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+TOOL = HERE / "review_verdict.py"
+REPO = "o/r"
+PR = "7"
+
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+data = json.load(open(os.environ["FAKE_GH_DATA"]))
+path = next((a for a in args if a.startswith("repos/")), None)
+if args[:1] != ["api"] or path not in data:
+    sys.stderr.write("fake gh: HTTP 404: %s\n" % " ".join(args))
+    sys.exit(1)
+value = data[path]
+print(json.dumps([value] if "--slurp" in args else value))
+'''
+
+
+def review(body, sha, rid, state="COMMENTED"):
+    return {"id": rid, "state": state, "body": body, "commit_id": sha,
+            "submitted_at": "2026-11-25T10:%02d:00Z" % rid}
+
+
+def patch(start, lines):
+    return "@@ -%d,2 +%d,2 @@ def f():\n" % (start, start) + lines
+
+
+SAME = " a\n-b\n+c\n"
+
+
+def gh_data(reviews, head="h1", files_at=None):
+    """files_at maps a commit to its file list against the base."""
+    files_at = files_at or {}
+    data = {
+        "repos/%s/pulls/%s/reviews" % (REPO, PR): reviews,
+        "repos/%s/pulls/%s" % (REPO, PR): {"head": {"sha": head}, "base": {"ref": "main"}},
+    }
+    for sha, files in files_at.items():
+        data["repos/%s/compare/main...%s" % (REPO, sha)] = {"files": files}
+    return data
+
+
+def one_file(start, lines=SAME, name="a.py"):
+    return [{"filename": name, "status": "modified", "patch": patch(start, lines)}]
+
+
+CASES = [
+    # name, data, expected exit, text the output must hold
+    ("PASS at head", gh_data([review("PASS\n\n## Executive TL;DR", "h1", 1)],
+                             files_at={"h1": one_file(10)}), 0, "h1"),
+    ("PASS at an older commit, head is only an update-branch merge",
+     gh_data([review("PASS", "r1", 1)], head="h2",
+             files_at={"r1": one_file(10), "h2": one_file(14)}), 0, "r1"),
+    ("PASS, then a commit that changes the PR's diff",
+     gh_data([review("PASS", "r1", 1)], head="h2",
+             files_at={"r1": one_file(10), "h2": one_file(10, " a\n-b\n+d\n")}), 1,
+     "changed since"),
+    ("PASS, then a commit that adds a file",
+     gh_data([review("PASS", "r1", 1)], head="h2",
+             files_at={"r1": one_file(10), "h2": one_file(10) + one_file(1, name="b.py")}), 1,
+     "changed since"),
+    ("PASS, then a newer BLOCK 1",
+     gh_data([review("PASS", "h1", 1), review("BLOCK 1\n...", "h1", 2)],
+             files_at={"h1": one_file(10)}), 1, "BLOCK 1"),
+    ("BLOCK 2, then a newer PASS",
+     gh_data([review("BLOCK 2", "r1", 1), review("PASS", "h1", 2)],
+             files_at={"h1": one_file(10)}), 0, "h1"),
+    ("PASS, then a newer bare REVIEW with no count",
+     gh_data([review("PASS", "h1", 1), review("REVIEW\n...", "h1", 2)],
+             files_at={"h1": one_file(10)}), 1, "REVIEW"),
+    ("REVIEW 1", gh_data([review("REVIEW 1", "h1", 1)], files_at={"h1": one_file(10)}),
+     1, "REVIEW 1"),
+    ("no verdict: only other comments and a PASS that is not a comment review",
+     gh_data([review("looks fine", "h1", 1), review("PASS", "h1", 2, state="APPROVED"),
+              review("PASS 3", "h1", 3), review(" PASS", "h1", 4)],
+             files_at={"h1": one_file(10)}), 1, "no PASS"),
+    ("API error on the reviews", {}, 1, "gh api"),
+    ("API error on the compare", gh_data([review("PASS", "r1", 1)], head="h2",
+                                         files_at={"r1": one_file(10)}), 1, "gh api"),
+    ("a patch GitHub left out",
+     gh_data([review("PASS", "r1", 1)], head="h2",
+             files_at={"r1": [{"filename": "big.bin", "status": "modified"}],
+                       "h2": [{"filename": "big.bin", "status": "modified"}]}), 1, "no patch"),
+]
+
+
+def run(data):
+    with tempfile.TemporaryDirectory() as t:
+        gh = pathlib.Path(t) / "gh"
+        gh.write_text(FAKE_GH)
+        gh.chmod(0o755)
+        (pathlib.Path(t) / "data.json").write_text(json.dumps(data))
+        env = dict(os.environ, PATH=t + os.pathsep + os.environ["PATH"],
+                   FAKE_GH_DATA=str(pathlib.Path(t) / "data.json"))
+        p = subprocess.run([sys.executable, str(TOOL), PR, "-R", REPO],
+                           capture_output=True, text=True, env=env)
+        return p.returncode, p.stdout + p.stderr
+
+
+def main():
+    fail = 0
+    for name, data, want_rc, want_text in CASES:
+        rc, out = run(data)
+        ok = rc == want_rc and want_text in out
+        print(("ok   " if ok else "FAIL ") + name + ("" if ok else " (exit %d): %s" % (rc, out.strip())))
+        fail |= not ok
+    # Bad arguments: a usage line and exit 2.
+    p = subprocess.run([sys.executable, str(TOOL)], capture_output=True, text=True)
+    ok = p.returncode == 2 and "usage" in p.stderr
+    print(("ok   " if ok else "FAIL ") + "no arguments: usage, exit 2")
+    fail |= not ok
+    return 1 if fail else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
