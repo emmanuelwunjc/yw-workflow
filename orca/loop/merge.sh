@@ -57,11 +57,13 @@ update_and_wait() {
 
 # Read the head first, check the verdict at that head (--head), then merge only that head.
 # A push at any point makes the check or GitHub refuse (--match-head-commit), so an unchecked head never merges.
+# Return 1 when the head moved, so the caller can try again. Exit when the check refuses a head that stayed.
 check_and_merge() {
   local head out
-  head=$(head_sha)
-  REVIEWED=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R --head "$head") ||
-    { echo "$REVIEWED"; echo "no PASS review for the change at the head of #$PR: not merged"; exit 1; }
+  head=$(head_sha) && [ -n "$head" ] || { echo "could not read the head of #$PR: not merged"; exit 1; }
+  REVIEWED=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R --head "$head") || {
+    [ "$(head_sha)" != "$head" ] && return 1
+    echo "$REVIEWED"; echo "the merge check refused #$PR: not merged"; exit 1; }
   out=$(gh pr merge "$PR" -R $R --squash --match-head-commit "$head" 2>&1) && return 0
   echo "$out"
   grep -qiE "not up to date|was modified" <<<"$out" || [ "$(head_sha)" != "$head" ] || {

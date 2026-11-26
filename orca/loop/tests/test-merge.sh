@@ -46,16 +46,19 @@ case "$1 $2" in
   # Every commit has the same change, so a PASS on the old head holds on the new one.
   "api repos/"*)
     case "$2" in
-      */reviews) v=${FAKE_REVIEWS:-'[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old"}]'} ;;
+      */reviews) v=${FAKE_REVIEWS:-'[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old","user":{"login":"'$BOT'"}}]'}
+        [ "${FAKE_MOVE_IN_CHECK:-}" = reviews ] && touch "$T/moved" ;;
       */pulls/*) v='{"head":{"sha":"'$head'"},"base":{"ref":"main"}}'
-        # FAKE_MOVE_IN_CHECK=1: a push lands right after the check reads the PR.
-        [ "${FAKE_MOVE_IN_CHECK:-0}" = 1 ] && touch "$T/moved" ;;
+        # FAKE_MOVE_IN_CHECK=reviews or pulls: a push lands right after the check reads that.
+        [ "${FAKE_MOVE_IN_CHECK:-}" = pulls ] && touch "$T/moved" ;;
       */compare/*) v='{"files":[{"filename":"a","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b"}]}' ;;
     esac
     case "$*" in *--slurp*) echo "[$v]" ;; *) echo "$v" ;; esac ;;
 esac
 GH
 printf '#!/bin/bash\nexit ${FAKE_ORCA_RC:-0}\n' > "$T/bin/orca"
+# The one login whose PASS counts, read from the check itself.
+export BOT=$(cd "$HERE/../../tools" && python3 -c 'import review_verdict; print(review_verdict.REVIEWER_LOGIN)')
 chmod +x "$T/bin/"*
 
 fail=0
@@ -79,16 +82,26 @@ FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS
 # Two head reads: one before the update, one before the merge. A wait would add more.
 [ "$(cat "$T/head")" = 2 ] || { echo "FAIL waited for a new head on an up-to-date branch"; fail=1; }
 # The newest verdict is not PASS (#344): stop, do not merge.
-FAKE_REVIEWS='[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old"},{"id":2,"state":"COMMENTED","body":"BLOCK 1","commit_id":"old"}]' \
-  FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "newest verdict BLOCK 1: stops" 1 "no PASS review"
+FAKE_REVIEWS='[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old","user":{"login":"'$BOT'"}},{"id":2,"state":"COMMENTED","body":"BLOCK 1","commit_id":"old","user":{"login":"'$BOT'"}}]' \
+  FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "newest verdict BLOCK 1: stops" 1 "the merge check refused"
 grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no PASS"; fail=1; }
-# A push lands during the check: the first merge is refused, the retry checks the new head, then merges it.
-FAKE_MOVE_IN_CHECK=1 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
-  run "head moves during the check: checks again, then merges" 0 "merged #622"
+# A push lands after the check reads the PR: GitHub refuses the first merge, the retry checks the new head, then merges it.
+FAKE_MOVE_IN_CHECK=pulls FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
+  run "head moves after the check: checks again, then merges" 0 "merged #622"
 [ "$(cat "$T/merged" 2>/dev/null)" = new ] || { echo "FAIL the new head did not merge"; fail=1; }
 [ "$(grep -c '/reviews' "$T/log")" = 2 ] || { echo "FAIL the new head merged without a second check"; fail=1; }
+# A push lands before the check reads the PR: the check refuses the moved head (--head), no merge of the old
+# head is tried, and the retry checks and merges the new head.
+FAKE_MOVE_IN_CHECK=reviews FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
+  run "head moves during the check: retries, then merges" 0 "merged #622"
+[ "$(cat "$T/merged" 2>/dev/null)" = new ] || { echo "FAIL the new head did not merge"; fail=1; }
+[ "$(grep -c 'pr merge' "$T/log")" = 1 ] || { echo "FAIL a merge of the unchecked old head was tried"; fail=1; }
+# A PASS from a login other than the Reviewer app: stop, do not merge.
+FAKE_REVIEWS='[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old","user":{"login":"someone"}}]' \
+  FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "PASS from another login: stops" 1 "counts only from"
+grep -q "pr merge" "$T/log" && { echo "FAIL merge called on a PASS from another login"; fail=1; }
 # No verdict review at all: stop, do not merge.
-FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "no verdict: stops" 1 "no PASS review"
+FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "no verdict: stops" 1 "no PASS"
 grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no verdict"; fail=1; }
 
 # Several merges at once (#365): each merge moves the base, so the others fail "not up to date".
