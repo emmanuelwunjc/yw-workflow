@@ -123,6 +123,10 @@ export PROJECTS_JSON=$T/off.json
 FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "check off, no verdict: merges" 0 "merged #622"
 grep -q "/reviews" "$T/log" && { echo "FAIL the check ran with review_check off"; fail=1; }
 grep -q "merge check is off" "$T/orca.log" || { echo "FAIL the item does not say the check is off"; fail=1; }
+# The check is off and the merge fails: exit 1, never a false "merged".
+FAKE_MERGE_FAIL=1 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
+  run "check off, merge fails: stops" 1 "merge of #622 failed: not merged"
+[ -e "$T/orca.log" ] && { echo "FAIL the item was told about a merge that failed"; fail=1; }
 # A review_check value other than true or false: stop, do not merge.
 export PROJECTS_JSON=$T/bad.json
 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "review_check is 'yes': stops" 2 "must be true or false"
