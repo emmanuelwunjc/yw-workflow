@@ -92,6 +92,11 @@ CASES = [
     ("a PASS from another login, e.g. the PR author",
      gh_data([review("PASS", "h1", 1, login="emmanuelwunjc")], files_at={"h1": one_file(10)}),
      1, "counts only from"),
+    *[("a PASS from the near-miss login %r" % login,
+       gh_data([review("PASS", "h1", 1, login=login)], files_at={"h1": one_file(10)}),
+       1, "counts only from")
+      for login in ("github-actions[bot]", REVIEWER_LOGIN.replace("[bot]", ""),
+                    REVIEWER_LOGIN + "x", REVIEWER_LOGIN.split("-")[0], None)],
     ("a bot PASS, then a newer BLOCK 1 from another login",
      gh_data([review("PASS", "h1", 1), review("BLOCK 1", "h1", 2, login="emmanuelwunjc")],
              files_at={"h1": one_file(10)}), 1, "BLOCK 1"),
