@@ -1,7 +1,9 @@
 #!/bin/bash
-# Merge a reviewed PR of the project's repo: update the branch, wait for CI, check the verdict, squash-merge,
-# and name the reviewed commit on the item. It merges only when tools/review_verdict.py finds a PASS review
-# for the change at the head (#344).
+# Merge a reviewed PR of the project's repo: update the branch, wait for CI, squash-merge the head it read,
+# and log on the item. Use only after an independent reviewer posted a pass.
+# With "review_check": true in the project's projects.json entry, it also merges only when
+# tools/review_verdict.py finds a PASS from the Reviewer bot for the change at the head (#344).
+# The key is off when missing. Turn it on only when bot:reviewer is reachable and reviews the project's PRs.
 # Usage: merge.sh [--project <name>] [--bg] <pr> <item-number>
 # Test: bash test-merge.sh (a fake gh, no network).
 # Background: merge.sh --bg <pr> <item-number> returns at once and logs to
@@ -32,6 +34,8 @@ set -e
 PR=$1; ITEM=$2
 [ -n "$PR" ] && [ -n "$ITEM" ] || { echo "usage: merge.sh [--project <name>] <pr> <item-number>"; exit 2; }
 R=$(pget repo)
+CHECK=$(pget review_check 2>/dev/null) || CHECK=false
+case "$CHECK" in true|false) ;; *) echo "review_check must be true or false, not '$CHECK': not merged"; exit 2 ;; esac
 POLL=${MERGE_POLL_SECS:-10}
 
 head_sha() { gh pr view "$PR" -R $R --json headRefOid --jq .headRefOid; }
@@ -57,13 +61,16 @@ update_and_wait() {
 
 # Read the head first, check the verdict at that head (--head), then merge only that head.
 # A push at any point makes the check or GitHub refuse (--match-head-commit), so an unchecked head never merges.
-# Return 1 when the head moved, so the caller can try again. Exit when the check refuses a head that stayed.
+# Return non-zero when the head moved or the merge failed, so the caller can try again.
+# Exit when the check refuses a head that stayed.
 check_and_merge() {
   local head out
   head=$(head_sha) && [ -n "$head" ] || { echo "could not read the head of #$PR: not merged"; exit 1; }
-  REVIEWED=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R --head "$head") || {
-    [ "$(head_sha)" != "$head" ] && return 1
-    echo "$REVIEWED"; echo "the merge check refused #$PR: not merged"; exit 1; }
+  if [ "$CHECK" = true ]; then
+    REVIEWED=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R --head "$head") || {
+      [ "$(head_sha)" != "$head" ] && return 1
+      echo "$REVIEWED"; echo "the merge check refused #$PR: not merged"; exit 1; }
+  fi
   out=$(gh pr merge "$PR" -R $R --squash --match-head-commit "$head" 2>&1) && return 0
   echo "$out"
   grep -qiE "not up to date|was modified" <<<"$out" || [ "$(head_sha)" != "$head" ] || {
@@ -129,8 +136,12 @@ sync_clone() {
   fi
   echo "clone synced: $dir ($base at $(git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo unknown))"
 }
-
-orca bot item comment "$ITEM" --text "PR $PR merged (squash) after a PASS review of commit $REVIEWED and a passing CI." >/dev/null ||
-  echo "WARNING: merged, but the item comment failed (item $ITEM). Name the reviewed commit $REVIEWED on the item by hand."
+if [ "$CHECK" = true ]; then
+  TEXT="PR $PR merged (squash) after a Reviewer bot PASS of commit $REVIEWED and a passing CI."
+else
+  TEXT="PR $PR merged (squash) after a passing CI. The merge check is off for this project (review_check), so no verdict was read."
+fi
+orca bot item comment "$ITEM" --text "$TEXT" >/dev/null ||
+  echo "WARNING: merged, but the item comment failed (item $ITEM). Copy this line to the item by hand: $TEXT"
 sync_clone
 echo "merged #$PR"
