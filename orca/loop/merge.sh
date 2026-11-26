@@ -55,12 +55,12 @@ update_and_wait() {
   gh pr checks "$PR" -R $R --watch --fail-fast >/dev/null || { echo "CI did not pass on #$PR: not merged"; exit 1; }
 }
 
-# Read the head first, then check the verdict, then merge only that head. A push at any point
-# makes GitHub refuse the merge (--match-head-commit), so an unchecked head never merges.
+# Read the head first, check the verdict at that head (--head), then merge only that head.
+# A push at any point makes the check or GitHub refuse (--match-head-commit), so an unchecked head never merges.
 check_and_merge() {
   local head out
   head=$(head_sha)
-  REVIEWED=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R) ||
+  REVIEWED=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R --head "$head") ||
     { echo "$REVIEWED"; echo "no PASS review for the change at the head of #$PR: not merged"; exit 1; }
   out=$(gh pr merge "$PR" -R $R --squash --match-head-commit "$head" 2>&1) && return 0
   echo "$out"
