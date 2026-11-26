@@ -15,6 +15,8 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 TOOL = HERE / "review_verdict.py"
+sys.path.insert(0, str(HERE))
+from review_verdict import REVIEWER_LOGIN  # noqa: E402
 REPO = "o/r"
 PR = "7"
 
@@ -31,8 +33,8 @@ print(json.dumps([value] if "--slurp" in args else value))
 '''
 
 
-def review(body, sha, rid, state="COMMENTED"):
-    return {"id": rid, "state": state, "body": body, "commit_id": sha,
+def review(body, sha, rid, state="COMMENTED", login=REVIEWER_LOGIN):
+    return {"id": rid, "state": state, "body": body, "commit_id": sha, "user": {"login": login},
             "submitted_at": "2026-11-25T10:%02d:00Z" % rid}
 
 
@@ -83,6 +85,19 @@ CASES = [
              files_at={"r1": [dict(one_file(10, name="b.py")[0], status="renamed", previous_filename="x.py")],
                        "h2": [dict(one_file(10, name="b.py")[0], status="renamed", previous_filename="y.py")]}),
      1, "changed since"),
+    ("PASS, then a commit that deletes the file it emptied (same patch, other status)",
+     gh_data([review("PASS", "r1", 1)], head="h2",
+             files_at={"r1": one_file(10, "-x\n"),
+                       "h2": [dict(one_file(10, "-x\n")[0], status="removed")]}), 1, "changed since"),
+    ("a PASS from another login, e.g. the PR author",
+     gh_data([review("PASS", "h1", 1, login="emmanuelwunjc")], files_at={"h1": one_file(10)}),
+     1, "counts only from"),
+    ("a bot PASS, then a newer BLOCK 1 from another login",
+     gh_data([review("PASS", "h1", 1), review("BLOCK 1", "h1", 2, login="emmanuelwunjc")],
+             files_at={"h1": one_file(10)}), 1, "BLOCK 1"),
+    ("a bot PASS, then a newer PASS from another login",
+     gh_data([review("PASS", "h1", 1), review("PASS", "h2", 2, login="emmanuelwunjc")],
+             files_at={"h1": one_file(10)}), 0, "h1"),
     ("PASS at an older commit, a compare of 300 files",
      gh_data([review("PASS", "r1", 1)], head="h2",
              files_at={"r1": one_file(10) * 300, "h2": one_file(10) * 300}), 1, "300 files"),
@@ -95,7 +110,8 @@ CASES = [
      gh_data([review("PASS", "h1", 1)], files_at={"h1": one_file(10)}), 1, "expects h0",
      ["--head", "h0"]),
     ("GitHub sends data with a key missing",
-     gh_data([{"id": 1, "state": "COMMENTED", "body": "PASS"}], head="h2"), 1, "cannot read"),
+     gh_data([{"id": 1, "state": "COMMENTED", "body": "PASS", "user": {"login": REVIEWER_LOGIN}}],
+             head="h2"), 1, "cannot read"),
     ("PASS, then a newer BLOCK 1",
      gh_data([review("PASS", "h1", 1), review("BLOCK 1\n...", "h1", 2)],
              files_at={"h1": one_file(10)}), 1, "BLOCK 1"),
@@ -142,10 +158,12 @@ def main():
         print(("ok   " if ok else "FAIL ") + name + ("" if ok else " (exit %d): %s" % (rc, out.strip())))
         fail |= not ok
     # Bad arguments: a usage line and exit 2.
-    p = subprocess.run([sys.executable, str(TOOL)], capture_output=True, text=True)
-    ok = p.returncode == 2 and "usage" in p.stderr
-    print(("ok   " if ok else "FAIL ") + "no arguments: usage, exit 2")
-    fail |= not ok
+    for args in ([], [PR, "-R", REPO, "--head", ""], [PR, "-R", REPO, "--hed", "h0"],
+                 [PR, "-R", REPO, "--head"], ["-R", REPO, PR]):
+        p = subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True)
+        ok = p.returncode == 2 and "usage" in p.stderr
+        print(("ok   " if ok else "FAIL ") + "arguments %r: usage, exit 2" % args)
+        fail |= not ok
     return 1 if fail else 0
 
 

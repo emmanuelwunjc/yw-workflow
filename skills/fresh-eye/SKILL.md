@@ -221,19 +221,24 @@ and rejected" and "never noticed" look identical six months later, and only one
 of them is acceptable.
 
 Then post the verdict where the change lives, including what you did NOT fix and
-why. Post it as a comment review pinned to the commit the reviewer read:
+why. Post it as a comment review pinned to the commit the reviewer read. Post
+it as the owner's Reviewer app, with a token from the app's helper:
 
-    gh api repos/<owner>/<repo>/pulls/<n>/reviews -f commit_id=<reviewed sha> \
+    GH_TOKEN=$(~/.orca/bots/reviewer/skills/gh-identity/token.sh <owner>) \
+      gh api repos/<owner>/<repo>/pulls/<n>/reviews -f commit_id=<reviewed sha> \
       -f event=COMMENT -F body=@<file>
 
 The merge step runs this plugin's `tools/review_verdict.py <n> -R
-<owner/repo>` and merges only when it exits 0. It reads only these reviews.
-The newest one whose first line is a decision line must be `PASS`, and the
-change at its commit must equal the change at the head. So a newer `BLOCK`
+<owner/repo> --head <head sha>` and merges only when it exits 0. It reads
+only these reviews. A `PASS` counts only from the Reviewer app's login (the
+`REVIEWER_LOGIN` constant in that file), so a `PASS` from the PR author's
+account is no verdict. A `BLOCK` or `REVIEW` stops a merge from any login.
+The newest decision line must be `PASS`, and the change at its commit must
+equal the change at the head. So a newer `BLOCK`
 or `REVIEW` stops the merge, and so does a push that changes the PR's diff
 after the `PASS`. A `REVIEW` needs a new `PASS` before a merge: when the
-owner's answer needs no code change, the coordinator posts a `PASS` at the
-same commit that links the answer. A `gh pr comment` is never a verdict. See
+owner's answer needs no code change, the coordinator posts a `PASS` as the
+Reviewer app at the same commit, with a link to the answer. A `gh pr comment` is never a verdict. See
 `ship-loop` for running this repeatedly until the feedback is clean.
 
 **Every round's posted review has a fixed shape**, whether it's the first round
