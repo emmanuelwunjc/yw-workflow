@@ -74,6 +74,28 @@ CASES = [
      gh_data([review("PASS", "r1", 1)], head="h2",
              files_at={"r1": one_file(10), "h2": one_file(10) + one_file(1, name="b.py")}), 1,
      "changed since"),
+    ("PASS, then a commit that only changes a context line",
+     gh_data([review("PASS", "r1", 1)], head="h2",
+             files_at={"r1": one_file(10), "h2": one_file(10, " z\n-b\n+c\n")}), 1,
+     "changed since"),
+    ("PASS, then a commit that renames a different file to the same name",
+     gh_data([review("PASS", "r1", 1)], head="h2",
+             files_at={"r1": [dict(one_file(10, name="b.py")[0], status="renamed", previous_filename="x.py")],
+                       "h2": [dict(one_file(10, name="b.py")[0], status="renamed", previous_filename="y.py")]}),
+     1, "changed since"),
+    ("PASS at an older commit, a compare of 300 files",
+     gh_data([review("PASS", "r1", 1)], head="h2",
+             files_at={"r1": one_file(10) * 300, "h2": one_file(10) * 300}), 1, "300 files"),
+    ("PASS, then a newer comment that starts with PASS but is not a verdict",
+     gh_data([review("PASS", "h1", 1), review("PASS with two nits", "h1", 2)],
+             files_at={"h1": one_file(10)}), 0, "h1"),
+    ("--head names the head", gh_data([review("PASS", "h1", 1)], files_at={"h1": one_file(10)}),
+     0, "h1", ["--head", "h1"]),
+    ("--head names another commit: the head moved",
+     gh_data([review("PASS", "h1", 1)], files_at={"h1": one_file(10)}), 1, "expects h0",
+     ["--head", "h0"]),
+    ("GitHub sends data with a key missing",
+     gh_data([{"id": 1, "state": "COMMENTED", "body": "PASS"}], head="h2"), 1, "cannot read"),
     ("PASS, then a newer BLOCK 1",
      gh_data([review("PASS", "h1", 1), review("BLOCK 1\n...", "h1", 2)],
              files_at={"h1": one_file(10)}), 1, "BLOCK 1"),
@@ -99,7 +121,7 @@ CASES = [
 ]
 
 
-def run(data):
+def run(data, extra=()):
     with tempfile.TemporaryDirectory() as t:
         gh = pathlib.Path(t) / "gh"
         gh.write_text(FAKE_GH)
@@ -107,15 +129,15 @@ def run(data):
         (pathlib.Path(t) / "data.json").write_text(json.dumps(data))
         env = dict(os.environ, PATH=t + os.pathsep + os.environ["PATH"],
                    FAKE_GH_DATA=str(pathlib.Path(t) / "data.json"))
-        p = subprocess.run([sys.executable, str(TOOL), PR, "-R", REPO],
+        p = subprocess.run([sys.executable, str(TOOL), PR, "-R", REPO, *extra],
                            capture_output=True, text=True, env=env)
         return p.returncode, p.stdout + p.stderr
 
 
 def main():
     fail = 0
-    for name, data, want_rc, want_text in CASES:
-        rc, out = run(data)
+    for name, data, want_rc, want_text, *extra in CASES:
+        rc, out = run(data, *extra)
         ok = rc == want_rc and want_text in out
         print(("ok   " if ok else "FAIL ") + name + ("" if ok else " (exit %d): %s" % (rc, out.strip())))
         fail |= not ok

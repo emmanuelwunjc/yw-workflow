@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Say whether a PR may merge: its newest verdict is PASS, for the change at the head.
 
-Usage: python3 tools/review_verdict.py <pr> -R <owner/repo>
+Usage: python3 tools/review_verdict.py <pr> -R <owner/repo> [--head <sha>]
 Exit 0 and print the reviewed commit when the PR may merge. Exit 1 and print
 the reason when it may not. Exit 2 on bad arguments. Issue #344.
+With --head, the check also refuses when the PR head is not <sha>. The merge
+step passes the head it will merge, so the check and the merge see one commit.
 
 A verdict is a COMMENTED review whose body's first line is `PASS`, `BLOCK <n>`
 or `REVIEW <n>`. Only an exact `PASS` lets a merge through. A first line whose
@@ -59,14 +61,14 @@ def change(repo, base, sha):
     out = {}
     for f in files:
         if "patch" not in f:
-            raise Refuse("GitHub gives no patch for %s at %s, so the check cannot compare it"
-                         % (f["filename"], sha))
+            raise Refuse("GitHub gives no patch for %s at %s, so the check cannot compare it."
+                         " Post a new PASS review at the head" % (f["filename"], sha))
         body = re.sub(r"^@@ [^\n]*", "@@", f["patch"], flags=re.MULTILINE)
         out[f["filename"]] = (f.get("status"), f.get("previous_filename"), body)
     return out
 
 
-def check(repo, pr):
+def check(repo, pr, want_head=None):
     reviews = [r for page in api("repos/%s/pulls/%s/reviews" % (repo, pr), paginate=True)
                for r in page]
     v = newest_verdict(reviews)
@@ -77,19 +79,24 @@ def check(repo, pr):
         raise Refuse("no PASS: the newest verdict on PR %s is %s (%s)" % (pr, word, v.get("html_url", v["id"])))
     pull = api("repos/%s/pulls/%s" % (repo, pr))
     head, base, reviewed = pull["head"]["sha"], pull["base"]["ref"], v["commit_id"]
+    if want_head and head != want_head:
+        raise Refuse("the head of PR %s is %s, and the merge step expects %s" % (pr, head, want_head))
     if reviewed != head and change(repo, base, reviewed) != change(repo, base, head):
         raise Refuse("the change of PR %s has changed since the PASS at %s (head %s)" % (pr, reviewed, head))
     return reviewed
 
 
 def main(argv):
-    if len(argv) != 3 or argv[1] != "-R":
-        sys.stderr.write("usage: review_verdict.py <pr> -R <owner/repo>\n")
+    if len(argv) not in (3, 5) or argv[1] != "-R" or (len(argv) == 5 and argv[3] != "--head"):
+        sys.stderr.write("usage: review_verdict.py <pr> -R <owner/repo> [--head <sha>]\n")
         return 2
     try:
-        print(check(argv[2], argv[0]))
+        print(check(argv[2], argv[0], argv[4] if len(argv) == 5 else None))
     except Refuse as e:
         print("not mergeable: %s" % e)
+        return 1
+    except (KeyError, TypeError, ValueError) as e:
+        print("not mergeable: GitHub sent data the check cannot read: %r" % e)
         return 1
     return 0
 

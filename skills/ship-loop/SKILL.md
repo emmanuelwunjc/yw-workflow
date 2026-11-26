@@ -241,9 +241,9 @@ commit merges, and its nits become tickets or are rejected in writing (step 5).
 
 The merge step has one path. Post each verdict as a review pinned to the
 reviewed commit (`fresh-eye`, "Closing the loop"). Read the head SHA. Run
-`python3 <plugin>/tools/review_verdict.py <n> -R <owner/repo>`, where
-`<plugin>` is two folders above this skill's base directory. When it exits 0,
-run `gh pr merge <n> --squash --match-head-commit <head SHA>`. Orca's
+`python3 <plugin>/tools/review_verdict.py <n> -R <owner/repo> --head <head SHA>`,
+where `<plugin>` is two folders above this skill's base directory. When it
+exits 0, run `gh pr merge <n> --squash --match-head-commit <head SHA>`. Orca's
 `orca/loop/merge.sh` runs these steps itself.
 
 Three rounds whose blocking count does not fall means change direction. "Does

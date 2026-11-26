@@ -20,7 +20,7 @@ echo "$*" >> "$T/log"
 case "$*" in *"-R ${FAKE_REPO:-o/alpha}"*|*"repos/${FAKE_REPO:-o/alpha}/"*) ;; *) echo "fake gh: wrong repo: $*" >&2; exit 1 ;; esac
 c() { local f="$T/$1"; local n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo $n > "$f"; echo $n; }
 tick=$(c clock)
-[ "$tick" -gt "$FAKE_HEAD_AFTER" ] && head=new || head=old
+[ "$tick" -gt "$FAKE_HEAD_AFTER" ] || [ -e "$T/moved" ] && head=new || head=old
 checks() { [ "$head" = old ] || [ "$(cat "$T/rollup" 2>/dev/null || echo 0)" -gt "$FAKE_CHECKS_AFTER" ]; }
 case "$1 $2" in
   "pr update-branch") echo "$FAKE_UPDATE_OUT" >&2; exit 0 ;;
@@ -47,7 +47,9 @@ case "$1 $2" in
   "api repos/"*)
     case "$2" in
       */reviews) v=${FAKE_REVIEWS:-'[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old"}]'} ;;
-      */pulls/*) v='{"head":{"sha":"'$head'"},"base":{"ref":"main"}}' ;;
+      */pulls/*) v='{"head":{"sha":"'$head'"},"base":{"ref":"main"}}'
+        # FAKE_MOVE_IN_CHECK=1: a push lands right after the check reads the PR.
+        [ "${FAKE_MOVE_IN_CHECK:-0}" = 1 ] && touch "$T/moved" ;;
       */compare/*) v='{"files":[{"filename":"a","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b"}]}' ;;
     esac
     case "$*" in *--slurp*) echo "[$v]" ;; *) echo "$v" ;; esac ;;
@@ -58,7 +60,7 @@ chmod +x "$T/bin/"*
 
 fail=0
 run() { # name expected-exit expected-output-substring [--project <name>]
-  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges"
+  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/moved"
   out=$(PATH="$T/bin:$PATH" T="$T" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 bash "$HERE/merge.sh" "${@:4}" 622 1 2>&1); rc=$?
   if [ "$rc" = "$2" ] && grep -q "$3" <<<"$out"; then echo "ok   $1"; else echo "FAIL $1 (exit $rc): $out"; fail=1; fi
 }
@@ -80,6 +82,11 @@ FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS
 FAKE_REVIEWS='[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old"},{"id":2,"state":"COMMENTED","body":"BLOCK 1","commit_id":"old"}]' \
   FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "newest verdict BLOCK 1: stops" 1 "no PASS review"
 grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no PASS"; fail=1; }
+# A push lands during the check: the first merge is refused, the retry checks the new head, then merges it.
+FAKE_MOVE_IN_CHECK=1 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
+  run "head moves during the check: checks again, then merges" 0 "merged #622"
+[ "$(cat "$T/merged" 2>/dev/null)" = new ] || { echo "FAIL the new head did not merge"; fail=1; }
+[ "$(grep -c '/reviews' "$T/log")" = 2 ] || { echo "FAIL the new head merged without a second check"; fail=1; }
 # No verdict review at all: stop, do not merge.
 FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "no verdict: stops" 1 "no PASS review"
 grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no verdict"; fail=1; }
@@ -104,7 +111,7 @@ done
 
 # Background mode: returns at once, the log ends with a FINAL: line.
 bg() { # name expected-final-substring [--project <name>]
-  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/logs/merge-622.log"
+  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/moved" "$T/logs/merge-622.log"
   out=$(PATH="$T/bin:$PATH" T="$T" MERGE_LOG_DIR="$T/logs" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 bash "$HERE/merge.sh" "${@:3}" --bg 622 1 2>&1)
   grep -q "Log: $T/logs/merge-622.log" <<<"$out" || { echo "FAIL $1: no log path printed: $out"; fail=1; return; }
   for i in $(seq 1 100); do tail -1 "$T/logs/merge-622.log" 2>/dev/null | grep -q '^FINAL:' && break; sleep 0.1; done
