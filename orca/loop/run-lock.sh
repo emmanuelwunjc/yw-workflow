@@ -59,6 +59,8 @@ tl() {
     exit($rc & 127 ? 128 + ($rc & 127) : $rc >> 8);
   ' "$1" "${@:2}"
 }
-gh() { tl "${LOOP_CALL_SECS:-300}" gh "$@"; }
-orca() { tl "${LOOP_CALL_SECS:-300}" orca "$@"; }
+# The one default of the limit. pr_wait.sh's Python reads it from the environment.
+export LOOP_CALL_SECS=${LOOP_CALL_SECS:-300}
+gh() { tl "$LOOP_CALL_SECS" gh "$@"; }
+orca() { tl "$LOOP_CALL_SECS" orca "$@"; }
 export -f tl gh orca
