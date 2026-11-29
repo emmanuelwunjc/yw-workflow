@@ -46,6 +46,9 @@
 # workspace, action (close-terminal|retire|back|remove|set-status|keep),
 # reason, HEAD sha, result, project (the --project name), from state, to state
 # (`-` when the line is no move). Lines before 2026-11-24 have 7 fields.
+# One run per project at a time (run-lock.sh): a second run prints one BUSY line and exits 3.
+# A gh or orca call over LOOP_CALL_SECS (default 300) is cut with a TIMEOUT line, and the run
+# fails. `orca worktree rm` has no limit. A busy status-sync.sh logs set-status `busy`.
 set -euo pipefail
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 if [ "$ALL_PROJECTS" = 1 ]; then
