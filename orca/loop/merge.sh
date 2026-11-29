@@ -17,9 +17,9 @@ if [ "$1" = --bg ]; then
   # A plain `nohup ... &` stays in the starter's group, and dies when the chat turn that started it
   # ends (2026-11-29, twenty PRs 1741, 1742, 1749). Stock macOS has no setsid binary, so python3 does it.
   # caffeinate -i (macOS) stops idle sleep during the wait. A closed lid still sleeps the computer:
-  # the merge then waits, and goes on when the computer wakes.
+  # the merge then waits. It goes on when the computer wakes, or ends FINAL: not merged if gh fails on wake.
   CAF=(); command -v caffeinate >/dev/null && CAF=(caffeinate -i)
-  python3 -c 'import os, sys
+  python3 -I -c 'import os, sys
 if os.fork(): os._exit(0)
 os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' ${CAF[@]+"${CAF[@]}"} bash -c 'bash "$0" --project "$3" "$1" "$2"; rc=$?
     if [ $rc = 0 ]; then echo "FINAL: merged #$1"; else echo "FINAL: not merged #$1 (exit $rc), see the line above"; fi' \
