@@ -9,7 +9,7 @@
 #   tl <s> cmd   runs cmd, cut at <s> seconds: TERM to its process group, KILL 5 s later,
 #                one `TIMEOUT after <s>s: <cmd>` line on stderr, exit 124 (stock macOS has
 #                no timeout binary, so perl does it).
-#   gh, orca     every shell call is `tl ${LOOP_CALL_SECS:-300}`. A call that waits on a
+#   gh, orca     every shell call is `tl $LOOP_CALL_SECS` (default 300, set below). A call that waits on a
 #                write that must not stop halfway (orca worktree rm) uses `command orca`.
 #                pr_wait.sh's Python gh calls use the same limit through subprocess.
 # Diagnosis of 2026-11-29: runs overlapped on a machine at load 191 on 10 cores, and
