@@ -29,7 +29,8 @@ case "$1 $2" in
       *headRefOid*) c head >/dev/null; echo $head ;;
       *statusCheckRollup*) [ $head = new ] && c rollup >/dev/null; checks && echo 1 || echo 0 ;;
     esac ;;
-  "pr checks") checks || { echo "no checks reported" >&2; exit 1; }; [ "${FAKE_CI_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
+  "pr checks") checks || { echo "no checks reported" >&2; exit 1; }; sleep "${FAKE_CHECKS_SECS:-0}"
+    [ "${FAKE_CI_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
   "pr merge") echo $head > "$T/merged"; exit 0 ;;
 esac
 GH
@@ -71,6 +72,19 @@ grep -q "CI did not pass" "$T/logs/merge-622.log" || { echo "FAIL background log
 # The item comment fails after the merge: FINAL still says merged, and the log says the comment failed.
 FAKE_ORCA_RC=1 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 bg "background merge, comment fails: FINAL merged" "^FINAL: merged #622"
 grep -q "item comment failed" "$T/logs/merge-622.log" || { echo "FAIL background log does not say the comment failed"; fail=1; }
+# The bug of 2026-11-29: a --bg merge died with the chat that started it, in its CI wait, with no
+# FINAL: line. The starter runs in its own process group. Once the merge is in its CI wait, the
+# whole group gets KILL, as when a chat turn ends. The merge must still write its FINAL: line.
+rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/logs/merge-622.log"
+PATH="$T/bin:$PATH" T="$T" MERGE_LOG_DIR="$T/logs" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 \
+  FAKE_CHECKS_SECS=3 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+  perl -e 'setpgrp(0, 0); exec @ARGV' bash -c 'bash "$1" --bg 622 1 > /dev/null; sleep 60' _ "$HERE/merge.sh" &
+starter=$!
+for i in $(seq 1 100); do grep -q "pr checks" "$T/log" 2>/dev/null && break; sleep 0.1; done
+kill -KILL -- -"$starter" 2>/dev/null; wait "$starter" 2>/dev/null
+for i in $(seq 1 100); do tail -1 "$T/logs/merge-622.log" 2>/dev/null | grep -q '^FINAL:' && break; sleep 0.1; done
+if tail -1 "$T/logs/merge-622.log" | grep -q "^FINAL: merged #622"; then echo "ok   background merge outlives its starter's process group"
+else echo "FAIL background merge died with its starter's process group: $(tail -1 "$T/logs/merge-622.log")"; fail=1; fi
 # Projects (#243): merge.sh works on the named project's repo, in the foreground and in the background.
 export PROJECTS_JSON=$T/projects.json
 FAKE_REPO=o/beta FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "--project beta: merges beta's PR" 0 "merged #622" --project beta
