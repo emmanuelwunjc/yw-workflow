@@ -14,6 +14,8 @@
 # needs no new review, also a merge that resolved a conflict (by design). A merge of any other branch needs
 # a review. A PENDING (unsent) review counts as no review. All lines print at the end: on any failure it prints no WAIT
 # line and exits 1. PR_WAIT_NOW=<ISO time> sets the clock, for tests. Test: bash test-pr-wait.sh
+# One run per project at a time (run-lock.sh): a second run prints one BUSY line and exits 3. A gh or
+# orca call over LOOP_CALL_SECS (default 300) is cut: a TIMEOUT line, and the run fails.
 set -u
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 [ "$ALL_PROJECTS" = 0 ] && [ $# = 0 ] || { sed -n '2p' "$0" >&2; exit 2; }
@@ -26,7 +28,7 @@ gh pr list -R $R --state open --limit 100 \
   || { echo "pr_wait: gh pr list failed" >&2; exit 1; }
 orca worktree ps --since 1d --json > "$T/ps" || { echo "pr_wait: orca worktree ps failed" >&2; exit 1; }
 python3 -I - "$T/prs" "$T/ps" "${PR_WAIT_NOW:-}" "$R" <<'PY'
-import json, re, subprocess, sys, datetime
+import json, os, re, subprocess, sys, datetime
 prs, ps, now, repo = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3], sys.argv[4]
 t = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
 now = t(now) if now else datetime.datetime.now(datetime.timezone.utc)
@@ -39,7 +41,11 @@ reviewing = {m for w, a in working
              for text in (a.get("prompt"), a.get("taskTitle"), w.get("displayName")) for m in MARK.findall(text or "")}
 
 def gh(path, jq):
-    out = subprocess.run(["gh", "api", f"repos/{repo}/compare/{path}", "--jq", jq], capture_output=True, text=True)
+    secs = int(os.environ.get("LOOP_CALL_SECS") or 300)  # the limit of run-lock.sh
+    try:
+        out = subprocess.run(["gh", "api", f"repos/{repo}/compare/{path}", "--jq", jq], capture_output=True, text=True, timeout=secs)
+    except subprocess.TimeoutExpired:
+        sys.exit(f"TIMEOUT after {secs}s: gh api compare {path}")
     if out.returncode:
         sys.exit(f"pr_wait: gh api compare {path} failed")
     return out.stdout.strip()

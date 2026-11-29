@@ -9,21 +9,25 @@
 #   tl <s> cmd   runs cmd, cut at <s> seconds: TERM to its process group, KILL 5 s later,
 #                one `TIMEOUT after <s>s: <cmd>` line on stderr, exit 124 (stock macOS has
 #                no timeout binary, so perl does it).
-#   gh, orca     every call is `tl ${LOOP_CALL_SECS:-300}`. A call that waits on a write
-#                that must not stop halfway (orca worktree rm) uses `command orca`.
+#   gh, orca     every shell call is `tl ${LOOP_CALL_SECS:-300}`. A call that waits on a
+#                write that must not stop halfway (orca worktree rm) uses `command orca`.
+#                pr_wait.sh's Python gh calls use the same limit through subprocess.
 # Diagnosis of 2026-11-29: runs overlapped on a machine at load 191 on 10 cores, and
 # each run took 30 minutes in place of 2. No call was blocked, but none had a limit.
-run_lock_start() { ps -o lstart= -p "$1" 2>/dev/null; }
+# The start time in one format for every caller: ps prints local time in the locale's words.
+run_lock_start() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null || true; }
 run_lock() {
-  local dir=${RUN_LOCKS:-$BOT_HOME/locks} me held pid
+  local dir=${RUN_LOCKS:-$BOT_HOME/locks} me held pid now
   RUN_LOCK=$dir/$(basename "$0" .sh)-$PROJECT
   me="$$ $(run_lock_start $$)"
+  [ "$me" != "$$ " ] || { echo "ERROR $(basename "$0"): ps cannot read the start time of this run, so no lock is taken. Stop." >&2; exit 1; }
   mkdir -p "$dir"
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if ln -s "$me" "$RUN_LOCK" 2>/dev/null; then RUN_LOCK_ME=$me; trap run_unlock EXIT; return 0; fi
     held=$(readlink "$RUN_LOCK") || continue
-    pid=${held%% *}
-    if [ "$held" = "$pid $(run_lock_start "$pid")" ]; then
+    pid=${held%% *} now=$(run_lock_start "${held%% *}")
+    # Held: the same pid and start time. A live pid that ps cannot read also holds it.
+    if [ "$held" = "$pid $now" ] || { [ -z "$now" ] && kill -0 "$pid" 2>/dev/null; }; then
       echo "BUSY $(basename "$0") --project $PROJECT: another run (pid $pid, started ${held#* }) holds $RUN_LOCK. This run exits." >&2
       exit 3
     fi

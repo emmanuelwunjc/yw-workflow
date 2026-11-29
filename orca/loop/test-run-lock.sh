@@ -15,13 +15,19 @@ echo "gh $*" >> "$BOT_HOME/calls"; sleep "${FAKE_SLEEP:-0}"; echo '[]'
 SH
 cat > bin/orca <<'SH'
 #!/bin/bash
-echo "orca $*" >> "$BOT_HOME/calls"; sleep "${FAKE_SLEEP:-0}"
+echo "orca $*" >> "$BOT_HOME/calls"
+# FAKE_STUBBORN: the call ignores TERM, and its child records a TERM it gets.
+if [ -n "${FAKE_STUBBORN:-}" ]; then
+  bash -c 'trap "echo term >> \"$BOT_HOME/child-term\"; exit 1" TERM; sleep 31.7 & wait' &
+  trap '' TERM; wait; exit 1
+fi
+sleep "${FAKE_SLEEP:-0}"
 echo '{"result":{"truncated":false,"worktrees":[],"workers":[],"messages":[],"bots":[],"items":[],"scope":{"source":"all"},"page":{"hasMore":false}}}'
 SH
 chmod +x bin/*
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want $3, got $2"; fail=1; fi; }
-me="$$ $(ps -o lstart= -p $$)"   # a live holder: this test's own shell
+me="$$ $(LC_ALL=C TZ=UTC0 ps -o lstart= -p $$)"   # a live holder: this test's own shell
 
 for s in cleanup status-sync pr_wait; do
   rm -f "$BOT_HOME/calls"
@@ -43,6 +49,33 @@ for s in cleanup status-sync pr_wait; do
   bash "$HERE/$s.sh" --project alpha >/dev/null 2>&1
   check "$s.sh: a reused pid (other start time) is a stale lock" "$?" 0
 done
+
+# A holder that wrote its lock in another time zone and locale still holds it.
+ln -sfn "$me" "$L/pr_wait-alpha"
+TZ=Asia/Tokyo LC_ALL=de_DE.UTF-8 bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
+check "another TZ and locale: a live lock still holds (exit 3)" "$?:$(readlink "$L/pr_wait-alpha")" "3:$me"
+# Only the run that holds <lock>.take removes a stale lock: with .take held by another run, it waits and gives up.
+ln -sfn "999999 Thu Jan  1 00:00:00 1970" "$L/pr_wait-alpha"; mkdir "$L/pr_wait-alpha.take"
+out=$(bash "$HERE/pr_wait.sh" --project alpha 2>&1)
+check "a stale lock while .take is held: exit 3, could not take" "$?:$(grep -c 'could not take' <<<"$out")" 3:1
+rmdir "$L/pr_wait-alpha.take"
+# The run under .take reads the lock again: a lock that went live in between stays.
+# The readlink shim prints a stale target on its first call only.
+mkdir "$T/shim"; cat > "$T/shim/readlink" <<'SH'
+#!/bin/bash
+[ -e "$BOT_HOME/shim-used" ] || { touch "$BOT_HOME/shim-used"; echo "999999 Thu Jan  1 00:00:00 1970"; exit 0; }
+exec /usr/bin/readlink "$@"
+SH
+chmod +x "$T/shim/readlink"; ln -sfn "$me" "$L/pr_wait-alpha"
+PATH="$T/shim:$PATH" bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
+check "a lock that went live before the take: exit 3, and it stays" "$?:$(readlink "$L/pr_wait-alpha")" "3:$me"
+rm -f "$L/pr_wait-alpha" "$BOT_HOME/shim-used"
+# A run removes only its own lock: a lock another run took in the meantime stays.
+FAKE_SLEEP=2 bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1 &
+for _ in $(seq 1 50); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.1; done
+ln -sfn "$me" "$L/pr_wait-alpha"; wait
+check "the end of a run leaves another run's lock" "$(readlink "$L/pr_wait-alpha")" "$me"
+rm -f "$L/pr_wait-alpha"
 
 # Two real runs at once: the second exits at once, the first goes on.
 export FAKE_SLEEP=2
@@ -81,6 +114,12 @@ check "a hung orca call in cleanup.sh: says TIMEOUT" "$(grep -c '^TIMEOUT after 
 # The cut kills the whole process group of the call, so the fake's own sleep goes too.
 sleep 0.5
 check "a cut call leaves no process behind" "$(pgrep -fx 'sleep 31.7' | grep -c .)" 0
-unset FAKE_SLEEP LOOP_CALL_SECS
+unset FAKE_SLEEP
+# A call that ignores TERM gets KILL 5 s later, and the TERM goes to its whole process group.
+rm -f "$BOT_HOME/child-term"; start=$SECONDS
+out=$(FAKE_STUBBORN=1 perl -e 'alarm 20; exec @ARGV' bash "$HERE/status-sync.sh" --project alpha 2>&1); rc=$?
+check "a call that ignores TERM: cut by KILL (TIMEOUT, under 10 s)" "$(grep -c '^TIMEOUT after 1s: orca' <<<"$out"):$([ $((SECONDS - start)) -le 10 ] && echo cut || echo "rc $rc")" 1:cut
+check "the TERM reaches the call's child (its process group)" "$(cat "$BOT_HOME/child-term" 2>/dev/null)" term
+unset LOOP_CALL_SECS
 [ $fail = 0 ] && echo "test-run-lock ok"
 exit $fail

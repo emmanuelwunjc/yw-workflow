@@ -46,8 +46,9 @@ Cleanup:
 - [`loop/cleanup.sh`](loop/cleanup.sh): closes the terminals of finished workspaces, and with `--remove` removes held ones.
 - [`loop/load.sh`](loop/load.sh): counts live terminals, to start a cleanup.
 - [`loop/status-sync.sh`](loop/status-sync.sh): sets each workspace's sidebar status.
+- [`loop/run-lock.sh`](loop/run-lock.sh): one run at a time of `cleanup.sh`, `status-sync.sh` and `pr_wait.sh` per project, and a time limit on each `gh` and `orca` call.
 
 Tests:
 
 - [`loop/selftest.sh`](loop/selftest.sh): runs every test below.
-- [`loop/test-cleanup.sh`](loop/test-cleanup.sh), [`loop/test-free.sh`](loop/test-free.sh), [`loop/test-merge.sh`](loop/test-merge.sh), [`loop/test-pr-wait.sh`](loop/test-pr-wait.sh), [`loop/test-projects.sh`](loop/test-projects.sh), [`loop/test-review-spec.sh`](loop/test-review-spec.sh), [`loop/test-stall.sh`](loop/test-stall.sh), [`loop/test-start-guard.sh`](loop/test-start-guard.sh), [`loop/test-start.sh`](loop/test-start.sh), [`loop/test-start-grill.sh`](loop/test-start-grill.sh), [`loop/test-status.sh`](loop/test-status.sh): one per script, on fake projects, with no network.
+- [`loop/test-cleanup.sh`](loop/test-cleanup.sh), [`loop/test-free.sh`](loop/test-free.sh), [`loop/test-merge.sh`](loop/test-merge.sh), [`loop/test-pr-wait.sh`](loop/test-pr-wait.sh), [`loop/test-projects.sh`](loop/test-projects.sh), [`loop/test-review-spec.sh`](loop/test-review-spec.sh), [`loop/test-run-lock.sh`](loop/test-run-lock.sh), [`loop/test-stall.sh`](loop/test-stall.sh), [`loop/test-start-guard.sh`](loop/test-start-guard.sh), [`loop/test-start.sh`](loop/test-start.sh), [`loop/test-start-grill.sh`](loop/test-start-grill.sh), [`loop/test-status.sh`](loop/test-status.sh): one per script, on fake projects, with no network.

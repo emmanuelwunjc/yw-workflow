@@ -23,7 +23,7 @@ GitHub holds the state. A ticket waits only on a "blocked by" link or a label. T
 | `start-guard.sh`, `start.sh`, `stall.sh`, `pr_wait.sh`, `start-grill.sh` | The sweep: one sweep at a time, a start lock per ticket, the stall alarm, the open PR check, and a grill chat per ticket. |
 | `review-spec.sh`, `reviewer-*.txt`, `worker-rules.txt`, `merge.sh` | Worker and reviewer specs, and the merge after a pass. |
 | `cleanup.sh`, `load.sh`, `status-sync.sh` | Close finished workspaces (dry run unless `--apply`), the load check that starts a cleanup, and the sidebar status. |
-| `run-lock.sh` | Sourced by `cleanup.sh`, `status-sync.sh` and `pr_wait.sh`: one run per script and project at a time, and a time limit on each `gh` and `orca` call (`LOOP_CALL_SECS`, default 300). A second run prints one `BUSY` line and exits 3: act on nothing from it, because the first run goes on. A cut call prints a `TIMEOUT` line and fails the run. |
+| `run-lock.sh` | Sourced by `cleanup.sh`, `status-sync.sh` and `pr_wait.sh`: one run per script and project at a time, and a time limit on each `gh` and `orca` call (`LOOP_CALL_SECS`, default 300), except `orca worktree rm`. A second run prints one `BUSY` line and exits 3: act on nothing from it, because the first run goes on. A cut call prints a `TIMEOUT` line and fails the run. |
 | `test-*.sh`, `selftest.sh` | The tests. `bash <loop>/selftest.sh` runs them all on fake projects, with no network. |
 
 The head comment of each script says what each output line means. Read it before you act on a line.
