@@ -16,10 +16,12 @@ SH
 cat > bin/orca <<'SH'
 #!/bin/bash
 echo "orca $*" >> "$BOT_HOME/calls"
-# FAKE_STUBBORN: the call ignores TERM, and its child records a TERM it gets.
+# FAKE_STUBBORN: the call ignores TERM, and its child records a TERM it gets. It lets go of the
+# test's pipe and ends by itself after 20 s, so a tl with no KILL fails the test and leaves nothing.
 if [ -n "${FAKE_STUBBORN:-}" ]; then
+  exec >/dev/null 2>&1
   bash -c 'trap "echo term >> \"$BOT_HOME/child-term\"; exit 1" TERM; sleep 31.7 & wait' &
-  trap '' TERM; while :; do sleep 0.2; done
+  trap '' TERM; for _ in $(seq 1 100); do sleep 0.2; done; exit 1
 fi
 sleep "${FAKE_SLEEP:-0}"
 echo '{"result":{"truncated":false,"worktrees":[],"workers":[],"messages":[],"bots":[],"items":[],"scope":{"source":"all"},"page":{"hasMore":false}}}'
