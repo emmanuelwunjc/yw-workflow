@@ -9,7 +9,7 @@ description: The Orca work loop for any repo listed in projects.json. A free wor
 
 `<loop>` below is the folder that holds this file. Every script takes `--project <name>`, a key of `projects.json`. With one project in the file the flag is optional. With two or more, a script without it stops and names them. `cleanup.sh`, `status-sync.sh` and `load.sh` also take `--all-projects`.
 
-Every script needs `BOT_HOME`, the bot's home folder (e.g. `~/.orca/bots/twenty`). Start locks live in `$BOT_HOME/locks`. The cleanup ledger and `starts.log` live in `$BOT_HOME/logs` (move them with `CLEANUP_LEDGER` and `STARTS_LOG`). The projects file is `PROJECTS_JSON`, else `$BOT_HOME/projects.json` when it exists, else `<loop>/projects.json` (a sample).
+Every script needs `BOT_HOME`, the bot's home folder (e.g. `~/.orca/bots/twenty`). Start locks and run locks live in `$BOT_HOME/locks`. The cleanup ledger and `starts.log` live in `$BOT_HOME/logs` (move them with `CLEANUP_LEDGER` and `STARTS_LOG`). The projects file is `PROJECTS_JSON`, else `$BOT_HOME/projects.json` when it exists, else `<loop>/projects.json` (a sample).
 
 GitHub holds the state. A ticket waits only on a "blocked by" link or a label. Text such as "after #n" in an issue body holds nothing. Never write state into prose: no claim comments, no lists of who works on what.
 
@@ -23,6 +23,7 @@ GitHub holds the state. A ticket waits only on a "blocked by" link or a label. T
 | `start-guard.sh`, `start.sh`, `stall.sh`, `pr_wait.sh`, `start-grill.sh` | The sweep: one sweep at a time, a start lock per ticket, the stall alarm, the open PR check, and a grill chat per ticket. |
 | `review-spec.sh`, `reviewer-*.txt`, `worker-rules.txt`, `merge.sh` | Worker and reviewer specs, and the merge after a pass. |
 | `cleanup.sh`, `load.sh`, `status-sync.sh` | Close finished workspaces (dry run unless `--apply`), the load check that starts a cleanup, and the sidebar status. |
+| `run-lock.sh` | Sourced by `cleanup.sh`, `status-sync.sh` and `pr_wait.sh`: one run per script and project at a time, and a time limit on each `gh` and `orca` call (`LOOP_CALL_SECS`, default 300). A second run prints one `BUSY` line and exits 3: act on nothing from it, because the first run goes on. A cut call prints a `TIMEOUT` line and fails the run. |
 | `test-*.sh`, `selftest.sh` | The tests. `bash <loop>/selftest.sh` runs them all on fake projects, with no network. |
 
 The head comment of each script says what each output line means. Read it before you act on a line.
