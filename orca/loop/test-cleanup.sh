@@ -379,6 +379,12 @@ cases() { # script -> prints FAIL lines, returns 1 on any failure
   got=$(awk -F'\t' 'NR > 10 && $7 == "ok" && $4 != "close-terminal" && $4 != "set-status" {print $3, $4, $9, $10}' "$CLEANUP_LEDGER" | sort)
   want=$( { sed 's/$/ retire done retired/' "$work/expect-retire"; sed 's/$/ back retired in-progress/' "$work/expect-back"; } | sort)
   [ "$got" = "$want" ] || { echo "FAIL --apply ledger moves:"; diff <(echo "$want") <(echo "$got"); fail=1; }
+  # Another status-sync.sh run holds its lock (#354): set-status is busy, and the run has no failure.
+  rm -f "$CLOSE_LOG" "$SET_LOG"; mkdir -p "$BOT_HOME/locks"
+  ln -sfn "$$ $(LC_ALL=C TZ=UTC0 ps -o lstart= -p $$)" "$BOT_HOME/locks/status-sync-alpha"
+  bout=$(cl --apply 2>&1); brc=$?; rm -f "$BOT_HOME/locks/status-sync-alpha"
+  [ "$brc" = 0 ] && grep -q '^DONE .*, 0 failed' <<<"$bout" && [ ! -e "$SET_LOG" ] \
+    && grep -q $'\tset-status\t\t[^\t]*\tbusy\t' "$CLEANUP_LEDGER" || { echo "FAIL a busy status-sync.sh: exit $brc, $(grep '^DONE' <<<"$bout")"; fail=1; }
   rm -f "$CLOSE_LOG" "$SET_LOG" "$RM_LOG"
   # REMOVE: only a workspace Retired for RETIRE_HOLD_DAYS (7) or more, with
   # every guard true now. Its terminals close first, then it is removed.

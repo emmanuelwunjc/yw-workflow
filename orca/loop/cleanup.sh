@@ -46,6 +46,9 @@
 # workspace, action (close-terminal|retire|back|remove|set-status|keep),
 # reason, HEAD sha, result, project (the --project name), from state, to state
 # (`-` when the line is no move). Lines before 2026-11-24 have 7 fields.
+# One run per project at a time (run-lock.sh): a second run prints one BUSY line and exits 3.
+# A gh or orca call over LOOP_CALL_SECS (default 300) is cut with a TIMEOUT line, and the run
+# fails. `orca worktree rm` has no limit. A busy status-sync.sh logs set-status `busy`.
 set -euo pipefail
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 if [ "$ALL_PROJECTS" = 1 ]; then
@@ -79,6 +82,8 @@ case "$kind" in daily | load | manual) ;; *) echo "CLEANUP_KIND is daily, load o
 project=$PROJECT
 hold=${RETIRE_HOLD_DAYS:-$(pget retire_hold_days)}
 case "$hold" in "" | *[!0-9]*) echo "RETIRE_HOLD_DAYS is a whole number of days" >&2; exit 2 ;; esac
+# One run per project at a time, and a time limit on each gh and orca call (#354).
+. "$LOOP/run-lock.sh"; run_lock
 
 ps_json=$(orca worktree ps --json --limit 100000)
 [ "$(jq -r '.result.truncated' <<<"$ps_json")" = false ] || { echo "orca worktree ps output is truncated, so a working agent can hide. Stop." >&2; exit 1; }
@@ -338,7 +343,9 @@ if [ "$apply" = 1 ]; then
   # The sidebar label of each closed and each BACK workspace, by the status-sync.sh rule.
   # With no name, status-sync.sh would set every workspace, so none skips it.
   if [ -n "$closed_names$back_names" ]; then
-    res=ok; bash "$LOOP/status-sync.sh" --project "$PROJECT" --apply $closed_names $back_names || { failed=$((failed + 1)); res=failed; }
+    # Exit 3: another status-sync.sh run holds its lock. That is no failure: it sets the labels by the same rule.
+    res=ok rc=0; bash "$LOOP/status-sync.sh" --project "$PROJECT" --apply $closed_names $back_names || rc=$?
+    case $rc in 0) ;; 3) res=busy ;; *) failed=$((failed + 1)); res=failed ;; esac
     for name in $closed_names $back_names; do log "$name" set-status "" "$res"; done
   fi
   # Done -> Retired. A workspace whose close failed keeps its terminal: no retire.
@@ -356,7 +363,8 @@ if [ "$remove" = 1 ]; then
   while read -r name reason; do
     sha=$(git -C "$root/$name" rev-parse --short HEAD 2>/dev/null | grep . || echo -) # read before the rm
     orca terminal close --worktree "path:$root/$name" --all >/dev/null || { echo "FAILED remove $name (terminal close)"; failed=$((failed + 1)); log "$name" remove "${reason:1:${#reason}-2}" failed "$sha" retired removed; continue; }
-    if orca worktree rm --worktree "path:$root/$name" >/dev/null; then
+    # No time limit (command orca): a remove cut halfway leaves a half-deleted workspace.
+    if command orca worktree rm --worktree "path:$root/$name" >/dev/null; then
       echo "removed $name"; removed=$((removed + 1)); log "$name" remove "${reason:1:${#reason}-2}" ok "$sha" retired removed
     else
       echo "FAILED remove $name"; failed=$((failed + 1)); log "$name" remove "${reason:1:${#reason}-2}" failed "$sha" retired removed
