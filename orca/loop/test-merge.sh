@@ -29,7 +29,13 @@ case "$1 $2" in
       *headRefOid*) c head >/dev/null; echo $head ;;
       *statusCheckRollup*) [ $head = new ] && c rollup >/dev/null; checks && echo 1 || echo 0 ;;
     esac ;;
-  "pr checks") checks || { echo "no checks reported" >&2; exit 1; }; [ "${FAKE_CI_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
+  "pr checks") checks || { echo "no checks reported" >&2; exit 1; }
+    # For the detach case: stdin the merge reads, and a caffeinate in the merge's process group.
+    read -t 1 x && echo "stdin: $x" >> "$T/log"
+    command -v caffeinate >/dev/null && pgrep -g "$(ps -o pgid= -p $$ | tr -d ' ')" caffeinate >/dev/null &&
+      echo "caffeinate in the merge group" >> "$T/log"
+    sleep "${FAKE_CHECKS_SECS:-0}"
+    [ "${FAKE_CI_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
   "pr merge") echo $head > "$T/merged"; exit 0 ;;
 esac
 GH
@@ -71,6 +77,29 @@ grep -q "CI did not pass" "$T/logs/merge-622.log" || { echo "FAIL background log
 # The item comment fails after the merge: FINAL still says merged, and the log says the comment failed.
 FAKE_ORCA_RC=1 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 bg "background merge, comment fails: FINAL merged" "^FINAL: merged #622"
 grep -q "item comment failed" "$T/logs/merge-622.log" || { echo "FAIL background log does not say the comment failed"; fail=1; }
+# The bug of 2026-11-29: a --bg merge died with the chat that started it, in its CI wait, with no
+# FINAL: line. The starter runs in its own process group. Once the merge is in its CI wait, the
+# whole group gets KILL, as when a chat turn ends. The merge must still write its FINAL: line.
+# The same case checks that --bg returns before the CI wait ends, that the merge reads no stdin of
+# its starter, and that caffeinate (where it exists) runs with the merge, not only with the starter.
+rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/logs/merge-622.log" "$T/returned"
+PATH="$T/bin:$PATH" T="$T" MERGE_LOG_DIR="$T/logs" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 \
+  FAKE_CHECKS_SECS=3 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+  perl -e 'setpgrp(0, 0); exec @ARGV' \
+  bash -c 'echo leaked | bash "$1" --bg 622 1 > /dev/null; touch "$T/returned"; sleep 60' _ "$HERE/merge.sh" &
+starter=$!
+for i in $(seq 1 100); do grep -q "pr checks" "$T/log" 2>/dev/null && break; sleep 0.1; done
+grep -q "pr checks" "$T/log" 2>/dev/null || { echo "FAIL detach case: the merge never reached its CI wait"; fail=1; }
+sleep 1  # the fake gh is in its 3 s CI wait: --bg must have returned, and stdin and caffeinate are logged
+[ -e "$T/returned" ] || { echo "FAIL merge.sh --bg did not return before the CI wait ended"; fail=1; }
+kill -KILL -- -"$starter" 2>/dev/null; wait "$starter" 2>/dev/null
+grep -q "^stdin:" "$T/log" && { echo "FAIL the background merge read its starter's stdin"; fail=1; }
+if command -v caffeinate >/dev/null && ! grep -q "caffeinate in the merge group" "$T/log"; then
+  echo "FAIL caffeinate does not run in the background merge's process group"; fail=1
+fi
+for i in $(seq 1 100); do tail -1 "$T/logs/merge-622.log" 2>/dev/null | grep -q '^FINAL:' && break; sleep 0.1; done
+if tail -1 "$T/logs/merge-622.log" | grep -q "^FINAL: merged #622"; then echo "ok   background merge outlives its starter's process group"
+else echo "FAIL background merge died with its starter's process group: $(tail -1 "$T/logs/merge-622.log")"; fail=1; fi
 # Projects (#243): merge.sh works on the named project's repo, in the foreground and in the background.
 export PROJECTS_JSON=$T/projects.json
 FAKE_REPO=o/beta FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "--project beta: merges beta's PR" 0 "merged #622" --project beta
