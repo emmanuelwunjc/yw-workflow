@@ -41,7 +41,7 @@ reviewing = {m for w, a in working
              for text in (a.get("prompt"), a.get("taskTitle"), w.get("displayName")) for m in MARK.findall(text or "")}
 
 def gh(path, jq):
-    secs = int(os.environ.get("LOOP_CALL_SECS") or 300)  # the limit of run-lock.sh
+    secs = int(os.environ["LOOP_CALL_SECS"])  # run-lock.sh sets it, default 300
     try:
         out = subprocess.run(["gh", "api", f"repos/{repo}/compare/{path}", "--jq", jq], capture_output=True, text=True, timeout=secs)
     except subprocess.TimeoutExpired:

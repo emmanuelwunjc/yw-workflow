@@ -19,7 +19,7 @@ echo "orca $*" >> "$BOT_HOME/calls"
 # FAKE_STUBBORN: the call ignores TERM, and its child records a TERM it gets.
 if [ -n "${FAKE_STUBBORN:-}" ]; then
   bash -c 'trap "echo term >> \"$BOT_HOME/child-term\"; exit 1" TERM; sleep 31.7 & wait' &
-  trap '' TERM; wait; exit 1
+  trap '' TERM; while :; do sleep 0.2; done
 fi
 sleep "${FAKE_SLEEP:-0}"
 echo '{"result":{"truncated":false,"worktrees":[],"workers":[],"messages":[],"bots":[],"items":[],"scope":{"source":"all"},"page":{"hasMore":false}}}'
@@ -50,10 +50,24 @@ for s in cleanup status-sync pr_wait; do
   check "$s.sh: a reused pid (other start time) is a stale lock" "$?" 0
 done
 
-# A holder that wrote its lock in another time zone and locale still holds it.
-ln -sfn "$me" "$L/pr_wait-alpha"
-TZ=Asia/Tokyo LC_ALL=de_DE.UTF-8 bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
-check "another TZ and locale: a live lock still holds (exit 3)" "$?:$(readlink "$L/pr_wait-alpha")" "3:$me"
+# A real run in another time zone and locale holds its lock for a run in C and UTC.
+FAKE_SLEEP=2 TZ=Asia/Tokyo LC_ALL=de_DE.UTF-8 bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1 &
+for _ in $(seq 1 50); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.1; done
+TZ=UTC LC_ALL=C bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
+check "a holder in another TZ and locale: the second run exits 3" "$?" 3
+wait; rm -f "$L/pr_wait-alpha"
+# A ps that prints nothing: for a live holder, the lock holds (kill -0). For the run itself, it stops.
+mkdir "$T/psshim"; cat > "$T/psshim/ps" <<SH
+#!/bin/bash
+case " \$* " in *" -p \${PS_BLANK_PID:-x} "*) exit 1 ;; esac
+exec /bin/ps "\$@"
+SH
+chmod +x "$T/psshim/ps"; ln -sfn "$me" "$L/pr_wait-alpha"
+PS_BLANK_PID=$$ PATH="$T/psshim:$PATH" bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
+check "ps cannot read a live holder: the lock holds (exit 3)" "$?:$(readlink "$L/pr_wait-alpha")" "3:$me"
+rm -f "$L/pr_wait-alpha"
+out=$(PATH="$T/psshim:$PATH" bash -c 'export PS_BLANK_PID=$$; exec bash "$0" --project alpha' "$HERE/pr_wait.sh" 2>&1)
+check "ps cannot read the run's own start: ERROR, exit 1, no lock" "$?:$(grep -c '^ERROR pr_wait.sh: ps cannot read' <<<"$out"):$(ls "$L")" "1:1:"
 # Only the run that holds <lock>.take removes a stale lock: with .take held by another run, it waits and gives up.
 ln -sfn "999999 Thu Jan  1 00:00:00 1970" "$L/pr_wait-alpha"; mkdir "$L/pr_wait-alpha.take"
 out=$(bash "$HERE/pr_wait.sh" --project alpha 2>&1)
@@ -117,8 +131,9 @@ check "a cut call leaves no process behind" "$(pgrep -fx 'sleep 31.7' | grep -c 
 unset FAKE_SLEEP
 # A call that ignores TERM gets KILL 5 s later, and the TERM goes to its whole process group.
 rm -f "$BOT_HOME/child-term"; start=$SECONDS
-out=$(FAKE_STUBBORN=1 perl -e 'alarm 20; exec @ARGV' bash "$HERE/status-sync.sh" --project alpha 2>&1); rc=$?
-check "a call that ignores TERM: cut by KILL (TIMEOUT, under 10 s)" "$(grep -c '^TIMEOUT after 1s: orca' <<<"$out"):$([ $((SECONDS - start)) -le 10 ] && echo cut || echo "rc $rc")" 1:cut
+out=$(FAKE_STUBBORN=1 perl -e 'alarm 30; exec @ARGV' bash "$HERE/status-sync.sh" --project alpha 2>&1); rc=$?
+t=$((SECONDS - start))
+check "a call that ignores TERM: cut by KILL 5 s after TERM (TIMEOUT, 5 s to 15 s)" "$(grep -c '^TIMEOUT after 1s: orca' <<<"$out"):$([ $t -ge 5 ] && [ $t -le 15 ] && echo cut || echo "rc $rc, $t s")" 1:cut
 check "the TERM reaches the call's child (its process group)" "$(cat "$BOT_HOME/child-term" 2>/dev/null)" term
 unset LOOP_CALL_SECS
 [ $fail = 0 ] && echo "test-run-lock ok"

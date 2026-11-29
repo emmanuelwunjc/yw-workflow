@@ -139,6 +139,10 @@ start=$SECONDS; o=$(LOOP_CALL_SECS=1 bash "$HERE/pr_wait.sh" --project alpha 2>"
 check "hung compare: exit 1, no WAIT line, cut in a few seconds" "$rc:$(echo "$o" | grep -c WAIT):$([ $((SECONDS - start)) -le 5 ] && echo cut)" "1:0:cut"
 check "hung compare: one TIMEOUT line" "$(grep -c '^TIMEOUT after 1s: gh api compare' "$T/err")" 1
 check "hung compare: no lock left" "$(ls "$BOT_HOME/locks")" ""
+# With LOOP_CALL_SECS unset, the default limit (300 s) lets a 2 s compare finish.
+sed -i '' 's/^  \*compare\/\*) sleep 30 ;;/  *compare\/*) sleep 2; echo "[]" ;;/' bin/gh
+o=$(env -u LOOP_CALL_SECS bash "$HERE/pr_wait.sh" --project alpha 2>"$T/err"); rc=$?
+check "the default limit: a 2 s compare is no TIMEOUT" "$(grep -c TIMEOUT "$T/err")" 0
 printf '#!/bin/bash\nexit 1\n' > bin/orca
 err=$(bash "$HERE/pr_wait.sh" --project alpha 2>&1 >/dev/null); check "orca fails: exit 1 and says so" "$?:$err" "1:pr_wait: orca worktree ps failed"
 printf '#!/bin/bash\nexit 1\n' > bin/gh
