@@ -1,0 +1,60 @@
+# Sourced by cleanup.sh, status-sync.sh and pr_wait.sh after project.sh (yw-workflow #354).
+#   run_lock     one run at a time per script and project. The lock is the symlink
+#                $BOT_HOME/locks/<script>-<project> (RUN_LOCKS moves the folder). Its
+#                target is "<pid> <start time of that pid>": `ln -s` makes it in one step,
+#                and stock macOS has no flock. A second run prints one BUSY line and exits 3.
+#                A lock whose pid is dead, or alive with another start time (a reused pid),
+#                is stale: it is removed and taken over. The EXIT trap removes the lock.
+#                A script with its own EXIT trap calls run_unlock in it.
+#   tl <s> cmd   runs cmd, cut at <s> seconds: TERM to its process group, KILL 5 s later,
+#                one `TIMEOUT after <s>s: <cmd>` line on stderr, exit 124 (stock macOS has
+#                no timeout binary, so perl does it).
+#   gh, orca     every call is `tl ${LOOP_CALL_SECS:-300}`. A call that waits on a write
+#                that must not stop halfway (orca worktree rm) uses `command orca`.
+# Diagnosis of 2026-11-29: runs overlapped on a machine at load 191 on 10 cores, and
+# each run took 30 minutes in place of 2. No call was blocked, but none had a limit.
+run_lock_start() { ps -o lstart= -p "$1" 2>/dev/null; }
+run_lock() {
+  local dir=${RUN_LOCKS:-$BOT_HOME/locks} me held pid
+  RUN_LOCK=$dir/$(basename "$0" .sh)-$PROJECT
+  me="$$ $(run_lock_start $$)"
+  mkdir -p "$dir"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if ln -s "$me" "$RUN_LOCK" 2>/dev/null; then RUN_LOCK_ME=$me; trap run_unlock EXIT; return 0; fi
+    held=$(readlink "$RUN_LOCK") || continue
+    pid=${held%% *}
+    if [ "$held" = "$pid $(run_lock_start "$pid")" ]; then
+      echo "BUSY $(basename "$0") --project $PROJECT: another run (pid $pid, started ${held#* }) holds $RUN_LOCK. This run exits." >&2
+      exit 3
+    fi
+    # Stale. Only the run that holds <lock>.take removes a lock, and only the stale one it
+    # read, so a new live lock is never removed. A .take over 1 minute old is from a run
+    # that died in these two lines.
+    find "$RUN_LOCK.take" -maxdepth 0 -mmin +1 -exec rmdir {} \; 2>/dev/null || true
+    if mkdir "$RUN_LOCK.take" 2>/dev/null; then
+      [ "$(readlink "$RUN_LOCK")" = "$held" ] && rm -f "$RUN_LOCK"
+      rmdir "$RUN_LOCK.take"
+    else
+      sleep 0.2
+    fi
+  done
+  echo "BUSY $(basename "$0") --project $PROJECT: could not take $RUN_LOCK in 10 tries. This run exits." >&2
+  exit 3
+}
+run_unlock() { [ "$(readlink "$RUN_LOCK" 2>/dev/null)" = "${RUN_LOCK_ME:-}" ] && rm -f "$RUN_LOCK"; return 0; }
+tl() {
+  perl -e '
+    my $s = shift; my $p = fork; defined $p or die "tl: fork: $!\n";
+    if (!$p) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; print STDERR "tl: cannot run $ARGV[0]: $!\n"; exit 127 }
+    my $cut = 0;
+    $SIG{ALRM} = sub { kill($cut++ ? "KILL" : "TERM", -$p); alarm 5 };
+    alarm $s;
+    while (waitpid($p, 0) == -1) { last unless $!{EINTR} }
+    my $rc = $?; alarm 0;
+    if ($cut) { kill "KILL", -$p; print STDERR "TIMEOUT after ${s}s: @ARGV\n"; exit 124 }
+    exit($rc & 127 ? 128 + ($rc & 127) : $rc >> 8);
+  ' "$1" "${@:2}"
+}
+gh() { tl "${LOOP_CALL_SECS:-300}" gh "$@"; }
+orca() { tl "${LOOP_CALL_SECS:-300}" orca "$@"; }
+export -f tl gh orca

@@ -18,7 +18,9 @@ set -u
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 [ "$ALL_PROJECTS" = 0 ] && [ $# = 0 ] || { sed -n '2p' "$0" >&2; exit 2; }
 R=$(pget repo) || exit 2
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# One run per project at a time, and a time limit on each gh and orca call (#354).
+. "$LOOP/run-lock.sh"; run_lock
+T=$(mktemp -d); trap 'rm -rf "$T"; run_unlock' EXIT
 gh pr list -R $R --state open --limit 100 \
   --json number,headRefName,headRefOid,mergeable,updatedAt,statusCheckRollup,reviews,isDraft > "$T/prs" \
   || { echo "pr_wait: gh pr list failed" >&2; exit 1; }

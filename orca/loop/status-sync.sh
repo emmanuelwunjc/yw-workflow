@@ -71,6 +71,8 @@ ledger=${CLEANUP_LEDGER:-$BOT_HOME/logs/ledger.tsv}; mkdir -p "$(dirname "$ledge
 kind=${CLEANUP_KIND:-manual}
 project=$PROJECT
 owner_label=$(pget labels.owner_wait)
+# One run per project at a time, and a time limit on each gh and orca call (#354).
+. "$LOOP/run-lock.sh"; run_lock
 
 ps_json=$(orca worktree ps --json --limit 100000)
 [ "$(jq -r '.result.truncated' <<<"$ps_json")" = false ] || { echo "orca worktree ps output is truncated, so a working agent can hide. Stop." >&2; exit 1; }
