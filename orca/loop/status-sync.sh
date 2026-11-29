@@ -52,6 +52,8 @@
 # `orca orchestration worker-list` (dispatch -> workspace), one
 # `orca orchestration inbox` call, and one `gh api .../pulls/<n>/reviews` call
 # per kind: review candidate. No git call: the branch comes from ps.
+# One run per project at a time (run-lock.sh): a second run prints one BUSY line and exits 3.
+# A gh or orca call over LOOP_CALL_SECS (default 300) is cut with a TIMEOUT line, and the run fails.
 set -euo pipefail
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 apply=0
@@ -71,6 +73,8 @@ ledger=${CLEANUP_LEDGER:-$BOT_HOME/logs/ledger.tsv}; mkdir -p "$(dirname "$ledge
 kind=${CLEANUP_KIND:-manual}
 project=$PROJECT
 owner_label=$(pget labels.owner_wait)
+# One run per project at a time, and a time limit on each gh and orca call (#354).
+. "$LOOP/run-lock.sh"; run_lock
 
 ps_json=$(orca worktree ps --json --limit 100000)
 [ "$(jq -r '.result.truncated' <<<"$ps_json")" = false ] || { echo "orca worktree ps output is truncated, so a working agent can hide. Stop." >&2; exit 1; }
