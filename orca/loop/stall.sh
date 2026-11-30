@@ -14,8 +14,8 @@
 # the alarm stays set while the stall goes on, and clears on the first run that is not stalled.
 #   --cap        in place of the four counts: the free work check printed a CAP: line (too many open PRs).
 #                A cap run is never stalled, so it never fires and it breaks a stall pair. It prints one
-#                CAP: line: the bot reviews, fixes or merges the open PRs itself, and sets nothing to
-#                Needs you (#364: a cap stall went to the owner as Needs you on 2026-11-30).
+#                CAP: line: the bot reviews, fixes or merges the open PRs itself. Needs you only for a PR
+#                that waits on an owner choice (#364: a cap stall went to the owner as Needs you on 2026-11-30).
 # Exit 2: bad input. Test: bash test-stall.sh
 set -u
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
@@ -25,7 +25,7 @@ if [ "${1:-}" = --cap ]; then
   [ $# -eq 1 ] || { sed -n '2p' "$0" >&2; exit 2; }
   mkdir -p "$(dirname "$LOG")"
   echo "$(TZ=America/New_York date '+%F %T %Z') project=$PROJECT free=0 started=0 room=0 explained=0 stalled=0 alarm=0 cap=1" >> "$LOG"
-  echo "CAP: at the open PR cap. Start nothing, review, fix or merge the open PRs, and set nothing to Needs you"
+  echo "CAP: at the open PR cap. Start nothing, review, fix or merge the open PRs: send each blocker to its worker or a reviewer. Needs you only for a PR that waits on an owner choice"
   exit 0
 fi
 [ $# -eq 4 ] || { sed -n '2p' "$0" >&2; exit 2; }
