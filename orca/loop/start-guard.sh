@@ -58,7 +58,6 @@ case "${1:-}" in
     echo "sweep-start held by another sweep since $since: start no worker in this run, and do not release."
     exit 1 ;;
   release)
-    [ -d "$L" ] || exit 0
     o=$(cat "$L/owner" 2>/dev/null)
     if [ -n "$o" ] && [ "$o" != "$ME" ]; then
       echo "NOT HELD: sweep-start is owned by session $o, and this run is ${ME:-no session}. Nothing removed: release only after a take that exited 0."
@@ -72,8 +71,7 @@ case "${1:-}" in
     done
     # The last pass removed a mark: one more rmdir, so the loop never ends on a removed mark.
     [ $freed = 1 ] || { rmdir "$L" 2>/dev/null && freed=1; }
-    # A failed rmdir, never a guard on disk: a new taker may hold a new guard by now.
-    [ $freed = 1 ] || { echo "ERROR: cannot remove $L" >&2; exit 1; }
+    [ -d "$L" ] && { echo "ERROR: cannot remove $L" >&2; exit 1; }
     if [ $q = 1 ] && [ -n "$ME" ]; then
       echo "QUEUED: another sweep found the guard held and left its queue to you. The guard is free. Run the sweep again from step 1: count, keep, take the guard, start, release."
       exit 3
