@@ -39,6 +39,15 @@ check "alpha's second stalled run with a beta line between: STALL" "$(run 5 0 6 
 check "a log line names its project" "$(grep -c ' project=beta free=5 ' "$STARTS_LOG")" 1
 check "two projects and no --project: exit 2" "$(bash "$HERE/stall.sh" 5 0 6 0 >/dev/null 2>&1; echo $?)" 2
 check "no BOT_HOME: exit 2" "$(env -u BOT_HOME bash "$HERE/stall.sh" --project alpha 5 0 6 0 >/dev/null 2>&1; echo $?)" 2
+# The PR cap (#364): a run at the cap is the bot's own work (the open PRs), never a STALL to the owner.
+cap() { bash "$HERE/stall.sh" --project alpha --cap "$@" 2>&1; }
+fresh; cap >/dev/null; out=$(cap); rc=$?
+check "two cap runs in a row: no STALL, exit 0" "$rc $(grep -c '^STALL' <<<"$out")" "0 0"
+check "a cap run says to work the open PRs" "$(grep -c '^CAP: .*review, fix or merge the open PRs' <<<"$out")" 1
+check "a cap run logs stalled=0" "$(tail -1 "$STARTS_LOG" | grep -c ' stalled=0 alarm=0 cap=1')" 1
+fresh; run 5 0 6 0 >/dev/null; cap >/dev/null; check "stalled, cap, stalled: no STALL" "$(run 5 0 6 0)" 0
+check "stalled, cap, stalled, stalled: STALL" "$(run 5 0 6 0)" 1
+check "--cap with counts: exit 2" "$(cap 5 0 6 0 >/dev/null; echo $?)" 2
 fresh; unset STARTS_LOG; run 5 0 6 0 >/dev/null
 check "the default log is BOT_HOME/logs/starts.log" "$(grep -c ' project=alpha free=5 ' "$BOT_HOME/logs/starts.log")" 1
 exit $fail
