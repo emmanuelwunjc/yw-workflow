@@ -58,7 +58,8 @@ update_and_wait() {
 # others fail "not up to date" and must update and wait for CI again. In each round at least one of
 # them merges, so N merges at once need at most N tries. The sweep starts no work once more than
 # pr_cap PRs are open, so pr_cap + 1 tries covers the usual case. A PR still behind after that ends
-# "not merged", and the next sweep merges it. MERGE_TRIES overrides.
+# "FINAL: not merged" and stays open. Nothing in the loop merges it again: the bot runs merge.sh again.
+# MERGE_TRIES overrides.
 TRIES=${MERGE_TRIES:-$(( $(pget pr_cap) + 1 ))}
 case "$TRIES" in ''|*[!0-9]*|0) echo "MERGE_TRIES must be a whole number of 1 or more, got: $TRIES"; exit 2 ;; esac
 try=0
