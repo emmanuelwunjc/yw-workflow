@@ -83,10 +83,23 @@ printf '#!/bin/bash\nORCA_AGENT_SESSION_ID=B bash "%s" take >/dev/null 2>&1; exe
 as A take >/dev/null
 check "a mark written during the release: QUEUED, exit 3" "$(PATH=$fakerm:$PATH as A release)" 3
 check "a mark written during the release: the guard is free" "$([ -d "$G" ] && echo held)" ""
-# A fake rm that writes a new mark each time it removes one, twice: the release loop needs three rmdirs.
-printf '#!/bin/bash\n/bin/rm "$@"; n=$(cat "%s/n" 2>/dev/null || echo 0); [ "$n" -lt 2 ] && { echo $((n+1)) > "%s/n"; /usr/bin/touch "%s/queued"; }; exit 0\n' "$T" "$T" "$G" > "$fakerm/rm"
-as A take >/dev/null; as B take >/dev/null
+# Round 3 review: a take of C whose mark lands inside the loop, between its test for a mark and its rm of one.
+# The stub runs the take only on an rm that names the mark, and logs its exit code. Each logged take must
+# have got the guard (0), or the release must exit 3, so no refused take loses its queue.
+printf '#!/bin/bash\ncase "$*" in *queued*) ORCA_AGENT_SESSION_ID=C bash "%s" take >/dev/null 2>&1; echo $? >> "%s/clog" ;; esac\nexec /bin/rm "$@"\n' "$HERE/start-guard.sh" "$T" > "$fakerm/rm"
+for pre in none B; do
+  rm -f "$T/clog"; as A take >/dev/null; [ $pre = B ] && as B take >/dev/null
+  rc=$(PATH=$fakerm:$PATH as A release)
+  lost=$(grep -c '^1$' "$T/clog" 2>/dev/null)
+  check "a mark inside the release loop (first mark: $pre): no queue lost" "$([ "${lost:-0}" = 0 ] || [ "$rc" = 3 ] && echo kept)" kept
+  as C release >/dev/null
+done
+# A fake rm that writes a new mark each time it removes something, N times: the loop needs more rmdirs.
+marks() { rm -f "$T/n"; printf '#!/bin/bash\n/bin/rm "$@"; n=$(cat "%s/n" 2>/dev/null || echo 0); [ "$n" -lt %s ] && { echo $((n+1)) > "%s/n"; /usr/bin/touch "%s/queued"; }; exit 0\n' "$T" "$1" "$T" "$G" > "$fakerm/rm"; }
+marks 2; as A take >/dev/null; as B take >/dev/null
 check "two more marks during the release: the loop frees the guard, exit 3" "$(PATH=$fakerm:$PATH as A release; [ -d "$G" ] && echo held)" 3
+marks 3; as A take >/dev/null
+check "three marks during the release: the last rmdir frees the guard, exit 3" "$(PATH=$fakerm:$PATH as A release; [ -d "$G" ] && echo held)" 3
 # A guard that rmdir cannot remove (a file nobody knows) fails the release loudly, and the guard stays.
 as A take >/dev/null; touch "$G/other"
 check "a guard release cannot remove: exit 1" "$(as A release)" 1
@@ -95,6 +108,10 @@ rm -rf "$G"
 # With no session, release frees only a guard that names no owner.
 as A take >/dev/null
 check "a release with no session on A's guard: exit 1, the guard stays" "$(g release; [ -d "$G" ] && echo held)" "$(printf '1\nheld')"
+# A take with no session on a guard that names no owner (from before #363) still leaves its mark.
+rm -rf "$G"; mkdir "$G"
+check "a take with no session on a guard with no owner: exit 1, and the mark is left" "$(g take; ls "$G")" "$(printf '1\nqueued')"
+rm -rf "$G"; as A take >/dev/null
 # The holder's own second take leaves no mark, so its release gets no false QUEUED.
 check "A takes again while A holds it: exit 1" "$(as A take)" 1
 check "and leaves no mark" "$(ls "$G")" owner
