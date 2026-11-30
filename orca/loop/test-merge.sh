@@ -10,7 +10,7 @@ mkdir "$T/bin"
 # reads them and merges the old head. The new head gets checks after FAKE_CHECKS_AFTER rollup reads.
 # Two fake projects. The fake gh refuses any repo but $FAKE_REPO (default o/alpha).
 cat > "$T/projects.json" <<J
-{"projects": {"alpha": {"repo": "o/alpha", "pr_cap": 2}, "beta": {"repo": "o/beta", "pr_cap": 2}}}
+{"projects": {"alpha": {"repo": "o/alpha", "pr_cap": 2}, "beta": {"repo": "o/beta", "pr_cap": 0}}}
 J
 jq '{projects: {alpha: .projects.alpha}}' "$T/projects.json" > "$T/alpha.json"
 export PROJECTS_JSON=$T/alpha.json BOT_HOME=$T/home
@@ -39,7 +39,7 @@ case "$1 $2" in
   "pr merge") # FAKE_STALE=<n>: the first n merges fail as out of date. FAKE_MERGE_ERR: every merge fails so.
     [ -n "${FAKE_MERGE_ERR:-}" ] && { echo "$FAKE_MERGE_ERR" >&2; exit 1; }
     [ "$(c merges)" -le "${FAKE_STALE:-0}" ] &&
-      { echo "GraphQL: Head branch is not up to date with the base branch (mergePullRequest)" >&2; exit 1; }
+      { echo "${FAKE_STALE_MSG:-X Pull request o/alpha#622 is not mergeable: the head branch is not up to date with the base branch}" >&2; exit 1; }
     echo $head > "$T/merged"; exit 0 ;;
 esac
 GH
@@ -69,13 +69,20 @@ FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS
 # Several merges at once (#365): each merge moves the base, so the others fail "not up to date".
 # The bound is pr_cap + 1 tries (alpha: pr_cap 2, so 3 tries).
 FAKE_STALE=2 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "out of date twice: updates, waits, merges" 0 "merged #622"
-[ "$(grep -c 'pr update-branch' "$T/log")" = 3 ] || { echo "FAIL want 3 branch updates on 2 stale merges"; fail=1; }
+[ "$(grep -c 'pr update-branch' "$T/log") $(grep -c 'pr merge' "$T/log")" = "3 3" ] ||
+  { echo "FAIL want 3 branch updates and 3 merge calls on 2 stale merges"; fail=1; }
+FAKE_STALE=1 FAKE_STALE_MSG="GraphQL: Base branch was modified. Review and try the merge again." \
+  FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "base branch was modified: tries again, merges" 0 "merged #622"
 FAKE_STALE=3 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "out of date past the bound: stops" 1 "still out of date after 3 tries"
 [ -e "$T/merged" ] && { echo "FAIL merged past the bound"; fail=1; }
 FAKE_MERGE_ERR="GraphQL: Pull request is not mergeable" FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
   run "another merge error: no retry" 1 "not mergeable"
 [ "$(grep -c 'pr merge' "$T/log")" = 1 ] || { echo "FAIL retried a merge that failed for another reason"; fail=1; }
 FAKE_STALE=1 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 MERGE_TRIES=1 run "MERGE_TRIES=1: one try only" 1 "after 1 tries"
+for bad in abc 0 2.5; do
+  MERGE_TRIES=$bad FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "MERGE_TRIES=$bad: exit 2" 2 "whole number of 1 or more"
+  [ -e "$T/log" ] && { echo "FAIL MERGE_TRIES=$bad called gh"; fail=1; }
+done
 
 # Background mode: returns at once, the log ends with a FINAL: line.
 bg() { # name expected-final-substring [--project <name>]
@@ -119,6 +126,8 @@ else echo "FAIL background merge died with its starter's process group: $(tail -
 export PROJECTS_JSON=$T/projects.json
 FAKE_REPO=o/beta FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "--project beta: merges beta's PR" 0 "merged #622" --project beta
 FAKE_REPO=o/beta FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 bg "--project beta in the background: FINAL merged" "^FINAL: merged #622" --project beta
+# The bound comes from the project's pr_cap: beta has pr_cap 0, so 1 try.
+FAKE_REPO=o/beta FAKE_STALE=1 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "--project beta, pr_cap 0: one try" 1 "after 1 tries" --project beta
 run "two projects and no --project: exit 2" 2 "name one with --project"
 [ -e "$T/log" ] && { echo "FAIL gh called with two projects and no --project"; fail=1; }
 exit $fail
