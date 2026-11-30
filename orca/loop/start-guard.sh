@@ -21,6 +21,8 @@
 #   owner, and never exits 3.
 #   release removes the mark only after its rmdir failed on it, so a mark written up to the rmdir that frees
 #   the guard is never missed. A take whose mark comes after that rmdir finds no guard and takes it itself.
+#   Marks that keep coming through three passes and one last rmdir give exit 1 and an ERROR: line, and the
+#   guard and the last mark stay until the guard is stale.
 # Why the refused sweep leaves its queue and does not wait: a hold of 5 starts lasts about 5 minutes, and the
 #   sweep's shell calls stop at 120 s. A wait that long needs a background call, and a wait that ends loses the
 #   queue. The run-lock.sh pid check does not fit: take and release are two short calls, with no live process
@@ -56,18 +58,22 @@ case "${1:-}" in
     echo "sweep-start held by another sweep since $since: start no worker in this run, and do not release."
     exit 1 ;;
   release)
+    [ -d "$L" ] || exit 0
     o=$(cat "$L/owner" 2>/dev/null)
     if [ -n "$o" ] && [ "$o" != "$ME" ]; then
       echo "NOT HELD: sweep-start is owned by session $o, and this run is ${ME:-no session}. Nothing removed: release only after a take that exited 0."
       exit 1
     fi
     rm -f "$L/owner"
-    q=0
+    q=0 freed=0
     for _ in 1 2 3; do
-      rmdir "$L" 2>/dev/null && break
+      if rmdir "$L" 2>/dev/null; then freed=1; break; fi
       [ -e "$L/queued" ] && { q=1; rm -f "$L/queued"; }
     done
-    [ -d "$L" ] && { echo "ERROR: cannot remove $L" >&2; exit 1; }
+    # The last pass removed a mark: one more rmdir, so the loop never ends on a removed mark.
+    [ $freed = 1 ] || { rmdir "$L" 2>/dev/null && freed=1; }
+    # A failed rmdir, never a guard on disk: a new taker may hold a new guard by now.
+    [ $freed = 1 ] || { echo "ERROR: cannot remove $L" >&2; exit 1; }
     if [ $q = 1 ] && [ -n "$ME" ]; then
       echo "QUEUED: another sweep found the guard held and left its queue to you. The guard is free. Run the sweep again from step 1: count, keep, take the guard, start, release."
       exit 3
