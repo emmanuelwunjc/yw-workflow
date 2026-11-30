@@ -10,7 +10,7 @@ mkdir "$T/bin"
 # reads them and merges the old head. The new head gets checks after FAKE_CHECKS_AFTER rollup reads.
 # Two fake projects. The fake gh refuses any repo but $FAKE_REPO (default o/alpha).
 cat > "$T/projects.json" <<J
-{"projects": {"alpha": {"repo": "o/alpha"}, "beta": {"repo": "o/beta"}}}
+{"projects": {"alpha": {"repo": "o/alpha", "pr_cap": 2}, "beta": {"repo": "o/beta", "pr_cap": 2}}}
 J
 jq '{projects: {alpha: .projects.alpha}}' "$T/projects.json" > "$T/alpha.json"
 export PROJECTS_JSON=$T/alpha.json BOT_HOME=$T/home
@@ -36,7 +36,11 @@ case "$1 $2" in
       echo "caffeinate in the merge group" >> "$T/log"
     sleep "${FAKE_CHECKS_SECS:-0}"
     [ "${FAKE_CI_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
-  "pr merge") echo $head > "$T/merged"; exit 0 ;;
+  "pr merge") # FAKE_STALE=<n>: the first n merges fail as out of date. FAKE_MERGE_ERR: every merge fails so.
+    [ -n "${FAKE_MERGE_ERR:-}" ] && { echo "$FAKE_MERGE_ERR" >&2; exit 1; }
+    [ "$(c merges)" -le "${FAKE_STALE:-0}" ] &&
+      { echo "GraphQL: Head branch is not up to date with the base branch (mergePullRequest)" >&2; exit 1; }
+    echo $head > "$T/merged"; exit 0 ;;
 esac
 GH
 printf '#!/bin/bash\nexit ${FAKE_ORCA_RC:-0}\n' > "$T/bin/orca"
@@ -44,7 +48,7 @@ chmod +x "$T/bin/"*
 
 fail=0
 run() { # name expected-exit expected-output-substring [--project <name>]
-  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged"
+  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges"
   out=$(PATH="$T/bin:$PATH" T="$T" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 bash "$HERE/merge.sh" "${@:4}" 622 1 2>&1); rc=$?
   if [ "$rc" = "$2" ] && grep -q "$3" <<<"$out"; then echo "ok   $1"; else echo "FAIL $1 (exit $rc): $out"; fail=1; fi
 }
@@ -62,9 +66,20 @@ grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no checks"; fail=1
 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 run "already up to date: merges" 0 "merged #622"
 [ "$(cat "$T/head")" = 1 ] || { echo "FAIL waited for a new head on an up-to-date branch"; fail=1; }
 
+# Several merges at once (#365): each merge moves the base, so the others fail "not up to date".
+# The bound is pr_cap + 1 tries (alpha: pr_cap 2, so 3 tries).
+FAKE_STALE=2 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "out of date twice: updates, waits, merges" 0 "merged #622"
+[ "$(grep -c 'pr update-branch' "$T/log")" = 3 ] || { echo "FAIL want 3 branch updates on 2 stale merges"; fail=1; }
+FAKE_STALE=3 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "out of date past the bound: stops" 1 "still out of date after 3 tries"
+[ -e "$T/merged" ] && { echo "FAIL merged past the bound"; fail=1; }
+FAKE_MERGE_ERR="GraphQL: Pull request is not mergeable" FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+  run "another merge error: no retry" 1 "not mergeable"
+[ "$(grep -c 'pr merge' "$T/log")" = 1 ] || { echo "FAIL retried a merge that failed for another reason"; fail=1; }
+FAKE_STALE=1 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 MERGE_TRIES=1 run "MERGE_TRIES=1: one try only" 1 "after 1 tries"
+
 # Background mode: returns at once, the log ends with a FINAL: line.
 bg() { # name expected-final-substring [--project <name>]
-  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/logs/merge-622.log"
+  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/logs/merge-622.log"
   out=$(PATH="$T/bin:$PATH" T="$T" MERGE_LOG_DIR="$T/logs" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 bash "$HERE/merge.sh" "${@:3}" --bg 622 1 2>&1)
   grep -q "Log: $T/logs/merge-622.log" <<<"$out" || { echo "FAIL $1: no log path printed: $out"; fail=1; return; }
   for i in $(seq 1 100); do tail -1 "$T/logs/merge-622.log" 2>/dev/null | grep -q '^FINAL:' && break; sleep 0.1; done
@@ -82,7 +97,7 @@ grep -q "item comment failed" "$T/logs/merge-622.log" || { echo "FAIL background
 # whole group gets KILL, as when a chat turn ends. The merge must still write its FINAL: line.
 # The same case checks that --bg returns before the CI wait ends, that the merge reads no stdin of
 # its starter, and that caffeinate (where it exists) runs with the merge, not only with the starter.
-rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/logs/merge-622.log" "$T/returned"
+rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/logs/merge-622.log" "$T/returned"
 PATH="$T/bin:$PATH" T="$T" MERGE_LOG_DIR="$T/logs" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 \
   FAKE_CHECKS_SECS=3 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
   perl -e 'setpgrp(0, 0); exec @ARGV' \
