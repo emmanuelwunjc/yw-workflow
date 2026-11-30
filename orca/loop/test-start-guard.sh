@@ -76,6 +76,29 @@ as A release >/dev/null
 mkdir "$G"
 check "a guard with no owner file under 10 minutes old: refused" "$(as A take)" 1
 check "a guard with no owner file and the mark of that refused take: release frees it, exit 3" "$(as A release; [ -d "$G" ] && echo held)" 3
+# Round 2 review: a mark written just before the holder's release must not be lost. A fake rm runs a take of B
+# first, as a release that removed the mark before its rmdir would meet it.
+fakerm=$T/fakerm; mkdir -p "$fakerm"
+printf '#!/bin/bash\nORCA_AGENT_SESSION_ID=B bash "%s" take >/dev/null 2>&1; exec /bin/rm "$@"\n' "$HERE/start-guard.sh" > "$fakerm/rm"; chmod +x "$fakerm/rm"
+as A take >/dev/null
+check "a mark written during the release: QUEUED, exit 3" "$(PATH=$fakerm:$PATH as A release)" 3
+check "a mark written during the release: the guard is free" "$([ -d "$G" ] && echo held)" ""
+# A fake rm that writes a new mark each time it removes one, twice: the release loop needs three rmdirs.
+printf '#!/bin/bash\n/bin/rm "$@"; n=$(cat "%s/n" 2>/dev/null || echo 0); [ "$n" -lt 2 ] && { echo $((n+1)) > "%s/n"; /usr/bin/touch "%s/queued"; }; exit 0\n' "$T" "$T" "$G" > "$fakerm/rm"
+as A take >/dev/null; as B take >/dev/null
+check "two more marks during the release: the loop frees the guard, exit 3" "$(PATH=$fakerm:$PATH as A release; [ -d "$G" ] && echo held)" 3
+# A guard that rmdir cannot remove (a file nobody knows) fails the release loudly, and the guard stays.
+as A take >/dev/null; touch "$G/other"
+check "a guard release cannot remove: exit 1" "$(as A release)" 1
+check "a guard release cannot remove: an ERROR line" "$(ORCA_AGENT_SESSION_ID=A bash "$HERE/start-guard.sh" release 2>&1 >/dev/null | grep -c '^ERROR:')" 1
+rm -rf "$G"
+# With no session, release frees only a guard that names no owner.
+as A take >/dev/null
+check "a release with no session on A's guard: exit 1, the guard stays" "$(g release; [ -d "$G" ] && echo held)" "$(printf '1\nheld')"
+# The holder's own second take leaves no mark, so its release gets no false QUEUED.
+check "A takes again while A holds it: exit 1" "$(as A take)" 1
+check "and leaves no mark" "$(ls "$G")" owner
+check "and A's release exits 0" "$(as A release)" 0
 check "no BOT_HOME and no START_LOCKS: exit 2" "$(env -u START_LOCKS -u BOT_HOME bash "$HERE/start-guard.sh" take >/dev/null 2>&1; echo $?)" 2
 [ $fail = 0 ] && echo "test-start-guard ok"
 exit $fail
