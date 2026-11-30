@@ -54,13 +54,25 @@ update_and_wait() {
   gh pr checks "$PR" -R $R --watch --fail-fast >/dev/null || { echo "CI did not pass on #$PR: not merged"; exit 1; }
 }
 
-update_and_wait
-# The merge hook does not see a same-account comment review, so the override is set here and logged.
-SKIP_REVIEW_GATE=1 gh pr merge "$PR" -R $R --squash || {
-  # The head can move once: update, wait for the new checks, try again.
+# Several merges run at once (#365, twenty PRs 1846, 1830, 1828): each merge moves the base, so the
+# others fail "not up to date" and must update and wait for CI again. In each round at least one of
+# them merges, so N merges at once need at most N tries. The sweep starts no work once more than
+# pr_cap PRs are open, so pr_cap + 1 tries covers the usual case. A PR still behind after that is not
+# merged (exit 1) and stays open. No script merges it again: the bot must run merge.sh again.
+# MERGE_TRIES overrides.
+TRIES=${MERGE_TRIES:-$(( $(pget pr_cap) + 1 ))}
+case "$TRIES" in ''|*[!0-9]*|0) echo "MERGE_TRIES must be a whole number of 1 or more, got: $TRIES"; exit 2 ;; esac
+try=0
+while :; do
+  try=$((try + 1))
   update_and_wait
-  SKIP_REVIEW_GATE=1 gh pr merge "$PR" -R $R --squash
-}
+  # The merge hook does not see a same-account comment review, so the override is set here and logged.
+  out=$(SKIP_REVIEW_GATE=1 gh pr merge "$PR" -R $R --squash 2>&1) && break
+  echo "$out"
+  # Only an out-of-date head tries again. Any other failure stops here.
+  grep -qiE "not up to date|was modified" <<<"$out" || { echo "merge of #$PR failed: not merged"; exit 1; }
+  [ "$try" -lt "$TRIES" ] || { echo "#$PR still out of date after $TRIES tries: not merged"; exit 1; }
+done
 orca bot item comment "$ITEM" --text "PR $PR merged (squash) after an independent comment review and a passing CI. SKIP_REVIEW_GATE=1 was set for this merge, because the hook does not see a same-account comment review." >/dev/null ||
   echo "WARNING: merged, but the item comment failed (item $ITEM). Log the override on the item by hand."
 echo "merged #$PR"
