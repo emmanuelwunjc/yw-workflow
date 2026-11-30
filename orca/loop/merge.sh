@@ -56,10 +56,14 @@ update_and_wait() {
 
 # Several merges run at once (#365, twenty PRs 1846, 1830, 1828): each merge moves the base, so the
 # others fail "not up to date" and must update and wait for CI again. In each round at least one of
-# them merges, so N merges at once need at most N tries. The sweep starts no work past pr_cap open PRs,
-# so pr_cap + 1 tries covers every open PR plus one that a person merges by hand. MERGE_TRIES overrides.
+# them merges, so N merges at once need at most N tries. The sweep starts no work once more than
+# pr_cap PRs are open, so pr_cap + 1 tries covers the usual case. A PR still behind after that ends
+# "not merged", and the next sweep merges it. MERGE_TRIES overrides.
 TRIES=${MERGE_TRIES:-$(( $(pget pr_cap) + 1 ))}
-for try in $(seq 1 "$TRIES"); do
+case "$TRIES" in ''|*[!0-9]*|0) echo "MERGE_TRIES must be a whole number of 1 or more, got: $TRIES"; exit 2 ;; esac
+try=0
+while :; do
+  try=$((try + 1))
   update_and_wait
   # The merge hook does not see a same-account comment review, so the override is set here and logged.
   out=$(SKIP_REVIEW_GATE=1 gh pr merge "$PR" -R $R --squash 2>&1) && break
