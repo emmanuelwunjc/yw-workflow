@@ -4,6 +4,8 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export START_LOCKS="$T/locks"
+# The cases below without a session run as a shell outside Orca. The #363 cases set one per call.
+unset ORCA_AGENT_SESSION_ID
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want $3, got $2"; fail=1; fi; }
 g() { bash "$HERE/start-guard.sh" "$@" >/dev/null 2>&1; echo $?; }
@@ -12,9 +14,9 @@ check "take with no locks folder yet: taken" "$(g take)" 0
 check "a second take while held: refused" "$(g take)" 1
 check "release" "$(g release)" 0
 check "take after release: taken" "$(g take)" 0
-touch -t "$(date -v-11M +%Y%m%d%H%M)" "$START_LOCKS/sweep-start"
+touch -t "$(date -v-11M +%Y%m%d%H%M)" "$START_LOCKS/sweep-start/owner"
 check "a guard over 10 minutes old is dropped: taken" "$(g take)" 0
-touch -t "$(date -v-9M +%Y%m%d%H%M)" "$START_LOCKS/sweep-start"
+touch -t "$(date -v-9M +%Y%m%d%H%M)" "$START_LOCKS/sweep-start/owner"
 check "a guard under 10 minutes old holds: refused" "$(g take)" 1
 g release >/dev/null
 check "no or a wrong argument: exit 2" "$(g; g wait)" "$(printf '2\n2')"
@@ -30,6 +32,90 @@ for r in 1 2 3 4 5; do
   check "race $r: 8 takers at once, exactly one wins" "$(cat "$T"/race$r-* | grep -c '^0$')" 1
   g release >/dev/null
 done
+# yw-workflow #363 (twenty, 2026-11-29): the sweeps at 23:52 and 23:55 found the guard held by a live sweep
+# and dropped their queues. A refused take leaves its queue to the holder, whose release then says so.
+G=$START_LOCKS/sweep-start
+as() { local who=$1; shift; ORCA_AGENT_SESSION_ID=$who bash "$HERE/start-guard.sh" "$@" >/dev/null 2>&1; echo $?; }
+old() { touch -t "$(date -v-11M +%Y%m%d%H%M)" "$@"; }
+check "queue: sweep A takes" "$(as A take)" 0
+check "queue: the guard names its owner" "$(cat "$G/owner")" A
+check "queue: sweep B is refused, exit 1" "$(as B take)" 1
+check "queue: the refused take leaves a mark in the guard" "$(ls "$G" | tr '\n' ' ')" "owner queued "
+check "queue: B releases after its refused take: exit 1" "$(as B release)" 1
+check "queue: and A's guard and the mark stay" "$(ls "$G" | tr '\n' ' ')" "owner queued "
+out=$(ORCA_AGENT_SESSION_ID=A bash "$HERE/start-guard.sh" release 2>&1); rc=$?
+check "queue: A's release frees the guard, exit 3" "$rc $([ -d "$G" ] && echo held)" "3 "
+check "queue: A's release prints a QUEUED line" "$(echo "$out" | grep -c '^QUEUED:')" 1
+check "queue: A takes again for the re-run, exit 0" "$(as A take)" 0
+check "queue: A's release with no new mark: exit 0" "$(as A release)" 0
+check "release with no guard: exit 0" "$(as A release)" 0
+check "release with no guard and no session: exit 0" "$(g release)" 0
+# With no session the owner is unknown: release frees the guard and exits 0, as before #363.
+g take >/dev/null; g take >/dev/null
+check "no session: a release after a refused take frees the guard, exit 0" "$(g release; [ -d "$G" ] && echo held)" 0
+# A refused take whose guard is gone when it writes the mark (a release ran between) takes the guard itself.
+mkdir -p "$G"; chmod 500 "$G"
+check "queue: the mark cannot be written, the guard is still held: exit 1" "$(as B take)" 1
+chmod 700 "$G"; rmdir "$G"
+fake=$T/fakebin; mkdir -p "$fake"
+printf '#!/bin/bash\n/bin/rm -rf "%s"; exec /usr/bin/touch "$@"\n' "$G" > "$fake/touch"; chmod +x "$fake/touch"
+mkdir "$G"; echo A > "$G/owner"
+check "queue: the guard is released before the mark is written: taken, exit 0" "$(PATH=$fake:$PATH as B take)" 0
+check "queue: and B owns it" "$(cat "$G/owner" 2>/dev/null)" B
+as B release >/dev/null
+# A dead sweep's guard (owner file over 10 minutes old) with a fresh mark in it is taken over.
+as A take >/dev/null; as B take >/dev/null; old "$G/owner"
+check "stale owner, fresh mark: taken over, exit 0" "$(as C take)" 0
+check "stale owner, fresh mark: the new guard is C's and clean" "$(ls "$G" | tr '\n' ' ')$(cat "$G/owner")" "owner C"
+check "the dead sweep's release removes nothing: exit 1" "$(as A release; cat "$G/owner")" "$(printf '1\nC')"
+as C release >/dev/null
+# A guard from before #363 has no owner file: its own age counts.
+mkdir "$G"; old "$G"
+check "a guard with no owner file over 10 minutes old: taken over" "$(as A take)" 0
+as A release >/dev/null
+mkdir "$G"
+check "a guard with no owner file under 10 minutes old: refused" "$(as A take)" 1
+check "a guard with no owner file and the mark of that refused take: release frees it, exit 3" "$(as A release; [ -d "$G" ] && echo held)" 3
+# Round 2 review: a mark written just before the holder's release must not be lost. A fake rm runs a take of B
+# first, as a release that removed the mark before its rmdir would meet it.
+fakerm=$T/fakerm; mkdir -p "$fakerm"
+printf '#!/bin/bash\nORCA_AGENT_SESSION_ID=B bash "%s" take >/dev/null 2>&1; exec /bin/rm "$@"\n' "$HERE/start-guard.sh" > "$fakerm/rm"; chmod +x "$fakerm/rm"
+as A take >/dev/null
+check "a mark written during the release: QUEUED, exit 3" "$(PATH=$fakerm:$PATH as A release)" 3
+check "a mark written during the release: the guard is free" "$([ -d "$G" ] && echo held)" ""
+# Round 3 review: a take of C whose mark lands inside the loop, between its test for a mark and its rm of one.
+# The stub runs the take only on an rm that names the mark, and logs its exit code. Each logged take must
+# have got the guard (0), or the release must exit 3, so no refused take loses its queue.
+printf '#!/bin/bash\ncase "$*" in *queued*) ORCA_AGENT_SESSION_ID=C bash "%s" take >/dev/null 2>&1; echo $? >> "%s/clog" ;; esac\nexec /bin/rm "$@"\n' "$HERE/start-guard.sh" "$T" > "$fakerm/rm"
+for pre in none B; do
+  rm -f "$T/clog"; as A take >/dev/null; [ $pre = B ] && as B take >/dev/null
+  rc=$(PATH=$fakerm:$PATH as A release)
+  lost=$(grep -c '^1$' "$T/clog" 2>/dev/null)
+  check "a mark inside the release loop (first mark: $pre): no queue lost" "$([ "${lost:-0}" = 0 ] || [ "$rc" = 3 ] && echo kept)" kept
+  as C release >/dev/null
+done
+# A fake rm that writes a new mark each time it removes something, N times: the loop needs more rmdirs.
+marks() { rm -f "$T/n"; printf '#!/bin/bash\n/bin/rm "$@"; n=$(cat "%s/n" 2>/dev/null || echo 0); [ "$n" -lt %s ] && { echo $((n+1)) > "%s/n"; /usr/bin/touch "%s/queued"; }; exit 0\n' "$T" "$1" "$T" "$G" > "$fakerm/rm"; }
+marks 2; as A take >/dev/null; as B take >/dev/null
+check "two more marks during the release: the loop frees the guard, exit 3" "$(PATH=$fakerm:$PATH as A release; [ -d "$G" ] && echo held)" 3
+marks 3; as A take >/dev/null
+check "three marks during the release: the last rmdir frees the guard, exit 3" "$(PATH=$fakerm:$PATH as A release; [ -d "$G" ] && echo held)" 3
+# A guard that rmdir cannot remove (a file nobody knows) fails the release loudly, and the guard stays.
+as A take >/dev/null; touch "$G/other"
+check "a guard release cannot remove: exit 1" "$(as A release)" 1
+check "a guard release cannot remove: an ERROR line" "$(ORCA_AGENT_SESSION_ID=A bash "$HERE/start-guard.sh" release 2>&1 >/dev/null | grep -c '^ERROR:')" 1
+rm -rf "$G"
+# With no session, release frees only a guard that names no owner.
+as A take >/dev/null
+check "a release with no session on A's guard: exit 1, the guard stays" "$(g release; [ -d "$G" ] && echo held)" "$(printf '1\nheld')"
+# A take with no session on a guard that names no owner (from before #363) still leaves its mark.
+rm -rf "$G"; mkdir "$G"
+check "a take with no session on a guard with no owner: exit 1, and the mark is left" "$(g take; ls "$G")" "$(printf '1\nqueued')"
+rm -rf "$G"; as A take >/dev/null
+# The holder's own second take leaves no mark, so its release gets no false QUEUED.
+check "A takes again while A holds it: exit 1" "$(as A take)" 1
+check "and leaves no mark" "$(ls "$G")" owner
+check "and A's release exits 0" "$(as A release)" 0
 check "no BOT_HOME and no START_LOCKS: exit 2" "$(env -u START_LOCKS -u BOT_HOME bash "$HERE/start-guard.sh" take >/dev/null 2>&1; echo $?)" 2
 [ $fail = 0 ] && echo "test-start-guard ok"
 exit $fail
