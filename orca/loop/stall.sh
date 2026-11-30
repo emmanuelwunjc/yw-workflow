@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: stall.sh [--project <name>] <free> <started> <room> <explained>   (STARTS_LOG=<path> moves the log)
+# usage: stall.sh [--project <name>] <free> <started> <room> <explained> | --cap   (STARTS_LOG=<path> moves the log)
 # The sweep's stall tripwire (retro of 2026-11-24: the sweep said "started no worker" for hours).
 #   <free>       the count of FREE: lines of the free work check
 #   <started>    the workers this run started
@@ -12,14 +12,26 @@
 # The "alarm=1" field marks a stall already named.
 # Exit 1 and a "STALL:" line when this run and the run before it are both stalled, once per stall:
 # the alarm stays set while the stall goes on, and clears on the first run that is not stalled.
+#   --cap        in place of the four counts: the free work check printed a CAP: line (too many open PRs).
+#                A cap run is never stalled, so it never fires and it breaks a stall pair. It prints one
+#                CAP: line: the bot moves the open PRs (sweep step 6), and the cap itself never goes to
+#                Needs you (#364: a cap stall went to the owner as Needs you on 2026-11-30).
 # Exit 2: bad input. Test: bash test-stall.sh
 set -u
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 [ "$ALL_PROJECTS" = 0 ] || { echo "stall.sh takes one project" >&2; exit 2; }
+LOG=${STARTS_LOG:-$BOT_HOME/logs/starts.log}
+if [ "${1:-}" = --cap ]; then
+  [ $# -eq 1 ] || { sed -n '2p' "$0" >&2; exit 2; }
+  mkdir -p "$(dirname "$LOG")"
+  echo "$(TZ=America/New_York date '+%F %T %Z') project=$PROJECT free=0 started=0 room=0 explained=0 stalled=0 alarm=0 cap=1" >> "$LOG"
+  echo "CAP: at the open PR cap. Start nothing. The bot must review, fix or merge the open PRs (sweep step 6). The cap itself never goes to Needs you"
+  exit 0
+fi
 [ $# -eq 4 ] || { sed -n '2p' "$0" >&2; exit 2; }
 for n in "$1" "$2" "$4" "${3#-}"; do case "$n" in ''|*[!0-9]*) echo "not a count: $n" >&2; exit 2 ;; esac; done
 room=$3; [ "$room" -ge 0 ] || room=0
-LOG=${STARTS_LOG:-$BOT_HOME/logs/starts.log}; mkdir -p "$(dirname "$LOG")"
+mkdir -p "$(dirname "$LOG")"
 stalled=0; [ "$2" -eq 0 ] && [ "$room" -ge 1 ] && [ "$4" -lt "$1" ] && stalled=1
 # The last run: was it stalled, and was its stall already named?
 prev=$(grep " project=$PROJECT free=" "$LOG" 2>/dev/null | tail -1 | grep -o 'stalled=[01] alarm=[01]')
