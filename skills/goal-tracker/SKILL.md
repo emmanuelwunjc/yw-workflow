@@ -136,11 +136,16 @@ so nothing is lost when you cut the old text:
    the ticket. Add each fact the ticket lacks as a comment on it, e.g.
    `gh issue comment <n> --body "From the tracker body: <the fact>"`.
 2. Make one layer issue per group (step 4), with the migration (step 7).
-3. Put each ticket under its layer, in the old start order. Give it the
+3. Move each fact about a group that names no ticket into the body of its
+   layer issue, e.g. a due date (`Due: 2026-12-16/17`) or a done means line.
+   Use `gh issue edit <layer> --body-file <file>`.
+4. Put each ticket under its layer, in the old start order. Give it the
    `slice:` label of its group.
-4. Check `python3 tools/tracker_sync.py --order` against the old order.
-5. Run `--sync`. Then cut the old rows from the body. Keep Goal, Target,
-   Done means, Order, How to add work and Recount, each short.
+5. Check `python3 tools/tracker_sync.py --order` against the old order.
+6. Read the old body once more. Each line must now be in a ticket, in a
+   layer body, or in a section that stays. Then run `--sync`, and cut the old
+   rows from the body. Keep Goal, Target, Done means, Order, How to add work
+   and Recount, each short.
 
 ### 4. One layer issue per part, and why
 
