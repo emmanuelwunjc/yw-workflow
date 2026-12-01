@@ -3,7 +3,7 @@ name: goal-tracker
 description: Set up a pinned goal tracker issue whose progress bars update with no hand edits, from layer sub-issues, one slice label per work issue, and a sync script. Use when the owner asks for a "north star tracker", a "pinned tracker", a "progress bar issue", a "goal tracker", to "track a project to done", to "make this issue a tracker", or to follow the "tracker style", or when a backlog serves one goal with a target date and more than one part.
 origin: authored
 tags: [github-issues, tracker, sub-issues, progress, planning]
-version: 1.1.0
+version: 1.2.0
 ---
 
 # Goal tracker
@@ -16,6 +16,8 @@ The pattern comes from the tracker of edsim-paper, a private repo, read
 2026-11-15. The code beside this file is a general copy of its code:
 
 - `tracker_sync.py`: the sync logic.
+- `tracker_progress.py`: the progress bars of the top issue body, and the
+  start order.
 - `test_tracker_sync.py`: its offline self-check. CI runs it through
   `hooks/goal-tracker-selftest.py`.
 - `tracker.yml`: the optional workflow.
@@ -37,11 +39,13 @@ list is enough there.
 - The repo's free work check (skill `handoff`) tells the next session which
   ticket to take. A ticket's state is on GitHub: a "blocked by" link, a
   `needs-owner` label, a linked branch.
-- The tracker tells the owner how far the goal is. No session takes it, and
-  no session starts its work from it.
+- The tracker tells the owner how far the goal is, one bar per group. No
+  session takes it.
 
-A session starts from the free work check. It reads the tracker body only to
-pick the `slice:` label of a new ticket.
+A session starts from the free work check. It reads the tracker body to pick
+the `slice:` label of a new ticket. A start-order reader (e.g. the sweep of
+twenty's `~/.orca/bots/twenty/skills/loop.sh`) reads the start order from the
+layers with `--order` (step 3).
 
 ## Setup
 
@@ -87,10 +91,61 @@ Its body has these parts, each one short:
 
       gh api 'repos/<owner>/<repo>/issues/<n>/sub_issues?per_page=100' --paginate --jq '.[] | "\(.number) \(.title) \(.sub_issues_summary.completed)/\(.sub_issues_summary.total)"'
 
+On top of these parts, the sync script writes the progress bars (below).
+The body holds nothing else: no ticket rows. Every detail of a ticket (what
+it does, its state, an owner step, notes) lives in the ticket itself.
+
 Pin it: `gh issue pin <n>`.
 
-The sync script never closes the top issue. Close it by hand when all its
-layers are closed.
+#### The progress bars
+
+Each `--sync` run writes one bar per group between two marker lines,
+`<!-- tracker-progress:start -->` and `<!-- tracker-progress:end -->`. The
+first run puts them on top of the body. Each later run replaces only the text
+between the markers, so Goal, Order, How to add work and Recount stay as
+written. The run writes the body only when a bar changed.
+
+A group is a layer issue (step 4). Its bar counts the layer's sub-issues, in
+the order of the map file (step 6), e.g.:
+
+    - Layer: Chat bot answers: █████████░ 94 of 99 closed
+
+Nobody edits a bar by hand. The next run writes it again.
+
+#### Start order
+
+The start order is the layer order of the map file, then the order of the
+sub-issues inside each layer, as GitHub lists them. Drag a sub-issue in its
+layer to move it. Closed tickets drop out. `--order` prints the open tickets
+in this order, one per line, and writes nothing:
+
+    python3 tools/tracker_sync.py --order
+
+A start-order reader, e.g. the sweep, calls this and reads the lines. It never
+parses the body. `tracker_progress.start_order()` holds the rule, and the test
+runs `--order` on a tracker of this shape.
+
+#### Moving an existing tracker
+
+An old tracker body may hold ticket details, e.g. a per-ticket table with
+notes or an owner step. The first `--sync` puts the bars on top and leaves
+the old text below them. Before that run, move each detail into its ticket,
+so nothing is lost when you cut the old text:
+
+1. For each row or line of the old body that names a ticket, compare it to
+   the ticket. Add each fact the ticket lacks as a comment on it, e.g.
+   `gh issue comment <n> --body "From the tracker body: <the fact>"`.
+2. Make one layer issue per group (step 4), with the migration (step 7).
+3. Move each fact about a group that names no ticket into the body of its
+   layer issue, e.g. a due date (`Due: 2026-12-16/17`) or a done means line.
+   Use `gh issue edit <layer> --body-file <file>`.
+4. Put each ticket under its layer, in the old start order. Give it the
+   `slice:` label of its group.
+5. Check `python3 tools/tracker_sync.py --order` against the old order.
+6. Read the old body once more. Each line must now be in a ticket, in a
+   layer body, or in a section that stays. Then run `--sync`, and cut the old
+   rows from the body. Keep Goal, Target, Done means, Order, How to add work
+   and Recount, each short.
 
 ### 4. One layer issue per part, and why
 
@@ -153,7 +208,7 @@ Any other line, or a key given twice, stops the script with its line number.
 
 Copy from this folder, once per repo:
 
-- `tracker_sync.py` to `tools/tracker_sync.py`.
+- `tracker_sync.py` and `tracker_progress.py` to `tools/`.
 - `tracker.yml` to `.github/workflows/tracker.yml`, only if the owner said
   yes in step 1.
 
@@ -168,6 +223,8 @@ Each `--sync` run puts the whole tracker in order:
 - It closes each layer whose issues are all closed, and reopens it if not.
   A layer with no issues closes at once: the script asks whether all its
   issues are closed, and that is true of an empty layer.
+- Then it writes the progress bars into the top issue body (step 3), only
+  when a bar changed.
 
 The workflow is optional. It runs `--sync` on each of its five issue events.
 Without it, run the script by hand from the repo root after issues change:
