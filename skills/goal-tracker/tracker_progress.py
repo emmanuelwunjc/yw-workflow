@@ -1,18 +1,24 @@
-"""The progress bars of a goal tracker body, one per group, and the start order (#379).
+"""The body of a goal tracker issue, the group counts, and the start order (#379, #386).
 
 Each group is a layer issue, a sub-issue of the tracker. Each ticket is a
-sub-issue of its group's layer. tracker_sync.py --sync calls render() and
-replace(), and writes the body they give: at most one goal line (the goal and
-the due date), then the bars, and nothing else (#383). Every detail of a ticket
-lives in the ticket. Done means, Order, How to add work and Recount live in the
-repo doc GUIDE. replace() refuses a body with any other text, so a sync never
-cuts text that nobody moved.
+sub-issue of its group's layer. The body of the tracker is for the owner and
+holds two lines: an ELI5 (what the tracker holds, in plain words) and the goal
+with its due date. It holds no progress bars (#386). tracker_sync.py --sync
+calls shape() and writes the body it gives.
+
+shape() cuts the bar block that older versions wrote (it is derived data, so no
+text is lost). It refuses any other text, and it refuses a body with no ELI5 or
+no goal line, because only the owner can write those. A refusal writes nothing
+and says what to do. Done means, Order, How to add work and Recount live in the
+repo doc GUIDE. Every detail of a ticket lives in the ticket.
 
 A group is {"title": layer title, "tickets": [(number, "open" or "closed"), ...]},
-in the order of the layer's sub-issues on GitHub. Pure functions only.
+in the order of the layer's sub-issues on GitHub. counts() and start_order() read
+only the groups, never the body. Pure functions only.
 """
+# The markers of the old bar block, kept only so shape() can find and cut it.
 START, END = "<!-- tracker-progress:start -->", "<!-- tracker-progress:end -->"
-WIDTH, FULL, EMPTY = 10, "█", "░"
+ELI5, GOAL = "ELI5:", "Goal:"
 GUIDE = "docs/tracker.md"  # the repo doc for agents: done means, order, how to add work, recount
 
 
@@ -25,28 +31,35 @@ def closed(item):
     return item[1].upper() == "CLOSED"
 
 
-def render(groups):
-    """The bars, markers included: one line per group, in the order given."""
-    lines = [START]
-    for g in groups:
-        done, total = sum(map(closed, g["tickets"])), len(g["tickets"])
-        filled = WIDTH * done // total if total else 0
-        lines.append(f"- {g['title']}: {FULL * filled}{EMPTY * (WIDTH - filled)} "
-                     f"{done} of {total} closed")
-    return "\n".join(lines + [END])
+def counts(groups):
+    """(title, closed, total) per group, in the order given."""
+    return [(g["title"], sum(map(closed, g["tickets"])), len(g["tickets"])) for g in groups]
 
 
-def replace(body, bars):
-    """The goal line of body, if it has one, then bars. ValueError on any other text."""
+def shape(body):
+    """The body as the ELI5 line, a blank line, then the goal line. ValueError if it cannot be."""
     body = body or ""
     start, end = body.find(START), body.find(END)
-    before, after = (body[:start], body[end + len(END):]) if 0 <= start < end else (body, "")
-    goal = before.strip()
-    if "\n" in goal or after.strip():
-        raise ValueError(f"The tracker body holds text besides one goal line and the bars. "
-                         f"Move that text into {GUIDE} or into its ticket, cut it from the "
-                         f"body, then run --sync again. The body was not written.")
-    return f"{goal}\n\n{bars}" if goal else bars
+    if 0 <= start < end:
+        body = body[:start] + body[end + len(END):]  # the old bars, derived, so nothing is lost
+    lines = [x.strip() for x in body.splitlines() if x.strip()]
+    eli5 = [x for x in lines if x.startswith(ELI5)]
+    rest = [x for x in lines if not x.startswith(ELI5)]
+    refuse = "The body was not written."
+    if len(eli5) > 1 or len(rest) > 1:
+        raise ValueError(f"The tracker body holds text besides one {ELI5} line and one {GOAL} "
+                         f"line. Move that text into {GUIDE} or into its ticket, cut it from "
+                         f"the body, then run --sync again. {refuse}")
+    if not eli5:
+        raise ValueError(f"The tracker body has no ELI5 line. Write one line that starts with "
+                         f"`{ELI5}` and says in plain words what the tracker holds, e.g. "
+                         f"`{ELI5} This page counts the tickets of the v2 release, one group "
+                         f"per part.` Put it above the goal line, then run --sync again. {refuse}")
+    if not rest:
+        raise ValueError(f"The tracker body has no goal line. Write one line that starts with "
+                         f"`{GOAL}` and names the goal and the due date, e.g. `{GOAL} v2 is "
+                         f"out. Due 2026-12-16.`, then run --sync again. {refuse}")
+    return f"{eli5[0]}\n\n{rest[0]}"
 
 
 def start_order(groups):
