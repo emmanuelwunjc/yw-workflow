@@ -10,6 +10,7 @@ mkdir "$T/bin"; cd "$T"
 OK='[{"status":"COMPLETED","conclusion":"SUCCESS"}]'; RUN='[{"status":"IN_PROGRESS","conclusion":""}]'
 BAD='[{"status":"COMPLETED","conclusion":"FAILURE"}]'
 rev() { echo '[{"commit":{"oid":"'$1'"},"submittedAt":"2026-11-24T19:00:00Z"}]'; }
+revb() { echo '[{"commit":{"oid":"'$1'"},"submittedAt":"2026-11-24T19:00:00Z","body":"'"$2"'"}]'; }   # oid body
 pr() { # number branch head mergeable updatedAt checks reviews [isDraft]
   echo '{"number":'$1',"headRefName":"'$2'","headRefOid":"'$3'","mergeable":"'$4'","updatedAt":"'$5'","statusCheckRollup":'$6',"reviews":'$7',"isDraft":'${8:-false}'}'; }
 O=2026-11-24T16:00:00Z; N=2026-11-24T19:00:00Z
@@ -39,7 +40,14 @@ cat > prs.json <<J
  $(pr 24 b24 h31 MERGEABLE $N "$OK" "$(rev b31x)"),
  $(pr 25 b25 h25 MERGEABLE $N "$OK" '[{"commit":{"oid":"h25"},"submittedAt":"2026-11-24T19:00:00Z"},{"commit":null,"submittedAt":null,"state":"PENDING"}]'),
  $(pr 26 b26 h26 MERGEABLE $N "$OK" '[{"commit":{"oid":"h0"},"submittedAt":null,"state":"PENDING"}]'),
- $(pr 27 b27 h27 MERGEABLE $N "$OK" "$(rev hO)")]
+ $(pr 27 b27 h27 MERGEABLE $N "$OK" "$(rev hO)"),
+ $(pr 28 b28 h28 MERGEABLE $N "$OK" "$(revb h28 'BLOCK 2. Two blocking findings.')"),
+ $(pr 29 b29 h16 MERGEABLE $N "$OK" "$(revb hM 'BLOCK 1. One blocking finding.')"),
+ $(pr 30 b30 h30 MERGEABLE $N "$OK" "$(revb h30 'BLOCK 2. Two blocking findings.')"),
+ $(pr 31 b31 h17 MERGEABLE $N "$OK" "$(revb hX 'BLOCK 1. One blocking finding.')"),
+ $(pr 32 b32 h32 MERGEABLE $N "$OK" "$(revb h32 'PASS. Nothing blocks.')"),
+ $(pr 33 b33 h33 MERGEABLE $N "$OK" "$(revb h33 'BLOCK 1. One blocking finding.')"),
+ $(pr 34 b34 h34 MERGEABLE $N "$BAD" "$(revb h34 'BLOCK 3. Three blocking findings.')")]
 J
 # A real reviewer prompt: the spec cut to 200 characters. "review done: PR <n>" is far past the cut.
 long() { python3 -c 'import sys, json; print(json.dumps((sys.argv[1] + " x" * 200)[:200]))' "$1"; }   # a JSON string
@@ -53,7 +61,9 @@ cat > ps.json <<J
  {"branch":"","displayName":"Review fresh eye adversarial 52","agents":[{"state":"done","prompt":$P12,"taskTitle":"x"}]},
  {"branch":"","displayName":"Review pr 20","agents":[{"state":"working","prompt":"y","taskTitle":"y"}]},
  {"branch":"","displayName":"Review pr 19 fix","agents":[{"state":"working","prompt":"y","taskTitle":"y"}]},
- {"branch":"","displayName":"x","agents":[{"state":"working","prompt":"y","taskTitle":"FIX ROUND of PR 22. Review ONLY..."}]}]}}
+ {"branch":"","displayName":"x","agents":[{"state":"working","prompt":"y","taskTitle":"FIX ROUND of PR 22. Review ONLY..."}]},
+ {"branch":"refs/heads/b30","displayName":"B30","agents":[{"state":"working","prompt":"fix the findings","taskTitle":"x"}]},
+ {"branch":"","displayName":"x","agents":[{"state":"working","prompt":"y","taskTitle":"FIX ROUND of PR 33. Fix BLOCK 1."}]}]}}
 J
 # Fake gh: "pr list" prints prs.json. "api .../compare/<base>...<head>" prints each commit after <base>
 # with its parents, in the real shape: the main commits a merge brought in are listed too, with 1 parent.
@@ -124,6 +134,14 @@ check "a merge of another branch: names the reviewed commit" "$(field4 24)" b31x
 check "a PENDING review (null submittedAt) beside a review at head: no line" "$(line 25)" ""
 check "only a PENDING review: no-reviewer" "$(line 26)" no-reviewer
 check "an octopus merge of main and another branch after the review: fix-review" "$(line 27)" fix-review
+check "the last review is BLOCK at head, no worker: stalled-block" "$(line 28)" stalled-block
+check "BLOCK, then only a merge of main, no worker: stalled-block" "$(line 29)" stalled-block
+check "BLOCK, a working agent on the PR branch: no line" "$(line 30)" ""
+check "BLOCK, then a push that is no merge of main: fix-review, not stalled-block" "$(line 31)" fix-review
+check "the last review is PASS: no line" "$(line 32)" ""
+check "BLOCK, a FIX ROUND worker named in its task title: no line" "$(line 33)" ""
+check "BLOCK at head, CI fails: stalled-block" "$(line 34)" stalled-block
+check "one WAIT line for a stalled PR" "$(echo "$out" | grep -c '^WAIT 28 ')" 1
 check "two projects and no --project: exit 2" "$(bash "$HERE/pr_wait.sh" >/dev/null 2>&1; echo $?)" 2
 o=$(bash "$HERE/pr_wait.sh" --project beta 2>/dev/null); rc=$?
 check "--project beta reads beta's repo (the fake gh knows only alpha): exit 1, no WAIT line" "$rc:$(echo "$o" | grep -c WAIT)" "1:0"
