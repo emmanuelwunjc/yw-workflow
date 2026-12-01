@@ -16,6 +16,8 @@ events: opened, labeled, unlabeled, closed and reopened. Each run:
   - moves an issue with no slice: label out of its layer, back under the tracker,
   - skips an issue with two or more slice: labels, with a warning line,
   - closes each layer whose issues are all closed, and reopens it if not.
+  - writes the ticket table into the tracker body, between its markers, when
+    it changed (tracker_table.py has the table and its parse rule).
   Layer issues (known by title) and the tracker itself are never moved.
   Before the migration (no layers under the tracker) it does nothing.
 
@@ -56,6 +58,9 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tracker_table  # noqa: E402  the per-ticket table of the body (#379)
 
 DEFAULT_CONFIG = Path(".github/tracker-layers.yml")
 # The map file is read line by line, in exactly these forms, and any other line
@@ -284,6 +289,31 @@ def labeled_issues(repo, config):
     return list(seen.values())
 
 
+TABLE_QUERY = """query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
+  t: issue(number: %d) { body } %s } }"""
+LAYER_PART = "l%d: issue(number: %d) { body subIssues(first: 100) { nodes { %s } } }"
+
+
+def table_groups(repo, tracker, layers, config):
+    """(tracker body, one group per layer in map order), read in one GraphQL query.
+
+    A layer the dry-run has not made is left out. Its tickets show on the next run.
+    """
+    # ponytail: 100 tickets per layer; page subIssues when a layer holds more.
+    numbers = [(label, layers[label]) for label in config if isinstance(layers.get(label), int)]
+    parts = " ".join(LAYER_PART % (n, n, tracker_table.FIELDS) for _, n in numbers)
+    owner, name = repo.split("/")
+    data = json.loads(gh("graphql", "-f", f"query={TABLE_QUERY % (tracker, parts)}",
+                         "-f", f"owner={owner}", "-f", f"name={name}"))["data"]["repository"]
+    groups = []
+    for label, number in numbers:
+        layer = data[f"l{number}"]
+        due, done = tracker_table.layer_fields(layer["body"])
+        groups.append({"title": config[label], "due": due, "done": done, "tickets": [
+            tracker_table.from_graphql(node) for node in layer["subIssues"]["nodes"]]})
+    return data["t"]["body"] or "", groups
+
+
 def sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new=()):
     # A layer is a child of the tracker, an orphan the migration found among the
     # labeled issues, or new. tracker_kids is read before the orphans are linked.
@@ -296,6 +326,11 @@ def sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new=()):
     for call in calls:
         moved = call[2].get("sub_issue_id")
         run(repo, call, dry_run, f"  # moves #{number_of[moved]}" if moved else "")
+    body, groups = table_groups(repo, tracker, layers, config)  # read after the moves
+    table = tracker_table.replace(body, tracker_table.render(groups, body))
+    if table != body:
+        calls.append(("PATCH", f"issues/{tracker}", {"body": table}))
+        run(repo, calls[-1], dry_run, "  # writes the ticket table")
     print("\n".join(warnings + [f"{len(calls)} calls"]))
 
 
