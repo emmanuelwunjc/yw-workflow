@@ -221,16 +221,32 @@ def test_orphan_layer_found_by_the_migration_goes_through_sync():
     issues = [orphan, work] + filler_issues(202)
     layers, links, _ = tracker_sync.plan_layers(CONFIG, kids, issues, TRACKER)
     made = []
-    saved = tracker_sync.children_of, tracker_sync.run
+    saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
     tracker_sync.children_of = lambda repo, n: [i for i in issues if i["number"] == 500 + n]
     tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
+    tracker_sync.layer_groups = lambda repo, t, layers, config: ("Goal: ship.", GROUPS)
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             tracker_sync.sync("o/r", CONFIG, TRACKER, layers, kids, issues, True)
     finally:
-        tracker_sync.children_of, tracker_sync.run = saved
+        tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
     assert links == [add(TRACKER, 206)], links
-    assert made == [add(206, 301), state(206, "open")], made
+    bars = ("PATCH", f"issues/{TRACKER}", {"body": RENDERED + "\n\nGoal: ship."})
+    assert made == [add(206, 301), state(206, "open"), bars], made
+
+
+def test_sync_writes_no_body_when_the_bars_are_current():
+    made = []
+    saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
+    tracker_sync.children_of = lambda repo, n: []
+    tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (RENDERED, GROUPS)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            tracker_sync.sync("o/r", CONFIG, TRACKER, LAYERS, [layer_issue(lb) for lb in LAYERS], [], True)
+    finally:
+        tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
+    assert not [c for c in made if "body" in c[2]], made
 
 
 def test_label_pairs_parse_and_reject_unknown_labels():
@@ -428,6 +444,72 @@ def test_map_file_reads_the_exempt_list():
 def test_default_map_file_is_relative_to_the_repo_root():
     assert tracker_sync.DEFAULT_CONFIG == Path(".github/tracker-layers.yml"), \
         tracker_sync.DEFAULT_CONFIG
+
+
+
+# The progress bars of the tracker body, one per group (#379). tracker_progress.py holds them.
+import tracker_progress  # noqa: E402
+
+GROUPS = [{"title": "Layer: Core", "tickets": [(5, "CLOSED"), (3, "OPEN"), (8, "OPEN"),
+                                               (2, "CLOSED")]},
+          {"title": "Layer: Docs", "tickets": [(4, "OPEN")]},
+          {"title": "Layer: Release", "tickets": []}]
+RENDERED = """<!-- tracker-progress:start -->
+- Layer: Core: █████░░░░░ 2 of 4 closed
+- Layer: Docs: ░░░░░░░░░░ 0 of 1 closed
+- Layer: Release: ░░░░░░░░░░ 0 of 0 closed
+<!-- tracker-progress:end -->"""
+
+
+def test_render_gives_one_bar_per_group_in_fixed_order():
+    got = tracker_progress.render(GROUPS)
+    assert got == RENDERED, "\n" + got
+    full = tracker_progress.render([{"title": "G", "tickets": [(1, "CLOSED")] * 3}])
+    assert "- G: ██████████ 3 of 3 closed" in full, full
+
+
+def test_body_keeps_its_sections_and_has_no_ticket_rows():
+    body = "Goal: ship.\n\n## Order\nCore first.\n\n## How to add work\nx\n\n## Recount\ny"
+    first = tracker_progress.replace(body, RENDERED)
+    assert first == RENDERED + "\n\n" + body, first
+    again = tracker_progress.replace(first, tracker_progress.render(GROUPS[1:]))
+    assert again == tracker_progress.render(GROUPS[1:]) + "\n\n" + body, again
+    for section in ("## Order", "## How to add work", "## Recount"):
+        assert section in again
+    assert not [line for line in again.splitlines() if line.startswith("| #")], again
+
+
+def test_start_order_is_layer_order_then_sub_issue_order():
+    # Open tickets only: layer 1 top to bottom, then layer 2. Closed ones are skipped.
+    assert tracker_progress.start_order(GROUPS) == [3, 8, 4]
+
+
+def test_a_layer_becomes_a_group():
+    kids = [{"number": 3, "state": "open", "title": "x"}, {"number": 5, "state": "closed"}]
+    assert tracker_progress.group("Layer: Core", kids) == {
+        "title": "Layer: Core", "tickets": [(3, "open"), (5, "closed")]}
+
+
+def test_order_dry_run_prints_the_start_order():
+    # The allow-order dry run: --order reads a tracker of layers and prints the
+    # open tickets in start order, one per line. It writes nothing. Only the
+    # GitHub reads are stubbed. The map lists Docs (202) before Core (201), and
+    # the sub-issues are in no number order, so both orders come from the code.
+    kids = {12: [layer_issue("slice:core"), layer_issue("slice:docs")],
+            202: [issue(9, ["slice:docs"]), issue(4, ["slice:docs"]),
+                  issue(6, ["slice:docs"], "closed")],
+            201: [issue(7, ["slice:core"]), issue(3, ["slice:core"])]}
+    saved = tracker_sync.children_of, tracker_sync.gh, tracker_sync.run
+    made = []
+    tracker_sync.children_of = lambda repo, n: kids.get(n, [])
+    tracker_sync.gh = lambda *args: '{"body": "Goal."}'
+    tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
+    text = HEAD + '  "slice:docs": "Layer: Docs"\n  "slice:core": "Layer: Core"\n'
+    try:
+        code, out = run_main(["--order"], [], text)
+    finally:
+        tracker_sync.children_of, tracker_sync.gh, tracker_sync.run = saved
+    assert (code, out.split(), made) == (0, ["9", "4", "7", "3"], []), (code, out, made)
 
 
 failed = []
