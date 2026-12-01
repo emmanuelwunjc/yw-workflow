@@ -109,8 +109,9 @@ the goal line. The run writes the body only when a bar changed.
 The run keeps one line of text above the markers as the goal line. If the body
 holds any other text (a second line, a section, text below the bars), the run
 writes no body and exits 1, with a message that says to move the text into
-`docs/tracker.md`. The moves and layer states of that run are already made. So
-a sync never cuts text that nobody moved.
+`docs/tracker.md`. The rest of the run still happens: the moves, the layer
+states, the warnings and the list of issues with no `slice:` label. So a sync
+never cuts text that nobody moved.
 
 A group is a layer issue (step 4). Its bar counts the layer's sub-issues, in
 the order of the map file (step 6), e.g.:
@@ -136,7 +137,10 @@ runs `--order` on a tracker of this shape.
 
 An old tracker body may hold ticket details (e.g. a per-ticket table with notes
 or an owner step) and how-to sections (Order, How to add work, Recount). The
-sync refuses such a body, so move every line out of it first:
+sync refuses such a body until step 7 cuts it. Until then, each run of the
+script (dry or not) does its work, prints its list, then prints the refusal
+and exits 1. That exit 1 says step 7 is still open. Move every line out of the
+old body:
 
 1. Write `docs/tracker.md` (step 3). Move into it each how-to section of the
    old body: Done means, Order, How to add work, Recount. Merge it before the
