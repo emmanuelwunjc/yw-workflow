@@ -137,10 +137,10 @@ runs `--order` on a tracker of this shape.
 
 An old tracker body may hold ticket details (e.g. a per-ticket table with notes
 or an owner step) and how-to sections (Order, How to add work, Recount). The
-sync refuses such a body until step 7 cuts it. Until then, each run of the
-script (dry or not) does its work, prints its list, then prints the refusal
-and exits 1. That exit 1 says step 7 is still open. Move every line out of the
-old body:
+sync refuses such a body until the last step below cuts it. Until then, each
+run of the script (dry or not) does its work, prints the issues with no
+`slice:` label, then prints the refusal and exits 1. That exit 1 says the last
+step is still open. Move every line out of the old body:
 
 1. Write `docs/tracker.md` (step 3). Move into it each how-to section of the
    old body: Done means, Order, How to add work, Recount. Merge it before the
