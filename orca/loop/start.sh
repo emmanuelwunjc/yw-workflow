@@ -112,19 +112,20 @@ fi
 # Owner rule 2026-11-30: every worker runs as a claude CLI terminal. worker-start --agent opens a chat
 # (structworker_*, pty:no) and has no --surface flag. So: make the workspace with the CLI in a terminal,
 # then start the worker in that terminal (--terminal keeps worker_done mail and the --item link).
-fail() { [ -n "$L" ] && rm -rf "$L"; echo "$1"; exit 1; }
-tag=${TK:-${PRN:+pr$PRN}}
+# A start that does not finish drops the ticket lock, and removes the workspace it made (a live claude in it).
+fail() { [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1; echo "$1"; exit 1; }
+tag=${TK:-${PRN:+pr$PRN}}; wpath=
 cr=$(orca worktree create --repo "$REPO" --name "loop-${tag:+$tag-}$(date +%s)-$$" --no-parent \
-  --agent claude --surface terminal --json 2>&1) || fail "worktree create failed, no worker started: $cr"
+  --agent claude --surface terminal --json) || fail "worktree create failed, no worker started: $cr"
 read -r term wpath < <(python3 -c '
 import sys, json
 r = json.loads(sys.argv[1])["result"]; o = (r.get("launch") or {}).get("outcome") or {}
 print(o.get("handle") if o.get("kind") == "terminal" else "-", r["worktree"]["path"])' "$cr" 2>/dev/null)
-[ -n "$wpath" ] || fail "worktree create gave no workspace, no worker started: $cr"
+[ -n "$wpath" ] || fail "worktree create gave no workspace path, no worker started (check orca worktree ps): $cr"
 [ "${term:--}" != - ] || fail "worktree create opened no claude terminal in $wpath, no worker started: $cr"
 out=$(orca orchestration worker-start "${ITEM[@]}" --terminal "$term" --spec "$SPEC" 2>&1)
 ws=$(echo "$out" | grep -o 'workspace=[^ ]*' | sed 's/.*:://')
-[ -n "$ws" ] || fail "worker-start failed in $wpath (remove it with orca worktree rm), lock dropped: $out"
+[ -n "$ws" ] || fail "worker-start failed, $wpath removed, lock dropped: $out"
 echo "$out" | grep -o 'dispatchId=[^ ]*'; echo "workspace=$ws"
 
 # A brief can sit unsent in the worker's input box (3 times on 2026-11-23).

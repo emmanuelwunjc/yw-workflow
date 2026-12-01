@@ -190,7 +190,8 @@ check "two projects and no --project: exit 2, no start" "$?:$([ -f "$T/start-arg
 cat > "$T/bin/orca" <<'ORCA'
 #!/bin/bash
 case "$1 $2" in
-  "worktree create") printf '%s\n' "$@" > "$T/create-args"; cat "$T/create-out" ;;
+  "worktree create") printf '%s\n' "$@" > "$T/create-args"; [ -f "$T/create-warn" ] && echo "warning: setup is slow" >&2; cat "$T/create-out" ;;
+  "worktree rm") printf '%s\n' "$@" > "$T/rm-args" ;;
   "worktree ps") echo '{"result":{"worktrees":[]}}' ;;
   "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; [ -f "$T/start-fails" ] && { echo "error: refused"; exit 1; }
     echo "dispatchId=d workspace=id::/w/y" ;;
@@ -205,17 +206,24 @@ check "terminal: worker-start opens no chat (no --agent)" "$(grep -c -x -- --age
 check "terminal: the item link stays" "$(grep -A1 -x -- --item "$T/start-args" | tail -1)" 7
 check "terminal: prints dispatchId and workspace" "$(grep -c -e '^dispatchId=d$' -e '^workspace=/w/y$' "$T/out")" 2
 # A chat came back instead of a terminal: no worker, and the ticket lock is dropped.
-echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"structured","handle":"structworker_x"}}}}' > "$T/create-out"
+echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"structured","handle":"structworker_x"}}}}' > "$T/create-out"; rm -f "$T/rm-args"
 rm -rf "$T/start-args" "$T/locks"; START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 652 652 >/dev/null 2>&1
 check "chat instead of terminal: exit 1, no start" "$?:$([ -f "$T/start-args" ] && echo started || echo none)" "1:none"
 check "chat instead of terminal: lock dropped" "$( [ -d "$T/locks/652" ] && echo kept || echo dropped)" dropped
+check "chat instead of terminal: the new workspace is removed" "$(tr '\n' ' ' < "$T/rm-args" 2>/dev/null)" "worktree rm --worktree path:/w/y --force "
 # worker-start fails: exit 1, the lock is dropped, and the message names the workspace left behind.
 echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
-touch "$T/start-fails"; rm -rf "$T/locks"
+touch "$T/start-fails"; rm -rf "$T/locks" "$T/rm-args"
 START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 652 652 > "$T/out" 2>&1
 check "worker-start fails: exit 1, lock dropped" "$?:$( [ -d "$T/locks/652" ] && echo kept || echo dropped)" "1:dropped"
-check "worker-start fails: names the workspace" "$(grep -c 'in /w/y' "$T/out")" 1
+check "worker-start fails: the new workspace is removed" "$(tr '\n' ' ' < "$T/rm-args" 2>/dev/null)" "worktree rm --worktree path:/w/y --force "
 rm -f "$T/start-fails"
+# A warning on stderr from worktree create does not break the JSON read: the worker starts.
+touch "$T/create-warn"; rm -f "$T/start-args" "$T/rm-args"
+bash "$HERE/start.sh" --project alpha 7 "$T/spec" >/dev/null 2>&1
+check "create warns on stderr: the worker starts in its terminal" "$(grep -A1 -x -- --terminal "$T/start-args" 2>/dev/null | tail -1)" term_cli
+check "create warns on stderr: nothing removed" "$( [ -f "$T/rm-args" ] && echo removed || echo kept)" kept
+rm -f "$T/create-warn"
 rm "$BOT_HOME/rules-alpha.txt"
 rm -f "$T/start-args"; bash "$HERE/start.sh" --project alpha - "$T/spec" >/dev/null 2>&1
 check "a missing worker_rules file: exit 2, no start" "$?:$([ -f "$T/start-args" ] && echo started || echo none)" "2:none"
