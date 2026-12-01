@@ -562,13 +562,13 @@ def test_order_dry_run_prints_the_start_order():
     assert (code, out.split(), made) == (0, ["9", "4", "7", "3"], []), (code, out, made)
 
 
-def run_main_on_old_body(argv):
-    """main() on a tracker whose body holds old sections: layer Core and an unlabeled #5."""
+def run_main_on_old_body(argv, body=OLD_BODY):
+    """main() on a tracker with layer Core and an unlabeled #5, whose body holds old sections."""
     kids = {12: [issue(201, [], title="Layer: Core"), issue(5, [])]}
     saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
     tracker_sync.children_of = lambda repo, n: kids.get(n, [])
     tracker_sync.run = lambda repo, call, dry_run, note="": {}
-    tracker_sync.layer_groups = lambda repo, t, layers, config: (OLD_BODY, GROUPS)
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (body, GROUPS)
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err):
@@ -588,6 +588,13 @@ def test_refused_body_exits_1_and_keeps_the_warnings_and_the_unlabeled_list():
             (argv, out)
         assert tracker_progress.GUIDE in err, (argv, err)
     assert "#401 has no slice: label (Lost ticket)" in out, out
+
+
+def test_a_body_already_cut_exits_0_with_nothing_on_stderr():
+    # After the last migration step cuts the body, the same runs must pass.
+    for argv in (["--migrate", "--dry-run"], ["--sync", "--dry-run"]):
+        code, out, err = run_main_on_old_body(argv, "Goal: ship. Due 2026-12-16.\n\n" + RENDERED)
+        assert (code, err) == (0, ""), (argv, code, out, err)
 
 
 failed = []
