@@ -509,13 +509,11 @@ def test_sync_refuses_an_old_body_and_writes_no_body():
     tracker_sync.layer_groups = lambda repo, t, layers, config: (RENDERED + "\n\n" + OLD_BODY, GROUPS)
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            tracker_sync.sync("o/r", CONFIG, TRACKER, LAYERS, [layer_issue(lb) for lb in LAYERS], [], True)
-    except ValueError as err:
-        assert tracker_progress.GUIDE in str(err), err
-    else:
-        raise AssertionError("an old body was not refused")
+            refused = tracker_sync.sync("o/r", CONFIG, TRACKER, LAYERS,
+                                        [layer_issue(lb) for lb in LAYERS], [], True)
     finally:
         tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
+    assert tracker_progress.GUIDE in refused, refused
     assert not [c for c in made if "body" in c[2]], made
 
 
@@ -562,6 +560,34 @@ def test_order_dry_run_prints_the_start_order():
     finally:
         tracker_sync.children_of, tracker_sync.gh, tracker_sync.run = saved
     assert (code, out.split(), made) == (0, ["9", "4", "7", "3"], []), (code, out, made)
+
+
+def run_main_on_old_body(argv):
+    """main() on a tracker whose body holds old sections: layer Core and an unlabeled #5."""
+    kids = {12: [issue(201, [], title="Layer: Core"), issue(5, [])]}
+    saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
+    tracker_sync.children_of = lambda repo, n: kids.get(n, [])
+    tracker_sync.run = lambda repo, call, dry_run, note="": {}
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (OLD_BODY, GROUPS)
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            code, out = run_main(argv, [issue(401, [], title="Lost ticket")])
+    finally:
+        tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
+    return code, out, err.getvalue()
+
+
+def test_refused_body_exits_1_and_keeps_the_warnings_and_the_unlabeled_list():
+    # The first --migrate of an old tracker meets the refusal (SKILL.md cuts the body
+    # last), so the list of issues to label must still print, and the exit code is 1.
+    for argv in (["--migrate", "--dry-run"], ["--sync", "--dry-run"]):
+        code, out, err = run_main_on_old_body(argv)
+        assert code == 1, (argv, code, out, err)
+        assert "#5 under #12 has no slice: label (give it one: --label 5=slice:<part>)" in out, \
+            (argv, out)
+        assert tracker_progress.GUIDE in err, (argv, err)
+    assert "#401 has no slice: label (Lost ticket)" in out, out
 
 
 failed = []
