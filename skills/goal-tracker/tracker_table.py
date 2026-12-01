@@ -6,47 +6,51 @@ add work, Recount) is never changed. Pure functions only, no GitHub calls.
 
 A ticket is a dict: number, title, state ("open" or "closed"), labels, body,
 branches (count of branches linked with `gh issue develop`) and prs (the open
-PRs that close it, each {number, url}).
+PRs that close it, by number).
+
+The layout is the one of twenty's V2 tracker (twenty#2194, owner 2026-12-01):
+a "## " heading per group, a "Progress:" line, and a table with the columns
+Ticket | What it does | State | Owner step | Notes.
 
 Parse rule of the table, for each reader of start order:
-  - A ticket row is a line that starts with "| <digits> |". The digits are the
-    start position, counted from 1 over the whole table, top to bottom.
-  - The second cell starts with "#<number>", the ticket. It is the only
-    "#<digits>" text in the row: render() writes a reference in any other cell
-    as "issue <digits>".
+  - A ticket row is a line that starts with "| #<number>".
+  - Only that first number counts. Other cells may name other issues.
   - Start order is the ticket numbers of the rows, top to bottom.
-start_order() applies the rule. twenty's ~/.orca/bots/twenty/skills/loop.sh
-takes every "#<digits>" of each line that starts with "| <digit>", so it gets
-the same order.
+start_order() applies the rule between the markers. twenty's
+~/.orca/bots/twenty/skills/loop.sh applies it to the whole body.
 """
 import re
 
 START, END = "<!-- tracker-table:start -->", "<!-- tracker-table:end -->"
 OWNER_LABELS = ("needs-owner",)  # orca/loop/projects.json labels.owner_wait
 OWNER_STEP = "Read the ticket and answer its question"  # when the row has none
-HEADER = ("| # | Ticket | What it does | State | Owner step | Notes |\n"
-          "|---|---|---|---|---|---|")
-ROW = re.compile(r"\| *(\d+) *\|")
+HEADER = ("| Ticket | What it does | State | Owner step | Notes |\n"
+          "|---|---|---|---|---|")
+ROW = re.compile(r"\| *#(\d+)")
 CELL_SPLIT = re.compile(r"(?<!\\)\|")
-REF = re.compile(r"#(\d+)")
 
 
 def state(item):
-    """The State cell: closed, waits on owner, PR open (with link), worker on it, or open."""
+    """The State cell. The first that holds wins, as in twenty's tools/tracker_table.py:
+    closed, PR open #N (GitHub links it), worker on it, waits on owner, open."""
     if item["state"].lower() == "closed":
         return "closed"
-    if {name.lower() for name in item["labels"]} & set(OWNER_LABELS):
-        return "waits on owner"
     if item["prs"]:
-        return "PR open: " + ", ".join(f"[PR {p['number']}]({p['url']})" for p in item["prs"])
-    return "worker on it" if item["branches"] else "open"
+        return "PR open " + ", ".join(f"#{n}" for n in item["prs"])
+    if item["branches"]:
+        return "worker on it"
+    return "waits on owner" if owner_waits(item) else "open"
+
+
+def owner_waits(item):
+    return bool({name.lower() for name in item["labels"]} & set(OWNER_LABELS))
 
 
 # The fields from_graphql() reads, for the query of tracker_sync.py.
 FIELDS = ("number title state body labels(first: 30) { nodes { name } } "
           "linkedBranches(first: 1) { totalCount } "
           "closedByPullRequestsReferences(first: 10, includeClosedPrs: false) "
-          "{ nodes { number url state } }")
+          "{ nodes { number state } }")
 
 
 def from_graphql(node):
@@ -55,7 +59,7 @@ def from_graphql(node):
     return {"number": node["number"], "title": node["title"], "state": node["state"],
             "labels": [label["name"] for label in node["labels"]["nodes"]],
             "branches": node["linkedBranches"]["totalCount"], "body": node["body"] or "",
-            "prs": [{"number": p["number"], "url": p["url"]} for p in prs if p["state"] == "OPEN"]}
+            "prs": [p["number"] for p in prs if p["state"] == "OPEN"]}
 
 
 def layer_fields(body):
@@ -69,9 +73,8 @@ def layer_fields(body):
 
 
 def clean(text):
-    """One table cell: one line, "|" escaped, and no "#<digits>" (see the parse rule)."""
-    text = " ".join((text or "").split())
-    return REF.sub(r"issue \1", re.sub(r"(?<!\\)\|", r"\\|", text))
+    """One table cell: one line, with each "|" escaped."""
+    return re.sub(r"(?<!\\)\|", r"\\|", " ".join((text or "").split()))
 
 
 def first_sentence(body):
@@ -98,32 +101,30 @@ def kept_cells(body):
     """{ticket: (what it does, owner step, notes)} from the rows of an earlier render."""
     kept = {}
     for line in region(body or "").splitlines():
-        row = cells(line) if ROW.match(line) else []
-        number = REF.match(row[1]) if len(row) == 6 else None
-        if number:
-            kept[int(number[1])] = (row[2], row[4], row[5])
+        number, row = ROW.match(line), cells(line)
+        if number and len(row) == 5:
+            kept[int(number[1])] = (row[1], row[3], row[4])
     return kept
 
 
 def render(groups, old_body=""):
     """The table text, markers included. What it does, Owner step and Notes keep
     the text of the same ticket's row in old_body, so a hand edit survives."""
-    kept, out, position = kept_cells(old_body), [START], 0
+    kept, out = kept_cells(old_body), [START]
     for group in groups:
         tickets = group["tickets"]
         closed = sum(t["state"].lower() == "closed" for t in tickets)
-        out += [f"### {group['title']}", ""]
+        out += [f"## {group['title']}", ""]
         lines = [f"Due: {group['due']}." if group["due"] else "",
                  f"Done means: {group['done'].rstrip('.')}." if group["done"] else ""]
         if any(lines):
             out += [" ".join(filter(None, lines))]
-        out += [f"Progress: {closed}/{len(tickets)} closed.", "", HEADER]
+        out += [f"Progress: {closed} of {len(tickets)} closed", "", HEADER]
         for item in tickets:
-            position += 1
             what, step, notes = kept.get(item["number"], ("", "", ""))
             now = state(item)
-            step = (step or OWNER_STEP) if now == "waits on owner" else ""
-            row = [str(position), f"#{item['number']} {clean(item['title'])}",
+            step = (step or OWNER_STEP) if now != "closed" and owner_waits(item) else ""
+            row = [f"#{item['number']} {clean(item['title'])}",
                    clean(what or first_sentence(item["body"])), now, clean(step), clean(notes)]
             out.append("| " + " | ".join(row) + " |")
         out.append("")
@@ -141,5 +142,4 @@ def replace(body, table):
 
 def start_order(body):
     """The ticket numbers of the table rows, top to bottom (the parse rule above)."""
-    rows = [cells(line) for line in region(body).splitlines() if ROW.match(line)]
-    return [int(m[1]) for m in (REF.match(r[1]) for r in rows if len(r) > 1) if m]
+    return [int(m[1]) for m in map(ROW.match, region(body).splitlines()) if m]

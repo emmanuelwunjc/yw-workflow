@@ -453,20 +453,18 @@ import tracker_table  # noqa: E402
 
 def ticket(number, state="open", labels=(), branches=0, prs=(), title=None, body=""):
     return {"number": number, "title": title or f"Ticket {number}", "state": state,
-            "labels": list(labels), "branches": branches, "body": body,
-            "prs": [{"number": n, "url": f"https://github.com/o/r/pull/{n}"} for n in prs]}
+            "labels": list(labels), "branches": branches, "body": body, "prs": list(prs)}
 
 
 def test_state_comes_from_github_data():
-    pr = "PR open: [PR 7](https://github.com/o/r/pull/7)"
+    # The order of twenty's tools/tracker_table.py (twenty PR 2221): the first that holds wins.
     cases = [(ticket(1), "open"),
-             (ticket(1, branches=1), "worker on it"),
-             (ticket(1, branches=1, prs=[7]), pr),
-             (ticket(1, labels=["needs-owner"], prs=[7]), "waits on owner"),
+             (ticket(1, labels=["needs-owner"]), "waits on owner"),
+             (ticket(1, labels=["needs-owner"], branches=1), "worker on it"),
+             (ticket(1, labels=["needs-owner"], branches=1, prs=[7, 8]), "PR open #7, #8"),
              (ticket(1, "closed", labels=["needs-owner"], prs=[7]), "closed")]
     for item, want in cases:
         assert tracker_table.state(item) == want, (item, tracker_table.state(item), want)
-
 
 
 GROUPS = [{"title": "Layer: Core", "due": "2026-12-16", "done": "The core runs",
@@ -476,29 +474,36 @@ GROUPS = [{"title": "Layer: Core", "due": "2026-12-16", "done": "The core runs",
           {"title": "Layer: Docs", "due": "", "done": "",
            "tickets": [ticket(4, labels=["needs-owner"], title="Write docs")]}]
 RENDERED = """<!-- tracker-table:start -->
-### Layer: Core
+## Layer: Core
 
 Due: 2026-12-16. Done means: The core runs.
-Progress: 1/2 closed.
+Progress: 1 of 2 closed
 
-| # | Ticket | What it does | State | Owner step | Notes |
-|---|---|---|---|---|---|
-| 1 | #5 Make the core |  | closed |  |  |
-| 2 | #3 Fix issue 9 \\| the core | It fixes issue 9. | PR open: [PR 7](https://github.com/o/r/pull/7) |  |  |
+| Ticket | What it does | State | Owner step | Notes |
+|---|---|---|---|---|
+| #5 Make the core |  | closed |  |  |
+| #3 Fix #9 \\| the core | It fixes #9. | PR open #7 |  |  |
 
-### Layer: Docs
+## Layer: Docs
 
-Progress: 0/1 closed.
+Progress: 0 of 1 closed
 
-| # | Ticket | What it does | State | Owner step | Notes |
-|---|---|---|---|---|---|
-| 3 | #4 Write docs |  | waits on owner | Read the ticket and answer its question |  |
+| Ticket | What it does | State | Owner step | Notes |
+|---|---|---|---|---|
+| #4 Write docs |  | waits on owner | Read the ticket and answer its question |  |
 <!-- tracker-table:end -->"""
 
 
 def test_render_gives_one_section_per_group_with_a_row_per_ticket():
     got = tracker_table.render(GROUPS)
     assert got == RENDERED, "\n" + got
+
+
+def test_owner_step_shows_while_the_owner_label_is_on():
+    item = ticket(4, labels=["needs-owner"], prs=[7], title="Write docs")
+    got = tracker_table.render([{"title": "G", "due": "", "done": "", "tickets": [item]}])
+    assert "| #4 Write docs |  | PR open #7 | Read the ticket and answer its question |  |" \
+        in got, got
 
 
 def test_layer_body_gives_due_date_and_done_means():
@@ -508,23 +513,22 @@ def test_layer_body_gives_due_date_and_done_means():
 
 
 def test_start_order_parses_a_rendered_body_back():
-    body = "Goal: x. See #77.\n\n" + RENDERED + "\n\n## Order\n| 9 | #66 |\n"
+    body = "Goal: x. See #77.\n\n" + RENDERED + "\n\n## Order\n| #66 |\n"
     assert tracker_table.start_order(body) == [5, 3, 4]
 
 
-
 def test_a_second_render_keeps_hand_cells_and_recounts_state():
-    edited = RENDERED.replace("| 2 | #3 Fix issue 9 \\| the core | It fixes issue 9. |",
-                              "| 2 | #3 Fix issue 9 \\| the core | Fixes the core. |")
+    edited = RENDERED.replace("| #3 Fix #9 \\| the core | It fixes #9. |",
+                              "| #3 Fix #9 \\| the core | Fixes the core. |")
     edited = edited.replace("question |  |", "question | Waits for #3 |")
     assert edited.count("Fixes the core") == 1 and "Waits for #3" in edited
     groups = [dict(GROUPS[0], tickets=[GROUPS[0]["tickets"][0],
                                        dict(GROUPS[0]["tickets"][1], state="closed")]),
               GROUPS[1]]
     got = tracker_table.render(groups, "Goal.\n\n" + edited)
-    assert "Progress: 2/2 closed." in got, got
-    assert "| 2 | #3 Fix issue 9 \\| the core | Fixes the core. | closed |  |  |" in got, got
-    assert "waits on owner | Read the ticket and answer its question | Waits for issue 3 |" in got
+    assert "Progress: 2 of 2 closed" in got, got
+    assert "| #3 Fix #9 \\| the core | Fixes the core. | closed |  |  |" in got, got
+    assert "waits on owner | Read the ticket and answer its question | Waits for #3 |" in got
     assert tracker_table.render(GROUPS, RENDERED) == RENDERED  # a rerun changes nothing
 
 
@@ -539,11 +543,11 @@ def test_replace_keeps_the_text_outside_the_markers():
 
 
 # The ALLOW filter of twenty's ~/.orca/bots/twenty/skills/loop.sh (owner rule
-# 2026-12-01), copied as it stands: rows are lines that start with "| <digit>",
-# each "#<digits>" in them left to right, kept when open, then every other open
+# 2026-12-01), copied as it stands: a row is a line that starts with "| #<number>",
+# only that first number counts, kept when open, then every other open
 # sub-issue. If loop.sh changes its filter, change this copy too.
 TWENTY_ALLOW = ('.data.repository.issue as $i | [$i.subIssues.nodes[]|select(.state=="OPEN")|.number] as $open'
-                ' | [$i.body|split("\\n")[]|select(test("^\\\\| *[0-9]"))|scan("#([0-9]+)")[0]|tonumber] as $rows'
+                ' | [$i.body|split("\\n")[]|select(test("^\\\\| *#[0-9]"))|capture("^\\\\| *#(?<n>[0-9]+)").n|tonumber] as $rows'
                 ' | reduce (($rows|map(select(. as $n|$open|any(.==$n)))) + $open)[] as $n'
                 ' ([]; if any(.[]; .==$n) then . else .+[$n] end) | .[]')
 
@@ -562,17 +566,14 @@ def test_twenty_start_order_reader_gets_the_same_order():
     assert [n for n in tracker_table.start_order(body) if n in (3, 4)] == [3, 4]
 
 
-
 def test_a_graphql_issue_becomes_a_ticket():
     node = {"number": 3, "title": "T", "state": "OPEN", "body": None,
             "labels": {"nodes": [{"name": "needs-owner"}]},
             "linkedBranches": {"totalCount": 2},
             "closedByPullRequestsReferences": {"nodes": [
-                {"number": 7, "url": "https://github.com/o/r/pull/7", "state": "OPEN"},
-                {"number": 8, "url": "https://github.com/o/r/pull/8", "state": "MERGED"}]}}
+                {"number": 7, "state": "OPEN"}, {"number": 8, "state": "MERGED"}]}}
     assert tracker_table.from_graphql(node) == dict(
         ticket(3, labels=["needs-owner"], branches=2, prs=[7], title="T"), state="OPEN")
-
 
 failed = []
 for name, test in list(globals().items()):

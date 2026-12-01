@@ -102,12 +102,14 @@ Each `--sync` run writes the table between two marker lines,
 run puts it on top of the body. Each later run replaces only the text between
 the markers, so Goal, Order, How to add work and Recount stay as written.
 
-The table has one section per layer, in the order of the map file (step 6):
+The layout is the one of twenty's V2 tracker (twenty#2194, owner
+2026-12-01). The table has one section per layer, in the order of the map
+file (step 6):
 
-- A heading: the layer title.
+- A `## ` heading: the layer title.
 - The due date and done means, from the `Due:` and `Done means:` lines of
   the layer issue body. A layer with neither line gets no line here.
-- A progress line, e.g. `Progress: 3/7 closed.`, recounted on each run.
+- A progress line, e.g. `Progress: 3 of 7 closed`, recounted on each run.
 - One row per work issue, in the order of the layer's sub-issues on GitHub.
   That is the start order. Drag a sub-issue in the layer to change it.
 
@@ -115,30 +117,22 @@ The columns:
 
 | Column | What the sync writes |
 |---|---|
-| # | The start position, counted from 1 over the whole table. |
 | Ticket | `#<number>` and the title. |
 | What it does | The first sentence of the `## ELI5` section (else of the body). A hand edit stays. |
-| State | `closed`, `waits on owner` (a `needs-owner` label), `PR open: [PR n](link)`, `worker on it` (a branch linked with `gh issue develop`), or `open`. |
-| Owner step | Blank unless the state is `waits on owner`. A hand edit stays. |
+| State | The first that holds: `closed`, `PR open #<pr>` (an open PR closes it), `worker on it` (a branch linked with `gh issue develop`), `waits on owner` (a `needs-owner` label), `open`. |
+| Owner step | Blank unless the ticket is open with a `needs-owner` label. A hand edit stays. |
 | Notes | Blank at first. A hand edit stays. |
 
 The parse rule, for any script that reads start order from the table:
 
-- A ticket row is a line that starts with `| <digits> |`.
-- Its second cell starts with `#<number>`, the ticket. The sync writes every
-  other `#<digits>` in the row as `issue <digits>`, so the ticket is the only
-  `#<digits>` in its row.
+- A ticket row is a line that starts with `| #<number>`.
+- Only that first number counts. Other cells may name other issues.
 - The start order is the ticket numbers of the rows, top to bottom.
-- Only the lines between the markers count.
 
-`tracker_table.start_order(body)` applies this rule. Its test also runs the
-`jq` filter of twenty's `loop.sh` (which reads each `#<digits>` of each line
-that starts with `| <digit>`) on a rendered body, and gets the same order.
-Put no other line that starts with `| <digit>` in the body, because that
-reader reads the whole body.
-
-The sync script never closes the top issue. Close it by hand when all its
-layers are closed.
+`tracker_table.start_order(body)` applies this rule between the markers. Its
+test also runs the `jq` filter of twenty's `~/.orca/bots/twenty/skills/loop.sh`
+on a rendered body, and gets the same order. That reader reads the whole
+body, so put no other line that starts with `| #<number>` in it.
 
 ### 4. One layer issue per part, and why
 
