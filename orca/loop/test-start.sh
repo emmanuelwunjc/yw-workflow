@@ -14,13 +14,14 @@ GH
 cat > "$T/bin/orca" <<'ORCA'
 #!/bin/bash
 case "$1 $2" in
+  "worktree create") echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
   "worktree ps") echo '{"result":{"worktrees":[]}}' ;;
   "orchestration worker-start") sleep 1; echo x >> "$T/starts"; echo "dispatchId=d$$ workspace=id::/w/$$" ;;
 esac
 ORCA
 chmod +x "$T/bin/"*
 echo "fix #652" > "$T/spec"
-export T PATH="$T/bin:$PATH"
+export T PATH="$T/bin:$PATH" SUBMIT_WAIT_SECS=0
 # A fake bot home and two fake projects. alpha has its own worker rules (a path under BOT_HOME).
 export BOT_HOME=$T/home; mkdir -p "$BOT_HOME"; echo "Alpha rule: read ALPHA.md first." > "$BOT_HOME/rules-alpha.txt"
 cat > "$T/projects.json" <<J
@@ -96,6 +97,7 @@ rm -f "$T/comments"
 cat > "$T/bin/orca" <<'ORCA'
 #!/bin/bash
 case "$1 $2" in
+  "worktree create") echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
   "worktree ps") echo '{"result":{"worktrees":[{"path":"/w/x","agents":[{"state":"working","prompt":"Task: fix #652 now"}]}]}}' ;;
   "orchestration worker-start") echo x >> "$T/starts"; echo "dispatchId=d workspace=id::/w/y" ;;
 esac
@@ -107,7 +109,7 @@ old=$(date -u -v-4H +%FT%TZ)
 echo "$old Ticket #652 worked by razorbill, since then" > "$T/comments"
 ps_agent() { # $1 = agent state, or "" for an empty ps
   if [ -n "$1" ]; then a='{"path":"/w/x","agents":[{"state":"'$1'","prompt":"Task: fix #652 now"}]}'; else a=; fi
-  printf '#!/bin/bash\ncase "$1 $2" in\n  "worktree ps") echo '"'"'{"result":{"worktrees":[%s]}}'"'"' ;;\n  "orchestration worker-start") echo x >> "$T/starts"; echo "dispatchId=d workspace=id::/w/y" ;;\nesac\n' "$a" > "$T/bin/orca"
+  printf '#!/bin/bash\ncase "$1 $2" in\n  "worktree create") echo '"'"'{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}'"'"' ;;\n  "worktree ps") echo '"'"'{"result":{"worktrees":[%s]}}'"'"' ;;\n  "orchestration worker-start") echo x >> "$T/starts"; echo "dispatchId=d workspace=id::/w/y" ;;\nesac\n' "$a" > "$T/bin/orca"
 }
 for st in "" done; do
   rm -rf "$T/starts" "$T/locks"; ps_agent "$st"
@@ -130,6 +132,7 @@ rm -f "$T/bin/python3"
 cat > "$T/bin/orca" <<'ORCA'
 #!/bin/bash
 case "$1 $2" in
+  "worktree create") echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
   "orchestration worker-start") echo "dispatchId=d workspace=id::/w/y terminal=term_t" ;;
   "terminal read") n=$(cat "$T/enters" 2>/dev/null | wc -l)
     if [ "$n" -ge "$(cat "$T/clear_after")" ]; then f="$T/sent"; else f="$T/screen"; fi
@@ -166,21 +169,53 @@ check "menu is not an unsent brief: no Enter" "$(submit 99)" "0 3"
 cat > "$T/bin/orca" <<'ORCA'
 #!/bin/bash
 case "$1 $2" in
+  "worktree create") printf '%s\n' "$@" > "$T/create-args"; echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
   "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; echo "dispatchId=d workspace=id::/w/y" ;;
 esac
 ORCA
 chmod +x "$T/bin/orca"
 rm -f "$T/start-args"; bash "$HERE/start.sh" - "$T/spec" >/dev/null 2>>"$T/err"
-check "alpha: the Orca repo of alpha" "$(grep -A1 -x -- --repo "$T/start-args" | tail -1)" "id:rid-alpha"
+check "alpha: the Orca repo of alpha" "$(grep -A1 -x -- --repo "$T/create-args" | tail -1)" "id:rid-alpha"
 check "alpha: the brief starts with the spec" "$(grep -c -x 'fix #652' "$T/start-args")" 1
 check "alpha: the brief holds the loop rules" "$(grep -c 'Standing rules for every loop worker' "$T/start-args")" 1
 check "alpha: the brief holds alpha's own rules" "$(grep -c 'Alpha rule: read ALPHA.md first.' "$T/start-args")" 1
 export PROJECTS_JSON=$T/projects.json
 rm -f "$T/start-args"; bash "$HERE/start.sh" --project beta - "$T/spec" >/dev/null 2>>"$T/err"
-check "--project beta: the Orca repo of beta" "$(grep -A1 -x -- --repo "$T/start-args" | tail -1)" "id:rid-beta"
+check "--project beta: the Orca repo of beta" "$(grep -A1 -x -- --repo "$T/create-args" | tail -1)" "id:rid-beta"
 check "--project beta: no alpha rules" "$(grep -c 'Alpha rule' "$T/start-args")" 0
 rm -f "$T/start-args"; bash "$HERE/start.sh" - "$T/spec" >/dev/null 2>&1
 check "two projects and no --project: exit 2, no start" "$?:$([ -f "$T/start-args" ] && echo started || echo none)" "2:none"
+# Owner rule 2026-11-30: each worker runs as a claude CLI terminal. The start makes the workspace with
+# the CLI in a terminal, then starts the worker in that terminal. worker-start --agent opens a chat.
+cat > "$T/bin/orca" <<'ORCA'
+#!/bin/bash
+case "$1 $2" in
+  "worktree create") printf '%s\n' "$@" > "$T/create-args"; cat "$T/create-out" ;;
+  "worktree ps") echo '{"result":{"worktrees":[]}}' ;;
+  "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; [ -f "$T/start-fails" ] && { echo "error: refused"; exit 1; }
+    echo "dispatchId=d workspace=id::/w/y" ;;
+esac
+ORCA
+echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
+rm -f "$T/start-args"; bash "$HERE/start.sh" --project alpha 7 "$T/spec" > "$T/out" 2>>"$T/err"
+check "terminal: create asks for the claude CLI in a terminal" "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --surface terminal')" 1
+check "terminal: create makes a top-level workspace" "$(grep -c -x -- --no-parent "$T/create-args")" 1
+check "terminal: worker-start uses that terminal" "$(grep -A1 -x -- --terminal "$T/start-args" | tail -1)" term_cli
+check "terminal: worker-start opens no chat (no --agent)" "$(grep -c -x -- --agent "$T/start-args")" 0
+check "terminal: the item link stays" "$(grep -A1 -x -- --item "$T/start-args" | tail -1)" 7
+check "terminal: prints dispatchId and workspace" "$(grep -c -e '^dispatchId=d$' -e '^workspace=/w/y$' "$T/out")" 2
+# A chat came back instead of a terminal: no worker, and the ticket lock is dropped.
+echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"structured","handle":"structworker_x"}}}}' > "$T/create-out"
+rm -rf "$T/start-args" "$T/locks"; START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 652 652 >/dev/null 2>&1
+check "chat instead of terminal: exit 1, no start" "$?:$([ -f "$T/start-args" ] && echo started || echo none)" "1:none"
+check "chat instead of terminal: lock dropped" "$( [ -d "$T/locks/652" ] && echo kept || echo dropped)" dropped
+# worker-start fails: exit 1, the lock is dropped, and the message names the workspace left behind.
+echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
+touch "$T/start-fails"; rm -rf "$T/locks"
+START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 652 652 > "$T/out" 2>&1
+check "worker-start fails: exit 1, lock dropped" "$?:$( [ -d "$T/locks/652" ] && echo kept || echo dropped)" "1:dropped"
+check "worker-start fails: names the workspace" "$(grep -c 'in /w/y' "$T/out")" 1
+rm -f "$T/start-fails"
 rm "$BOT_HOME/rules-alpha.txt"
 rm -f "$T/start-args"; bash "$HERE/start.sh" --project alpha - "$T/spec" >/dev/null 2>&1
 check "a missing worker_rules file: exit 2, no start" "$?:$([ -f "$T/start-args" ] && echo started || echo none)" "2:none"
