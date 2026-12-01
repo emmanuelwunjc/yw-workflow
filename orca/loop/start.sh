@@ -122,7 +122,9 @@ import sys, json
 r = json.loads(sys.argv[1])["result"]; o = (r.get("launch") or {}).get("outcome") or {}
 print(o.get("handle") if o.get("kind") == "terminal" else "-", r["worktree"]["path"])' "$cr" 2>/dev/null)
 [ -n "$wpath" ] || fail "worktree create gave no workspace path, no worker started (check orca worktree ps): $cr"
-[ "${term:--}" != - ] || fail "worktree create opened no claude terminal in $wpath, no worker started: $cr"
+# Owner rule 2026-12-01: every agent is a CLI terminal. A handle that is no term_ handle (e.g. a chat
+# session id) is no terminal, whatever kind it says.
+[[ "$term" == term_* ]] || fail "worktree create opened no claude terminal (handle ${term:--}) in $wpath, no worker started: $cr"
 out=$(orca orchestration worker-start "${ITEM[@]}" --terminal "$term" --spec "$SPEC" 2>&1)
 ws=$(echo "$out" | grep -o 'workspace=[^ ]*' | sed 's/.*:://')
 [ -n "$ws" ] || fail "worker-start failed, $wpath removed, lock dropped: $out"
