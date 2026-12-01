@@ -8,7 +8,9 @@
 #   WAIT <pr> no-reviewer       CI passes, and the PR has no review
 #   WAIT <pr> stalled-block     the last review starts with BLOCK, no working agent is on the PR (its branch,
 #                               or "FIX ROUND of PR <n>" or "Review PR <n>"), and since that review there was no push
-#                               except merges of main. CI may pass or fail. A later push that is no merge is fix-review.
+#                               except merges of main. CI may pass or fail. A later push that is no merge is fix-review
+#                               (CI passes) or not stalled-block (CI fails or runs). A BLOCKed PR quiet for 3 hours gives this line, never idle.
+#                               The newest review counts, also one that is DISMISSED or that anyone else wrote.
 #   WAIT <pr> idle              no PR activity for 3 hours, and no working agent on its branch
 # A draft gets no fix-review or no-reviewer line. Neither does a PR with a working reviewer: an agent
 # whose prompt, task title or workspace name says "Review (of) PR <n>" or "FIX ROUND of PR <n>", any case
