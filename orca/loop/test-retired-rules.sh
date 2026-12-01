@@ -14,7 +14,10 @@ jq -n '{result: {items: [
   {number: 2, title: "no hit", description: "Spend is under 5 USD.", links: []},
   {number: 3, title: "an item", description: "Waits for the owner", doneMeans: "the 0.50 usd cap is lifted", links: []},
   {number: 6, title: "waits", description: "d", wait: {text: "Waits for the 0.50 USD cap answer"}, links: []},
-  {number: 7, title: "asks", description: "d", question: "May the build pass 0.50 USD?", links: []},
+  {number: 7, title: "asks", description: "d", question: {text: "May the build pass 0.50 USD?", gist: "spend", decisions: []}, links: []},
+  {number: 11, title: "asks", description: "d", question: {text: "t", gist: "the 0.50 USD cap", decisions: []}, links: []},
+  {number: 12, title: "asks", description: "d", question: {text: "t", gist: "g", decisions: [{id: "a", text: "Keep the 0.50 USD cap"}]}, links: []},
+  {number: 13, title: "asks", description: "d", question: "A plain 0.50 USD string question", links: []},
   {number: 8, title: "pad", description: "uses a padded phrase here", links: []},
   {number: 9, title: "dot", description: "the string axb only", links: []},
   {number: 10, title: "dot", description: "the string a.b here", links: []}], nextCursor: "c2"}}' > items1.json
@@ -58,10 +61,10 @@ check "a worker question hit" "$(echo "$out" | grep -c '^RETIRED report t7 quest
 check "a worker report with no phrase: no line" "$(echo "$out" | grep -c ' t8 ')" 0
 check "a status mail is no worker report" "$(echo "$out" | grep -c ' t9 ')" 0
 check "a waiting item: wait.text hit" "$(echo "$out" | grep -c '^RETIRED item 6 0.50 USD$')" 1
-check "an item question hit" "$(echo "$out" | grep -c '^RETIRED item 7 0.50 USD$')" 1
+for n in 7 11 12 13; do check "an item question hit (item $n: text, gist, decisions text, plain string)" "$(echo "$out" | grep -c "^RETIRED item $n 0.50 USD\$")" 1; done
 check "a mail hit in the subject, with an empty-of-phrase body" "$(echo "$out" | grep -c '^RETIRED report t11 question 0.50 USD$')" 1
 check "mail that is read is old: no line" "$(echo "$out" | grep -c ' t12 ')" 0
-check "one line per hit, 7 in all" "$(echo "$out" | grep -c '^RETIRED ')" 7
+check "one line per hit, 10 in all" "$(echo "$out" | grep -c '^RETIRED ')" 10
 printf '0.50 USD\n  padded phrase  \r\n' > home/retired-rules.txt
 out=$(run)
 check "a padded phrase is trimmed" "$(echo "$out" | grep -c '^RETIRED item 8 padded phrase$')" 1
