@@ -1,9 +1,11 @@
 #!/bin/bash
-# Open a grill on a ticket of the project as its own chat workspace that the owner answers in.
+# Open a grill on a ticket of the project as its own workspace, with the claude CLI in a terminal that the
+# owner answers in (owner rule 2026-12-01: every agent the loop starts is a CLI terminal, grills too).
 # Usage: start-grill.sh [--project <name>] [--dry-run] <ticket> [extra topic text]
 # The repo and the Orca repo id come from projects.json (project.sh).
 # Refuses (exit 1) when a workspace named grill-<ticket> or grill-<ticket>-* already exists.
 # Stops (exit 1) when `orca worktree ps` is truncated, because a hidden row can hide that grill.
+# Fails (exit 1) and removes the new workspace when the create opens no term_ terminal (e.g. a chat).
 # Prints the new workspace path. --dry-run prints the orca command and runs nothing.
 set -euo pipefail
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
@@ -28,11 +30,18 @@ existing=$(printf '%s\n' "$grills" | grep -E "/grill-$t(-|\$)" || true)
 title=$(gh issue view "$t" -R $R --json title -q .title)
 slug=$(printf '%s' "$title" | tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$//' | cut -d- -f1-5)
 name="grill-$t-$slug"
-prompt="Repo: $R. Run the mattpocock-skills:grill-with-docs skill (or yw-workflow:grill) on ticket #$t ($title). Read the repo's CLAUDE.md, the files it names, and the ticket (gh issue view $t -R $R) first. You interview the owner Yiming live in this chat, one decision at a time, with the AskUserQuestion tool (2 to 4 options, recommended first).${topics:+ Topics: $topics.} Answer facts yourself from the repo, never ask what the repo answers. At the end write the decisions as ONE English comment on #$t and tell the owner. Chat with the owner may be in the owner's language. Do not change code."
-cmd=(orca worktree create --name "$name" --repo "id:$RID" --agent claude --surface chat --no-parent --activate --prompt "$prompt" --json)
+prompt="Repo: $R. Run the mattpocock-skills:grill-with-docs skill (or yw-workflow:grill) on ticket #$t ($title). Read the repo's CLAUDE.md, the files it names, and the ticket (gh issue view $t -R $R) first. You interview the owner Yiming live in this terminal, one decision at a time, with the AskUserQuestion tool (2 to 4 options, recommended first).${topics:+ Topics: $topics.} Answer facts yourself from the repo, never ask what the repo answers. At the end write the decisions as ONE English comment on #$t and tell the owner. Chat with the owner may be in the owner's language. Do not change code."
+cmd=(orca worktree create --name "$name" --repo "id:$RID" --agent claude --surface terminal --no-parent --activate --prompt "$prompt" --json)
 
 if [ $dry = 1 ]; then printf '%q ' "${cmd[@]}"; echo; exit 0; fi
-"${cmd[@]}" | python3 -c '
+cr=$("${cmd[@]}")
+read -r term wpath < <(python3 -c '
 import json, sys
-w = json.load(sys.stdin)["result"]["worktree"]
-print(w.get("path") or w["id"].split("::", 1)[1])'
+r = json.loads(sys.argv[1])["result"]; w = r["worktree"]; o = (r.get("launch") or {}).get("outcome") or {}
+print(o.get("handle") or "-", w.get("path") or w["id"].split("::", 1)[1])' "$cr") \
+  || { echo "could not read the worktree create output, no grill started (check orca worktree ps): $cr" >&2; exit 1; }
+if [[ "$term" != term_* ]]; then
+  orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1 || true
+  echo "worktree create opened no claude terminal (handle $term), $wpath removed, no grill started: $cr" >&2; exit 1
+fi
+echo "$wpath"

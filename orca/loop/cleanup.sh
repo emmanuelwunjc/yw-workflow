@@ -229,7 +229,7 @@ decide() { # dir -> prints "CLOSE|KEEP <reason>"
   [ "$(cut -f3 <<<"$row")" = 1 ] && { echo "KEEP bot home or main worktree"; return; }
   # skip_live (the lifecycle check): a closed terminal is no reason to stay.
   [ -z "${skip_live:-}" ] && [ "$(cut -f4 <<<"$row")" = 0 ] && { echo "KEEP no live terminal"; return; }
-  case "${dir##*/}" in grill*) echo "KEEP grill chat"; return ;; esac
+  case "${dir##*/}" in grill*) echo "KEEP grill"; return ;; esac
   [ "$(cut -f2 <<<"$row")" = 1 ] && { echo "KEEP agent working"; return; }
   [ "$scoped" = true ] && [ "$(cut -f5 <<<"$row")" != 1 ] && { echo "KEEP not every agent done, run-scoped"; return; }
   waits=$(awk -F'\t' -v p="$dir" '$1 == p' <<<"$wait_rows")
