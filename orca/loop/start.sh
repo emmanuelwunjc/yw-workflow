@@ -4,8 +4,8 @@
 #   that spec per PR. The lock stays after the start. It drops when the PR has a review newer than the
 #   lock, or the lock is 3 hours old.
 # "-" starts the worker with no item link (reviewers), so the item gets no link mail.
-# Starts a worker in the project's Orca repo (orca_repo_id), moves its workspace into the project list, and
-# prints dispatch id and workspace. The brief is the spec, then worker-rules.txt (the standing rules of
+# Makes a new workspace in the project's Orca repo (orca_repo_id), outside any parent, with the claude CLI
+# in a terminal, starts the worker in that terminal, and prints dispatch id and workspace. The brief is the spec, then worker-rules.txt (the standing rules of
 # every loop worker), then the project's own rules: the file its worker_rules key names (a relative path is
 # under BOT_HOME). A worker_rules key whose file is missing starts nothing.
 # <lane> is the issue whose comments say "Ticket #<n> worked by" or "done". Lanes are retired: the sweep
@@ -109,10 +109,23 @@ else:
   [ "$held" = free ] || refuse "${held:-the held check printed nothing}"
 fi
 
-out=$(orca orchestration worker-start "${ITEM[@]}" --worktree new-child --repo "$REPO" --agent claude --spec "$SPEC" 2>&1)
+# Owner rule 2026-11-30: every worker runs as a claude CLI terminal. worker-start --agent opens a chat
+# (structworker_*, pty:no) and has no --surface flag. So: make the workspace with the CLI in a terminal,
+# then start the worker in that terminal (--terminal keeps worker_done mail and the --item link).
+# A start that does not finish drops the ticket lock, and removes the workspace it made (a live claude in it).
+fail() { [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1; echo "$1"; exit 1; }
+tag=${TK:-${PRN:+pr$PRN}}; wpath=
+cr=$(orca worktree create --repo "$REPO" --name "loop-${tag:+$tag-}$(date +%s)-$$" --no-parent \
+  --agent claude --surface terminal --json) || fail "worktree create failed, no worker started: $cr"
+read -r term wpath < <(python3 -c '
+import sys, json
+r = json.loads(sys.argv[1])["result"]; o = (r.get("launch") or {}).get("outcome") or {}
+print(o.get("handle") if o.get("kind") == "terminal" else "-", r["worktree"]["path"])' "$cr" 2>/dev/null)
+[ -n "$wpath" ] || fail "worktree create gave no workspace path, no worker started (check orca worktree ps): $cr"
+[ "${term:--}" != - ] || fail "worktree create opened no claude terminal in $wpath, no worker started: $cr"
+out=$(orca orchestration worker-start "${ITEM[@]}" --terminal "$term" --spec "$SPEC" 2>&1)
 ws=$(echo "$out" | grep -o 'workspace=[^ ]*' | sed 's/.*:://')
-if [ -z "$ws" ] && [ -n "$L" ]; then rm -rf "$L"; echo "worker-start failed, lock dropped: $out"; exit 1; fi
-orca worktree set --worktree "path:$ws" --no-parent >/dev/null 2>&1
+[ -n "$ws" ] || fail "worker-start failed, $wpath removed, lock dropped: $out"
 echo "$out" | grep -o 'dispatchId=[^ ]*'; echo "workspace=$ws"
 
 # A brief can sit unsent in the worker's input box (3 times on 2026-11-23).
@@ -125,9 +138,6 @@ except Exception: print("unknown"); sys.exit()
 p = [l for l in t.get("tail") or [] if l.startswith("\u276f")]
 # A menu line ("❯ 1. Yes") is no input box: Enter would pick that option.
 print("unknown" if t.get("source") != "screen" or not p or re.match(r"\s*\d+\.", p[-1][1:]) else "unsent" if p[-1][1:].strip() else "sent")'; }
-term=$(echo "$out" | grep -o 'terminal=term_[^ ]*' | head -1 | cut -d= -f2)
-[ -n "$term" ] || term=$(orca orchestration worker-show --dispatch "$(echo "$out" | grep -o 'dispatchId=[^ ]*' | cut -d= -f2)" 2>/dev/null | grep -o 'terminal=term_[^ ]*' | head -1 | cut -d= -f2)
-[ -n "$term" ] || { echo "brief: no terminal handle found, could not check that it was sent"; exit 0; }
 TRIES=${SUBMIT_TRIES:-3}
 for i in $(seq 0 "$TRIES"); do
   sleep "${SUBMIT_WAIT_SECS:-5}"
