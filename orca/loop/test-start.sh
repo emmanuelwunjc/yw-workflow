@@ -211,6 +211,13 @@ rm -rf "$T/start-args" "$T/locks"; START_LOCKS="$T/locks" bash "$HERE/start.sh" 
 check "chat instead of terminal: exit 1, no start" "$?:$([ -f "$T/start-args" ] && echo started || echo none)" "1:none"
 check "chat instead of terminal: lock dropped" "$( [ -d "$T/locks/652" ] && echo kept || echo dropped)" dropped
 check "chat instead of terminal: the new workspace is removed" "$(tr '\n' ' ' < "$T/rm-args" 2>/dev/null)" "worktree rm --worktree path:/w/y --force "
+# Owner rule 2026-12-01: a terminal outcome whose handle is no term_ handle (e.g. a chat session) is no
+# terminal. No worker, the lock is dropped, and the new workspace is removed.
+echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"orca_session_id:abc"}}}}' > "$T/create-out"; rm -f "$T/rm-args"
+rm -rf "$T/start-args" "$T/locks"; START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 652 652 >/dev/null 2>&1
+check "chat handle (no term_): exit 1, no start" "$?:$([ -f "$T/start-args" ] && echo started || echo none)" "1:none"
+check "chat handle (no term_): lock dropped" "$( [ -d "$T/locks/652" ] && echo kept || echo dropped)" dropped
+check "chat handle (no term_): the new workspace is removed" "$(tr '\n' ' ' < "$T/rm-args" 2>/dev/null)" "worktree rm --worktree path:/w/y --force "
 # worker-start fails: exit 1, the lock is dropped, and the message names the workspace left behind.
 echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
 touch "$T/start-fails"; rm -rf "$T/locks" "$T/rm-args"
