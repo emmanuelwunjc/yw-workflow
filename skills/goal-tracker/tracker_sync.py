@@ -16,8 +16,11 @@ events: opened, labeled, unlabeled, closed and reopened. Each run:
   - moves an issue with no slice: label out of its layer, back under the tracker,
   - skips an issue with two or more slice: labels, with a warning line,
   - closes each layer whose issues are all closed, and reopens it if not.
-  - writes the ticket table into the tracker body, between its markers, when
-    it changed (tracker_table.py has the table and its parse rule).
+  - writes one progress bar per layer into the tracker body, between its
+    markers, when a bar changed (tracker_progress.py).
+
+--order prints the open tickets in start order, one per line, and writes
+nothing: layer order of the map file, then sub-issue order in each layer.
   Layer issues (known by title) and the tracker itself are never moved.
   Before the migration (no layers under the tracker) it does nothing.
 
@@ -60,7 +63,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import tracker_table  # noqa: E402  the per-ticket table of the body (#379)
+import tracker_progress  # noqa: E402  the progress bars of the body (#379)
 
 DEFAULT_CONFIG = Path(".github/tracker-layers.yml")
 # The map file is read line by line, in exactly these forms, and any other line
@@ -289,29 +292,14 @@ def labeled_issues(repo, config):
     return list(seen.values())
 
 
-TABLE_QUERY = """query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
-  t: issue(number: %d) { body } %s } }"""
-LAYER_PART = "l%d: issue(number: %d) { body subIssues(first: 100) { nodes { %s } } }"
+def layer_groups(repo, tracker, layers, config):
+    """(tracker body, one group per layer in map order), read with paged REST calls.
 
-
-def table_groups(repo, tracker, layers, config):
-    """(tracker body, one group per layer in map order), read in one GraphQL query.
-
-    A layer the dry-run has not made is left out. Its tickets show on the next run.
+    A layer the dry-run has not made is left out. Its bar shows on the next run.
     """
-    # ponytail: 100 tickets per layer; page subIssues when a layer holds more.
-    numbers = [(label, layers[label]) for label in config if isinstance(layers.get(label), int)]
-    parts = " ".join(LAYER_PART % (n, n, tracker_table.FIELDS) for _, n in numbers)
-    owner, name = repo.split("/")
-    data = json.loads(gh("graphql", "-f", f"query={TABLE_QUERY % (tracker, parts)}",
-                         "-f", f"owner={owner}", "-f", f"name={name}"))["data"]["repository"]
-    groups = []
-    for label, number in numbers:
-        layer = data[f"l{number}"]
-        due, done = tracker_table.layer_fields(layer["body"])
-        groups.append({"title": config[label], "due": due, "done": done, "tickets": [
-            tracker_table.from_graphql(node) for node in layer["subIssues"]["nodes"]]})
-    return data["t"]["body"] or "", groups
+    groups = [tracker_progress.group(config[label], children_of(repo, layers[label]))
+              for label in config if isinstance(layers.get(label), int)]
+    return json.loads(gh(f"repos/{repo}/issues/{tracker}"))["body"] or "", groups
 
 
 def sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new=()):
@@ -326,11 +314,11 @@ def sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new=()):
     for call in calls:
         moved = call[2].get("sub_issue_id")
         run(repo, call, dry_run, f"  # moves #{number_of[moved]}" if moved else "")
-    body, groups = table_groups(repo, tracker, layers, config)  # read after the moves
-    table = tracker_table.replace(body, tracker_table.render(groups, body))
-    if table != body:
-        calls.append(("PATCH", f"issues/{tracker}", {"body": table}))
-        run(repo, calls[-1], dry_run, "  # writes the ticket table")
+    body, groups = layer_groups(repo, tracker, layers, config)  # read after the moves
+    bars = tracker_progress.replace(body, tracker_progress.render(groups))
+    if bars != body:
+        calls.append(("PATCH", f"issues/{tracker}", {"body": bars}))
+        run(repo, calls[-1], dry_run, "  # writes the progress bars")
     print("\n".join(warnings + [f"{len(calls)} calls"]))
 
 
@@ -363,6 +351,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sync", action="store_true", help="put the whole tracker in order")
     parser.add_argument("--migrate", action="store_true")
+    parser.add_argument("--order", action="store_true",
+                        help="print the open tickets in start order, and write nothing")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                         help=f"the label-to-layer map (default {DEFAULT_CONFIG})")
@@ -371,10 +361,10 @@ def main():
     parser.add_argument("--label", action="append", default=[], metavar="N=slice:x",
                         help="with --migrate: add this slice label to issue N, then move it")
     args = parser.parse_args()
-    if args.sync == args.migrate or (args.label and not args.migrate) or (
+    if args.sync + args.migrate + args.order != 1 or (args.label and not args.migrate) or (
             args.strict and not args.sync):
         parser.error("give --sync [--strict], or --migrate [--label N=slice:x ...], "
-                     "with optional --dry-run")
+                     "with optional --dry-run, or --order")
     repo = os.environ.get("GITHUB_REPOSITORY") or subprocess.run(
         ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
         capture_output=True, text=True, check=True).stdout.strip()
@@ -385,6 +375,10 @@ def main():
             return 0
         tracker_kids = children_of(repo, tracker)
         layers = find_layers(tracker_kids, config)
+        if args.order:
+            groups = layer_groups(repo, tracker, layers, config)[1]
+            print("\n".join(map(str, tracker_progress.start_order(groups))))
+            return 0
         if layers:
             sync(repo, config, tracker, layers, tracker_kids, labeled_issues(repo, config),
                  args.dry_run)
