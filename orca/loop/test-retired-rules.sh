@@ -12,20 +12,27 @@ export PROJECTS_JSON=$T/projects.json BOT_HOME=$T/home
 jq -n '{result: {items: [
   {number: 1, title: "alpha #5 build", description: "Wait: the per-build cap is 0.50 USD.", links: []},
   {number: 2, title: "no hit", description: "Spend is under 5 USD.", links: []},
-  {number: 3, title: "an item", description: "Waits for the owner", doneMeans: "the 0.50 usd cap is lifted", links: []}], nextCursor: "c2"}}' > items1.json
+  {number: 3, title: "an item", description: "Waits for the owner", doneMeans: "the 0.50 usd cap is lifted", links: []},
+  {number: 6, title: "waits", description: "d", wait: {text: "Waits for the 0.50 USD cap answer"}, links: []},
+  {number: 7, title: "asks", description: "d", question: "May the build pass 0.50 USD?", links: []},
+  {number: 8, title: "pad", description: "uses a padded phrase here", links: []},
+  {number: 9, title: "dot", description: "the string axb only", links: []},
+  {number: 10, title: "dot", description: "the string a.b here", links: []}], nextCursor: "c2"}}' > items1.json
 jq -n '{result: {items: [
   {number: 4, title: "page two", description: "Ask for ok before each Deploy", links: []},
   {number: 5, title: "x", description: "050 USD", links: [{kind: "url", url: "https://example.org/0.50 USD"}]}]}}' > items2.json
 jq -n '{result: {messages: [
   {type: "question", from_handle: "t7", subject: "spend", body: "May I spend 0.50 USD on this build?"},
   {type: "worker_done", from_handle: "t8", subject: "done", body: "Finished. Spent 3 USD."},
+  {type: "question", from_handle: "t11", subject: "Re: the 0.50 USD cap", body: "Ok."},
+  {type: "worker_done", from_handle: "t12", subject: "old", body: "Spent 0.30 of the 0.50 USD cap.", read: 1},
   {type: "status", from_handle: "t9", subject: "s", body: "0.50 USD", payload: null}]}}' > inbox.json
 cat > bin/orca <<'FAKE'
 #!/bin/bash
 case "$1 $2" in
   "bot item") [[ " $* " == *" --bot Test Bot "* ]] || exit 1
     if [[ " $* " == *" --cursor "* ]]; then cat items2.json; else cat items1.json; fi ;;
-  "orchestration inbox") cat inbox.json ;;
+  "orchestration inbox") [ -z "${INBOX_FAIL:-}" ] || exit 1; cat inbox.json ;;
   *) exit 1 ;;
 esac
 FAKE
@@ -50,7 +57,20 @@ check "a phrase is no pattern: 050 USD is no hit" "$(echo "$out" | grep -c '^RET
 check "a worker question hit" "$(echo "$out" | grep -c '^RETIRED report t7 question 0.50 USD$')" 1
 check "a worker report with no phrase: no line" "$(echo "$out" | grep -c ' t8 ')" 0
 check "a status mail is no worker report" "$(echo "$out" | grep -c ' t9 ')" 0
-check "one line per hit, 4 in all" "$(echo "$out" | grep -c '^RETIRED ')" 4
+check "a waiting item: wait.text hit" "$(echo "$out" | grep -c '^RETIRED item 6 0.50 USD$')" 1
+check "an item question hit" "$(echo "$out" | grep -c '^RETIRED item 7 0.50 USD$')" 1
+check "a mail hit in the subject, with an empty-of-phrase body" "$(echo "$out" | grep -c '^RETIRED report t11 question 0.50 USD$')" 1
+check "mail that is read is old: no line" "$(echo "$out" | grep -c ' t12 ')" 0
+check "one line per hit, 7 in all" "$(echo "$out" | grep -c '^RETIRED ')" 7
+printf '0.50 USD\n  padded phrase  \r\n' > home/retired-rules.txt
+out=$(run)
+check "a padded phrase is trimmed" "$(echo "$out" | grep -c '^RETIRED item 8 padded phrase$')" 1
+printf 'a.b\n' > home/retired-rules.txt
+out=$(run)
+check "a phrase is plain text: a.b hits a.b" "$(echo "$out" | grep -c '^RETIRED item 10 a.b$')" 1
+check "a phrase is plain text: a.b does not hit axb" "$(echo "$out" | grep -c '^RETIRED item 9 ')" 0
+printf '0.50 USD\n' > home/retired-rules.txt
+check "the inbox fails: exit 1, no RETIRED line" "$(INBOX_FAIL=1 bash "$HERE/retired_rules.sh" 2>/dev/null | grep -c RETIRED):$(INBOX_FAIL=1 bash "$HERE/retired_rules.sh" >/dev/null 2>&1; echo $?)" "0:1"
 check "no argument works with two projects" "$(run >/dev/null; echo $?)" 0
 printf '#!/bin/bash\nexit 1\n' > bin/orca
 run >"$T/o"; rc=$?

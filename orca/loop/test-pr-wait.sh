@@ -47,7 +47,9 @@ cat > prs.json <<J
  $(pr 31 b31 h17 MERGEABLE $N "$OK" "$(revb hX 'BLOCK 1. One blocking finding.')"),
  $(pr 32 b32 h32 MERGEABLE $N "$OK" "$(revb h32 'PASS. Nothing blocks.')"),
  $(pr 33 b33 h33 MERGEABLE $N "$OK" "$(revb h33 'BLOCK 1. One blocking finding.')"),
- $(pr 34 b34 h34 MERGEABLE $N "$BAD" "$(revb h34 'BLOCK 3. Three blocking findings.')")]
+ $(pr 34 b34 h34 MERGEABLE $N "$BAD" "$(revb h34 'BLOCK 3. Three blocking findings.')"),
+ $(pr 35 b35 h17 MERGEABLE $N "$BAD" "$(revb hX 'BLOCK 1. One blocking finding.')"),
+ $(pr 36 b36 h36 MERGEABLE $N "$OK" "$(revb h36 'PASS. Nothing here would BLOCK.')")]
 J
 # A real reviewer prompt: the spec cut to 200 characters. "review done: PR <n>" is far past the cut.
 long() { python3 -c 'import sys, json; print(json.dumps((sys.argv[1] + " x" * 200)[:200]))' "$1"; }   # a JSON string
@@ -141,6 +143,8 @@ check "BLOCK, then a push that is no merge of main: fix-review, not stalled-bloc
 check "the last review is PASS: no line" "$(line 32)" ""
 check "BLOCK, a FIX ROUND worker named in its task title: no line" "$(line 33)" ""
 check "BLOCK at head, CI fails: stalled-block" "$(line 34)" stalled-block
+check "BLOCK, CI fails, a push that is no merge of main after it: no line" "$(line 35)" ""
+check "a PASS review that holds the word BLOCK after its first word: no line" "$(line 36)" ""
 check "one WAIT line for a stalled PR" "$(echo "$out" | grep -c '^WAIT 28 ')" 1
 check "two projects and no --project: exit 2" "$(bash "$HERE/pr_wait.sh" >/dev/null 2>&1; echo $?)" 2
 o=$(bash "$HERE/pr_wait.sh" --project beta 2>/dev/null); rc=$?
