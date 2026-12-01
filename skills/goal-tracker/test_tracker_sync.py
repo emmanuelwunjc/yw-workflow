@@ -7,6 +7,7 @@ hooks/goal-tracker-selftest.py runs this file, so CI runs it too.
 """
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -231,7 +232,7 @@ def test_orphan_layer_found_by_the_migration_goes_through_sync():
     finally:
         tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
     assert links == [add(TRACKER, 206)], links
-    bars = ("PATCH", f"issues/{TRACKER}", {"body": RENDERED + "\n\nGoal: ship."})
+    bars = ("PATCH", f"issues/{TRACKER}", {"body": "Goal: ship.\n\n" + RENDERED})
     assert made == [add(206, 301), state(206, "open"), bars], made
 
 
@@ -468,15 +469,64 @@ def test_render_gives_one_bar_per_group_in_fixed_order():
     assert "- G: ██████████ 3 of 3 closed" in full, full
 
 
-def test_body_keeps_its_sections_and_has_no_ticket_rows():
-    body = "Goal: ship.\n\n## Order\nCore first.\n\n## How to add work\nx\n\n## Recount\ny"
-    first = tracker_progress.replace(body, RENDERED)
-    assert first == RENDERED + "\n\n" + body, first
+OLD_BODY = "Goal: ship.\n\n## Order\nCore first.\n\n## How to add work\nx\n\n## Recount\ny"
+
+
+def test_body_is_the_goal_line_then_the_bars_and_nothing_else():
+    goal = "Goal: ship the release. Due 2026-12-16."
+    first = tracker_progress.replace(goal, RENDERED)
+    assert first == goal + "\n\n" + RENDERED, first
     again = tracker_progress.replace(first, tracker_progress.render(GROUPS[1:]))
-    assert again == tracker_progress.render(GROUPS[1:]) + "\n\n" + body, again
-    for section in ("## Order", "## How to add work", "## Recount"):
-        assert section in again
-    assert not [line for line in again.splitlines() if line.startswith("| #")], again
+    assert again == goal + "\n\n" + tracker_progress.render(GROUPS[1:]), again
+    assert tracker_progress.replace(again, tracker_progress.render(GROUPS[1:])) == again
+    assert tracker_progress.replace("", RENDERED) == RENDERED
+    assert tracker_progress.replace(None, RENDERED) == RENDERED
+    assert tracker_progress.replace("\r\n" + RENDERED + "\r\n", RENDERED) == RENDERED
+
+
+def expect_refusal(body):
+    try:
+        got = tracker_progress.replace(body, RENDERED)
+    except ValueError as err:
+        assert tracker_progress.GUIDE in str(err), err
+        return
+    raise AssertionError(f"wrote {got!r}")
+
+
+def test_body_with_other_text_is_refused_so_nothing_is_lost():
+    expect_refusal(OLD_BODY)  # an old body with no markers
+    expect_refusal(RENDERED + "\n\n" + OLD_BODY)  # the shape #379 wrote: sections below the bars
+    expect_refusal("Goal: ship.\nDue: 2026-12-16.\n\n" + RENDERED)  # two lines above the bars
+    expect_refusal("Goal: ship.\n\n" + RENDERED + "\nNote.")  # text after the bars
+    expect_refusal(tracker_progress.END + "\n" + tracker_progress.START)  # markers out of order
+
+
+def test_sync_refuses_an_old_body_and_writes_no_body():
+    made = []
+    saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
+    tracker_sync.children_of = lambda repo, n: []
+    tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (RENDERED + "\n\n" + OLD_BODY, GROUPS)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            refused = tracker_sync.sync("o/r", CONFIG, TRACKER, LAYERS,
+                                        [layer_issue(lb) for lb in LAYERS], [], True)
+    finally:
+        tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
+    assert tracker_progress.GUIDE in refused, refused
+    assert not [c for c in made if "body" in c[2]], made
+
+
+def test_skill_names_the_doc_and_moves_the_old_text_before_the_sync():
+    text = (HERE / "SKILL.md").read_text(encoding="utf-8")
+    guide = tracker_progress.GUIDE
+    assert guide in text, guide
+    setup = text[text.index("### 3."):text.index("#### The progress bars")]
+    for part in ("Done means", "Order", "How to add work", "recount"):
+        assert part in setup, part
+    moving = text[text.index("#### Moving an existing tracker"):text.index("### 4.")]
+    assert guide in moving, moving
+    assert moving.index(guide) < moving.index("--sync"), moving
 
 
 def test_start_order_is_layer_order_then_sub_issue_order():
@@ -502,7 +552,7 @@ def test_order_dry_run_prints_the_start_order():
     saved = tracker_sync.children_of, tracker_sync.gh, tracker_sync.run
     made = []
     tracker_sync.children_of = lambda repo, n: kids.get(n, [])
-    tracker_sync.gh = lambda *args: '{"body": "Goal."}'
+    tracker_sync.gh = lambda *args: json.dumps({"body": OLD_BODY})  # body text is never read
     tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
     text = HEAD + '  "slice:docs": "Layer: Docs"\n  "slice:core": "Layer: Core"\n'
     try:
@@ -510,6 +560,41 @@ def test_order_dry_run_prints_the_start_order():
     finally:
         tracker_sync.children_of, tracker_sync.gh, tracker_sync.run = saved
     assert (code, out.split(), made) == (0, ["9", "4", "7", "3"], []), (code, out, made)
+
+
+def run_main_on_old_body(argv, body=OLD_BODY):
+    """main() on a tracker with layer Core and an unlabeled #5, whose body holds old sections."""
+    kids = {12: [issue(201, [], title="Layer: Core"), issue(5, [])]}
+    saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
+    tracker_sync.children_of = lambda repo, n: kids.get(n, [])
+    tracker_sync.run = lambda repo, call, dry_run, note="": {}
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (body, GROUPS)
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            code, out = run_main(argv, [issue(401, [], title="Lost ticket")])
+    finally:
+        tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
+    return code, out, err.getvalue()
+
+
+def test_refused_body_exits_1_and_keeps_the_warnings_and_the_unlabeled_list():
+    # The first --migrate of an old tracker meets the refusal (SKILL.md cuts the body
+    # last), so the list of issues to label must still print, and the exit code is 1.
+    for argv in (["--migrate", "--dry-run"], ["--sync", "--dry-run"]):
+        code, out, err = run_main_on_old_body(argv)
+        assert code == 1, (argv, code, out, err)
+        assert "#5 under #12 has no slice: label (give it one: --label 5=slice:<part>)" in out, \
+            (argv, out)
+        assert tracker_progress.GUIDE in err, (argv, err)
+    assert "#401 has no slice: label (Lost ticket)" in out, out
+
+
+def test_a_body_already_cut_exits_0_with_nothing_on_stderr():
+    # After the last migration step cuts the body, the same runs must pass.
+    for argv in (["--migrate", "--dry-run"], ["--sync", "--dry-run"]):
+        code, out, err = run_main_on_old_body(argv, "Goal: ship. Due 2026-12-16.\n\n" + RENDERED)
+        assert (code, err) == (0, ""), (argv, code, out, err)
 
 
 failed = []

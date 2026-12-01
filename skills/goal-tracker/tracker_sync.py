@@ -16,8 +16,10 @@ events: opened, labeled, unlabeled, closed and reopened. Each run:
   - moves an issue with no slice: label out of its layer, back under the tracker,
   - skips an issue with two or more slice: labels, with a warning line,
   - closes each layer whose issues are all closed, and reopens it if not.
-  - writes one progress bar per layer into the tracker body, between its
-    markers, when a bar changed (tracker_progress.py).
+  - writes the tracker body when a bar changed: at most one goal line, then
+    one progress bar per layer (tracker_progress.py). It refuses a body with
+    any other text and exits 1, so text nobody moved to docs/tracker.md is
+    never cut. The moves above, the warnings and the list below still happen.
 
 --order prints the open tickets in start order, one per line, and writes
 nothing: layer order of the map file, then sub-issue order in each layer.
@@ -303,6 +305,7 @@ def layer_groups(repo, tracker, layers, config):
 
 
 def sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new=()):
+    """Run the plan. Returns the refusal message when the body was not written, else ""."""
     # A layer is a child of the tracker, an orphan the migration found among the
     # labeled issues, or new. tracker_kids is read before the orphans are linked.
     states = {k["number"]: k["state"] for k in [*issues, *tracker_kids]}
@@ -315,11 +318,15 @@ def sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new=()):
         moved = call[2].get("sub_issue_id")
         run(repo, call, dry_run, f"  # moves #{number_of[moved]}" if moved else "")
     body, groups = layer_groups(repo, tracker, layers, config)  # read after the moves
-    bars = tracker_progress.replace(body, tracker_progress.render(groups))
+    try:
+        bars, refused = tracker_progress.replace(body, tracker_progress.render(groups)), ""
+    except ValueError as err:  # the warnings still print, and main() exits 1
+        bars, refused = body, str(err)
     if bars != body:
         calls.append(("PATCH", f"issues/{tracker}", {"body": bars}))
         run(repo, calls[-1], dry_run, "  # writes the progress bars")
     print("\n".join(warnings + [f"{len(calls)} calls"]))
+    return refused
 
 
 def migrate(repo, config, tracker, extra, dry_run):
@@ -344,7 +351,7 @@ def migrate(repo, config, tracker, extra, dry_run):
         run(repo, ("POST", f"issues/{number}/labels", {"labels": [label]}), dry_run)
         issues.append(dict(by_number[number], labels=by_number[number]["labels"] + [label]))
     new = [layers[label] for label in create]
-    sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new)
+    return sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new)
 
 
 def main():
@@ -371,17 +378,21 @@ def main():
     try:
         tracker, config, exempt = load_config(args.config)
         if args.migrate:
-            migrate(repo, config, tracker, parse_label_pairs(args.label, config), args.dry_run)
-            return 0
+            refused = migrate(repo, config, tracker, parse_label_pairs(args.label, config),
+                              args.dry_run)
+            if refused:
+                print(refused, file=sys.stderr)
+            return 1 if refused else 0
         tracker_kids = children_of(repo, tracker)
         layers = find_layers(tracker_kids, config)
         if args.order:
             groups = layer_groups(repo, tracker, layers, config)[1]
             print("\n".join(map(str, tracker_progress.start_order(groups))))
             return 0
+        refused = ""
         if layers:
-            sync(repo, config, tracker, layers, tracker_kids, labeled_issues(repo, config),
-                 args.dry_run)
+            refused = sync(repo, config, tracker, layers, tracker_kids,
+                           labeled_issues(repo, config), args.dry_run)
         else:
             print(f"#{tracker} has no layer issues yet, run --migrate first. Nothing synced.")
         lost = unlabeled(rows(f"repos/{repo}/issues?state=open&per_page=100"),
@@ -391,7 +402,9 @@ def main():
         return 1
     if lost:
         print("\n".join(lost))
-    return 1 if lost and args.strict else 0
+    if refused:
+        print(refused, file=sys.stderr)
+    return 1 if refused or (lost and args.strict) else 0
 
 
 if __name__ == "__main__":
