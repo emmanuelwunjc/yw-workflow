@@ -16,8 +16,10 @@ events: opened, labeled, unlabeled, closed and reopened. Each run:
   - moves an issue with no slice: label out of its layer, back under the tracker,
   - skips an issue with two or more slice: labels, with a warning line,
   - closes each layer whose issues are all closed, and reopens it if not.
-  - writes one progress bar per layer into the tracker body, between its
-    markers, when a bar changed (tracker_progress.py).
+  - writes the tracker body when a bar changed: at most one goal line, then
+    one progress bar per layer (tracker_progress.py). It refuses a body with
+    any other text and exits 1, so text nobody moved to docs/tracker.md is
+    never cut. The moves above are already made by then.
 
 --order prints the open tickets in start order, one per line, and writes
 nothing: layer order of the map file, then sub-issue order in each layer.
