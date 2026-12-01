@@ -3,7 +3,7 @@ name: goal-tracker
 description: Set up a pinned goal tracker issue whose progress bars update with no hand edits, from layer sub-issues, one slice label per work issue, and a sync script. Use when the owner asks for a "north star tracker", a "pinned tracker", a "progress bar issue", a "goal tracker", to "track a project to done", to "make this issue a tracker", or to follow the "tracker style", or when a backlog serves one goal with a target date and more than one part.
 origin: authored
 tags: [github-issues, tracker, sub-issues, progress, planning]
-version: 1.2.0
+version: 1.3.0
 ---
 
 # Goal tracker
@@ -42,8 +42,8 @@ list is enough there.
 - The tracker tells the owner how far the goal is, one bar per group. No
   session takes it.
 
-A session starts from the free work check. It reads the tracker body to pick
-the `slice:` label of a new ticket. A start-order reader (e.g. the sweep of
+A session starts from the free work check. It reads `docs/tracker.md` (step 3)
+to pick the `slice:` label of a new ticket. A start-order reader (e.g. the sweep of
 twenty's `~/.orca/bots/twenty/skills/loop.sh`) reads the start order from the
 layers with `--order` (step 3).
 
@@ -56,8 +56,8 @@ Ask each question as checkboxes, with the recommended option marked.
 - **Do tooling tickets go on the tracker?** Options: yes, as their own
   `Layer: Tooling` (recommended), or no, they stay off.
   Ask once, so the layer list does not change after the build.
-- **Is this format right?** Show a draft of the top issue body (step 3) and
-  the layer list (step 4). Options: yes, build it (recommended once the draft
+- **Is this format right?** Show a draft of the top issue's goal line, the
+  repo doc `docs/tracker.md` (step 3) and the layer list (step 4). Options: yes, build it (recommended once the draft
   is shown), or change it first. #81, a retro of the edsim-paper session
   that built the tracker three times, asks for this: "Show the owner the
   tracker format before building it".
@@ -75,12 +75,19 @@ whole paper parts had no ticket". It names the acknowledgments, the data and
 code availability statement, one approval per state, the arXiv form fields,
 and the owner's read of the draft.
 
-### 3. The top issue
+### 3. The top issue, and the repo doc for agents
 
-Its body has these parts, each one short:
+The top issue is for the owner. Its body holds at most one goal line, then the
+progress bars, and nothing else. The goal line names the goal and the due
+date, e.g. `Goal: v2 is out. Due 2026-12-16.` The sync script writes the bars
+(below). The body holds no ticket rows and no how-to: every detail of a ticket
+(what it does, its state, an owner step, notes) lives in the ticket itself.
 
-- **Goal.** One sentence: the goal is met when every sub-issue is closed.
-- **Target.** The date, and what comes after it.
+The how-to is for agents, so it lives in the repo, in `docs/tracker.md`. Write
+that doc in the setup, in the same PR as the map file (step 6). It has these
+parts, each one short:
+
+- **The tracker.** The top issue's number, and its link.
 - **Done means.** When one item counts as done, e.g. its PR merged after a
   review that passed.
 - **Order.** The layers in time order. A new part goes where it happens in
@@ -91,19 +98,19 @@ Its body has these parts, each one short:
 
       gh api 'repos/<owner>/<repo>/issues/<n>/sub_issues?per_page=100' --paginate --jq '.[] | "\(.number) \(.title) \(.sub_issues_summary.completed)/\(.sub_issues_summary.total)"'
 
-On top of these parts, the sync script writes the progress bars (below).
-The body holds nothing else: no ticket rows. Every detail of a ticket (what
-it does, its state, an owner step, notes) lives in the ticket itself.
-
-Pin it: `gh issue pin <n>`.
+Pin the issue: `gh issue pin <n>`.
 
 #### The progress bars
 
 Each `--sync` run writes one bar per group between two marker lines,
-`<!-- tracker-progress:start -->` and `<!-- tracker-progress:end -->`. The
-first run puts them on top of the body. Each later run replaces only the text
-between the markers, so Goal, Order, How to add work and Recount stay as
-written. The run writes the body only when a bar changed.
+`<!-- tracker-progress:start -->` and `<!-- tracker-progress:end -->`, below
+the goal line. The run writes the body only when a bar changed.
+
+The run keeps one line of text above the markers as the goal line. If the body
+holds any other text (a second line, a section, text below the bars), the run
+writes no body and exits 1, with a message that says to move the text into
+`docs/tracker.md`. The moves and layer states of that run are already made. So
+a sync never cuts text that nobody moved.
 
 A group is a layer issue (step 4). Its bar counts the layer's sub-issues, in
 the order of the map file (step 6), e.g.:
@@ -127,25 +134,26 @@ runs `--order` on a tracker of this shape.
 
 #### Moving an existing tracker
 
-An old tracker body may hold ticket details, e.g. a per-ticket table with
-notes or an owner step. The first `--sync` puts the bars on top and leaves
-the old text below them. Before that run, move each detail into its ticket,
-so nothing is lost when you cut the old text:
+An old tracker body may hold ticket details (e.g. a per-ticket table with notes
+or an owner step) and how-to sections (Order, How to add work, Recount). The
+sync refuses such a body, so move every line out of it first:
 
-1. For each row or line of the old body that names a ticket, compare it to
+1. Write `docs/tracker.md` (step 3). Move into it each how-to section of the
+   old body: Done means, Order, How to add work, Recount. Merge it before the
+   next step cuts the body.
+2. For each row or line of the old body that names a ticket, compare it to
    the ticket. Add each fact the ticket lacks as a comment on it, e.g.
    `gh issue comment <n> --body "From the tracker body: <the fact>"`.
-2. Make one layer issue per group (step 4), with the migration (step 7).
-3. Move each fact about a group that names no ticket into the body of its
+3. Make one layer issue per group (step 4), with the migration (step 7).
+4. Move each fact about a group that names no ticket into the body of its
    layer issue, e.g. a due date (`Due: 2026-12-16/17`) or a done means line.
    Use `gh issue edit <layer> --body-file <file>`.
-4. Put each ticket under its layer, in the old start order. Give it the
+5. Put each ticket under its layer, in the old start order. Give it the
    `slice:` label of its group.
-5. Check `python3 tools/tracker_sync.py --order` against the old order.
-6. Read the old body once more. Each line must now be in a ticket, in a
-   layer body, or in a section that stays. Then run `--sync`, and cut the old
-   rows from the body. Keep Goal, Target, Done means, Order, How to add work
-   and Recount, each short.
+6. Check `python3 tools/tracker_sync.py --order` against the old order.
+7. Read the old body once more. Each line must now be in `docs/tracker.md`,
+   in a ticket, or in a layer body. Then cut the body to the goal line with
+   `gh issue edit <n> --body "<goal line>"`, and run `--sync`.
 
 ### 4. One layer issue per part, and why
 
@@ -223,8 +231,8 @@ Each `--sync` run puts the whole tracker in order:
 - It closes each layer whose issues are all closed, and reopens it if not.
   A layer with no issues closes at once: the script asks whether all its
   issues are closed, and that is true of an empty layer.
-- Then it writes the progress bars into the top issue body (step 3), only
-  when a bar changed.
+- Then it writes the goal line and the progress bars into the top issue body
+  (step 3), only when a bar changed. It refuses a body with other text.
 
 The workflow is optional. It runs `--sync` on each of its five issue events.
 Without it, run the script by hand from the repo root after issues change:
