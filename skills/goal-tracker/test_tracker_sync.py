@@ -492,17 +492,25 @@ def test_a_layer_becomes_a_group():
 
 def test_order_dry_run_prints_the_start_order():
     # The allow-order dry run: --order reads a tracker of layers and prints the
-    # open tickets in start order, one per line. It writes nothing.
-    saved = tracker_sync.children_of, tracker_sync.layer_groups, tracker_sync.run
+    # open tickets in start order, one per line. It writes nothing. Only the
+    # GitHub reads are stubbed. The map lists Docs (202) before Core (201), and
+    # the sub-issues are in no number order, so both orders come from the code.
+    kids = {12: [layer_issue("slice:core"), layer_issue("slice:docs")],
+            202: [issue(9, ["slice:docs"]), issue(4, ["slice:docs"]),
+                  issue(6, ["slice:docs"], "closed")],
+            201: [issue(7, ["slice:core"]), issue(3, ["slice:core"])]}
+    saved = tracker_sync.children_of, tracker_sync.gh, tracker_sync.run
     made = []
-    tracker_sync.children_of = lambda repo, n: [layer_issue("slice:core")] if n == 12 else []
-    tracker_sync.layer_groups = lambda repo, t, layers, config: ("", GROUPS)
+    tracker_sync.children_of = lambda repo, n: kids.get(n, [])
+    tracker_sync.gh = lambda *args: '{"body": "Goal."}'
     tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
+    text = HEAD + '  "slice:docs": "Layer: Docs"\n  "slice:core": "Layer: Core"\n'
     try:
-        code, out = run_main(["--order"], [])
+        code, out = run_main(["--order"], [], text)
     finally:
-        tracker_sync.children_of, tracker_sync.layer_groups, tracker_sync.run = saved
-    assert (code, out.split(), made) == (0, ["3", "8", "4"], []), (code, out, made)
+        tracker_sync.children_of, tracker_sync.gh, tracker_sync.run = saved
+    assert (code, out.split(), made) == (0, ["9", "4", "7", "3"], []), (code, out, made)
+
 
 failed = []
 for name, test in list(globals().items()):
