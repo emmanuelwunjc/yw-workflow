@@ -221,16 +221,32 @@ def test_orphan_layer_found_by_the_migration_goes_through_sync():
     issues = [orphan, work] + filler_issues(202)
     layers, links, _ = tracker_sync.plan_layers(CONFIG, kids, issues, TRACKER)
     made = []
-    saved = tracker_sync.children_of, tracker_sync.run
+    saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.table_groups
     tracker_sync.children_of = lambda repo, n: [i for i in issues if i["number"] == 500 + n]
     tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
+    tracker_sync.table_groups = lambda repo, t, layers, config: ("Goal: ship.", GROUPS)
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             tracker_sync.sync("o/r", CONFIG, TRACKER, layers, kids, issues, True)
     finally:
-        tracker_sync.children_of, tracker_sync.run = saved
+        tracker_sync.children_of, tracker_sync.run, tracker_sync.table_groups = saved
     assert links == [add(TRACKER, 206)], links
-    assert made == [add(206, 301), state(206, "open")], made
+    table = ("PATCH", f"issues/{TRACKER}", {"body": RENDERED + "\n\nGoal: ship."})
+    assert made == [add(206, 301), state(206, "open"), table], made
+
+
+def test_sync_writes_no_body_when_the_table_is_current():
+    made = []
+    saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.table_groups
+    tracker_sync.children_of = lambda repo, n: []
+    tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
+    tracker_sync.table_groups = lambda repo, t, layers, config: (RENDERED, GROUPS)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            tracker_sync.sync("o/r", CONFIG, TRACKER, LAYERS, [layer_issue(lb) for lb in LAYERS], [], True)
+    finally:
+        tracker_sync.children_of, tracker_sync.run, tracker_sync.table_groups = saved
+    assert not [c for c in made if "body" in c[2]], made
 
 
 def test_label_pairs_parse_and_reject_unknown_labels():
@@ -428,6 +444,134 @@ def test_map_file_reads_the_exempt_list():
 def test_default_map_file_is_relative_to_the_repo_root():
     assert tracker_sync.DEFAULT_CONFIG == Path(".github/tracker-layers.yml"), \
         tracker_sync.DEFAULT_CONFIG
+
+
+
+# The per-ticket table of the tracker body (#379). tracker_table.py holds it.
+import tracker_table  # noqa: E402
+
+
+def ticket(number, state="open", labels=(), branches=0, prs=(), title=None, body=""):
+    return {"number": number, "title": title or f"Ticket {number}", "state": state,
+            "labels": list(labels), "branches": branches, "body": body,
+            "prs": [{"number": n, "url": f"https://github.com/o/r/pull/{n}"} for n in prs]}
+
+
+def test_state_comes_from_github_data():
+    pr = "PR open: [PR 7](https://github.com/o/r/pull/7)"
+    cases = [(ticket(1), "open"),
+             (ticket(1, branches=1), "worker on it"),
+             (ticket(1, branches=1, prs=[7]), pr),
+             (ticket(1, labels=["needs-owner"], prs=[7]), "waits on owner"),
+             (ticket(1, "closed", labels=["needs-owner"], prs=[7]), "closed")]
+    for item, want in cases:
+        assert tracker_table.state(item) == want, (item, tracker_table.state(item), want)
+
+
+
+GROUPS = [{"title": "Layer: Core", "due": "2026-12-16", "done": "The core runs",
+           "tickets": [ticket(5, "closed", title="Make the core"),
+                       ticket(3, prs=[7], title="Fix #9 | the core",
+                              body="## ELI5\nIt fixes #9. Then more.\n\n## What\nx")]},
+          {"title": "Layer: Docs", "due": "", "done": "",
+           "tickets": [ticket(4, labels=["needs-owner"], title="Write docs")]}]
+RENDERED = """<!-- tracker-table:start -->
+### Layer: Core
+
+Due: 2026-12-16. Done means: The core runs.
+Progress: 1/2 closed.
+
+| # | Ticket | What it does | State | Owner step | Notes |
+|---|---|---|---|---|---|
+| 1 | #5 Make the core |  | closed |  |  |
+| 2 | #3 Fix issue 9 \\| the core | It fixes issue 9. | PR open: [PR 7](https://github.com/o/r/pull/7) |  |  |
+
+### Layer: Docs
+
+Progress: 0/1 closed.
+
+| # | Ticket | What it does | State | Owner step | Notes |
+|---|---|---|---|---|---|
+| 3 | #4 Write docs |  | waits on owner | Read the ticket and answer its question |  |
+<!-- tracker-table:end -->"""
+
+
+def test_render_gives_one_section_per_group_with_a_row_per_ticket():
+    got = tracker_table.render(GROUPS)
+    assert got == RENDERED, "\n" + got
+
+
+def test_layer_body_gives_due_date_and_done_means():
+    body = "The core.\r\nDue: 2026-12-16\r\nDone means: The core runs.\r\n"
+    assert tracker_table.layer_fields(body) == ("2026-12-16", "The core runs.")
+    assert tracker_table.layer_fields(None) == ("", "")
+
+
+def test_start_order_parses_a_rendered_body_back():
+    body = "Goal: x. See #77.\n\n" + RENDERED + "\n\n## Order\n| 9 | #66 |\n"
+    assert tracker_table.start_order(body) == [5, 3, 4]
+
+
+
+def test_a_second_render_keeps_hand_cells_and_recounts_state():
+    edited = RENDERED.replace("| 2 | #3 Fix issue 9 \\| the core | It fixes issue 9. |",
+                              "| 2 | #3 Fix issue 9 \\| the core | Fixes the core. |")
+    edited = edited.replace("question |  |", "question | Waits for #3 |")
+    assert edited.count("Fixes the core") == 1 and "Waits for #3" in edited
+    groups = [dict(GROUPS[0], tickets=[GROUPS[0]["tickets"][0],
+                                       dict(GROUPS[0]["tickets"][1], state="closed")]),
+              GROUPS[1]]
+    got = tracker_table.render(groups, "Goal.\n\n" + edited)
+    assert "Progress: 2/2 closed." in got, got
+    assert "| 2 | #3 Fix issue 9 \\| the core | Fixes the core. | closed |  |  |" in got, got
+    assert "waits on owner | Read the ticket and answer its question | Waits for issue 3 |" in got
+    assert tracker_table.render(GROUPS, RENDERED) == RENDERED  # a rerun changes nothing
+
+
+def test_replace_keeps_the_text_outside_the_markers():
+    body = "Goal: ship.\n\n## Order\nCore first.\n\n## How to add work\nx\n\n## Recount\ny"
+    first = tracker_table.replace(body, RENDERED)
+    assert first == RENDERED + "\n\n" + body, first
+    again = tracker_table.replace(first, tracker_table.render(GROUPS[1:]))
+    assert again.endswith("\n\n" + body) and "Layer: Core" not in again, again
+    for section in ("## Order", "## How to add work", "## Recount"):
+        assert section in again
+
+
+# The ALLOW filter of twenty's ~/.orca/bots/twenty/skills/loop.sh (owner rule
+# 2026-12-01), copied as it stands: rows are lines that start with "| <digit>",
+# each "#<digits>" in them left to right, kept when open, then every other open
+# sub-issue. If loop.sh changes its filter, change this copy too.
+TWENTY_ALLOW = ('.data.repository.issue as $i | [$i.subIssues.nodes[]|select(.state=="OPEN")|.number] as $open'
+                ' | [$i.body|split("\\n")[]|select(test("^\\\\| *[0-9]"))|scan("#([0-9]+)")[0]|tonumber] as $rows'
+                ' | reduce (($rows|map(select(. as $n|$open|any(.==$n)))) + $open)[] as $n'
+                ' ([]; if any(.[]; .==$n) then . else .+[$n] end) | .[]')
+
+
+def test_twenty_start_order_reader_gets_the_same_order():
+    import json
+    import subprocess
+    first = dict(GROUPS[0]["tickets"][0], body="## ELI5\nIt waits for #4.")  # 4 is a later row
+    groups = [dict(GROUPS[0], tickets=[first, GROUPS[0]["tickets"][1]]), GROUPS[1]]
+    body = "Goal: x.\n\n" + tracker_table.render(groups)
+    nodes = [{"number": n, "state": s} for n, s in [(4, "OPEN"), (3, "OPEN"), (5, "CLOSED")]]
+    data = {"data": {"repository": {"issue": {"body": body, "subIssues": {"nodes": nodes}}}}}
+    done = subprocess.run(["jq", "-r", TWENTY_ALLOW], input=json.dumps(data),
+                          capture_output=True, text=True, check=True)
+    assert done.stdout.split() == ["3", "4"], done.stdout
+    assert [n for n in tracker_table.start_order(body) if n in (3, 4)] == [3, 4]
+
+
+
+def test_a_graphql_issue_becomes_a_ticket():
+    node = {"number": 3, "title": "T", "state": "OPEN", "body": None,
+            "labels": {"nodes": [{"name": "needs-owner"}]},
+            "linkedBranches": {"totalCount": 2},
+            "closedByPullRequestsReferences": {"nodes": [
+                {"number": 7, "url": "https://github.com/o/r/pull/7", "state": "OPEN"},
+                {"number": 8, "url": "https://github.com/o/r/pull/8", "state": "MERGED"}]}}
+    assert tracker_table.from_graphql(node) == dict(
+        ticket(3, labels=["needs-owner"], branches=2, prs=[7], title="T"), state="OPEN")
 
 
 failed = []

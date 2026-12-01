@@ -3,7 +3,7 @@ name: goal-tracker
 description: Set up a pinned goal tracker issue whose progress bars update with no hand edits, from layer sub-issues, one slice label per work issue, and a sync script. Use when the owner asks for a "north star tracker", a "pinned tracker", a "progress bar issue", a "goal tracker", to "track a project to done", to "make this issue a tracker", or to follow the "tracker style", or when a backlog serves one goal with a target date and more than one part.
 origin: authored
 tags: [github-issues, tracker, sub-issues, progress, planning]
-version: 1.1.0
+version: 1.2.0
 ---
 
 # Goal tracker
@@ -16,6 +16,8 @@ The pattern comes from the tracker of edsim-paper, a private repo, read
 2026-11-15. The code beside this file is a general copy of its code:
 
 - `tracker_sync.py`: the sync logic.
+- `tracker_table.py`: the per-ticket table of the top issue body, and its
+  parse rule.
 - `test_tracker_sync.py`: its offline self-check. CI runs it through
   `hooks/goal-tracker-selftest.py`.
 - `tracker.yml`: the optional workflow.
@@ -37,11 +39,13 @@ list is enough there.
 - The repo's free work check (skill `handoff`) tells the next session which
   ticket to take. A ticket's state is on GitHub: a "blocked by" link, a
   `needs-owner` label, a linked branch.
-- The tracker tells the owner how far the goal is. No session takes it, and
-  no session starts its work from it.
+- The tracker tells the owner how far the goal is, ticket by ticket. No
+  session takes it.
 
-A session starts from the free work check. It reads the tracker body only to
-pick the `slice:` label of a new ticket.
+A session starts from the free work check. It reads the tracker body to pick
+the `slice:` label of a new ticket. A start-order reader (e.g. twenty's
+`~/.orca/bots/twenty/skills/loop.sh`) reads the order of the table rows
+(step 3).
 
 ## Setup
 
@@ -87,7 +91,51 @@ Its body has these parts, each one short:
 
       gh api 'repos/<owner>/<repo>/issues/<n>/sub_issues?per_page=100' --paginate --jq '.[] | "\(.number) \(.title) \(.sub_issues_summary.completed)/\(.sub_issues_summary.total)"'
 
+On top of these parts, the sync script writes the ticket table (below).
+
 Pin it: `gh issue pin <n>`.
+
+#### The ticket table
+
+Each `--sync` run writes the table between two marker lines,
+`<!-- tracker-table:start -->` and `<!-- tracker-table:end -->`. The first
+run puts it on top of the body. Each later run replaces only the text between
+the markers, so Goal, Order, How to add work and Recount stay as written.
+
+The table has one section per layer, in the order of the map file (step 6):
+
+- A heading: the layer title.
+- The due date and done means, from the `Due:` and `Done means:` lines of
+  the layer issue body. A layer with neither line gets no line here.
+- A progress line, e.g. `Progress: 3/7 closed.`, recounted on each run.
+- One row per work issue, in the order of the layer's sub-issues on GitHub.
+  That is the start order. Drag a sub-issue in the layer to change it.
+
+The columns:
+
+| Column | What the sync writes |
+|---|---|
+| # | The start position, counted from 1 over the whole table. |
+| Ticket | `#<number>` and the title. |
+| What it does | The first sentence of the `## ELI5` section (else of the body). A hand edit stays. |
+| State | `closed`, `waits on owner` (a `needs-owner` label), `PR open: [PR n](link)`, `worker on it` (a branch linked with `gh issue develop`), or `open`. |
+| Owner step | Blank unless the state is `waits on owner`. A hand edit stays. |
+| Notes | Blank at first. A hand edit stays. |
+
+The parse rule, for any script that reads start order from the table:
+
+- A ticket row is a line that starts with `| <digits> |`.
+- Its second cell starts with `#<number>`, the ticket. The sync writes every
+  other `#<digits>` in the row as `issue <digits>`, so the ticket is the only
+  `#<digits>` in its row.
+- The start order is the ticket numbers of the rows, top to bottom.
+- Only the lines between the markers count.
+
+`tracker_table.start_order(body)` applies this rule. Its test also runs the
+`jq` filter of twenty's `loop.sh` (which reads each `#<digits>` of each line
+that starts with `| <digit>`) on a rendered body, and gets the same order.
+Put no other line that starts with `| <digit>` in the body, because that
+reader reads the whole body.
 
 The sync script never closes the top issue. Close it by hand when all its
 layers are closed.
@@ -153,7 +201,7 @@ Any other line, or a key given twice, stops the script with its line number.
 
 Copy from this folder, once per repo:
 
-- `tracker_sync.py` to `tools/tracker_sync.py`.
+- `tracker_sync.py` and `tracker_table.py` to `tools/`.
 - `tracker.yml` to `.github/workflows/tracker.yml`, only if the owner said
   yes in step 1.
 
@@ -168,6 +216,8 @@ Each `--sync` run puts the whole tracker in order:
 - It closes each layer whose issues are all closed, and reopens it if not.
   A layer with no issues closes at once: the script asks whether all its
   issues are closed, and that is true of an empty layer.
+- Then it writes the ticket table into the top issue body (step 3), only
+  when the table changed.
 
 The workflow is optional. It runs `--sync` on each of its five issue events.
 Without it, run the script by hand from the repo root after issues change:
