@@ -16,13 +16,16 @@ events: opened, labeled, unlabeled, closed and reopened. Each run:
   - moves an issue with no slice: label out of its layer, back under the tracker,
   - skips an issue with two or more slice: labels, with a warning line,
   - closes each layer whose issues are all closed, and reopens it if not.
-  - writes the tracker body when a bar changed: at most one goal line, then
-    one progress bar per layer (tracker_progress.py). It refuses a body with
-    any other text and exits 1, so text nobody moved to docs/tracker.md is
-    never cut. The moves above, the warnings and the list below still happen.
+  - writes the tracker body when it differs from the ELI5 line then the goal
+    line (tracker_progress.py): it cuts the bar block of older versions. It
+    refuses a body with any other text, no ELI5 line or no goal line, and
+    exits 1, so text nobody moved to docs/tracker.md is never cut. The moves
+    above, the warnings and the list below still happen.
 
 --order prints the open tickets in start order, one per line, and writes
 nothing: layer order of the map file, then sub-issue order in each layer.
+--counts prints "<layer title>: <closed> of <total> closed", one line per
+layer, and writes nothing. Both read the layer issues, never the body.
   Layer issues (known by title) and the tracker itself are never moved.
   Before the migration (no layers under the tracker) it does nothing.
 
@@ -72,13 +75,14 @@ DEFAULT_CONFIG = Path(".github/tracker-layers.yml")
 # stops the script. It never guesses at YAML. A blank line or a # comment line
 # is skipped. A leading BOM and a \r before each line end are removed.
 TRACKER_LINE = re.compile(r"tracker: ([1-9][0-9]*)")
+BODY_LINE = "body: none"  # the repo opts out: --sync never writes the tracker body
 HEADING_LINE = "layers:"
 EXEMPT_LINE = "exempt:"
 EXEMPT_ITEM = re.compile(r'  - "([^"\\\x00-\x1f\x7f]+)"')
 LAYER_LINE = re.compile(r'  "(slice:[a-z0-9-]+)": "([^"\\\x00-\x1f\x7f]+)"')
 ACCEPTED = ('Write tracker: <number of the top issue>, then layers:, then each layer as '
             '"slice:<part>": "<title>" in double quotes, indented two spaces. '
-            'An optional exempt: line takes - "<label>" lines, indented two spaces.')
+            'An optional body: none line stops body writes. An optional exempt: line takes - "<label>" lines, indented two spaces.')
 SLICE = "slice:"
 # Labels of issues that serve the work but are no work item, so no tracker lists them.
 # "lane" left this list when lane issues retired (#228, from twenty #672).
@@ -91,7 +95,9 @@ def slices_of(labels):
 
 
 def load_config(path):
-    """Return (tracker number, {slice label: layer title}, [exempt labels]) from the map file.
+    """Return (tracker number, {slice label: layer title}, [exempt labels], write body?).
+
+    The last item is False when the map file has the line "body: none".
 
     Raises ValueError for a missing file, a line in any form but the accepted
     ones (see ACCEPTED), a key given twice, or no tracker line.
@@ -100,7 +106,7 @@ def load_config(path):
         text = Path(path).read_bytes().decode("utf-8-sig")  # drops a BOM, keeps each \r
     except OSError as err:
         raise ValueError(f"{path}: cannot read the map file ({err.strerror}).") from err
-    tracker, entries, exempt, seen, section = None, {}, [], {}, None
+    tracker, entries, exempt, seen, section, write_body = None, {}, [], {}, None, True
     for number, line in enumerate(text.split("\n"), 1):
         line = line.removesuffix("\r")
         if not line.strip() or line.lstrip().startswith("#"):
@@ -109,6 +115,8 @@ def load_config(path):
         item_match = EXEMPT_ITEM.fullmatch(line)
         if tracker_match:
             key, tracker, section = "tracker", int(tracker_match[1]), None
+        elif line == BODY_LINE:
+            key, section, write_body = "body", None, False
         elif line in (HEADING_LINE, EXEMPT_LINE):
             key = section = line
         elif layer_match and section == HEADING_LINE:
@@ -125,7 +133,7 @@ def load_config(path):
         seen[key] = number
     if tracker is None:
         raise ValueError(f"{path}: no tracker line. {ACCEPTED}")
-    return tracker, entries, exempt
+    return tracker, entries, exempt, write_body
 
 
 def one_per_title(issues, title):
@@ -304,7 +312,7 @@ def layer_groups(repo, tracker, layers, config):
     return json.loads(gh(f"repos/{repo}/issues/{tracker}"))["body"] or "", groups
 
 
-def sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new=()):
+def sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new=(), write_body=True):
     """Run the plan. Returns the refusal message when the body was not written, else ""."""
     # A layer is a child of the tracker, an orphan the migration found among the
     # labeled issues, or new. tracker_kids is read before the orphans are linked.
@@ -319,17 +327,21 @@ def sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new=()):
         run(repo, call, dry_run, f"  # moves #{number_of[moved]}" if moved else "")
     body, groups = layer_groups(repo, tracker, layers, config)  # read after the moves
     try:
-        bars, refused = tracker_progress.replace(body, tracker_progress.render(groups)), ""
+        if not write_body:  # the repo set body: none, so the body is never read as text
+            raise LookupError
+        shaped, refused = tracker_progress.shape(body), ""
     except ValueError as err:  # the warnings still print, and main() exits 1
-        bars, refused = body, str(err)
-    if bars != body:
-        calls.append(("PATCH", f"issues/{tracker}", {"body": bars}))
-        run(repo, calls[-1], dry_run, "  # writes the progress bars")
+        shaped, refused = body, str(err)
+    except LookupError:
+        shaped, refused = body, ""
+    if shaped != body:
+        calls.append(("PATCH", f"issues/{tracker}", {"body": shaped}))
+        run(repo, calls[-1], dry_run, "  # cuts the old bars from the body")
     print("\n".join(warnings + [f"{len(calls)} calls"]))
     return refused
 
 
-def migrate(repo, config, tracker, extra, dry_run):
+def migrate(repo, config, tracker, extra, dry_run, write_body=True):
     tracker_kids = children_of(repo, tracker)
     by_number = {k["number"]: k for k in tracker_kids}
     missing = sorted(set(extra) - set(by_number))
@@ -351,7 +363,7 @@ def migrate(repo, config, tracker, extra, dry_run):
         run(repo, ("POST", f"issues/{number}/labels", {"labels": [label]}), dry_run)
         issues.append(dict(by_number[number], labels=by_number[number]["labels"] + [label]))
     new = [layers[label] for label in create]
-    return sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new)
+    return sync(repo, config, tracker, layers, tracker_kids, issues, dry_run, new, write_body)
 
 
 def main():
@@ -360,6 +372,8 @@ def main():
     parser.add_argument("--migrate", action="store_true")
     parser.add_argument("--order", action="store_true",
                         help="print the open tickets in start order, and write nothing")
+    parser.add_argument("--counts", action="store_true",
+                        help="print closed and total tickets per layer, and write nothing")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                         help=f"the label-to-layer map (default {DEFAULT_CONFIG})")
@@ -368,31 +382,34 @@ def main():
     parser.add_argument("--label", action="append", default=[], metavar="N=slice:x",
                         help="with --migrate: add this slice label to issue N, then move it")
     args = parser.parse_args()
-    if args.sync + args.migrate + args.order != 1 or (args.label and not args.migrate) or (
+    if args.sync + args.migrate + args.order + args.counts != 1 or (args.label and not args.migrate) or (
             args.strict and not args.sync):
         parser.error("give --sync [--strict], or --migrate [--label N=slice:x ...], "
-                     "with optional --dry-run, or --order")
+                     "with optional --dry-run, or --order, or --counts")
     repo = os.environ.get("GITHUB_REPOSITORY") or subprocess.run(
         ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
         capture_output=True, text=True, check=True).stdout.strip()
     try:
-        tracker, config, exempt = load_config(args.config)
+        tracker, config, exempt, write_body = load_config(args.config)
         if args.migrate:
             refused = migrate(repo, config, tracker, parse_label_pairs(args.label, config),
-                              args.dry_run)
+                              args.dry_run, write_body)
             if refused:
                 print(refused, file=sys.stderr)
             return 1 if refused else 0
         tracker_kids = children_of(repo, tracker)
         layers = find_layers(tracker_kids, config)
-        if args.order:
+        if args.order or args.counts:
             groups = layer_groups(repo, tracker, layers, config)[1]
-            print("\n".join(map(str, tracker_progress.start_order(groups))))
+            if args.counts:
+                print("\n".join(f"{t}: {d} of {n} closed" for t, d, n in tracker_progress.counts(groups)))
+            else:
+                print("\n".join(map(str, tracker_progress.start_order(groups))))
             return 0
         refused = ""
         if layers:
             refused = sync(repo, config, tracker, layers, tracker_kids,
-                           labeled_issues(repo, config), args.dry_run)
+                           labeled_issues(repo, config), args.dry_run, write_body=write_body)
         else:
             print(f"#{tracker} has no layer issues yet, run --migrate first. Nothing synced.")
         lost = unlabeled(rows(f"repos/{repo}/issues?state=open&per_page=100"),

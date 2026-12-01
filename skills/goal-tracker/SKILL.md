@@ -1,14 +1,14 @@
 ---
 name: goal-tracker
-description: Set up a pinned goal tracker issue whose progress bars update with no hand edits, from layer sub-issues, one slice label per work issue, and a sync script. Use when the owner asks for a "north star tracker", a "pinned tracker", a "progress bar issue", a "goal tracker", to "track a project to done", to "make this issue a tracker", or to follow the "tracker style", or when a backlog serves one goal with a target date and more than one part.
+description: Set up a pinned goal tracker issue that holds an ELI5 and the goal with its due date, backed by layer sub-issues, one slice label per work issue, and a sync script that keeps the tickets in order. Use when the owner asks for a "north star tracker", a "pinned tracker", a "goal tracker", to "track a project to done", to "make this issue a tracker", or to follow the "tracker style", or when a backlog serves one goal with a target date and more than one part.
 origin: authored
 tags: [github-issues, tracker, sub-issues, progress, planning]
-version: 1.3.0
+version: 1.4.0
 ---
 
 # Goal tracker
 
-**In one line:** One pinned issue shows how far a goal is, and a script keeps its progress bars current with no hand edits.
+**In one line:** One pinned issue says in plain words what the goal is and when it is due, and a script keeps the tickets under it in order.
 
 Say that line back when you start, so whoever invoked this knows what they got.
 
@@ -16,8 +16,8 @@ The pattern comes from the tracker of edsim-paper, a private repo, read
 2026-11-15. The code beside this file is a general copy of its code:
 
 - `tracker_sync.py`: the sync logic.
-- `tracker_progress.py`: the progress bars of the top issue body, and the
-  start order.
+- `tracker_progress.py`: the rule for the top issue body, the group counts,
+  and the start order.
 - `test_tracker_sync.py`: its offline self-check. CI runs it through
   `hooks/goal-tracker-selftest.py`.
 - `tracker.yml`: the optional workflow.
@@ -39,8 +39,8 @@ list is enough there.
 - The repo's free work check (skill `handoff`) tells the next session which
   ticket to take. A ticket's state is on GitHub: a "blocked by" link, a
   `needs-owner` label, a linked branch.
-- The tracker tells the owner how far the goal is, one bar per group. No
-  session takes it.
+- The tracker tells the owner what the goal is and when it is due. No session
+  takes it. The counts per group come from `--counts` (step 3).
 
 A session starts from the free work check. It reads `docs/tracker.md` (step 3)
 to pick the `slice:` label of a new ticket. A start-order reader (e.g. the sweep of
@@ -77,10 +77,13 @@ and the owner's read of the draft.
 
 ### 3. The top issue, and the repo doc for agents
 
-The top issue is for the owner. Its body holds at most one goal line, then the
-progress bars, and nothing else. The goal line names the goal and the due
-date, e.g. `Goal: v2 is out. Due 2026-12-16.` The sync script writes the bars
-(below). The body holds no ticket rows and no how-to: every detail of a ticket
+The top issue is for the owner. Its body holds two lines and nothing else, and
+no progress bars (owner decision 2026-12-01, #386). The first is the ELI5: one
+line that starts with `ELI5:` and says in plain words what the tracker holds,
+e.g. `ELI5: This page counts the tickets of the v2 release, one group per
+part.` The second is the goal line, with the due date, e.g. `Goal: v2 is out.
+Due 2026-12-16.` Write both with `gh issue edit <n> --body-file <file>`. The
+body holds no ticket rows and no how-to: every detail of a ticket
 (what it does, its state, an owner step, notes) lives in the ticket itself.
 
 The how-to is for agents, so it lives in the repo, in `docs/tracker.md`. Write
@@ -94,31 +97,45 @@ parts, each one short:
   time.
 - **How to add work.** Give each issue one `slice:` label. The sync script
   does the rest.
-- **The recount command**, so a reader can check the bars:
+- **The recount command**, so a reader can check the counts:
 
       gh api 'repos/<owner>/<repo>/issues/<n>/sub_issues?per_page=100' --paginate --jq '.[] | "\(.number) \(.title) \(.sub_issues_summary.completed)/\(.sub_issues_summary.total)"'
 
 Pin the issue: `gh issue pin <n>`.
 
-#### The progress bars
+#### The body
 
-Each `--sync` run writes one bar per group between two marker lines,
-`<!-- tracker-progress:start -->` and `<!-- tracker-progress:end -->`, below
-the goal line. The run writes the body only when a bar changed.
+Each `--sync` run checks the body against the rule above. It writes the body
+only when the body differs from the ELI5 line, a blank line, then the goal
+line. The one change it makes alone is to cut the bar block (between
+`<!-- tracker-progress:start -->` and `<!-- tracker-progress:end -->`) that
+older versions wrote. The bars are derived data, so no text is lost.
 
-The run keeps one line of text above the markers as the goal line. If the body
-holds any other text (a second line, a section, text below the bars), the run
-writes no body and exits 1, with a message that says to move the text into
-`docs/tracker.md`. The rest of the run still happens: the moves, the layer
-states, the warnings and the list of issues with no `slice:` label. So a sync
-never cuts text that nobody moved.
+The run writes no body, and exits 1 with a message, in three cases:
 
-A group is a layer issue (step 4). Its bar counts the layer's sub-issues, in
-the order of the map file (step 6), e.g.:
+- The body holds other text (a second line, a section). The message says to
+  move it into `docs/tracker.md` or its ticket.
+- The body has no `ELI5:` line. Only the owner can write it. The message says
+  what to write, e.g. `ELI5: This page counts the tickets of the v2 release,
+  one group per part.` Ask the owner for the wording if the goal is not clear.
+- The body has no goal line. The message gives the form.
 
-    - Layer: Chat bot answers: █████████░ 94 of 99 closed
+The rest of the run still happens: the moves, the layer states, the warnings
+and the list of issues with no `slice:` label. So a sync never cuts text that
+nobody moved.
 
-Nobody edits a bar by hand. The next run writes it again.
+A repo that keeps its own body by hand adds the line `body: none` to the map
+file (step 6). Then `--sync` never reads or writes the body. The moves, the
+layer states, `--order` and `--counts` work as before.
+
+#### Counts
+
+`--counts` prints one line per layer, in the order of the map file, and writes
+nothing. A start-order reader or the loop can use it. It reads the layer
+issues, never the body:
+
+    python3 tools/tracker_sync.py --counts
+    Layer: Docs: 3 of 7 closed
 
 #### Start order
 
@@ -135,9 +152,10 @@ runs `--order` on a tracker of this shape.
 
 #### Moving an existing tracker
 
-An old tracker body may hold ticket details (e.g. a per-ticket table with notes
+An old tracker body may hold a bar block, ticket details (e.g. a per-ticket table with notes
 or an owner step) and how-to sections (Order, How to add work, Recount). The
-sync refuses such a body until the last step below cuts it. Until then, each
+sync cuts the bar block alone. It refuses a body with any other text, or with
+no ELI5 line, until the last step below fixes it. Until then, each
 run of the script (dry or not) does its work, prints the issues with no
 `slice:` label, then prints the refusal and exits 1. That exit 1 says the last
 step is still open. Move every line out of the old body:
@@ -156,27 +174,28 @@ step is still open. Move every line out of the old body:
    `slice:` label of its group.
 6. Check `python3 tools/tracker_sync.py --order` against the old order.
 7. Read the old body once more. Each line must now be in `docs/tracker.md`,
-   in a ticket, or in a layer body. Then cut the body to the goal line with
-   `gh issue edit <n> --body "<goal line>"`, and run `--sync`.
+   in a ticket, or in a layer body. Then write the ELI5 line and the goal line
+   with `gh issue edit <n> --body-file <file>`, and run `--sync`. If the old
+   body has no ELI5, ask the owner what the tracker holds, in plain words,
+   and write that. The bar block needs no step: `--sync` cuts it.
 
 ### 4. One layer issue per part, and why
 
-GitHub counts only direct sub-issues. This command shows the count that the
-top issue's bar uses:
+GitHub counts only direct sub-issues. This command shows the count of the top
+issue:
 
     gh api repos/<owner>/<repo>/issues/<n> --jq .sub_issues_summary
 
-So a part nested under a part is lost from every bar above its parent. #81
+So a part nested under a part is lost from every count above its parent. #81
 gives the second cause of the rebuilds: with the parts nested, "The bar
 showed 11 parts and hid the 17 nested ones".
 
 Layers answer this with three levels only: top issue, then layers, then work
-issues. The top bar counts the layers. Each layer has its own bar over its
-work issues. Never add a fourth level.
+issues. The top count is of layers. Each layer has its own count over its
+work issues (`--counts`). Never add a fourth level.
 
-The top bar moves only when a whole layer closes. So it can show no progress
-while many work issues inside the layers are closed. Read the layer lines of
-the recount command for the detail.
+The top count moves only when a whole layer closes. Read the layer counts for
+the detail.
 
 Name each layer `Layer: <part>`, e.g. `Layer: Docs`. The script finds the
 layers by title.
@@ -200,18 +219,19 @@ once, in the same `gh issue create` call:
 
 The body has the six parts of `ship-loop` step 1, with `## ELI5` first.
 
-An issue with no `slice:` label is in no layer, so no bar counts it, and the
+An issue with no `slice:` label is in no layer, so no count has it, and the
 goal reads closer to done than it is. Step 9 finds such issues.
 
 ### 6. The label-to-layer map
 
 Copy `tracker-layers.yml` from this folder to `.github/tracker-layers.yml`.
 Set `tracker:` to the top issue's number. The script refuses to run while it
-is empty. Then write one line per label, with the title of its layer. The map
+is empty. Then write one line per label, with the title of its layer. A repo that keeps
+the body by hand adds one `body: none` line, before `layers:`. The map
 holds no layer numbers, so the migration can run again safely.
 
-The script reads only the forms in the template: `tracker: <number>`, the
-`layers:` line, and each layer as `"slice:<part>": "<title>"` in double
+The script reads only the forms in the template: `tracker: <number>`, an
+optional `body: none`, the `layers:` line, and each layer as `"slice:<part>": "<title>"` in double
 quotes, indented two spaces. `<part>` is lower-case letters, digits and `-`.
 A title holds no `"` and no backslash. Comment and blank lines are skipped.
 Any other line, or a key given twice, stops the script with its line number.
@@ -235,8 +255,8 @@ Each `--sync` run puts the whole tracker in order:
 - It closes each layer whose issues are all closed, and reopens it if not.
   A layer with no issues closes at once: the script asks whether all its
   issues are closed, and that is true of an empty layer.
-- Then it writes the goal line and the progress bars into the top issue body
-  (step 3), only when a bar changed. It refuses a body with other text.
+- Then it checks the top issue body (step 3). It cuts an old bar block, and it
+  refuses a body with other text or with no ELI5 line. It never writes bars.
 
 The workflow is optional. It runs `--sync` on each of its five issue events.
 Without it, run the script by hand from the repo root after issues change:

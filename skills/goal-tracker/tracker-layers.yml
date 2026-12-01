@@ -12,6 +12,8 @@
 # indented two spaces. --sync lists each open issue with no slice: label, and
 # skips an issue with an exempt label. tracker is always exempt.
 # Comment lines and blank lines are skipped. Any other line stops the script.
+# Optional: add the line  body: none  here to stop --sync from reading or writing the
+# tracker body, for a repo that keeps its body by hand.
 tracker:
 layers:
   "slice:core": "Layer: Core"
