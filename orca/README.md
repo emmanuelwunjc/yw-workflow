@@ -31,7 +31,7 @@ Sweep:
 
 - [`loop/start-guard.sh`](loop/start-guard.sh): one sweep at a time starts workers.
 - [`loop/start.sh`](loop/start.sh): starts one worker or reviewer, behind a lock per ticket or PR.
-- [`loop/start-grill.sh`](loop/start-grill.sh): opens a grill chat on a ticket, one per ticket.
+- [`loop/start-grill.sh`](loop/start-grill.sh): opens a grill on a ticket as a claude CLI terminal, one per ticket.
 - [`loop/stall.sh`](loop/stall.sh): alarms when two sweeps in a row had free work and started nothing.
 - [`loop/pr_wait.sh`](loop/pr_wait.sh): one line per open PR that waits on nobody.
 
