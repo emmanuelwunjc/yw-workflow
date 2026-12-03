@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
-"""PreToolUse hook (Bash and Agent): hold the model and surface of each agent role.
+"""PreToolUse hook (Bash and Agent): hold the agent, model, effort and surface of each role.
 
-The roles, their models and surfaces come from `[model_rule]` in
-~/.handrail.toml, and the defaults are in handrail_config.py (the owner's rule
-of 2026-12-03). A repo config cannot change them. Roles:
+The presets live in tools/models.json and the active user choice lives in
+~/.yw-models.json (managed by `yw-models`). A repo config cannot change them.
+Roles:
 
-- bot: a bot automation (`orca automations create|edit` of a bot).
+- bot / automation: bot automations (`orca automations create|edit` of a bot).
 - plan: a workspace named `plan-...`, and the Plan subagent type.
 - grill: a workspace named `grill-...`.
-- worker: every other workspace.
+- reviewer: a workspace named `review-...`.
+- worker: every other workspace. A `loop-...` workspace accepts worker or reviewer.
 - subagent: every other Agent call.
 
 Blocks (exit 2, one line that names the fix):
-- `orca orchestration worker-start` without `--terminal`, unless the worker
-  surface is chat and `--model` is the worker model.
-- `orca worktree create` or `orca agent launch` of a claude agent unless it
-  names the `--model` and `--surface` of its role. A missing `--surface` is
-  blocked too, because it follows a user setting that can differ.
-- `orca automations create|edit` of a bot automation with a `--model` other
-  than the bot model. `edit` asks `orca automations list` whether the id is a
-  bot's. No `--model` passes: the run follows the bot.
+- `orca orchestration worker-start` without `--terminal`, unless the role's
+  surface is chat and the flags match the role.
+- `orca worktree create --agent ...` or `orca agent launch` unless its
+  `--agent`, `--model`, `--effort` (when required) and `--surface` match the
+  active role.
+- `orca automations create|edit` of a bot automation with agent/model/effort
+  flags that disagree with the active preset. `--agent bot` and edits with no
+  agent/model/effort flags pass.
 - An Agent call of type `fork`, which always takes the parent's model.
 
 Rewrites (updatedInput, no permissionDecision, so permissions still apply):
-- Every other Agent call gets `model` of role plan (type Plan) or subagent.
-  In auto mode Claude Code can deny a changed call once. The model then sends
-  the changed call again, which passes.
+- Every other Agent call gets `model` from the active preset's subagent rule
+  (or its Plan subagent override).
 
 Reads `orca`, a path to it, and `$ORCA_CLI_COMMAND` in any spelling, where the
 shell runs it: first in a command, after a wrapper such as `timeout`, inside
@@ -34,7 +34,7 @@ Comments, quoted text and other heredocs are data.
 
 Misses: a command inside a script file, a start that another program runs (e.g.
 `python3 -c`, `ssh`, `find -exec`), a shell alias or another variable that
-holds `orca`, `orca terminal create --command claude`, a project automation
+holds `orca`, `orca terminal create --command ...`, a project automation
 (no `--bot`), and agents the Workflow tool starts.
 
 A config that cannot load leaves the defaults in force.
@@ -49,8 +49,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "hooks"))
+sys.path.insert(0, str(ROOT / "tools"))
 import handrail_config
+import yw_models
 
 OPERATORS = set(";&|()<>\n")
 ORCA_VAR = re.compile(r"^\$\{?ORCA_CLI_COMMAND\b")
@@ -63,38 +66,23 @@ KEYWORDS = ("!", "{", "if", "then", "elif", "else", "while", "until", "do")
 WRAPPERS = ("env", "timeout", "time", "nohup", "command", "exec", "xargs", "sudo", "nice", "caffeinate")
 ASSIGNMENT = re.compile(r"^\w+\+?=")
 SUBCOMMAND = re.compile(r"worker-start|worktree\s+create|agent\s+launch|automations\s+(create|edit)")
-NAMED_ROLES = ("plan", "grill")  # a workspace named <role>-... has that role
+PREFIX_ROLES = (("plan-", ("plan",)), ("grill-", ("grill",)),
+                ("review-", ("reviewer",)), ("loop-", ("worker", "reviewer")))
 STARTS = (("orchestration", "worker-start"), ("worktree", "create"), ("agent", "launch"),
           ("automations", "create"), ("automations", "edit"))
 
 
-def family(model):
-    """`claude-opus-5-5` and `opus` are both `opus`."""
-    match = re.match(r"claude-([a-z]+)-", model)
-    return match.group(1) if match else model
-
-
-def is_model(value, want):
-    """A full id satisfies an alias. A full id in the config wants itself."""
-    return value == want or value.startswith("claude-%s-" % want)
-
-
 def settings():
-    """(on, roles) from the user config. Loaded from home, so no repo config applies."""
-    defaults = handrail_config.VALUE_DEFAULTS["model_rule"]
+    """(on, effective) from the user config. Loaded from home, so no repo config applies."""
+    home = Path.home()
     try:
-        config = handrail_config.load(Path.home())
-        roles = {}
-        for name, default in defaults.items():
-            role = dict(default, **config.value("model_rule", name))
-            if not all(isinstance(role[k], str) and role[k] for k in default):
-                raise ValueError(name)
-            roles[name] = role
-        return config.enabled("model_rule"), roles
+        on = handrail_config.load(home).enabled("model_rule")
     except Exception as exc:  # a broken config must not disarm the guard
         sys.stderr.write("handrail: model_rule config unreadable (%s), enforcing "
                          "defaults\n" % handrail_config.safe_error(exc))
-        return True, defaults
+        on = True
+    effective = yw_models.load_effective(home)
+    return on, effective
 
 
 def tokens(text):
@@ -249,59 +237,133 @@ def workspace_name(pair, found, cwd):
     return re.split(r"[/:]", selector.rstrip("/"))[-1]
 
 
-def is_bot_automation(ident):
-    """False only when Orca lists the automation and it has no bot."""
+def workspace_roles(name):
+    for prefix, keys in PREFIX_ROLES:
+        if name.startswith(prefix):
+            return keys
+    return ("worker",)
+
+
+def lookup_bot_name(bot_id):
+    if not bot_id:
+        return ""
+    try:
+        out = subprocess.run(["orca", "bot", "list", "--json"], capture_output=True,
+                             text=True, timeout=15, check=True).stdout
+        for bot in json.loads(out)["result"]["bots"]:
+            if bot.get("id") == bot_id or bot.get("name") == bot_id:
+                return bot.get("name") or ""
+    except Exception:
+        pass
+    return ""
+
+
+def lookup_bot_automation(ident, need_name=False):
+    """(is_bot, bot_name). False only when Orca lists the automation and it has no bot."""
     try:
         out = subprocess.run(["orca", "automations", "list", "--json"], capture_output=True,
                              text=True, timeout=15, check=True).stdout
         for item in json.loads(out)["result"]["automations"]:
             if item["id"] == ident:
-                return bool(item.get("bot"))
+                bot = item.get("bot")
+                if not bot:
+                    return False, ""
+                name = lookup_bot_name(bot.get("botId", "")) if need_name else ""
+                return True, name
     except Exception:
         pass
+    return True, ""
+
+
+def matches_role(found, role, require_surface=True):
+    if found.get("--agent", "") != role["agent"]:
+        return False
+    if not yw_models.is_model(found.get("--model", ""), role["model"], role["agent"]):
+        return False
+    if role["effort"] and found.get("--effort", "") != role["effort"]:
+        return False
+    if require_surface and found.get("--surface", "") != role["surface"]:
+        return False
     return True
 
 
-def problem(pair, args, cwd, roles):
+def format_auto_flags(want):
+    parts = ["--agent", want["agent"], "--model", want["model"]]
+    if want["effort"]:
+        parts += ["--effort", want["effort"]]
+    return " ".join(parts)
+
+
+def problem(pair, args, cwd, effective):
     """The reason to block one orca call, or None."""
     if "--help" in args or "-h" in args:
         return None
     found = flags(args)
+    roles = effective["roles"]
     called = "`orca %s %s`" % pair
-    model = found.get("--model", "")
+
     if pair == ("orchestration", "worker-start"):
-        role = roles["worker"]
-        if found.get("--terminal") or (role["surface"] == "chat" and is_model(model, role["model"])):
+        if found.get("--terminal"):
             return None
+        keys = workspace_roles(found.get("--name", "")) if found.get("--name") else ("worker",)
+        for key in keys:
+            role = roles[key]
+            if role["surface"] == "chat" and matches_role(found, role, require_surface=False):
+                return None
+        role = roles[keys[0]]
         if role["surface"] == "chat":
-            return "%s without --terminal needs `--model %s`." % (called, role["model"])
-        flag = "--agent claude --model %s --surface %s" % (role["model"], role["surface"])
+            return "%s without --terminal needs `%s`." % (called, format_auto_flags(role))
+        flag = yw_models.format_flags(role)
         return ("%s without --terminal follows your Chat or CLI setting: run `orca worktree create %s` "
                 "(or `orca agent launch` with the same flags), then `worker-start --terminal "
                 "<term_ handle>`." % (called, flag))
+
     if pair[0] == "automations":
-        want = roles["bot"]["model"]
-        if "--model" not in found or is_model(model, want):
+        if not any(k in found for k in ("--agent", "--model", "--effort")):
             return None
+        if found.get("--agent") == "bot" and "--model" not in found and "--effort" not in found:
+            return None
+        need_name = bool(effective["bots"])
         if pair[1] == "create":
-            bot = "--bot" in found
+            if "--bot" not in found:
+                return None
+            bot_ref = found["--bot"]
+            bot_name = bot_ref if bot_ref in effective["bots"] else (lookup_bot_name(bot_ref) if need_name else bot_ref)
         else:
             ident = found.get("--id") or next((a for a in args[:1] if not a.startswith("--")), "")
-            bot = is_bot_automation(ident)
-        return ("%s: a bot automation runs on %s, so drop --model or use --model %s."
-                % (called, want, want) if bot else None)
-    agent = found.get("--agent", "")
-    if not agent.startswith(("claude", "$")):  # a variable can hold claude
+            is_bot, bot_name = lookup_bot_automation(ident, need_name=need_name)
+            if not is_bot:
+                return None
+        want = yw_models.automation_spec(effective, bot_name)
+        need_agent = not yw_models.automation_uses_bot_default(effective, bot_name)
+        agent = found.get("--agent", "")
+        model = found.get("--model", "")
+        effort = found.get("--effort", "")
+        agent_ok = (agent == want["agent"]) if (agent or need_agent) else True
+        model_ok = (yw_models.is_model(model, want["model"], want["agent"])
+                    if (agent or need_agent or "--model" in found or bool(want["effort"])) else True)
+        effort_ok = (not want["effort"]) or effort == want["effort"]
+        if agent_ok and model_ok and effort_ok:
+            return None
+        return ("%s: a bot automation needs `--agent bot` or `%s`."
+                % (called, format_auto_flags(want)))
+
+    if pair == ("worktree", "create") and "--agent" not in found:
         return None
     name = workspace_name(pair, found, cwd)
-    key = next((r for r in NAMED_ROLES if name.startswith(r + "-")), "worker")
-    role = roles[key]
-    if found.get("--surface") == role["surface"] and is_model(model, role["model"]):
+    keys = workspace_roles(name)
+    if any(matches_role(found, roles[k], require_surface=True) for k in keys):
         return None
-    return "%s: the %s role needs `--model %s --surface %s`." % (called, key, role["model"], role["surface"])
+    opts = []
+    for key in keys:
+        rendered = "`%s`" % yw_models.format_flags(roles[key])
+        if rendered not in opts:
+            opts.append(rendered)
+    label = " or ".join(keys)
+    return "%s: the %s role needs %s." % (called, label, " or ".join(opts))
 
 
-def check_bash(command, cwd, roles):
+def check_bash(command, cwd, effective):
     try:
         calls = list(orca_calls(command))
     except ValueError:
@@ -309,7 +371,7 @@ def check_bash(command, cwd, roles):
             return ["the model rule hook cannot read the quoting of this orca command: "
                     "simplify it, e.g. put long text in a file."]
         return []
-    return [p for p in (problem(pair, args, cwd, roles) for pair, args in calls) if p]
+    return [p for p in (problem(pair, args, cwd, effective) for pair, args in calls) if p]
 
 
 def main():
@@ -323,17 +385,17 @@ def main():
     command = str(data.get("command") or "")
     if tool != "Agent" and "orca" not in command and "ORCA_CLI_COMMAND" not in command:
         sys.exit(0)  # the config costs a git call, so skip it when it cannot matter
-    on, roles = settings()
+    on, effective = settings()
     if not on:
         sys.exit(0)
     if tool != "Agent":
-        found = check_bash(command, payload.get("cwd") or os.getcwd(), roles)
+        found = check_bash(command, payload.get("cwd") or os.getcwd(), effective)
         if found:
             print("Blocked by the model rule: " + " ".join(found), file=sys.stderr)
             sys.exit(2)
         sys.exit(0)
-    plan = data.get("subagent_type") == "Plan"
-    want = family(roles["plan" if plan else "subagent"]["model"])
+    spec = yw_models.subagent_spec(effective, data.get("subagent_type") or "")
+    want = yw_models.model_family(spec["model"], spec["agent"])
     if data.get("subagent_type") == "fork":
         print("Blocked by the model rule: a fork takes the parent's model, so use "
               'subagent_type "general-purpose" with model "%s".' % want, file=sys.stderr)
