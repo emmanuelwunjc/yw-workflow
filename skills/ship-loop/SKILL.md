@@ -3,7 +3,7 @@ name: ship-loop
 description: Run work as a closing loop instead of a trailing-off one. Ticket, branch, implement test-first, dispatch an independent review, fix what blocks, file what does not, and repeat until a review round comes back clean. Use when asked to "run the loop", "keep going until it's right", "loop until the feedback is perfect", "babysit this to done", or when handed a backlog of tickets to work through. Also use to decide what happens to review findings.
 origin: authored
 tags: [workflow, review, tdd, subagents, loop, tickets]
-version: 1.5.6
+version: 1.5.7
 ---
 
 # Ship loop
@@ -29,7 +29,7 @@ beside the other skills.
 ## 1. Ticket
 
 Every unit of work starts as a written ticket, agent-ready, so it can feed a
-test-first loop without a conversation. It has six parts, each a heading in
+test-first loop without a conversation. It has five parts, each a heading in
 this plugin's issue template, `.github/ISSUE_TEMPLATE/ticket.md` in the
 yw-workflow repo:
 
@@ -43,8 +43,6 @@ yw-workflow repo:
 - **Acceptance criteria.** Checkable boxes, each objectively true or false, so
   a criterion reads like "exit code 0 on N rows" rather than "improve X".
 - **Verification.** The commands, literally, to paste.
-- **Mutation check.** Whether one is expected, i.e. reverting the fix must
-  fail something.
 
 In the Problem part, name the function or behavior it changes, e.g.
 "`_log` takes the singular object name from a map". Give a file path there
@@ -55,7 +53,7 @@ behavior, but its Reproduction said only "Read `scripts/live_write.py`". PR
 630 then cut that file into three and moved `_log` out of it, so the worker
 lost time to find the code.
 
-In any repo, write the ticket with these six parts, each as a `## ` heading.
+In any repo, write the ticket with these five parts, each as a `## ` heading.
 The plugin's own check, `tools/check-repo.py` in the yw-workflow repo, fails
 when these bullets and the template headings name different parts.
 
@@ -69,9 +67,9 @@ Each sync lists the open issues with none (`goal-tracker` step 9).
 
 A ticket from `mattpocock-skills:to-tickets` is a draft. Its template has
 acceptance criteria only, and it leaves out paths and code on purpose. Before
-work starts, add the ELI5 on top, the problem, the reproduction, the
-verification commands and the mutation check. Tell `to-tickets` to leave off its `ready-for-agent`
-label and its `**Status:** ready-for-agent` line until the six parts are in.
+work starts, add the ELI5 on top, the problem, the reproduction, and the
+verification commands. Tell `to-tickets` to leave off its `ready-for-agent`
+label and its `**Status:** ready-for-agent` line until the five parts are in.
 
 A ticket without an acceptance criterion is a wish. Write the demand down when
 it is given, then build it. Doing it in the other order is how a set of demands
@@ -149,9 +147,9 @@ Write the failing probe before the fix, or you will ship something that never
 runs. Then the smallest change that passes, at the root cause: grep every caller
 of the function you touch and fix the shared function once.
 
-A new check that takes its input as an argument ships with its broken-input
+A new check that takes its input as an argument ships with its negative test
 cases: bad inputs, each with the problem text it must contain, run by the
-suite, and by CI. `fresh-eye` gives the shape and says where a survivor goes.
+suite, and by CI. `fresh-eye` gives the shape and says when a gap blocks.
 
 Two failure modes to watch, both of which produce a commit message that claims a
 fix that did not happen:
@@ -190,8 +188,8 @@ Run the review on the FIX for the previous review too. That is where the next
 defect usually is: each fix to a check tends to open a different hole in it.
 
 Name the tier in the brief (`fresh-eye`, "Name the tier"). The reviewer runs
-only the tests near the change. At tier 1, after a fix it mutates only the fix
-and code that calls what the fix changed.
+only the tests near the change. After a fix, it reviews only the fix's diff
+and what the fix touches.
 
 ## 5. Triage the findings, and record all of them
 
@@ -222,8 +220,7 @@ Then post the verdict where the change lives, including what you did not fix.
 
 Go back to step 4 with the new state. If a round changes code, the next round
 is mandatory: you have just changed the code, and the change is unreviewed.
-At tier 1, a round after a fix mutates only what the fix changed and code
-that calls it.
+A round after a fix reviews only what the fix changed and what it touches.
 
 While a review round runs, the coordinator keeps the other `parallel` tasks
 running, each in its own worktree. `parallel` is a mark on a `## Next` item
@@ -386,7 +383,7 @@ loop took three or more fix rounds (step 7).
 ## Suggested skills
 
 - `fresh-eye` for step 4. It carries the reviewer prompt skeleton and the
-  mutation-testing instructions.
+  blocking rules.
 - `mattpocock-skills:tdd` for step 3 when the change is behavioral.
 - `mattpocock-skills:diagnosing-bugs` for step 3 when the change fixes a bug: it
   gets one command failing on the bug before any fix.

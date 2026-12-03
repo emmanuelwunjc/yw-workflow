@@ -2,8 +2,8 @@
 name: fresh-eye
 description: Dispatch an independent adversarial reviewer that did not write the code, in an isolated git worktree, to try to break a change rather than agree with it. Use before merging anything non-trivial, when asked for "a fresh eye", "a second opinion", "review this properly", "try to break this", or when you have just finished work and are about to call it done. Also use on the FIX for a previous review, because that is where the next defect usually is.
 origin: authored
-tags: [review, quality, adversarial, worktree, mutation-testing]
-version: 1.9.0
+tags: [review, quality, adversarial, worktree]
+version: 1.10.0
 ---
 
 # Fresh eye
@@ -58,20 +58,21 @@ scripted edits whose anchor silently matched nothing; features that shipped
 without ever rendering.
 
 **Name the tier.** The coordinator names one tier in the brief. It sets
-whether the reviewer mutates and when a finding blocks. A brief with no tier
-means tier 1.
+when a finding blocks and which extra failure-mode checks to run. A brief with
+no tier means tier 1.
 
 - **Tier 1:** any check whose silent failure lets wrong output through, on CI
   or local. E.g. a sources check, a fact-check gate, or a local guard such as
   `hooks/require-code-review.py`. When that guard fails silently, an
-  unreviewed merge goes through. Full mutation tests, three invented
-  mutations, and every survivor blocks. The brief also asks the read and
-  stub questions in step 3 of the prompt below.
+  unreviewed merge goes through. Verify behavioral test coverage, check edge
+  cases and real-world failure modes, and ask the read and stub questions in
+  step 3 of the prompt below. Any defect or behavioral test gap that lets a
+  silent failure through blocks.
 - **Tier 2:** a tool whose failure shows in its output, e.g. a figure tool or
-  the hook that renders the PDF after a merge. Run the tests near the change,
-  read the code, and try real-world cases. No mutation testing. A finding
-  blocks only when wrong output can ship with no sign. A failure a person
-  sees at once (e.g. a crash, a stale PDF) is a nit with a ticket.
+  the hook that renders a report after a merge. Run the tests near the change,
+  read the code, and try real-world cases. A finding blocks only when wrong
+  output can ship with no sign. A failure a person sees at once (e.g. a crash,
+  a stale output) is a nit with a ticket.
 
 **Name the repo's own rule for what blocks.** A repo can write its own rule,
 e.g. twenty's `NORTH-STAR.md` rule 10: a finding blocks only for data loss, a
@@ -91,17 +92,13 @@ reviewers saw one defect and only one of them marked it blocking
 or the full render, because CI does that. One exception: the change is to the
 render itself and no CI run exists at that commit.
 
-**After a fix, mutate only what the fix changed and code that calls what it
-changed (tier 1).** Other code a past round already mutated stays covered.
-Name the fix's diff in the brief, e.g.
-`git diff <reviewed-sha>..origin/<branch>`.
-
 **Judge only what this branch changed.** Round 1 reviews the branch's diff
-against its base. A later round reviews the fix's diff and what the fix
-touches. A defect in text or code that this branch did not change is a nit
-with a ticket, never blocking. One exception: the branch makes the old text
-wrong, e.g. it renames a flag and an old README line still names the old
-flag. Then the old line is part of the change and can block.
+against its base. A later round reviews the fix's diff (e.g.
+`git diff <reviewed-sha>..origin/<branch>`) and what the fix touches. A defect
+in text or code that this branch did not change is a nit with a ticket, never
+blocking. One exception: the branch makes the old text wrong, e.g. it renames
+a flag and an old README line still names the old flag. Then the old line is
+part of the change and can block.
 
 **A wording finding blocks only when a reader acts wrongly.** It blocks when
 a reader who follows the sentence does the wrong thing, e.g. "run X" where X
@@ -114,47 +111,19 @@ asks, at both tiers, whether each self-check the change adds or touches can
 fail. A later round checks house style on the fix's diff only. The premise
 does not change between fix rounds.
 
-**Demand mutation at tier 1.** At tier 1 this is the highest-value
-instruction in the prompt. List the specific mutations that MUST fail, and ask
-for any that survive, loudly:
+**Test negative inputs beside the check.** When a check takes its input as an
+argument (a string, a row, a dict), the author records each bad input as an
+ordinary test case beside it, e.g. a tag with a typo or a malformed header. A
+case holds the input and the problem text it must contain. Add one valid input
+that must give no problem. Give each branch its own problem text, so a case
+shows which branch fired. The tests near the check run them each round, and CI
+runs them all.
 
-    Mutate the source and prove each new check actually fails:
-      <mutation 1> -> <check that must fire>
-      <mutation 2> -> <check that must fire>
-    Revert each after testing. Report any mutation that was NOT caught.
-
-At tier 1, also ask it to invent three more mutations you did not think of,
-aimed at the weakest checks. Those are the ones that find things. Ask for
-exactly three. In the 2026-11-23 comparison a reviewer ran up to thirteen
-per PR, and the extra ones found test gaps that were all nits.
-
-**Record the broken inputs, so no round retypes them.** Two kinds of mutation
-go into a review. A *broken input* is bad data fed to a check, e.g. a tag with
-a typo. A *check mutation* is an edit to the check's own code, e.g. a deleted
-branch or a looser regex.
-
-When a check takes its input as an argument (a string, a row, a dict), the
-author records each broken input as a test case beside it. A case holds the
-input and the problem text it must contain. Add one valid input that must give
-no problem. Give each branch its own problem text, so a case shows which branch
-fired. These are ordinary tests, written with the check. The tests near the
-check run them each round, and CI runs them all.
-
-At tier 1, check mutations stay hand work each round, because the check's
-code changes between rounds. The reviewer backs up the check's file, edits
-the file in place with a Bash-run script, and runs the cases. Then it restores
-the backup. The tests load the real file, so an edit to a copy tests nothing.
-For each branch the reviewer breaks, at least one case must fail.
-
-Each survivor has one route, and the route depends on the tier. At tier 1, a
-surviving broken input or check mutation becomes the case that kills it, and
-it blocks. A case is cheap to run, but it changes code, so it costs one
-more review round (`ship-loop` step 6). At tier 2, a
-finding follows the tier 2 rule above, and a nit's ticket holds the case. At
-tier 1, a code breakage that a script's own self-check missed becomes a
-test case that kills it, or a ticket when that test is out of scope. Cases go
-when their check goes. The measurement behind this rule is in
-`docs/DECISIONS.md` (2026-11-04).
+During review, check whether the tests cover the real failure modes and edge
+cases of the change. At tier 1, a missing test or unhandled bad input that lets
+a silent failure through blocks, and becomes a new test case (or a ticket when
+that test is out of scope). At tier 2, a finding follows the tier 2 rule above,
+and a nit's ticket holds the case.
 
 **Ask what a bound excludes.** If the change narrows a promise ("works above
 1024 wide"), ask directly: is that bound justified by the physics of the problem,
@@ -239,10 +208,9 @@ report names leaves every sibling caller broken.
 
 **A review that finds something is not finished until that something is written
 down.** Blocking findings get fixed in the branch, and the fix is the record.
-Everything else becomes a ticket, written agent-ready in the six parts of
+Everything else becomes a ticket, written agent-ready in the five parts of
 `ship-loop` step 1: an ELI5 first, then the problem, reproduction, acceptance
-criteria as checkable boxes, literal verification commands and the mutation
-check. The author files
+criteria as checkable boxes, and literal verification commands. The author files
 these tickets, from the nit list in the reviewer's comment. The reviewer files
 none. A nit that lives only in a review comment dies when the branch merges.
 
@@ -327,32 +295,24 @@ function, or line number, it belongs in Agent-facing specifics instead.
     Tier: <1 or 2>. <That tier's rule, pasted from "Name the tier".>
     The repo's own rule for what blocks: <file or none>. Where it differs
     from the tier, the repo rule wins.
-    Tier 1, mutate only: <the full diff, or after a fix, the fix's diff and
-    code that calls what it changed>.
 
     1. Run <the repo's own check command>. It must exit 0.
        Then run the tests near the change: <the test files>. Never run the full
        suite or the full render. CI runs those. One exception: the change is
        to the render, and no CI run exists at that commit. NOTE: a check reports
        failures on stderr and signals with its exit code; do not grep stdout.
-    2. Tier 1: run the recorded broken-input cases. Then back up the check's
-       file, mutate it in place, run the cases, and restore the backup. A
-       case must fail for each branch you break:
-       <list>
-       Report any that survived, loudly. Name each survivor's route. A
-       surviving broken input or check mutation becomes a new case. A
-       script breakage its own self-check missed becomes a test case or a
-       ticket.
-       Tier 2: do no mutation testing. Read the code and try real-world
-       cases, e.g. <cases>. Mark each finding by the tier 2 rule above.
-    3. Tier 1 only: invent exactly three more mutations aimed at the weakest checks.
-       Then answer two questions. What does this check read that CI may not
-       have (a commit on a deleted branch, a shallow clone, a remote file)?
-       What does it do when that read fails? A failed read must fail the
-       check with its own message, never count as empty or absent.
-       Which side effects of the real tool does the test stub leave out
-       (files it erases or makes, run time, signals)? Would the code fail if
-       they happened?
+    2. Read the code and run real-world and edge cases, e.g. <cases>.
+       Tier 1: verify that the recorded negative test cases cover each failure
+       mode and branch of the change. Report any defect or behavioral test gap
+       that lets a silent failure through as BLOCKING.
+       Tier 2: mark each finding by the tier 2 rule above.
+    3. Tier 1 only: answer two failure-mode questions. What does this check
+       read that CI may not have (a commit on a deleted branch, a shallow
+       clone, a remote file)? What does it do when that read fails? A failed
+       read must fail the check with its own message, never count as empty or
+       absent. Which side effects of the real tool does the test stub leave
+       out (files it erases or makes, run time, signals)? Would the code fail
+       if they happened?
     4. Is the promised bound justified by the problem, or chosen to exclude
        failures?
     5. What part of the input space does nothing exercise?
