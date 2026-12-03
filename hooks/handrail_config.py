@@ -63,6 +63,7 @@ DEFAULTS = {
     "handoff_freshness": True,
     "ai_attribution": True,
     "require_review": True,
+    "pii_env_guard": True,
     "git_safety": True,
     "context_handoff": True,
     "bot_handover": True,
@@ -145,6 +146,9 @@ VALUE_DEFAULTS = {
         "trivial_lines": 25,
         "code_suffixes": [".py", ".yml", ".yaml", ".toml", ".cfg", ".sh", ".ts", ".js"],
         "verdict_markers": [],
+    },
+    "pii_env_guard": {
+        "allow_patterns": [],
     },
 }
 
