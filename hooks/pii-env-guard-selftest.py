@@ -159,6 +159,12 @@ def main():
         expect_deny("email: real .edu blocked",
                     write_payload("docs.md", f"Contact {FAKE_EMAIL_2} for help.\n"),
                     home, repo, "real email address", [FAKE_EMAIL_2])
+        expect_deny("email: sentence-ending period blocked",
+                    write_payload("docs.md", f"Contact {FAKE_EMAIL_1}.\n"),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("email: trailing hyphen suffix blocked",
+                    write_payload("docs.md", f"See {FAKE_EMAIL_1}-old\n"),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
 
         allowed_emails = [
             "user@example.edu",
@@ -198,6 +204,18 @@ def main():
         expect_deny("sa: developer.gserviceaccount blocked",
                     write_payload("deploy.sh", f"acct: {FAKE_SA_DEV}\n"),
                     home, repo, "concrete GCP service account address", [FAKE_SA_DEV])
+        expect_deny("sa: sentence-ending period blocked",
+                    write_payload("docs.md", f"Use {FAKE_SA_IAM}.\n"),
+                    home, repo, "concrete GCP service account address", [FAKE_SA_IAM])
+        expect_deny("sa: angle brackets around concrete SA blocked",
+                    write_payload("docs.md", f"Use <{FAKE_SA_IAM}> for deploys\n"),
+                    home, repo, "concrete GCP service account address", [FAKE_SA_IAM])
+        expect_deny("sa: braces around concrete SA blocked",
+                    write_payload("docs.md", f"{{{FAKE_SA_IAM}}}\n"),
+                    home, repo, "concrete GCP service account address", [FAKE_SA_IAM])
+        expect_deny("sa: html code tag around concrete SA blocked",
+                    write_payload("docs.html", f"<code>{FAKE_SA_IAM}</code>\n"),
+                    home, repo, "concrete GCP service account address", [FAKE_SA_IAM])
 
         # Verify service account is NOT misclassified as real email address
         cases += 1
@@ -212,6 +230,7 @@ def main():
             "svc@your-project.iam.gserviceaccount.com",
             "svc@example-project.iam.gserviceaccount.com",
             "<sa>@<project-id>.iam.gserviceaccount.com",
+            "<sa>@<project>.iam.gserviceaccount.com",
         ):
             expect_allow(f"sa placeholder passes: {ok_sa}",
                          write_payload("deploy.sh", f"acct={ok_sa}\n"), home, repo)
@@ -236,7 +255,9 @@ def main():
         # --- Category 5: hardcoded_env_assignment ---
         env_block_cases = [
             ("shell export GCP_PROJECT", f"export GCP_PROJECT={FAKE_PROJ_VAL}\n", FAKE_PROJ_VAL),
+            ("shell GCP_PROJECT", f"GCP_PROJECT={FAKE_PROJ_VAL}\n", FAKE_PROJ_VAL),
             ("shell GCP_PROJECT_ID", f"GCP_PROJECT_ID={FAKE_PROJ_VAL}\n", FAKE_PROJ_VAL),
+            ("quoted python kwarg GCP_PROJECT", f'run(GCP_PROJECT="{FAKE_PROJ_VAL}")\n', FAKE_PROJ_VAL),
             ("quoted BILLING_ACCOUNT", f'BILLING_ACCOUNT = "{FAKE_PROJ_VAL}"\n', FAKE_PROJ_VAL),
             ("quoted BILLING_ID", f'BILLING_ID="{FAKE_PROJ_VAL}"\n', FAKE_PROJ_VAL),
             ("quoted SERVICE_ACCOUNT", f'SERVICE_ACCOUNT="{FAKE_PROJ_VAL}"\n', FAKE_PROJ_VAL),
@@ -266,6 +287,13 @@ def main():
              "PASSWORD=\n"),
             ("python comparison ==", f'if API_KEY == "{FAKE_API_VAL}":\n    pass\n'),
             ("python os.environ", 'API_KEY = os.environ.get("API_KEY")\n'),
+            ("python tight os.getenv", 'API_KEY=os.getenv("API_KEY")\n'),
+            ("python dict kwarg os.getenv", 'env = dict(API_KEY=os.getenv("API_KEY"))\n'),
+            ("python call kwarg var", "run(GCP_PROJECT=proj_name)\n"),
+            ("python subprocess dict kwarg",
+             "subprocess.run(cmd, env=dict(os.environ, GITHUB_TOKEN=token_str))\n"),
+            ("python subprocess dict multi-kwarg",
+             'subprocess.run(cmd, env=dict(os.environ, GITHUB_TOKEN=token_str, MODE="1"))\n'),
             ("yaml schema type", "API_KEY: string\nPASSWORD: required\n"),
             ("prose colon line", "PASSWORD: put your secret in the gitignored env file\n"),
         ]
@@ -328,6 +356,26 @@ def main():
                      write_payload(".env.local", f"PASSWORD={FAKE_PASS_VAL}\n"),
                      home, repo)
 
+        # Relative file_path resolved against payload cwd even when process cwd is /tmp
+        expect_deny("write: relative path under repo while proc cwd is /tmp",
+                    {"tool_name": "Write", "cwd": str(repo),
+                     "tool_input": {"file_path": "setup.py",
+                                    "content": f"GCP_PROJECT={FAKE_PROJ_VAL}\n"}},
+                    home, Path("/tmp"), "hardcoded sensitive environment variable assignment",
+                    [FAKE_PROJ_VAL])
+        expect_deny("edit: relative path under repo while proc cwd is /tmp",
+                    {"tool_name": "Edit", "cwd": str(repo),
+                     "tool_input": {"file_path": "setup.py",
+                                    "old_string": "x = 1\n",
+                                    "new_string": f"x = 1\nGCP_PROJECT={FAKE_PROJ_VAL}\n"}},
+                    home, Path("/tmp"), "hardcoded sensitive environment variable assignment",
+                    [FAKE_PROJ_VAL])
+        expect_deny("notebook: relative path under repo while proc cwd is /tmp",
+                    {"tool_name": "NotebookEdit", "cwd": str(repo),
+                     "tool_input": {"notebook_path": "nb.ipynb",
+                                    "new_source": f'email = "{FAKE_EMAIL_1}"'}},
+                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+
         # Tracked .env must NOT be skipped
         (repo / ".env").write_text("SAFE=1\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(repo), "add", "-f", ".env"], check=True, capture_output=True)
@@ -354,6 +402,21 @@ def main():
         expect_deny("bash: git commit --file= message file",
                     bash_payload("git commit --file=commit-msg.txt"),
                     home, repo, "GCP billing account ID", [FAKE_BILLING])
+        expect_deny("bash: git commit -F- stdin redirect",
+                    bash_payload("git commit -F- < commit-msg.txt"),
+                    home, repo, "GCP billing account ID", [FAKE_BILLING])
+        expect_deny("bash: gh pr create --body-file=- stdin redirect",
+                    bash_payload("gh pr create --title x --body-file=- < commit-msg.txt"),
+                    home, repo, "GCP billing account ID", [FAKE_BILLING])
+        expect_deny("bash: gh pr -R repo create with email",
+                    bash_payload(f'gh pr -R o/r create --title x --body "{FAKE_EMAIL_1}"'),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+
+        latin_msg = repo / "latin-msg.txt"
+        latin_msg.write_bytes(b"Caf\xe9: " + FAKE_EMAIL_1.encode("ascii") + b"\n")
+        expect_deny("bash: git commit -F non-UTF-8 message file",
+                    bash_payload("git commit -F latin-msg.txt"),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
 
         # Message file in /tmp is STILL checked for git commit / gh pr
         tmp_msg = Path("/tmp") / f"pii-guard-test-pr-body-{os.getpid()}.md"
@@ -377,6 +440,38 @@ def main():
                     bash_payload(f'echo "API_KEY={FAKE_API_VAL}" >> config.sh'),
                     home, repo, "hardcoded sensitive environment variable assignment",
                     [FAKE_API_VAL])
+        expect_deny("bash: no-space redirect into repo file",
+                    bash_payload(f'echo "{FAKE_EMAIL_1}">secret.py'),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: noclobber >| redirect into repo file",
+                    bash_payload(f'echo "{FAKE_EMAIL_1}" >| secret.py'),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: heredoc with 2>/dev/null still scanned",
+                    bash_payload(f"dd of=x.py <<'EOF' 2>/dev/null\n{FAKE_EMAIL_1}\nEOF"),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: heredoc with 2>&1 still scanned",
+                    bash_payload(f"dd of=x.py <<'EOF' 2>&1\n{FAKE_EMAIL_1}\nEOF"),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: cd from /tmp into repo then redirect",
+                    bash_payload(f'cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
+                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+
+        # cd sub && redirect to tracked sub/.env must be blocked
+        sub_dir = repo / "sub"
+        sub_dir.mkdir()
+        (sub_dir / ".env").write_text("SAFE=1\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-f", "sub/.env"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "track sub env"],
+                       check=True, capture_output=True)
+        expect_deny("bash: cd sub redirect to tracked sub/.env blocked",
+                    bash_payload(f'cd sub && echo "GCP_PROJECT={FAKE_PROJ_VAL}" > .env'),
+                    home, repo, "hardcoded sensitive environment variable assignment",
+                    [FAKE_PROJ_VAL])
+        subprocess.run(["git", "-C", str(repo), "rm", "-q", "--cached", "sub/.env"],
+                       check=True, capture_output=True)
+        (sub_dir / ".env").unlink()
+
         expect_deny("bash: tee into repo file",
                     bash_payload(f'echo "{FAKE_EMAIL_1}" | tee notes.txt'),
                     home, repo, "real email address", [FAKE_EMAIL_1])
@@ -388,6 +483,9 @@ def main():
                      home, repo)
         expect_allow("bash: read-only grep allowed",
                      bash_payload(f'grep -rn "{FAKE_EMAIL_1}" .'),
+                     home, repo)
+        expect_allow("bash: awk quoted > comparison allowed",
+                     bash_payload(f"grep '{FAKE_EMAIL_1}' data.txt | awk 'NR > 1'"),
                      home, repo)
 
         # Committing / staging .env files via git
@@ -405,6 +503,9 @@ def main():
                      home, repo)
         expect_allow("bash: git commit mentioning .env in message allowed",
                      bash_payload('git commit -m "docs: explain .env setup"'),
+                     home, repo)
+        expect_allow("bash: git commit --message .env allowed",
+                     bash_payload('git commit --message ".env"'),
                      home, repo)
 
         # --- .handrail.toml config ---
@@ -458,6 +559,7 @@ def main():
         # --- Non-watched tools and malformed stdin ---
         for name, raw_in in (
             ("Read tool ignored", json.dumps({"tool_name": "Read", "tool_input": {"file_path": "x"}})),
+            ("non-dict tool_input ignored", json.dumps({"tool_name": "Write", "tool_input": "not-a-dict"})),
             ("empty stdin", ""),
             ("malformed json", "{not json"),
         ):

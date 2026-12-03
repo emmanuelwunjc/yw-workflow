@@ -130,18 +130,23 @@ TOKEN_PLACEHOLDER_MARKERS = (
 EMAIL_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])"
     r"([A-Za-z0-9][A-Za-z0-9._%+-]{0,63})@"
-    r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)"
-    r"(?![A-Za-z0-9.-])"
+    r"((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24})"
+    r"(?![A-Za-z0-9])(?!\.[A-Za-z0-9])"
 )
 BILLING_ID_RE = re.compile(
     r"(?<![0-9A-Za-z-])([0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6})(?![0-9A-Za-z-])"
 )
+_SA_TEMPLATE_ATOM = (
+    r"(?:\$\{[A-Za-z0-9_.-]+\}|\$[A-Za-z_][A-Za-z0-9_]*|<[A-Za-z0-9_.-]+>)"
+)
+SA_TEMPLATE_RE = re.compile(
+    r"\$\{[A-Za-z0-9_.-]+\}|\$[A-Za-z_][A-Za-z0-9_]*|(?:^|[-_.])<[A-Za-z0-9_.-]+>(?:$|[-_.])"
+)
 SERVICE_ACCOUNT_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])"
-    r"([A-Za-z0-9_${}<>.-]{1,100})@"
-    r"([A-Za-z0-9_${}<>-]{1,100}\.(?:iam\.)?gserviceaccount\.com)"
-    r"(?![A-Za-z0-9.-])",
+    r"((?:[A-Za-z0-9._-]|" + _SA_TEMPLATE_ATOM + r"){1,100})@"
+    r"((?:[A-Za-z0-9-]|" + _SA_TEMPLATE_ATOM + r"){1,100}\.(?:iam\.)?gserviceaccount\.com)"
+    r"(?![A-Za-z0-9])(?!\.[A-Za-z0-9])",
     re.I,
 )
 PRIVATE_KEY_RE = re.compile(
@@ -182,11 +187,12 @@ QUOTED_ENV_RE = re.compile(
     re.MULTILINE,
 )
 UNQUOTED_SHELL_ENV_RE = re.compile(
-    r"""(?:^|[\s;(&|"'])"""
+    r"""(?:^|[\s;&|"'])"""
     r"""(?:export\s+)?"""
     r"""(?P<key>""" + SENSITIVE_KEY_PART + r""")"""
     r"""=(?!=)"""
-    r"""(?P<val>[^\s"'`$#;()&|<>\[\]{}\\]+)""",
+    r"""(?P<val>[^\s"'`$#;()&|<>\[\]{}\\,]+)"""
+    r"""(?=$|[\s;#&|"'])""",
     re.MULTILINE,
 )
 UNQUOTED_YAML_ENV_RE = re.compile(
@@ -200,8 +206,8 @@ UNQUOTED_YAML_ENV_RE = re.compile(
 
 LOCAL_ENV_RE = re.compile(r"^\.env(?:\.local|\.[A-Za-z0-9_-]+\.local)?$")
 
-LINE_CONTINUATION = re.compile(r"\\\r?\n")
 SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
+PIPELINE_SPLIT = re.compile(r"&&|\|\||[;\n]")
 PREFIX_WORDS = {"env", "command", "time", "sudo", "nohup", "exec"}
 ASSIGNMENT = re.compile(r"^\w+=")
 GIT_WRITES = {"commit", "tag", "notes", "merge", "revert"}
@@ -213,11 +219,12 @@ MESSAGE_FLAGS = {"-F", "--file", "-t", "--template", "--body-file", "--notes-fil
 FIELD_FILE = re.compile(r"=@(.+)$")
 CAT_FILE = re.compile(r"\$\(\s*(?:cat\s+(?:--\s+)?|<\s*)(?:\"([^\"]+)\"|'([^']+)'|([^\s)]+))")
 STDIN_FILE = re.compile(r"(?<![<\d])<\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s)<>|;&]+))")
-CD_TARGET = re.compile(r"\bcd\s+['\"]?([^'\"\s;&|]+)")
-REDIRECT_TARGET_RE = re.compile(
-    r"(?:^|[\s;|&(])(?:\d*>>?)\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|<>()]+))"
-)
-HEREDOC_RE = re.compile(r"<<-?\s*[\\'\"]?(\w+)['\"]?")
+CD_TARGET = re.compile(r"""\bcd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^'"\s;&|()]+))""")
+HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*[\\'\"]?(\w+)['\"]?")
+FD_DUP_TARGET_RE = re.compile(r"^(?:\d+-?|-)$")
+FD_DUP_EXEMPT_RE = re.compile(r"^&(?:\d+-?|-)$")
+REDIRECT_OP_RE = re.compile(r"^(?:\d*>>?|\d*>\|?|&>>?|<)")
+REDIRECT_ONLY_RE = re.compile(r"^(?:\d*>>?|\d*>\|?|&>>?|>&|<)$")
 
 
 def _is_scratch_path(path):
@@ -283,16 +290,16 @@ def _is_allowed_email(local, domain, full_text, end_pos):
 
 
 def _is_placeholder_service_account(local, host):
-    if any(ch in local or ch in host for ch in "${}<>"):
-        return True
     host_l = host.lower()
     if host_l.endswith(".iam.gserviceaccount.com"):
-        proj = host_l[:-len(".iam.gserviceaccount.com")]
+        proj = host[:-len(".iam.gserviceaccount.com")]
     elif host_l.endswith(".gserviceaccount.com"):
-        proj = host_l[:-len(".gserviceaccount.com")]
+        proj = host[:-len(".gserviceaccount.com")]
     else:
-        proj = host_l
-    return proj in PLACEHOLDER_GCP_PROJECTS
+        proj = host
+    if SA_TEMPLATE_RE.search(local) or SA_TEMPLATE_RE.search(proj):
+        return True
+    return proj.lower() in PLACEHOLDER_GCP_PROJECTS
 
 
 def _is_placeholder_token(token):
@@ -355,6 +362,56 @@ def _allowed_by_config(text, allow_regexes):
     return any(p.search(text) for p in allow_regexes)
 
 
+def _is_code_kwarg(text, pos):
+    """True when pos sits unquoted inside a call's (...) argument list."""
+    stack = []
+    in_quote = None
+    triple = False
+    i = 0
+    while i < pos:
+        ch = text[i]
+        if in_quote:
+            if triple:
+                if text[i:i + 3] == in_quote * 3:
+                    in_quote = None
+                    triple = False
+                    i += 3
+                    continue
+                i += 1
+                continue
+            if ch == "\\" and i + 1 < pos:
+                i += 2
+                continue
+            if ch == in_quote or ch == "\n":
+                in_quote = None
+            i += 1
+            continue
+        if ch == "#":
+            nl = text.find("\n", i, pos)
+            if nl == -1:
+                break
+            i = nl + 1
+            continue
+        if ch in ("'", '"'):
+            if text[i:i + 3] == ch * 3:
+                in_quote = ch
+                triple = True
+                i += 3
+                continue
+            in_quote = ch
+            triple = False
+            i += 1
+            continue
+        if ch == "(":
+            prev = text[i - 1] if i > 0 else ""
+            stack.append(bool(prev and (prev.isalnum() or prev in "_])")))
+        elif ch == ")":
+            if stack:
+                stack.pop()
+        i += 1
+    return in_quote is None and any(stack)
+
+
 def find_matches(text, allow_regexes=()):
     """Return list of (category, matched_text) tuples found in text."""
     if not text:
@@ -399,6 +456,8 @@ def find_matches(text, allow_regexes=()):
     seen_spans = set()
     for pattern in (QUOTED_ENV_RE, UNQUOTED_SHELL_ENV_RE, UNQUOTED_YAML_ENV_RE):
         for m in pattern.finditer(text):
+            if pattern is UNQUOTED_SHELL_ENV_RE and _is_code_kwarg(text, m.start("key")):
+                continue
             span = (m.start("key"), m.end("val"))
             if span in seen_spans:
                 continue
@@ -470,24 +529,45 @@ def _gh_is_write(words):
     if not words or os.path.basename(words[0]) != "gh":
         return False
     i = _skip_options(words, 1, GH_OPTS_WITH_VALUE)
-    if i < len(words) and words[i] == "api":
+    if i >= len(words):
+        return False
+    if words[i] == "api":
         return True
-    return i + 1 < len(words) and words[i] in GH_GROUPS and words[i + 1] in GH_WRITES
+    if words[i] not in GH_GROUPS:
+        return False
+    j = _skip_options(words, i + 1, GH_OPTS_WITH_VALUE)
+    return j < len(words) and words[j] in GH_WRITES
 
 
 def _message_files(segment, words):
     paths = [next(g for g in m.groups() if g) for m in CAT_FILE.finditer(segment)]
-    if "-" in words:
-        paths += [next(g for g in m.groups() if g) for m in STDIN_FILE.finditer(segment)]
+    reads_stdin = "-" in words
     for i, w in enumerate(words):
-        if w in MESSAGE_FLAGS and i + 1 < len(words) and words[i + 1] != "-":
-            paths.append(words[i + 1])
+        if w in MESSAGE_FLAGS and i + 1 < len(words):
+            if words[i + 1] == "-":
+                reads_stdin = True
+            else:
+                paths.append(words[i + 1])
         elif w.startswith("--") and "=" in w and w.split("=", 1)[0] in MESSAGE_FLAGS:
-            paths.append(w.split("=", 1)[1])
-        elif w.startswith("-F") and len(w) > 2 and "=" not in w:
-            paths.append(w[2:])
+            val = w.split("=", 1)[1]
+            if val == "-":
+                reads_stdin = True
+            else:
+                paths.append(val)
+        elif w.startswith(("-F", "-t")) and len(w) > 2 and "=" not in w:
+            val = w[2:]
+            if val == "-":
+                reads_stdin = True
+            else:
+                paths.append(val)
         elif FIELD_FILE.search(w):
-            paths.append(FIELD_FILE.search(w).group(1))
+            val = FIELD_FILE.search(w).group(1)
+            if val == "-":
+                reads_stdin = True
+            else:
+                paths.append(val)
+    if reads_stdin:
+        paths += [next(g for g in m.groups() if g) for m in STDIN_FILE.finditer(segment)]
     return paths
 
 
@@ -499,10 +579,7 @@ def _read_text_file(path):
         return ""
     if b"\0" in raw:
         return ""
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw.decode("utf-8", errors="ignore") if len(raw) == READ_LIMIT else ""
+    return raw.decode("utf-8", errors="replace")
 
 
 def _git_stages_env_file(subcmd, args):
@@ -510,7 +587,7 @@ def _git_stages_env_file(subcmd, args):
     if subcmd not in ("add", "commit"):
         return False
     skip_next = False
-    value_flags = {"-m", "-F", "-t", "-c", "-C", "--file", "--template",
+    value_flags = {"-m", "--message", "-F", "-t", "-c", "-C", "--file", "--template",
                    "--author", "--date", "--pathspec-from-file"}
     for tok in args:
         if skip_next:
@@ -527,38 +604,240 @@ def _git_stages_env_file(subcmd, args):
     return False
 
 
-def _redirect_targets(command):
+def _find_unquoted_heredocs(line):
+    """Return list of (delimiter, strip_tabs) for heredoc operators outside quotes."""
+    found = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or line[i - 1] in " \t;|&("):
+            break
+        if ch == "<" and i + 1 < n and line[i + 1] == "<":
+            if i + 2 < n and line[i + 2] == "<":
+                i += 3
+                continue
+            m = HEREDOC_RE.match(line, i)
+            if m:
+                found.append((m.group(1), m.group(0).startswith("<<-")))
+                i = m.end()
+                continue
+        i += 1
+    return found
+
+
+def _shell_lines_without_heredocs(command):
+    """Return (shell_text, has_heredoc) with heredoc bodies omitted."""
+    out = []
+    pending_delims = []
+    has_heredoc = False
+    buf = ""
+    for line in command.splitlines():
+        if pending_delims:
+            delim, strip_tabs = pending_delims[0]
+            candidate = line.lstrip("\t") if strip_tabs else line
+            if candidate == delim:
+                pending_delims.pop(0)
+            continue
+        if line.endswith("\\"):
+            buf += line[:-1] + " "
+            continue
+        logical = buf + line
+        buf = ""
+        out.append(logical)
+        heredocs = _find_unquoted_heredocs(logical)
+        if heredocs:
+            has_heredoc = True
+            pending_delims.extend(heredocs)
+    if buf:
+        out.append(buf)
+        if _find_unquoted_heredocs(buf):
+            has_heredoc = True
+    return "\n".join(out), has_heredoc
+
+
+def _read_shell_word(text, i):
+    """Read one shell word (unquoted or quoted) starting at i; return (word, next_i)."""
+    n = len(text)
+    while i < n and text[i] in " \t":
+        i += 1
+    chars = []
+    while i < n:
+        ch = text[i]
+        if ch in " \t\r\n;|&<>()":
+            break
+        if ch == "'":
+            i += 1
+            while i < n and text[i] != "'":
+                chars.append(text[i])
+                i += 1
+            if i < n:
+                i += 1
+        elif ch == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    i += 1
+                chars.append(text[i])
+                i += 1
+            if i < n:
+                i += 1
+        elif ch == "\\" and i + 1 < n:
+            chars.append(text[i + 1])
+            i += 2
+        else:
+            chars.append(ch)
+            i += 1
+    return "".join(chars), i
+
+
+def _redirect_targets(shell_text):
+    """Return list of (fd, target) pairs for unquoted output redirects and tee."""
     targets = []
-    for m in REDIRECT_TARGET_RE.finditer(command):
-        t = next(g for g in m.groups() if g)
-        if t:
-            targets.append(t)
-    for seg in SEGMENT_SPLIT.split(command):
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(shell_text)
+    while i < n:
+        ch = shell_text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or shell_text[i - 1] in " \t\n;|&("):
+            nl = shell_text.find("\n", i)
+            if nl == -1:
+                break
+            i = nl + 1
+            continue
+        if ch == "&" and i + 1 < n and shell_text[i + 1] == ">":
+            j = i + 2
+            if j < n and shell_text[j] in (">", "|"):
+                j += 1
+            word, i = _read_shell_word(shell_text, j)
+            if word:
+                targets.append(("&", word))
+            continue
+        if ch == ">":
+            if i + 1 < n and shell_text[i + 1] == "(":
+                i += 2  # bash process substitution >(...)
+                continue
+            fd = "1"
+            k = i - 1
+            while k >= 0 and shell_text[k].isdigit():
+                k -= 1
+            if k < i - 1 and (k < 0 or shell_text[k] in " \t\n;|&()"):
+                fd = shell_text[k + 1:i]
+            j = i + 1
+            is_dup = False
+            if j < n and shell_text[j] in (">", "|"):
+                j += 1
+            elif j < n and shell_text[j] == "&":
+                is_dup = True
+                j += 1
+            word, i = _read_shell_word(shell_text, j)
+            if word:
+                if is_dup and FD_DUP_TARGET_RE.match(word):
+                    targets.append((fd, "&" + word))
+                elif is_dup:
+                    targets.append(("&", word))
+                else:
+                    targets.append((fd, word))
+            continue
+        i += 1
+
+    for seg in SEGMENT_SPLIT.split(shell_text):
         words = _strip_prefixes(_words_of(seg.strip().lstrip("(")))
         if words and os.path.basename(words[0]) == "tee":
+            skip_next = False
             for w in words[1:]:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if REDIRECT_ONLY_RE.match(w):
+                    skip_next = True
+                    continue
+                if REDIRECT_OP_RE.match(w):
+                    continue
                 if not w.startswith("-"):
-                    targets.append(w)
+                    targets.append(("1", w))
     return targets
 
 
-def _target_is_exempt(target, cwd):
-    if target == "/dev/null":
+def _target_is_exempt(target, bases):
+    if target == "/dev/null" or FD_DUP_EXEMPT_RE.match(target):
         return True
-    if target.startswith("&"):
-        return True  # e.g. 2>&1
-    if _is_scratch_path(_resolve_path(target, cwd)):
-        return True
-    if _is_untracked_env_file(target, cwd):
-        return True
-    return False
+    if isinstance(bases, (str, Path)):
+        bases = [bases]
+    return all(
+        _is_scratch_path(_resolve_path(target, b)) or _is_untracked_env_file(target, b)
+        for b in bases
+    )
 
 
 def _check_bash(command, cwd, allow_regexes=()):
-    flat = LINE_CONTINUATION.sub(" ", command)
-    segments = [s for s in SEGMENT_SPLIT.split(flat) if s.strip()]
+    shell_text, has_heredoc = _shell_lines_without_heredocs(command)
+    segments = [s for s in SEGMENT_SPLIT.split(shell_text) if s.strip()]
     base = Path(cwd or os.getcwd())
-    bases = [base] + [base / Path(d).expanduser() for d in CD_TARGET.findall(flat)]
+    bases = [base]
+    cur = base
+    for m in CD_TARGET.finditer(shell_text):
+        d = next(g for g in m.groups() if g)
+        if d == "-":
+            continue
+        p = Path(d).expanduser()
+        cur = cur / p
+        if cur not in bases:
+            bases.append(cur)
+        alt = base / p
+        if alt not in bases:
+            bases.append(alt)
 
     hits = []
     has_git_or_gh_write = False
@@ -601,12 +880,25 @@ def _check_bash(command, cwd, allow_regexes=()):
         return hits
 
     # Not a git/gh write: check file redirects, tee, or heredocs writing to repo files.
-    targets = _redirect_targets(flat)
-    has_heredoc = bool(HEREDOC_RE.search(command))
-    if targets:
-        if any(not _target_is_exempt(t, cwd) for t in targets):
-            hits.extend(find_matches(command, allow_regexes))
-    elif has_heredoc:
+    targets = _redirect_targets(shell_text)
+    has_non_exempt = any(not _target_is_exempt(t, bases) for _, t in targets)
+    has_unexempt_heredoc = False
+    if has_heredoc:
+        for pipe in PIPELINE_SPLIT.split(shell_text):
+            if not _find_unquoted_heredocs(pipe):
+                continue
+            pipe_targets = _redirect_targets(pipe)
+            pipe_exempt_out = any(
+                fd != "2"
+                and t != "/dev/null"
+                and not FD_DUP_EXEMPT_RE.match(t)
+                and _target_is_exempt(t, bases)
+                for fd, t in pipe_targets
+            )
+            if not pipe_exempt_out:
+                has_unexempt_heredoc = True
+                break
+    if has_non_exempt or has_unexempt_heredoc:
         hits.extend(find_matches(command, allow_regexes))
 
     return hits
@@ -614,8 +906,11 @@ def _check_bash(command, cwd, allow_regexes=()):
 
 def _check_payload(payload, allow_regexes=()):
     tool = payload.get("tool_name", "")
-    inp = payload.get("tool_input") or {}
-    cwd = payload.get("cwd") or os.getcwd()
+    inp = payload.get("tool_input")
+    if not isinstance(inp, dict):
+        return []
+    raw_cwd = payload.get("cwd")
+    cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else os.getcwd()
 
     if tool == "Bash":
         command = str(inp.get("command") or "")
@@ -623,13 +918,13 @@ def _check_payload(payload, allow_regexes=()):
 
     if tool == "Write":
         path = str(inp.get("file_path") or "")
-        if _is_scratch_path(path) or _is_untracked_env_file(path, cwd):
+        if (path and _is_scratch_path(_resolve_path(path, cwd))) or _is_untracked_env_file(path, cwd):
             return []
         return find_matches(str(inp.get("content") or ""), allow_regexes)
 
     if tool == "Edit":
         path = str(inp.get("file_path") or "")
-        if _is_scratch_path(path) or _is_untracked_env_file(path, cwd):
+        if (path and _is_scratch_path(_resolve_path(path, cwd))) or _is_untracked_env_file(path, cwd):
             return []
         return _added_matches(
             str(inp.get("old_string") or ""),
@@ -639,7 +934,7 @@ def _check_payload(payload, allow_regexes=()):
 
     if tool == "NotebookEdit":
         path = str(inp.get("notebook_path") or inp.get("file_path") or "")
-        if _is_scratch_path(path):
+        if path and _is_scratch_path(_resolve_path(path, cwd)):
             return []
         return find_matches(str(inp.get("new_source") or ""), allow_regexes)
 
@@ -658,8 +953,7 @@ def _load_policy(cwd):
             % handrail_config.safe_error(exc)
         )
         return True, [], ""
-    rules_map = getattr(cfg, "_rules", {})
-    enabled = bool(rules_map.get(RULE, True))
+    enabled = cfg.enabled(RULE)
     try:
         raw_allow = cfg.value(RULE, "allow_patterns")
     except (KeyError, TypeError):
@@ -709,7 +1003,8 @@ def main():
     if not hits:
         sys.exit(0)
 
-    cwd = payload.get("cwd") or os.getcwd()
+    raw_cwd = payload.get("cwd")
+    cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else os.getcwd()
     enabled, allow_regexes, citation = _load_policy(cwd)
     if not enabled:
         sys.exit(0)
