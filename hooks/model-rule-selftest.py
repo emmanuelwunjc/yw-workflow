@@ -125,6 +125,10 @@ BASH = [
      "orca automations edit bot-1 --agent antigravity --model gemini-4-neon --effort high"),
     ("project edit, sonnet", ALLOW, "orca automations edit proj-1 --model sonnet"),
     ("project edit after flags, sonnet", ALLOW, "orca automations edit --model sonnet proj-1"),
+    ("project edit after -- prompt value, sonnet", ALLOW,
+     'orca automations edit --model sonnet --prompt "---\nCheck" proj-1'),
+    ("project edit after empty flag value, sonnet", ALLOW,
+     'orca automations edit --model sonnet --base-branch "" proj-1'),
     ("unknown id, sonnet", BLOCK, "orca automations edit nope --model sonnet"),
     ("edit with no model", ALLOW, "orca automations edit bot-1 --disabled"),
 ]
@@ -181,6 +185,18 @@ AGY_BASH = [
      "orca automations edit --agent antigravity --model gemini-4-neon --effort high --disabled matteo-1"),
     ("matteo automation on agy after -- separator blocked", BLOCK,
      "orca automations edit --agent antigravity --model gemini-4-neon --effort high -- matteo-1"),
+    ("matteo automation on agy after -- prompt value blocked", BLOCK,
+     'orca automations edit --agent antigravity --model gemini-4-neon --effort high --prompt "---\nCheck" matteo-1'),
+    ("matteo automation on opus after -- prompt value allowed", ALLOW,
+     'orca automations edit --model opus --prompt "---\nCheck" matteo-1'),
+    ("matteo automation on agy after unknown boolean flag blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high --verbose matteo-1"),
+    ("matteo automation on agy with unmatched id blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high nope"),
+    ("matteo automation on agy after empty flag value blocked", BLOCK,
+     'orca automations edit --agent antigravity --model gemini-4-neon --effort high --base-branch "" matteo-1'),
+    ("matteo automation --agent bot after unknown boolean flag allowed", ALLOW,
+     "orca automations edit --agent bot --verbose matteo-1"),
     ("create matteo automation on opus allowed", ALLOW,
      'orca automations create --name n --bot "Matteo Wu" --model opus --prompt p'),
     ("create matteo automation by bot id on agy blocked", BLOCK,
@@ -230,6 +246,7 @@ def main():
         orca = Path(tmp, "orca")
         orca.write_text(
             "#!/bin/sh\n"
+            "[ -n \"$FAKE_ORCA_FAIL\" ] && exit 1\n"
             "case \"$1 $2\" in\n"
             "  'bot list') echo '%s' ;;\n"
             "  'automations list') echo '%s' ;;\n"
@@ -238,8 +255,9 @@ def main():
         orca.chmod(0o755)
         env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ.get("PATH", ""))
 
-        def run(tool, data, cwd=tmp):
-            return subprocess.run([sys.executable, HOOK], env=env, capture_output=True, text=True, cwd=cwd,
+        def run(tool, data, cwd=tmp, extra_env=None):
+            call_env = dict(env, **extra_env) if extra_env else env
+            return subprocess.run([sys.executable, HOOK], env=call_env, capture_output=True, text=True, cwd=cwd,
                                   input=json.dumps({"tool_name": tool, "tool_input": data, "cwd": cwd}))
 
         def ywm(*args):
@@ -278,6 +296,16 @@ def main():
         ywm("use", "agy-week", "--no-automations")
         for name, want, command in AGY_BASH:
             got = run("Bash", {"command": command})
+            if got.returncode != want or "Traceback" in got.stderr or (
+                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
+                failures.append("agy-week, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+        for name, want, command in (
+            ("failed lookup blocks model edit", BLOCK,
+             "orca automations edit --agent antigravity --model gemini-4-neon --effort high matteo-1"),
+            ("failed lookup allows --agent bot", ALLOW,
+             "orca automations edit --agent bot matteo-1"),
+        ):
+            got = run("Bash", {"command": command}, extra_env={"FAKE_ORCA_FAIL": "1"})
             if got.returncode != want or "Traceback" in got.stderr or (
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
                 failures.append("agy-week, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
@@ -346,7 +374,7 @@ def main():
 
     for line in failures:
         print("FAIL " + line)
-    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 14
+    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 16
     print("%d of %d cases pass" % (total - len(failures), total))
     sys.exit(1 if failures else 0)
 

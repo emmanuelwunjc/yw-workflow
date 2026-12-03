@@ -181,7 +181,7 @@ def segments(words):
     """The simple commands: the words between two operators."""
     current = []
     for word in words:
-        if set(word) <= OPERATORS:
+        if word and set(word) <= OPERATORS:
             yield current
             current = []
         else:
@@ -237,12 +237,7 @@ def positional_arg(args, bool_flags=()):
             return args[i + 1] if i + 1 < len(args) else ""
         if arg.startswith("--"):
             name, eq, _ = arg.partition("=")
-            if eq or name in bool_flags:
-                i += 1
-            elif i + 1 < len(args) and not args[i + 1].startswith("--"):
-                i += 2
-            else:
-                i += 1
+            i += 1 if (eq or name in bool_flags) else 2
         elif arg.startswith("-") and len(arg) > 1:
             i += 1
         else:
@@ -285,6 +280,8 @@ def lookup_bot_name(bot_id):
 
 def lookup_bot_automation(ident, need_name=False):
     """(is_bot, bot_name). False only when Orca lists the automation and it has no bot."""
+    if not ident:
+        return True, ""
     try:
         out = subprocess.run(["orca", "automations", "list", "--json"], capture_output=True,
                              text=True, timeout=15, check=True).stdout
@@ -360,6 +357,9 @@ def problem(pair, args, cwd, effective):
             is_bot, bot_name = lookup_bot_automation(ident, need_name=need_name)
             if not is_bot:
                 return None
+            if need_name and not bot_name:
+                return ("%s: cannot verify which bot owns this automation: "
+                        "pass `--id <id>` or use `--agent bot`." % called)
         want = yw_models.automation_spec(effective, bot_name)
         need_agent = not yw_models.automation_uses_bot_default(effective, bot_name)
         agent = found.get("--agent", "")
