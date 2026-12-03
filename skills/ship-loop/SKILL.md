@@ -108,7 +108,8 @@ Fixes after a review go to `yw-workflow:fixer`. Every fixer brief says: check
 the whole contract each time, in one assert. The fixer prompt gives the
 example. Docs, READMEs and handoff notes go to `yw-workflow:documenter`. If
 the install predates these types, the Agent tool errors on them: start a
-`general-purpose` helper and put the role first in its description (e.g.
+`general-purpose` helper with `model: "sonnet"` and put the role first in its
+description (e.g.
 "Build: ticket 41").
 
 **End the brief with the commit line.** Every builder, fixer or documenter brief ends
