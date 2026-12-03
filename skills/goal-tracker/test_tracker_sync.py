@@ -225,23 +225,24 @@ def test_orphan_layer_found_by_the_migration_goes_through_sync():
     saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
     tracker_sync.children_of = lambda repo, n: [i for i in issues if i["number"] == 500 + n]
     tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
-    tracker_sync.layer_groups = lambda repo, t, layers, config: ("Goal: ship.", GROUPS)
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (
+        ELI5_LINE + "\n\n" + GOAL_LINE + "\n\n" + OLD_BARS, GROUPS)
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             tracker_sync.sync("o/r", CONFIG, TRACKER, layers, kids, issues, True)
     finally:
         tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
     assert links == [add(TRACKER, 206)], links
-    bars = ("PATCH", f"issues/{TRACKER}", {"body": "Goal: ship.\n\n" + RENDERED})
-    assert made == [add(206, 301), state(206, "open"), bars], made
+    cut = ("PATCH", f"issues/{TRACKER}", {"body": GOOD_BODY})
+    assert made == [add(206, 301), state(206, "open"), cut], made
 
 
-def test_sync_writes_no_body_when_the_bars_are_current():
+def test_sync_writes_no_body_when_the_body_is_already_the_eli5_and_the_goal():
     made = []
     saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
     tracker_sync.children_of = lambda repo, n: []
     tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
-    tracker_sync.layer_groups = lambda repo, t, layers, config: (RENDERED, GROUPS)
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (GOOD_BODY, GROUPS)
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             tracker_sync.sync("o/r", CONFIG, TRACKER, LAYERS, [layer_issue(lb) for lb in LAYERS], [], True)
@@ -266,8 +267,8 @@ def test_label_pairs_parse_and_reject_unknown_labels():
 
 def test_template_names_every_layer_once_the_tracker_is_set():
     text = TEMPLATE.read_text(encoding="utf-8").replace("\ntracker:", "\ntracker: 7", 1)
-    tracker, config, exempt = tracker_sync.load_config(map_file(text))
-    assert tracker == 7 and exempt == [], (tracker, exempt)
+    tracker, config, exempt, write_body = tracker_sync.load_config(map_file(text))
+    assert tracker == 7 and exempt == [] and write_body, (tracker, exempt)
     assert config == CONFIG, config
 
 
@@ -297,12 +298,12 @@ def test_map_file_reads_the_strict_form():
     text = ("# the map\n\ntracker: 12\n   # a comment\nlayers:\n"
             '  "slice:core": "Layer: Core"\n\n  "slice:release-2": "Layer: Release: 2"\n')
     assert tracker_sync.load_config(map_file(text)) == (
-        12, {"slice:core": "Layer: Core", "slice:release-2": "Layer: Release: 2"}, [])
+        12, {"slice:core": "Layer: Core", "slice:release-2": "Layer: Release: 2"}, [], True)
 
 
 def test_map_file_strips_a_bom_and_crlf():
     text = '\ufefftracker: 12\r\nlayers:\r\n  "slice:core": "Layer: Core"\r\n'
-    assert tracker_sync.load_config(map_file(text)) == (12, {"slice:core": "Layer: Core"}, [])
+    assert tracker_sync.load_config(map_file(text)) == (12, {"slice:core": "Layer: Core"}, [], True)
 
 
 def test_layer_line_in_any_other_form_stops_with_its_number_and_the_accepted_form():
@@ -436,7 +437,7 @@ def test_without_its_exempt_line_the_map_label_is_listed():
 def test_map_file_reads_the_exempt_list():
     text = HEAD + '  "slice:core": "Layer: Core"\nexempt:\n  - "wayfinder:map"\n  - "deferred"\n'
     assert tracker_sync.load_config(map_file(text)) == (
-        12, {"slice:core": "Layer: Core"}, ["wayfinder:map", "deferred"])
+        12, {"slice:core": "Layer: Core"}, ["wayfinder:map", "deferred"], True)
     expect_map_error(HEAD + '  - "deferred"\n', "line 3:")          # outside exempt:
     expect_map_error(text + '  - "deferred"\n', "line 7:", "line 6")  # given twice
     expect_map_error(HEAD + "exempt:\n  - deferred\n", "line 4:")     # unquoted
@@ -448,57 +449,101 @@ def test_default_map_file_is_relative_to_the_repo_root():
 
 
 
-# The progress bars of the tracker body, one per group (#379). tracker_progress.py holds them.
+# The tracker body is the ELI5 and the goal, no bars (#386). tracker_progress.py holds the rule.
 import tracker_progress  # noqa: E402
 
 GROUPS = [{"title": "Layer: Core", "tickets": [(5, "CLOSED"), (3, "OPEN"), (8, "OPEN"),
                                                (2, "CLOSED")]},
           {"title": "Layer: Docs", "tickets": [(4, "OPEN")]},
           {"title": "Layer: Release", "tickets": []}]
-RENDERED = """<!-- tracker-progress:start -->
+ELI5_LINE = "ELI5: This page counts the tickets of the v2 release, one group per part."
+GOAL_LINE = "Goal: v2 is out. Due 2026-12-16."
+GOOD_BODY = ELI5_LINE + "\n\n" + GOAL_LINE
+# The bar block that #379 and #383 wrote, the way a migrated tracker still holds it.
+OLD_BARS = """<!-- tracker-progress:start -->
 - Layer: Core: █████░░░░░ 2 of 4 closed
-- Layer: Docs: ░░░░░░░░░░ 0 of 1 closed
-- Layer: Release: ░░░░░░░░░░ 0 of 0 closed
 <!-- tracker-progress:end -->"""
-
-
-def test_render_gives_one_bar_per_group_in_fixed_order():
-    got = tracker_progress.render(GROUPS)
-    assert got == RENDERED, "\n" + got
-    full = tracker_progress.render([{"title": "G", "tickets": [(1, "CLOSED")] * 3}])
-    assert "- G: ██████████ 3 of 3 closed" in full, full
-
-
 OLD_BODY = "Goal: ship.\n\n## Order\nCore first.\n\n## How to add work\nx\n\n## Recount\ny"
 
 
-def test_body_is_the_goal_line_then_the_bars_and_nothing_else():
-    goal = "Goal: ship the release. Due 2026-12-16."
-    first = tracker_progress.replace(goal, RENDERED)
-    assert first == goal + "\n\n" + RENDERED, first
-    again = tracker_progress.replace(first, tracker_progress.render(GROUPS[1:]))
-    assert again == goal + "\n\n" + tracker_progress.render(GROUPS[1:]), again
-    assert tracker_progress.replace(again, tracker_progress.render(GROUPS[1:])) == again
-    assert tracker_progress.replace("", RENDERED) == RENDERED
-    assert tracker_progress.replace(None, RENDERED) == RENDERED
-    assert tracker_progress.replace("\r\n" + RENDERED + "\r\n", RENDERED) == RENDERED
+def test_counts_give_closed_and_total_per_group_in_order():
+    assert tracker_progress.counts(GROUPS) == [
+        ("Layer: Core", 2, 4), ("Layer: Docs", 0, 1), ("Layer: Release", 0, 0)]
 
 
-def expect_refusal(body):
+def test_a_rendered_body_is_the_eli5_then_the_goal_with_no_bars():
+    assert tracker_progress.shape(GOOD_BODY) == GOOD_BODY
+    assert tracker_progress.shape("\r\n" + GOOD_BODY + "\r\n") == GOOD_BODY
+    assert not hasattr(tracker_progress, "render"), "no bar renderer is left"
+    for bar in ("█", "░", tracker_progress.START):
+        assert bar not in tracker_progress.shape(GOOD_BODY), bar
+
+
+def test_old_bars_are_cut_and_the_eli5_and_goal_stay():
+    for body in (GOOD_BODY + "\n\n" + OLD_BARS, OLD_BARS + "\n\n" + GOOD_BODY,
+                 ELI5_LINE + "\n" + GOAL_LINE + "\n" + OLD_BARS):
+        assert tracker_progress.shape(body) == GOOD_BODY, body
+
+
+def expect_refusal(body, *words):
     try:
-        got = tracker_progress.replace(body, RENDERED)
+        got = tracker_progress.shape(body)
     except ValueError as err:
-        assert tracker_progress.GUIDE in str(err), err
+        assert all(w in str(err) for w in words), (words, str(err))
+        assert "was not written" in str(err), err
         return
     raise AssertionError(f"wrote {got!r}")
 
 
 def test_body_with_other_text_is_refused_so_nothing_is_lost():
-    expect_refusal(OLD_BODY)  # an old body with no markers
-    expect_refusal(RENDERED + "\n\n" + OLD_BODY)  # the shape #379 wrote: sections below the bars
-    expect_refusal("Goal: ship.\nDue: 2026-12-16.\n\n" + RENDERED)  # two lines above the bars
-    expect_refusal("Goal: ship.\n\n" + RENDERED + "\nNote.")  # text after the bars
-    expect_refusal(tracker_progress.END + "\n" + tracker_progress.START)  # markers out of order
+    guide = tracker_progress.GUIDE
+    expect_refusal(OLD_BODY, guide)  # an old body with no markers
+    expect_refusal(OLD_BARS + "\n\n" + OLD_BODY, guide)  # the shape #379 wrote
+    expect_refusal(GOOD_BODY + "\n\n" + OLD_BARS + "\nNote.", guide)  # text after the bars
+    expect_refusal(GOOD_BODY + "\nDue: 2026-12-16.", guide)  # a second goal line
+    expect_refusal(GOOD_BODY + "\nELI5: another.", guide)  # a second ELI5
+    expect_refusal(tracker_progress.END + "\n" + tracker_progress.START + "\n" + GOOD_BODY, guide)
+
+
+def test_missing_eli5_is_refused_and_says_what_to_write():
+    for body in ("", None, GOAL_LINE, GOAL_LINE + "\n\n" + OLD_BARS):
+        expect_refusal(body, "no ELI5 line", "ELI5:", "plain words", "e.g.")
+
+
+def test_missing_goal_is_refused_and_says_what_to_write():
+    expect_refusal(ELI5_LINE, "no goal line", "Goal:", "due date")
+
+
+def test_a_second_line_that_is_no_goal_line_is_refused():
+    for second in ("some note, no goal", "## Order", "Goal:", "Goal:   "):
+        expect_refusal(ELI5_LINE + "\n\n" + second, "no goal line", "Goal:")
+    expect_refusal(GOAL_LINE + "\n\n" + ELI5_LINE, "ELI5: line first")
+
+
+def test_an_empty_eli5_is_refused():
+    for first in ("ELI5:", "ELI5:   "):
+        expect_refusal(first + "\n\n" + GOAL_LINE, "no ELI5 line", "plain words")
+
+
+def test_body_none_in_the_map_reaches_sync_and_migrate_from_the_command_line():
+    # The path a repo uses: the map line, through main(). The body holds text and
+    # bars, so a dropped write_body would refuse it (exit 1) on either command.
+    kids = {12: [issue(201, [], title="Layer: Core")]}
+    saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
+    made = []
+    tracker_sync.children_of = lambda repo, n: kids.get(n, [])
+    tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call) or {}
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (OLD_BARS + "\n\n" + OLD_BODY, GROUPS)
+    text = "tracker: 12\nbody: none\nlayers:\n" '  "slice:core": "Layer: Core"\n'
+    try:
+        for argv in (["--sync", "--dry-run"], ["--migrate", "--dry-run"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, out = run_main(argv, [], text)
+            assert (code, err.getvalue()) == (0, ""), (argv, code, out, err.getvalue())
+    finally:
+        tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
+    assert not [c for c in made if "body" in c[2]], made
 
 
 def test_sync_refuses_an_old_body_and_writes_no_body():
@@ -506,7 +551,7 @@ def test_sync_refuses_an_old_body_and_writes_no_body():
     saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
     tracker_sync.children_of = lambda repo, n: []
     tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
-    tracker_sync.layer_groups = lambda repo, t, layers, config: (RENDERED + "\n\n" + OLD_BODY, GROUPS)
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (OLD_BARS + "\n\n" + OLD_BODY, GROUPS)
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             refused = tracker_sync.sync("o/r", CONFIG, TRACKER, LAYERS,
@@ -517,15 +562,17 @@ def test_sync_refuses_an_old_body_and_writes_no_body():
     assert not [c for c in made if "body" in c[2]], made
 
 
-def test_skill_names_the_doc_and_moves_the_old_text_before_the_sync():
+def test_skill_writes_the_eli5_and_goal_and_moves_old_text_before_the_sync():
     text = (HERE / "SKILL.md").read_text(encoding="utf-8")
     guide = tracker_progress.GUIDE
     assert guide in text, guide
-    setup = text[text.index("### 3."):text.index("#### The progress bars")]
-    for part in ("Done means", "Order", "How to add work", "recount"):
+    setup = text[text.index("### 3."):text.index("#### The body")]
+    for part in ("ELI5", "Goal:", "Done means", "Order", "How to add work", "recount"):
         assert part in setup, part
+    head = text.split("## When a repo gets one")[0]
+    assert "progress bar" not in head and "█" not in text, head
     moving = text[text.index("#### Moving an existing tracker"):text.index("### 4.")]
-    assert guide in moving, moving
+    assert guide in moving and "ELI5" in moving, moving
     assert moving.index(guide) < moving.index("--sync"), moving
 
 
@@ -538,6 +585,52 @@ def test_a_layer_becomes_a_group():
     kids = [{"number": 3, "state": "open", "title": "x"}, {"number": 5, "state": "closed"}]
     assert tracker_progress.group("Layer: Core", kids) == {
         "title": "Layer: Core", "tickets": [(3, "open"), (5, "closed")]}
+
+
+def test_counts_dry_run_prints_one_line_per_group_from_the_layer_issues():
+    # --counts reads the layer issues, never the body text, and writes nothing.
+    kids = {12: [layer_issue("slice:core"), layer_issue("slice:docs")],
+            201: [issue(7, ["slice:core"]), issue(3, ["slice:core"], "closed")],
+            202: []}
+    saved = tracker_sync.children_of, tracker_sync.gh, tracker_sync.run
+    made = []
+    tracker_sync.children_of = lambda repo, n: kids.get(n, [])
+    tracker_sync.gh = lambda *args: json.dumps({"body": OLD_BODY})
+    tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
+    try:
+        code, out = run_main(["--counts"], [], HEAD + '  "slice:core": "Layer: Core"\n'
+                             '  "slice:docs": "Layer: Docs"\n')
+    finally:
+        tracker_sync.children_of, tracker_sync.gh, tracker_sync.run = saved
+    assert (code, out.splitlines(), made) == (
+        0, ["Layer: Core: 1 of 2 closed", "Layer: Docs: 0 of 0 closed"], []), (code, out, made)
+
+
+def test_body_none_line_stops_body_writes_and_keeps_moves_order_and_counts():
+    # Twenty's request: a repo with a hand-written body sets "body: none". The
+    # sync then never touches the body, even one with text and bars, and exits 0.
+    assert tracker_sync.load_config(map_file(HEAD + "body: none\n"))[3] is False
+    for bad in ("body: yes", "body: none\nbody: none"):
+        try:
+            tracker_sync.load_config(map_file(HEAD + bad + "\n"))
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    made = []
+    saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
+    tracker_sync.children_of = lambda repo, n: []
+    tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call)
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (OLD_BARS + "\n\n" + OLD_BODY, GROUPS)
+    x = issue(301, ["slice:core"])
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            refused = tracker_sync.sync("o/r", CONFIG, TRACKER, LAYERS, [layer_issue(lb) for lb in LAYERS],
+                                        [x], True, write_body=False)
+    finally:
+        tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
+    assert refused == "" and made, (refused, made)  # the move still ran
+    assert not [c for c in made if "body" in c[2]], made
+    assert tracker_progress.start_order(GROUPS) == [3, 8, 4]  # --order reads groups, not the body
 
 
 def test_order_dry_run_prints_the_start_order():
@@ -590,10 +683,15 @@ def test_refused_body_exits_1_and_keeps_the_warnings_and_the_unlabeled_list():
     assert "#401 has no slice: label (Lost ticket)" in out, out
 
 
+def test_a_body_with_no_eli5_exits_1_and_says_what_to_write():
+    code, out, err = run_main_on_old_body(["--sync", "--dry-run"], GOAL_LINE)
+    assert code == 1 and "ELI5:" in err, (code, out, err)
+
+
 def test_a_body_already_cut_exits_0_with_nothing_on_stderr():
     # After the last migration step cuts the body, the same runs must pass.
     for argv in (["--migrate", "--dry-run"], ["--sync", "--dry-run"]):
-        code, out, err = run_main_on_old_body(argv, "Goal: ship. Due 2026-12-16.\n\n" + RENDERED)
+        code, out, err = run_main_on_old_body(argv, GOOD_BODY)
         assert (code, err) == (0, ""), (argv, code, out, err)
 
 
