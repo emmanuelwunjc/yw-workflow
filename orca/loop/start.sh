@@ -16,6 +16,7 @@
 #   "Ticket #<n> done" comment newer than the lock, or the lock is 3 hours old.
 #   Right before the start it re-reads the lane's "worked by" comments and `orca worktree ps`
 #   (the rule is in the comment above the held check. Sweep step 5 calls start.sh with it).
+# After the start close_done.py watches the dispatch, and closes the terminal soon after its worker_done.
 # After the start it checks the brief left the worker's input box, and sends Enter again
 # (3 tries) if not. Exit 3 means the worker started but its brief is still unsent.
 # Test: bash test-start.sh (a fake gh and orca, no network).
@@ -129,6 +130,10 @@ out=$(orca orchestration worker-start "${ITEM[@]}" --terminal "$term" --spec "$S
 ws=$(echo "$out" | grep -o 'workspace=[^ ]*' | sed 's/.*:://')
 [ -n "$ws" ] || fail "worker-start failed, $wpath removed, lock dropped: $out"
 echo "$out" | grep -o 'dispatchId=[^ ]*'; echo "workspace=$ws"
+# Orca keeps a terminal it did not make, so the loop closes it itself after worker_done (close_done.py).
+did=$(echo "$out" | grep -o 'dispatchId=[^ ]*' | head -1); did=${did#dispatchId=}
+{ [ -n "$did" ] && python3 -I "$LOOP/close_done.py" start "$did" "$term"; } \
+  || echo "close: no watcher for $term, close it by hand after worker_done"
 
 # A brief can sit unsent in the worker's input box (3 times on 2026-11-23).
 # Read the rendered screen: the last "❯" line is the input box. Text after it = unsent.
