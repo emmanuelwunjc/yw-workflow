@@ -1,0 +1,39 @@
+{
+  "rules": {
+    "sources": ["~/CLAUDE.md", "~/.claude/CLAUDE.md"],
+    "preamble": "preamble.md",
+    "rules_dir": "~/.gemini/config/rules",
+    "max_bytes": 24000,
+    "drop": ["- Memory: when I ask about my own notes"],
+    "replace": {"AskUserQuestion tool's checkbox format": "ask_question tool's multiple choice format"}
+  },
+  "plugin_dir": "~/.gemini/config/plugins/yw-harness",
+  "paths": {
+    "hooks": "~/code/yw-workflow/hooks",
+    "english_only": "~/.claude/hooks/english-only.py",
+    "state": "~/.gemini/yw-harness-state"
+  },
+  "skills_file": "~/.gemini/config/skills.json",
+  "skills": {
+    "entries": [
+      {
+        "path": "~/code/yw-workflow/skills",
+        "include_only": ["ship-loop", "fresh-eye", "git-worktrees", "git-lanes", "handoff", "grill"]
+      },
+      {"path": "~/.claude/skills", "include_only": ["graphify"]}
+    ]
+  },
+  "settings_file": "~/.gemini/antigravity-cli/settings.json",
+  "settings": {
+    "agentMode": "",
+    "toolPermission": "proceed-in-sandbox",
+    "enableTerminalSandbox": true,
+    "allowNonWorkspaceAccess": false,
+    "model": "Gemini 4 Neon (High)",
+    "showFeedbackSurvey": false,
+    "permissions": {
+      "deny": ["command(sudo)"],
+      "ask": ["command(rm -rf)", "command(rm -fr)", "command(git reset --hard)", "command(git clean)", "command(git push --force)"]
+    }
+  }
+}
