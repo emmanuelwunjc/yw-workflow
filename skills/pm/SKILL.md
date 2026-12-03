@@ -185,11 +185,13 @@ hooks.
 1. Load Orca's own guide once: `orca skills get orchestration`. Follow it for
    the commands. It changes with each Orca release, so it is not copied here.
 2. Start each worker in the PM's folder, then end the turn. Orca wakes the PM.
+   Each start names `--model sonnet`, builders and reviewers alike, because
+   workers run on Sonnet whatever the default model is (owner, 2026-12-02).
    The quoted `'SPEC'` keeps every `$`, backtick and backslash of the spec as
    written:
 
    ```bash
-   orca orchestration worker-start --agent claude --worktree current \
+   orca orchestration worker-start --agent claude --model sonnet --worktree current \
      --task-title "<ticket>" --spec-file - <<'SPEC'
    <the spec from step 2 of batch mode>
    SPEC
@@ -276,6 +278,9 @@ Use the Agent tool, one worktree per agent (`isolation: "worktree"`, per
 | Reviewer | `yw-workflow:reviewer` (no Write or Edit tool) |
 | Fixer | `yw-workflow:fixer` |
 | Documenter (the handoff pass) | `yw-workflow:documenter` |
+
+Each role file sets `model: sonnet`, so a helper runs on Sonnet under a PM on
+any model. Pass no other model (owner, 2026-12-02).
 
 **The cost.** A subagent does not run SessionStart hooks, and the Stop hook
 does not check its output. So it starts without the rules those hooks inject,
