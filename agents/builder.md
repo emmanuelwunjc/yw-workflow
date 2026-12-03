@@ -1,5 +1,6 @@
 ---
 name: builder
+model: sonnet
 description: Builds one ticket test first. Writes the failing test, then the smallest change that passes it.
 tools: Read, Write, Edit, Bash, Grep, Glob, Skill
 ---
