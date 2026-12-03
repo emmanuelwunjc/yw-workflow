@@ -87,13 +87,17 @@ case "$hold" in "" | *[!0-9]*) echo "RETIRE_HOLD_DAYS is a whole number of days"
 
 ps_json=$(orca worktree ps --json --limit 100000)
 [ "$(jq -r '.result.truncated' <<<"$ps_json")" = false ] || { echo "orca worktree ps output is truncated, so a working agent can hide. Stop." >&2; exit 1; }
+# close_done.py closed the terminal of a finished worker, so its workspace may have no agent row left.
+# $BOT_HOME/logs/closed.tsv: path TAB worker_done kind, the newest line last.
+closed=$({ cat "$BOT_HOME/logs/closed.tsv" 2>/dev/null || true; } | jq -Rn '[inputs | split("\t") | {key: .[0], value: (.[1] // "")}] | from_entries')
 # path TAB working(0/1) TAB botHome or main worktree(0/1) TAB live terminals
 # TAB every agent and child agent done(0/1) TAB sidebar status, one line per workspace.
-ps_rows=$(jq -r '.result.worktrees[] | [.path,
+ps_rows=$(jq -r --argjson c "$closed" '.result.worktrees[] | .path as $p | [.path,
   (if [.agents[]? | .. | objects | .state? ] | any(. == "working") then 1 else 0 end),
   (if .botHome or .isMainWorktree then 1 else 0 end),
   (.liveTerminalCount // 0),
-  (if [.agents[]? | recurse(.children[]?) | .state] | length > 0 and all(. == "done") then 1 else 0 end),
+  (if ([.agents[]? | recurse(.children[]?) | .state] | length > 0 and all(. == "done"))
+      or ((.agents // []) == [] and ($c | has($p))) then 1 else 0 end),
   (.workspaceStatus // "-")] | @tsv' <<<"$ps_json")
 # workspace TAB state (retired, removed, in-progress) TAB whole days since,
 # from the newest `ok` move line of this project in the ledger.
@@ -207,10 +211,11 @@ pr_rows=$(jq -r '.[] | [.headRefName, .state] | @tsv' <<<"$prs")
 # path TAB kind, from the newest worker_done of an agent in the workspace whose
 # body starts with `kind: pr`, `kind: report` or `kind: review` as a word, e.g.
 # `kind: review. I reviewed PR 825`. A report or review worker owes no PR.
-kind_rows=$(jq -nr --slurpfile ps <(printf '%s' "$ps_json") --slurpfile mail <(printf '%s' "$mail") '
+kind_rows=$(jq -nr --argjson c "$closed" --slurpfile ps <(printf '%s' "$ps_json") --slurpfile mail <(printf '%s' "$mail") '
   $mail[0].result.messages as $m | $ps[0].result.worktrees[] | .path as $p
   | [.agents[]?.address as $a | $m[] | select(.type == "worker_done" and .from_handle == $a)
-     | (.body // "") | capture("\\Akind: (?<k>pr|report|review)\\b").k][0] // empty
+     | (.body // "") | capture("\\Akind: (?<k>pr|report|review)\\b").k][0]
+     // (if (.agents // []) == [] then $c[$p] // "" | select(. != "") else empty end)
   | [$p, .] | @tsv')
 # Tips of the branches on the live remote, one call per run, and the head
 # commit of every PR, as `^sha` lines. A PR head stays on GitHub after its
