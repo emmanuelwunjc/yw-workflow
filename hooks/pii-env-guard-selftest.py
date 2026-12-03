@@ -73,6 +73,30 @@ def parse_decision(proc):
     return out.get("permissionDecision", "missing"), out.get("permissionDecisionReason", "")
 
 
+def _non_scratch_temp_base():
+    """Return a writable temp parent directory outside /tmp and /private/tmp.
+
+    On Linux, tempfile.gettempdir() is /tmp, which pii-env-guard skips as a
+    scratch directory. Placing repo test fixtures outside /tmp ensures the
+    self-test exercises the real guard path on both macOS and Linux CI.
+    """
+    scratch = (Path("/tmp").resolve(), Path("/private/tmp").resolve())
+
+    def outside_scratch(candidate):
+        try:
+            p = Path(candidate).resolve()
+        except OSError:
+            return False
+        if not p.is_dir() or not os.access(p, os.W_OK):
+            return False
+        return not any(p.is_relative_to(s) for s in scratch)
+
+    for cand in (os.environ.get("RUNNER_TEMP"), tempfile.gettempdir(), Path.home()):
+        if cand and outside_scratch(cand):
+            return str(Path(cand).resolve())
+    return str(Path(__file__).resolve().parent.parent)
+
+
 def main():
     failures = []
     cases = 0
@@ -108,7 +132,8 @@ def main():
         if decision != "allow":
             failures.append(f"FAIL {name}: want allow, got {decision!r} reason={reason!r}")
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix="pii-env-guard-test-",
+                                     dir=_non_scratch_temp_base()) as tmp:
         tmp = Path(tmp)
         home = tmp / "home"
         home.mkdir()
@@ -331,7 +356,7 @@ def main():
                     home, repo, "GCP billing account ID", [FAKE_BILLING])
 
         # Message file in /tmp is STILL checked for git commit / gh pr
-        tmp_msg = Path(tempfile.gettempdir()) / "pii-guard-test-pr-body.md"
+        tmp_msg = Path("/tmp") / f"pii-guard-test-pr-body-{os.getpid()}.md"
         tmp_msg.write_text(f"Contact: {FAKE_EMAIL_1}\n", encoding="utf-8")
         try:
             expect_deny("bash: gh pr create --body-file in /tmp",
