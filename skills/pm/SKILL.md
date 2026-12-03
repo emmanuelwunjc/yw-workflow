@@ -187,11 +187,18 @@ hooks.
 2. Start each worker in the PM's folder, then end the turn. Orca wakes the PM.
    Each start names `--model sonnet`, builders and reviewers alike, because
    workers run on Sonnet whatever the default model is (owner, 2026-12-02).
+   Each worker is a CLI terminal. Make the terminal first, then start the
+   worker in it with the `outcome.handle` of the result (a `term_` handle).
+   The hook `model-rule.py` blocks a `worker-start` with no `--terminal`.
    The quoted `'SPEC'` keeps every `$`, backtick and backslash of the spec as
    written:
 
    ```bash
-   orca orchestration worker-start --agent claude --model sonnet --worktree current \
+   orca agent launch --agent claude --model sonnet --surface terminal --worktree current --json
+   ```
+
+   ```bash
+   orca orchestration worker-start --terminal <term_ handle> \
      --task-title "<ticket>" --spec-file - <<'SPEC'
    <the spec from step 2 of batch mode>
    SPEC
@@ -244,7 +251,8 @@ commit in a Bash call of its own, as `git -C <worktree path> commit`, with
 the path unquoted, or as a plain `git commit` with your worktree as the
 shell folder."
 
-A worker started with `--worktree current` closes on its own when it reports.
+Orca keeps a terminal that `worker-start` did not make. So close each one
+after its `worker_done`: `orca terminal close --terminal <handle> --tab`.
 A batch adds a Run and its Tasks to Orca's log, which `orca orchestration
 run-list` shows. It adds no repo, no workspace and no folder to Orca, so git
 removes all that the batch made.

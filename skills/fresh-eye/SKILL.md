@@ -206,9 +206,10 @@ In Orca, the coordinator starts the reviewer as an Orca worker.
 - **Role:** the worker's spec starts with the role, e.g. "Review: PR 12",
   then holds the prompt skeleton below, filled in.
 - **Worktree:** start the worker in a new worktree, e.g.
-  `orca orchestration worker-start --agent claude --model sonnet --worktree new-top-level`
-  plus the spec. Never `--worktree current`, which is the author's tree.
-- **Model:** a reviewer is a worker, so its start names `--model sonnet`
+  `orca worktree create --name <name> --no-parent --agent claude --model sonnet --surface terminal --json`,
+  then `orca orchestration worker-start --terminal <term_ handle>` plus the
+  spec. Never the author's tree.
+- **Model:** a reviewer is a worker, so its terminal names `--model sonnet`
   (owner, 2026-12-02).
 - **Report:** the reviewer writes its verdict, in the shape under "Closing
   the loop", to a file outside the repo. It sends that path as the

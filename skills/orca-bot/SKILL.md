@@ -72,12 +72,12 @@ the wrong language on 2026-11-23.
 - **Send every edit to a worker.** That includes a small edit in the bot's own
   `skills/` folder. The bot does reads, status and digests itself. Its context
   is for coordinating. Source: owner, 2026-11-23.
-- **Start each worker and reviewer on Sonnet.** Name `--model sonnet` on the
-  start command: `orca orchestration worker-start --agent claude --model sonnet`.
-  `--model` cannot go with `--terminal`, so for a terminal made first, name it on
-  the command that makes the terminal: `orca worktree create` or
-  `orca agent launch`. Bots and their automations stay on the default model.
-  Source: owner, 2026-12-02.
+- **Start each worker and reviewer on Sonnet, in a CLI terminal.** Make the
+  terminal first: `orca worktree create` or `orca agent launch`, each with
+  `--agent claude --model sonnet --surface terminal`. Then run
+  `orca orchestration worker-start --terminal <term_ handle>`. Bots and their
+  automations run on Opus. Close the terminal after the worker's `worker_done`.
+  The hook `model-rule.py` holds this. Source: owner, 2026-12-02 and 2026-12-03.
 - **Close a worker's terminal after its `worker_done`.** A finished worker
   still uses compute. Never close one that still waits for an answer.
   Source: owner, 2026-11-24.
