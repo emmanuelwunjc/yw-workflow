@@ -22,7 +22,7 @@ Projects:
 
 Free work check:
 
-- [`loop/free_tickets.py`](loop/free_tickets.py) and [`loop/free_tickets.sh`](loop/free_tickets.sh): every free ticket, best first, and the busy files.
+- [`loop/free_tickets.py`](loop/free_tickets.py) and [`loop/free_tickets.sh`](loop/free_tickets.sh): every free ticket, best first, and the busy files. [`loop/clash_trial.py`](loop/clash_trial.py): the merge trial that can clear a busy file for a ticket.
 - [`loop/slots.py`](loop/slots.py): how many workers the sweep may start now.
 - [`loop/slot.sh`](loop/slot.sh): the re-count right before one start.
 - [`loop/precheck.sh`](loop/precheck.sh): passes when a free ticket and a slot exist.
