@@ -1,5 +1,6 @@
 ---
 name: fixer
+model: sonnet
 description: Fixes the blocking findings from a review. Writes a failing probe first and changes only what the finding names.
 tools: Read, Write, Edit, Bash, Grep, Glob
 ---

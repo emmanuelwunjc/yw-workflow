@@ -158,6 +158,9 @@ for agent in agent_files:
     check("agent %s frontmatter name is %s" % (role, role), meta.get("name") == role,
           "got " + repr(meta.get("name")))
     check("agent %s has a description" % role, bool(meta.get("description")))
+    # owner rule 2026-12-02: helpers run on Sonnet under a session on any model
+    check("agent %s runs on sonnet" % role, meta.get("model") == "sonnet",
+          "got " + repr(meta.get("model")))
     tools = {t.strip() for t in meta.get("tools", "").split(",") if t.strip()}
     check("agent %s lists its tools" % role, bool(tools))
     check("agent %s has a tool allow-list here" % role, role in ROLE_TOOLS)
@@ -396,6 +399,19 @@ for md in sorted((ROOT / "skills").glob("**/*.md")):
             check("%s: --model sonnet on %s" % (md.relative_to(ROOT), line.strip()),
                   re.search(r"--model[ =]sonnet\b", line) is not None)
 check("found skill start commands to scan", starts > 0)
+
+# 4d. The same rule for a helper that has no role file: its model comes from the
+# session, so the paragraph of a skill that starts one names the model.
+print("skill subagent starts with no role file name the worker model")
+loose = 0
+for md in sorted((ROOT / "skills").glob("*/SKILL.md")):
+    for para in re.split(r"\n\s*\n", md.read_text()):
+        flat = " ".join(para.split())
+        if re.search(r"`general-purpose` helper|research`? subagents?\b", flat):
+            loose += 1
+            check('%s: model: "sonnet" in "%s..."' % (md.relative_to(ROOT), flat[:50]),
+                  'model: "sonnet"' in flat)
+check("found subagent starts with no role file", loose > 0)
 
 # 5. A version that never moves is a plugin that never updates: `claude plugin
 # update` keys off it, so an edited repo whose version is unchanged installs as
