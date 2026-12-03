@@ -116,7 +116,7 @@ fi
 fail() { [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1; echo "$1"; exit 1; }
 tag=${TK:-${PRN:+pr$PRN}}; wpath=
 cr=$(orca worktree create --repo "$REPO" --name "loop-${tag:+$tag-}$(date +%s)-$$" --no-parent \
-  --agent claude --surface terminal --json) || fail "worktree create failed, no worker started: $cr"
+  --agent claude --model sonnet --surface terminal --json) || fail "worktree create failed, no worker started: $cr"
 read -r term wpath < <(python3 -c '
 import sys, json
 r = json.loads(sys.argv[1])["result"]; o = (r.get("launch") or {}).get("outcome") or {}

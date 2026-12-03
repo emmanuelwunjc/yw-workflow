@@ -6,6 +6,11 @@
 #   WAIT <pr> fix-review <sha>  CI passes, the PR has a review but none at its head, and a commit
 #                               after <sha> (the commit the last review read) is no merge
 #   WAIT <pr> no-reviewer       CI passes, and the PR has no review
+#   WAIT <pr> stalled-block     the last review starts with BLOCK, no working agent is on the PR (its branch,
+#                               or "FIX ROUND of PR <n>" or "Review PR <n>"), and since that review there was no push
+#                               except merges of main. CI may pass or fail. A later push that is no merge is fix-review
+#                               (CI passes) or not stalled-block (CI fails or runs). A BLOCKed PR quiet for 3 hours gives this line, never idle.
+#                               The newest review counts, also one that is DISMISSED or that anyone else wrote.
 #   WAIT <pr> idle              no PR activity for 3 hours, and no working agent on its branch
 # A draft gets no fix-review or no-reviewer line. Neither does a PR with a working reviewer: an agent
 # whose prompt, task title or workspace name says "Review (of) PR <n>" or "FIX ROUND of PR <n>", any case
@@ -39,6 +44,8 @@ on_branch = {re.sub(r"^refs/heads/", "", w.get("branch") or "") for w, a in work
 MARK = re.compile(r"\b(?:review(?: of)?|fix round of) pr (\d+)\b", re.I)
 reviewing = {m for w, a in working
              for text in (a.get("prompt"), a.get("taskTitle"), w.get("displayName")) for m in MARK.findall(text or "")}
+
+BLOCK = re.compile(r"\s*BLOCK\b")  # a review starts with its decision word: PASS, BLOCK n or REVIEW
 
 def gh(path, jq):
     secs = int(os.environ["LOOP_CALL_SECS"])  # run-lock.sh sets it, default 300
@@ -76,12 +83,15 @@ for p in sorted(prs, key=lambda p: p["number"]):
     ci = bool(checks) and all((c.get("conclusion") or c.get("state")) in OK for c in checks)
     at_head = any((r.get("commit") or {}).get("oid") == p["headRefOid"] for r in reviews)
     wants_review = ci and not p.get("isDraft") and str(n) not in reviewing
-    last = (max(reviews, key=lambda r: r["submittedAt"]).get("commit") or {}).get("oid") if reviews else None
+    newest = max(reviews, key=lambda r: r["submittedAt"]) if reviews else {}
+    last = (newest.get("commit") or {}).get("oid")
+    blocked = bool(BLOCK.match(newest.get("body") or ""))
     fix = wants_review and not at_head and last and not only_merges(last, p["headRefOid"])
     if p["mergeable"] == "CONFLICTING": why = "conflict"
     elif fix: why = f"fix-review {last}"
     elif wants_review and not reviews: why = "no-reviewer"
     elif str(n) in reviewing: continue
+    elif blocked and p["headRefName"] not in on_branch and last and (last == p["headRefOid"] or only_merges(last, p["headRefOid"])): why = "stalled-block"
     elif now - t(p["updatedAt"]) > IDLE and p["headRefName"] not in on_branch: why = "idle"
     else: continue
     lines.append(f"WAIT {n} {why}")
