@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""CLI for yw-models: show, use, set, and flags.
+"""CLI for yw-models: show, use, set, tier, reset, and flags.
 
 Usage:
   yw-models show [--json]
-  yw-models use <preset> [--until YYYY-MM-DD] [--no-automations]
-  yw-models set <role> <agent> <model> [effort] [surface] [--surface <chat|terminal>] [--no-automations]
+  yw-models use <preset> [--until YYYY-MM-DD] [--no-automations] [--dry-run]
+  yw-models set <role> <agent> <model> [effort] [surface] [--surface <chat|terminal>] [--no-automations] [--dry-run]
+  yw-models tier <role> <effort|-> [--no-automations] [--dry-run]
+  yw-models reset [role] [--no-automations] [--dry-run]
   yw-models flags <role>
 """
 import datetime
@@ -15,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yw_models
+import yw_models_sync
 
 
 def _orca_json(*args):
@@ -29,7 +32,7 @@ def _orca_json(*args):
     return parsed.get("result") or {}
 
 
-def apply_automations(effective):
+def apply_automations(effective, dry_run=False):
     """Apply preset or override to Orca bot automations with runsIn == new."""
     updated, skipped, errors = [], [], []
     bots = None
@@ -64,6 +67,9 @@ def apply_automations(effective):
             if spec["effort"]:
                 cmd += ["--effort", spec["effort"]]
             label = yw_models.format_short(spec)
+        if dry_run:
+            updated.append("%s (%s) -> %s" % (name, bot_name or "bot", label))
+            continue
         try:
             done = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             if done.returncode == 0:
@@ -76,9 +82,10 @@ def apply_automations(effective):
     return updated, skipped, errors, bots
 
 
-def _report_automations(effective, show_skipped=True):
-    updated, skipped, errors, bots = apply_automations(effective)
-    print("Automations updated: %d" % len(updated))
+def _report_automations(effective, show_skipped=True, dry_run=False):
+    updated, skipped, errors, bots = apply_automations(effective, dry_run=dry_run)
+    prefix = "[dry-run] Automations that would update: %d" if dry_run else "Automations updated: %d"
+    print(prefix % len(updated))
     for line in updated:
         print("  + " + line)
     if skipped:
@@ -95,8 +102,21 @@ def _report_automations(effective, show_skipped=True):
     return exit_code, bots
 
 
+def _report_cli_sync(effective, dry_run=False):
+    res = yw_models_sync.sync_cli_settings(effective, dry_run=dry_run)
+    msg, is_error = yw_models_sync.format_sync_result(res)
+    if is_error:
+        print("Warning: " + msg, file=sys.stderr)
+        return 1
+    print(msg)
+    return 0
+
+
 def bot_settings_steps(effective, bots=None):
-    lines = ["Orca bot settings (manual step, no CLI):"]
+    lines = [
+        "Orca bot settings (manual UI step; `orca bot` has no edit CLI):",
+        "  Open Orca -> Bots -> <bot> -> Settings -> Agent / Model / Effort:",
+    ]
     if bots:
         for bot in bots:
             name = bot.get("name") or bot.get("id") or "bot"
@@ -111,6 +131,28 @@ def bot_settings_steps(effective, bots=None):
     return lines
 
 
+def _print_bot_steps(effective, bots=None):
+    if bots is None:
+        try:
+            bots = _orca_json("bot", "list").get("bots") or []
+        except Exception:
+            pass
+    print()
+    for line in bot_settings_steps(effective, bots):
+        print(line)
+
+
+def _load_mutable_state(catalog, effective):
+    try:
+        state = yw_models.load_state()
+        if effective["expired"]:
+            state = {"preset": effective["preset"], "previous_preset": catalog["default_preset"]}
+    except Exception:
+        state = {"preset": effective["preset"], "previous_preset": catalog["default_preset"]}
+    state.setdefault("preset", effective["preset"])
+    return state
+
+
 def _print_table(effective):
     header = "Active preset: %s" % effective["preset"]
     if effective["expired"]:
@@ -120,11 +162,11 @@ def _print_table(effective):
         header += " (until %s, then %s)" % (effective["until"], effective["previous_preset"])
     print(header)
     print()
-    print("%-12s %-13s %-16s %-8s %-10s" % ("ROLE", "AGENT", "MODEL", "EFFORT", "SURFACE"))
+    print("%-13s %-13s %-16s %-8s %-10s" % ("ROLE", "AGENT", "MODEL", "EFFORT", "SURFACE"))
     for name in effective["role_order"]:
         role = effective["roles"][name]
         mark = " *" if name in effective["overrides"] else ""
-        print("%-12s %-13s %-16s %-8s %-10s%s" % (
+        print("%-13s %-13s %-16s %-8s %-10s%s" % (
             name, role["agent"], role["model"], role["effort"] or "-", role["surface"], mark))
     if effective["bots"] and "bot" not in effective["overrides"]:
         print("\nBot exceptions:")
@@ -164,7 +206,7 @@ def cmd_flags(args):
 
 
 def cmd_use(args):
-    preset, until, apply_auto, i = None, None, True, 0
+    preset, until, apply_auto, dry_run, i = None, None, True, False, 0
     while i < len(args):
         arg = args[i]
         if arg == "--until":
@@ -175,14 +217,16 @@ def cmd_use(args):
             until, i = arg.split("=", 1)[1], i + 1
         elif arg == "--no-automations":
             apply_auto, i = False, i + 1
+        elif arg == "--dry-run":
+            dry_run, i = True, i + 1
         elif arg.startswith("-"):
             sys.exit("unknown flag: %s" % arg)
         elif preset is None:
             preset, i = arg, i + 1
         else:
-            sys.exit("usage: yw-models use <preset> [--until YYYY-MM-DD] [--no-automations]")
+            sys.exit("usage: yw-models use <preset> [--until YYYY-MM-DD] [--no-automations] [--dry-run]")
     if not preset:
-        sys.exit("usage: yw-models use <preset> [--until YYYY-MM-DD] [--no-automations]")
+        sys.exit("usage: yw-models use <preset> [--until YYYY-MM-DD] [--no-automations] [--dry-run]")
 
     catalog = yw_models.load_catalog()
     if preset not in catalog["presets"]:
@@ -206,23 +250,38 @@ def cmd_use(args):
     new_state = {"preset": preset, "previous_preset": previous}
     if until is not None:
         new_state["until"] = until
-    yw_models.save_state(new_state)
-
     effective = yw_models.resolve(catalog, new_state)
-    print("Switched to preset %s%s." % (
-        preset, " (until %s, fallback %s)" % (until, previous) if until else ""))
-    exit_code, bots = _report_automations(effective) if apply_auto else (0, None)
+    suffix = " (until %s, fallback %s)" % (until, previous) if until else ""
+    if dry_run:
+        print("[dry-run] Would switch to preset %s%s." % (preset, suffix))
+    else:
+        yw_models.save_state(new_state)
+        print("Switched to preset %s%s." % (preset, suffix))
+
+    cli_rc = _report_cli_sync(effective, dry_run=dry_run)
+    auto_rc, bots = _report_automations(effective, dry_run=dry_run) if apply_auto else (0, None)
     print()
     for line in bot_settings_steps(effective, bots):
         print(line)
     if until:
-        print("\nNote: on %s, scripts and the hook fall back to %s. Run `yw-models use %s` then to update automations and bot settings."
+        print("\nNote: on %s, scripts and the hook fall back to %s. Run `yw-models use %s` then to update CLI defaults, automations and bot settings."
               % (until, previous, previous))
-    return exit_code
+    return 1 if (cli_rc or auto_rc) else 0
+
+
+def _apply_role_side_effects(role, effective, apply_auto=True, dry_run=False):
+    rc = 0
+    if role == "cli":
+        rc = max(rc, _report_cli_sync(effective, dry_run=dry_run))
+    if role == "automation" and apply_auto:
+        rc = max(rc, _report_automations(effective, show_skipped=False, dry_run=dry_run)[0])
+    if role == "bot":
+        _print_bot_steps(effective)
+    return rc
 
 
 def cmd_set(args):
-    surface_flag, apply_auto, pos, i = None, True, [], 0
+    surface_flag, apply_auto, dry_run, pos, i = None, True, False, [], 0
     while i < len(args):
         arg = args[i]
         if arg == "--surface":
@@ -233,13 +292,15 @@ def cmd_set(args):
             surface_flag, i = arg.split("=", 1)[1], i + 1
         elif arg == "--no-automations":
             apply_auto, i = False, i + 1
-        elif arg.startswith("--"):
+        elif arg == "--dry-run":
+            dry_run, i = True, i + 1
+        elif arg != "-" and arg.startswith("-"):
             sys.exit("unknown flag: %s" % arg)
         else:
             pos.append(arg)
             i += 1
     if len(pos) < 3 or len(pos) > 5:
-        sys.exit("usage: yw-models set <role> <agent> <model> [effort] [surface] [--surface <chat|terminal>]")
+        sys.exit("usage: yw-models set <role> <agent> <model> [effort] [surface] [--surface <chat|terminal>] [--no-automations] [--dry-run]")
 
     role, agent, model = pos[0], pos[1], pos[2]
     effort = "" if len(pos) < 4 or pos[3] == "-" else pos[3]
@@ -251,36 +312,144 @@ def cmd_set(args):
     if surface not in yw_models.SURFACES:
         sys.exit("invalid surface: %s (expected one of: %s)" % (surface, ", ".join(yw_models.SURFACES)))
 
-    try:
-        state = yw_models.load_state()
-        if effective["expired"]:
-            state = {"preset": effective["preset"], "previous_preset": catalog["default_preset"]}
-    except Exception:
-        state = {"preset": effective["preset"], "previous_preset": catalog["default_preset"]}
-    state.setdefault("preset", effective["preset"])
+    allowed_efforts = catalog.get("efforts") or None
+    state = _load_mutable_state(catalog, effective)
     overrides = dict(state.get("overrides") or {})
     try:
         overrides[role] = yw_models.validate_role(
-            {"agent": agent, "model": model, "effort": effort, "surface": surface}, role)
+            {"agent": agent, "model": model, "effort": effort, "surface": surface},
+            role,
+            allowed_efforts=allowed_efforts,
+        )
     except ValueError as exc:
         sys.exit(str(exc))
     state["overrides"] = overrides
-    yw_models.save_state(state)
-
     updated_eff = yw_models.resolve(catalog, state)
-    print("Set %s -> %s (%s)." % (role, yw_models.format_short(overrides[role]), surface))
-    if role == "automation" and apply_auto:
-        return _report_automations(updated_eff, show_skipped=False)[0]
-    if role == "bot":
-        bots = None
-        try:
-            bots = _orca_json("bot", "list").get("bots") or []
-        except Exception:
-            pass
-        print()
-        for line in bot_settings_steps(updated_eff, bots):
-            print(line)
-    return 0
+    if dry_run:
+        print("[dry-run] Would set %s -> %s (%s)." % (role, yw_models.format_short(overrides[role]), surface))
+    else:
+        yw_models.save_state(state)
+        print("Set %s -> %s (%s)." % (role, yw_models.format_short(overrides[role]), surface))
+    return _apply_role_side_effects(role, updated_eff, apply_auto=apply_auto, dry_run=dry_run)
+
+
+def cmd_tier(args):
+    apply_auto, dry_run, pos, i = True, False, [], 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--no-automations":
+            apply_auto, i = False, i + 1
+        elif arg == "--dry-run":
+            dry_run, i = True, i + 1
+        elif arg != "-" and arg.startswith("-"):
+            sys.exit("unknown flag: %s" % arg)
+        else:
+            pos.append(arg)
+            i += 1
+    if len(pos) != 2:
+        sys.exit("usage: yw-models tier <role> <effort|-> [--no-automations] [--dry-run]")
+
+    role, raw_effort = pos[0], pos[1]
+    effort = "" if raw_effort == "-" else raw_effort
+    catalog = yw_models.load_catalog()
+    if role not in catalog["roles"]:
+        sys.exit("unknown role: %s (expected one of: %s)" % (role, ", ".join(catalog["roles"])))
+    allowed_efforts = catalog.get("efforts") or None
+    try:
+        yw_models.validate_effort(effort, allowed_efforts)
+    except ValueError as exc:
+        sys.exit(str(exc))
+
+    effective = yw_models.load_effective()
+    state = _load_mutable_state(catalog, effective)
+    overrides = dict(state.get("overrides") or {})
+    spec = dict(effective["roles"][role])
+    spec["effort"] = effort
+    overrides[role] = yw_models.validate_role(spec, role, allowed_efforts=allowed_efforts)
+    state["overrides"] = overrides
+    updated_eff = yw_models.resolve(catalog, state)
+    label = effort or "default"
+    if dry_run:
+        print("[dry-run] Would set %s effort -> %s (%s, %s)." % (
+            role, label, yw_models.format_short(overrides[role]), spec["surface"]))
+    else:
+        yw_models.save_state(state)
+        print("Set %s effort -> %s (%s, %s)." % (
+            role, label, yw_models.format_short(overrides[role]), spec["surface"]))
+    return _apply_role_side_effects(role, updated_eff, apply_auto=apply_auto, dry_run=dry_run)
+
+
+def cmd_reset(args):
+    apply_auto, dry_run, pos, i = True, False, [], 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--no-automations":
+            apply_auto, i = False, i + 1
+        elif arg == "--dry-run":
+            dry_run, i = True, i + 1
+        elif arg.startswith("-"):
+            sys.exit("unknown flag: %s" % arg)
+        else:
+            pos.append(arg)
+            i += 1
+    if len(pos) > 1:
+        sys.exit("usage: yw-models reset [role] [--no-automations] [--dry-run]")
+
+    catalog = yw_models.load_catalog()
+    role = pos[0] if pos else None
+    if role is not None and role not in catalog["roles"]:
+        sys.exit("unknown role: %s (expected one of: %s)" % (role, ", ".join(catalog["roles"])))
+
+    effective = yw_models.load_effective()
+    state = _load_mutable_state(catalog, effective)
+    overrides = dict(state.get("overrides") or {})
+
+    if role is not None:
+        had_override = role in overrides
+        overrides.pop(role, None)
+        if overrides:
+            state["overrides"] = overrides
+        else:
+            state.pop("overrides", None)
+        updated_eff = yw_models.resolve(catalog, state)
+        spec = updated_eff["roles"][role]
+        if dry_run:
+            if had_override:
+                print("[dry-run] Would reset %s -> %s (%s) from preset %s." % (
+                    role, yw_models.format_short(spec), spec["surface"], updated_eff["preset"]))
+            else:
+                print("[dry-run] Role %s already matches preset %s." % (role, updated_eff["preset"]))
+        else:
+            if had_override:
+                yw_models.save_state(state)
+                print("Reset %s -> %s (%s) from preset %s." % (
+                    role, yw_models.format_short(spec), spec["surface"], updated_eff["preset"]))
+            else:
+                print("Role %s already matches preset %s." % (role, updated_eff["preset"]))
+        return _apply_role_side_effects(role, updated_eff, apply_auto=apply_auto, dry_run=dry_run)
+
+    cleared = sorted(overrides)
+    state.pop("overrides", None)
+    updated_eff = yw_models.resolve(catalog, state)
+    if dry_run:
+        if cleared:
+            print("[dry-run] Would reset overrides (%s) to preset %s." % (
+                ", ".join(cleared), updated_eff["preset"]))
+        else:
+            print("[dry-run] No overrides to reset (active preset: %s)." % updated_eff["preset"])
+    else:
+        if cleared or effective["expired"]:
+            yw_models.save_state(state)
+        if cleared:
+            print("Reset overrides (%s) to preset %s." % (", ".join(cleared), updated_eff["preset"]))
+        else:
+            print("No overrides to reset (active preset: %s)." % updated_eff["preset"])
+
+    cli_rc = _report_cli_sync(updated_eff, dry_run=dry_run)
+    auto_rc, bots = _report_automations(updated_eff, dry_run=dry_run) if apply_auto else (0, None)
+    if "bot" in cleared:
+        _print_bot_steps(updated_eff, bots)
+    return 1 if (cli_rc or auto_rc) else 0
 
 
 def main(argv=None):
@@ -288,7 +457,14 @@ def main(argv=None):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__.strip())
         return 0
-    handlers = {"show": cmd_show, "use": cmd_use, "set": cmd_set, "flags": cmd_flags}
+    handlers = {
+        "show": cmd_show,
+        "use": cmd_use,
+        "set": cmd_set,
+        "tier": cmd_tier,
+        "reset": cmd_reset,
+        "flags": cmd_flags,
+    }
     if argv[0] not in handlers:
         sys.exit("unknown command: %s\n%s" % (argv[0], __doc__.strip()))
     return handlers[argv[0]](argv[1:])

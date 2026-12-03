@@ -67,14 +67,14 @@ def main():
         r = run("show")
         check("show default exits 0", r.returncode == 0, r.stderr)
         check("show default lists claude", "Active preset: claude" in r.stdout, r.stdout)
-        for role in ("bot", "plan", "grill", "worker", "reviewer", "subagent", "automation"):
+        for role in ("cli", "orchestrator", "bot", "plan", "grill", "worker", "reviewer", "subagent", "automation"):
             check("show lists role " + role, re.search(r"^%s\b" % role, r.stdout, re.M) is not None, r.stdout)
 
         rj = run("show", "--json")
         data = json.loads(rj.stdout) if rj.returncode == 0 else {}
         check("show --json default is claude", data.get("preset") == "claude", rj.stdout)
 
-        # 2. flags subcommand
+        # 2. flags subcommand (including cli and orchestrator)
         rf = run("flags", "worker")
         check("flags worker in claude",
               rf.returncode == 0 and rf.stdout.splitlines() == ["--agent", "claude", "--model", "sonnet", "--surface", "terminal"],
@@ -83,6 +83,14 @@ def main():
         check("flags grill in claude",
               rf_g.returncode == 0 and rf_g.stdout.splitlines() == ["--agent", "claude", "--model", "opus", "--surface", "terminal"],
               rf_g.stdout)
+        rf_o = run("flags", "orchestrator")
+        check("flags orchestrator in claude",
+              rf_o.returncode == 0 and rf_o.stdout.splitlines() == ["--agent", "claude", "--model", "opus", "--surface", "terminal"],
+              rf_o.stdout)
+        rf_c = run("flags", "cli")
+        check("flags cli in claude",
+              rf_c.returncode == 0 and rf_c.stdout.splitlines() == ["--agent", "claude", "--model", "opus", "--surface", "terminal"],
+              rf_c.stdout)
         check("flags unknown role fails", run("flags", "nope").returncode != 0)
 
         # 3. use agy-week --until 2099-01-01
@@ -183,7 +191,151 @@ def main():
               and r_bad.stdout.splitlines() == ["--agent", "claude", "--model", "sonnet", "--surface", "terminal"],
               r_bad.stderr)
 
-    # 10. No model id in code (tools/yw_models.py, hooks/model-rule.py, orca/loop/start*.sh)
+        # 10. Interactive CLI JSON syncing, billing key preservation, backups, idempotency, dry-run
+        state_path.unlink()
+        today_str = datetime.date.today().isoformat()
+        claude_cfg = Path(tmp, ".claude", "settings.json")
+        agy_cfg = Path(tmp, ".gemini", "antigravity-cli", "settings.json")
+        claude_bak = claude_cfg.with_name("settings.json.bak-" + today_str)
+        agy_bak = agy_cfg.with_name("settings.json.bak-" + today_str)
+        for p in (claude_cfg, agy_cfg, claude_bak, agy_bak):
+            if p.exists():
+                p.unlink()
+
+        agy_cfg.parent.mkdir(parents=True, exist_ok=True)
+        orig_agy = {"model": "Old Model", "useG1Credits": True, "colorScheme": "dark"}
+        agy_cfg.write_text(json.dumps(orig_agy, indent=2) + "\n", encoding="utf-8")
+
+        # dry-run use touches nothing on disk and makes no automation edits
+        if log.exists():
+            log.unlink()
+        r_dry_use = run("use", "agy-week", "--dry-run")
+        check("use --dry-run exits 0", r_dry_use.returncode == 0, r_dry_use.stderr)
+        check("use --dry-run prints dry-run markers",
+              "[dry-run]" in r_dry_use.stdout and "Gemini 4 Neon (High)" in r_dry_use.stdout, r_dry_use.stdout)
+        check("use --dry-run does not save state", not state_path.exists())
+        check("use --dry-run does not edit agy settings", json.loads(agy_cfg.read_text()) == orig_agy)
+        check("use --dry-run creates no backup", not agy_bak.exists())
+        check("use --dry-run runs no automation edits", not log.exists())
+
+        # real use agy-week syncs agy settings, preserves useG1Credits, creates one dated backup
+        r_sync_agy = run("use", "agy-week", "--no-automations")
+        check("use agy-week syncs cli exits 0", r_sync_agy.returncode == 0, r_sync_agy.stderr)
+        got_agy = json.loads(agy_cfg.read_text())
+        check("agy settings model updated to display name",
+              got_agy.get("model") == "Gemini 4 Neon (High)", got_agy)
+        check("agy settings preserves useG1Credits and unrelated keys",
+              got_agy.get("useG1Credits") is True and got_agy.get("colorScheme") == "dark", got_agy)
+        check("agy backup created with original content",
+              agy_bak.exists() and json.loads(agy_bak.read_text()) == orig_agy)
+        check("flags orchestrator in agy-week",
+              run("flags", "orchestrator").stdout.splitlines() == [
+                  "--agent", "antigravity", "--model", "gemini-4-neon", "--effort", "high", "--surface", "terminal"])
+
+        # idempotent repeat skips write
+        r_idem = run("use", "agy-week", "--no-automations")
+        check("repeat use agy-week reports CLI settings unchanged",
+              r_idem.returncode == 0 and "CLI settings unchanged" in r_idem.stdout, r_idem.stdout)
+
+        # tier cli medium updates display string and does NOT overwrite today's first backup
+        r_tier_dry = run("tier", "cli", "medium", "--dry-run")
+        check("tier --dry-run exits 0 and does not mutate",
+              r_tier_dry.returncode == 0 and json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Neon (High)",
+              r_tier_dry.stdout + r_tier_dry.stderr)
+        r_tier_cli = run("tier", "cli", "medium")
+        check("tier cli medium exits 0", r_tier_cli.returncode == 0, r_tier_cli.stderr)
+        check("tier cli medium updates agy settings",
+              json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Neon (Medium)")
+        check("same-day backup is preserved (at most one per day)",
+              json.loads(agy_bak.read_text()) == orig_agy)
+
+        # tier validation and other roles + reset
+        check("tier invalid effort fails", run("tier", "worker", "ultra").returncode != 0)
+        check("tier unknown role fails", run("tier", "nope", "high").returncode != 0)
+        r_tier_orch = run("tier", "orchestrator", "xhigh")
+        check("tier orchestrator xhigh exits 0", r_tier_orch.returncode == 0, r_tier_orch.stderr)
+        check("flags orchestrator reflects xhigh",
+              run("flags", "orchestrator").stdout.splitlines() == [
+                  "--agent", "antigravity", "--model", "gemini-4-neon", "--effort", "xhigh", "--surface", "terminal"])
+        r_tier_clear = run("tier", "worker", "-")
+        check("tier worker - clears effort",
+              r_tier_clear.returncode == 0 and run("flags", "worker").stdout.splitlines() == [
+                  "--agent", "antigravity", "--model", "gemini-4-neon", "--surface", "terminal"])
+
+        # set --dry-run does not mutate state or settings
+        before_state = state_path.read_text()
+        r_set_dry = run("set", "cli", "claude", "sonnet", "low", "--dry-run")
+        check("set --dry-run exits 0 and leaves state intact",
+              r_set_dry.returncode == 0 and state_path.read_text() == before_state, r_set_dry.stderr)
+
+        # reset --dry-run leaves overrides and settings intact
+        r_reset_dry = run("reset", "cli", "--dry-run")
+        check("reset cli --dry-run leaves state and agy settings intact",
+              r_reset_dry.returncode == 0 and state_path.read_text() == before_state
+              and json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Neon (Medium)", r_reset_dry.stderr)
+
+        # reset single role reverts only that role and re-syncs cli
+        r_reset_cli = run("reset", "cli")
+        check("reset cli reverts cli to preset default and re-syncs agy settings",
+              r_reset_cli.returncode == 0
+              and json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Neon (High)"
+              and "--effort" in run("flags", "orchestrator").stdout and "xhigh" in run("flags", "orchestrator").stdout,
+              r_reset_cli.stdout + r_reset_cli.stderr)
+
+        # reset all reverts remaining overrides (orchestrator and worker)
+        r_reset_all = run("reset", "--no-automations")
+        check("reset all reverts all overrides",
+              r_reset_all.returncode == 0
+              and json.loads(run("show", "--json").stdout).get("overrides") == []
+              and run("flags", "orchestrator").stdout.splitlines() == [
+                  "--agent", "antigravity", "--model", "gemini-4-neon", "--effort", "high", "--surface", "terminal"],
+              r_reset_all.stdout + r_reset_all.stderr)
+        check("reset unknown role fails", run("reset", "nope").returncode != 0)
+
+        # Claude CLI settings sync: model + effortLevel + unrelated key preservation
+        claude_cfg.parent.mkdir(parents=True, exist_ok=True)
+        orig_claude = {"model": "sonnet", "theme": "dark", "useG1Credits": True}
+        claude_cfg.write_text(json.dumps(orig_claude, indent=2) + "\n", encoding="utf-8")
+        r_use_claude = run("use", "claude", "--no-automations")
+        got_claude = json.loads(claude_cfg.read_text())
+        check("use claude updates ~/.claude/settings.json model and preserves keys",
+              r_use_claude.returncode == 0 and got_claude.get("model") == "opus"
+              and got_claude.get("theme") == "dark" and got_claude.get("useG1Credits") is True
+              and "effortLevel" not in got_claude, got_claude)
+        check("claude backup created with original content",
+              claude_bak.exists() and json.loads(claude_bak.read_text()) == orig_claude)
+        r_tier_c = run("tier", "cli", "low")
+        got_claude_low = json.loads(claude_cfg.read_text())
+        check("tier cli low writes effortLevel in ~/.claude/settings.json",
+              r_tier_c.returncode == 0 and got_claude_low.get("effortLevel") == "low"
+              and got_claude_low.get("model") == "opus", got_claude_low)
+        r_reset_c = run("reset", "cli")
+        got_claude_reset = json.loads(claude_cfg.read_text())
+        check("reset cli clears effortLevel in ~/.claude/settings.json",
+              r_reset_c.returncode == 0 and "effortLevel" not in got_claude_reset
+              and got_claude_reset.get("model") == "opus", got_claude_reset)
+
+        # Malformed target JSON safety: refuses to overwrite, creates no backup, returns non-zero
+        bad_raw = "{not valid json"
+        agy_cfg.write_text(bad_raw, encoding="utf-8")
+        if agy_bak.exists():
+            agy_bak.unlink()
+        r_mal = run("use", "agy-week", "--no-automations")
+        check("malformed agy JSON returns non-zero and leaves file untouched",
+              r_mal.returncode != 0 and agy_cfg.read_text(encoding="utf-8") == bad_raw
+              and not agy_bak.exists() and "malformed JSON" in r_mal.stderr,
+              r_mal.stderr)
+        non_obj_raw = "[1, 2, 3]\n"
+        claude_cfg.write_text(non_obj_raw, encoding="utf-8")
+        if claude_bak.exists():
+            claude_bak.unlink()
+        r_nonobj = run("use", "claude", "--no-automations")
+        check("non-object claude JSON returns non-zero and leaves file untouched",
+              r_nonobj.returncode != 0 and claude_cfg.read_text(encoding="utf-8") == non_obj_raw
+              and not claude_bak.exists(),
+              r_nonobj.stderr)
+
+    # 11. No model id or display name in code (tools/yw_models*.py, hooks/model-rule.py, orca/loop/start*.sh)
     catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
     model_ids = set()
     for p in catalog["presets"].values():
@@ -191,9 +343,18 @@ def main():
             for spec in bucket.values():
                 if spec.get("model"):
                     model_ids.add(spec["model"])
+    for target in (catalog.get("cli_targets") or {}).values():
+        for entry in (target.get("display_models") or {}).values():
+            if isinstance(entry, str) and entry:
+                model_ids.add(entry)
+            elif isinstance(entry, dict):
+                for val in entry.values():
+                    if val:
+                        model_ids.add(val)
     code_files = [
         ROOT / "tools" / "yw_models.py",
         ROOT / "tools" / "yw_models_cli.py",
+        ROOT / "tools" / "yw_models_sync.py",
         ROOT / "hooks" / "model-rule.py",
         ROOT / "orca" / "loop" / "start.sh",
         ROOT / "orca" / "loop" / "start-grill.sh",

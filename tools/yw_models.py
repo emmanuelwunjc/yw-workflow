@@ -28,6 +28,11 @@ def load_catalog(path=None):
         raise ValueError("models catalog is malformed")
     if data.get("default_preset") not in data["presets"]:
         raise ValueError("default_preset missing from presets")
+    if not isinstance(data.get("roles"), list) or not data["roles"]:
+        raise ValueError("roles missing from catalog")
+    efforts = data.get("efforts")
+    if efforts is not None and (not isinstance(efforts, list) or not all(isinstance(e, str) and e for e in efforts)):
+        raise ValueError("efforts must be a list of non-empty strings")
     return data
 
 
@@ -41,7 +46,15 @@ def load_state(home=None):
     return data
 
 
-def validate_role(entry, name):
+def validate_effort(value, allowed_efforts=None):
+    if not isinstance(value, str):
+        raise ValueError("effort must be a string")
+    if value and allowed_efforts is not None and value not in allowed_efforts:
+        raise ValueError("invalid effort: %s (expected one of: %s)" % (value, ", ".join(allowed_efforts)))
+    return value
+
+
+def validate_role(entry, name, allowed_efforts=None):
     if not isinstance(entry, dict):
         raise ValueError("role %s must be an object" % name)
     for key in FIELDS:
@@ -49,6 +62,7 @@ def validate_role(entry, name):
             raise ValueError("role %s field %s must be a string" % (name, key))
     if not entry["agent"] or not entry["model"]:
         raise ValueError("role %s needs agent and model" % name)
+    validate_effort(entry["effort"], allowed_efforts)
     if entry["surface"] not in SURFACES:
         raise ValueError("role %s surface must be one of %s" % (name, ", ".join(SURFACES)))
     return {k: entry[k] for k in FIELDS}
@@ -85,7 +99,8 @@ def resolve(catalog=None, state=None, today=None):
 
     active_name = previous if expired else configured
     preset = presets[active_name]
-    roles = {name: validate_role(preset["roles"][name], name) for name in role_names}
+    allowed_efforts = list(catalog.get("efforts") or []) or None
+    roles = {name: validate_role(preset["roles"][name], name, allowed_efforts) for name in role_names}
     overrides = set()
 
     if not expired and state.get("overrides"):
@@ -100,15 +115,15 @@ def resolve(catalog=None, state=None, today=None):
                 if key not in FIELDS:
                     raise ValueError("unknown field %s on role %s" % (key, name))
                 merged[key] = val
-            roles[name] = validate_role(merged, name)
+            roles[name] = validate_role(merged, name, allowed_efforts)
             overrides.add(name)
 
     subagent_types = {
-        k: validate_role(v, "subagent_type:%s" % k)
+        k: validate_role(v, "subagent_type:%s" % k, allowed_efforts)
         for k, v in (preset.get("subagent_types") or {}).items()
     }
     bots = {
-        k: validate_role(v, "bot:%s" % k)
+        k: validate_role(v, "bot:%s" % k, allowed_efforts)
         for k, v in (preset.get("bots") or {}).items()
     }
     return {
@@ -120,6 +135,9 @@ def resolve(catalog=None, state=None, today=None):
         "automations_follow_bot": bool(preset.get("automations_follow_bot", False)),
         "roles": roles,
         "role_order": role_names,
+        "efforts": list(catalog.get("efforts") or []),
+        "cli_targets": catalog.get("cli_targets") or {},
+        "agy_subagent_models": catalog.get("agy_subagent_models") or {},
         "overrides": sorted(overrides),
         "subagent_types": subagent_types,
         "bots": bots,
