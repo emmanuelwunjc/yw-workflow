@@ -1,7 +1,8 @@
 import json, os, subprocess, sys
 # The free work check of one project (twenty ticket #689, owner decisions of the #672 grill, 2026-11-23).
 # Usage: free_tickets.py [--project <name>]. The repo, labels and caps come from projects.json (projects.py).
-# It reads GitHub state only, never the words of an issue: labels, "blocked by" links, sub-issues,
+# It reads GitHub state and one line of a ticket, `Files:`, never other words of an issue (owner, 2026-12-02,
+# yw-workflow #389): labels, "blocked by" links, sub-issues,
 # branches linked with `gh issue develop`, and open PRs. Output, in this order:
 #   CAP: <n> open PRs ...   more than pr_cap non-draft PRs are open: nothing else is printed
 #   TAKEN: #<n> <branch> [PR #<p>]  a branch linked to ticket <n>, and its open PR when it has one (slots.py reads it)
@@ -11,16 +12,22 @@ import json, os, subprocess, sys
 #   BUSY: <path> <where>    a file that an open PR or a taken ticket's branch changes (the real diff)
 #   SHARED: <path> <where>  a BUSY file on the project's shared_files list: no clash. The later PR merges
 #                           main and resolves the one-line clash before review (twenty: Matteo Wu, 2026-11-24).
+#   UNKNOWN: PR #<p> <why>  a merge trial could not run: the file rule stays for that PR (clash_trial.py)
+#   CLASH: #<n> PR #<p> <path>  the merge trial of FREE ticket <n> against PR <p> conflicts
+#   TRIAL-CLEAN: #<n> <path> PR #<p>[, PR #<p>]  every holder of this BUSY file merges clean with the names
+#                           on ticket <n>'s `Files:` line: no clash with those PRs. Any doubt prints no line.
 #   FREE: #<n>              a ticket that may start now, best first. Every free ticket prints, so the sweep
 #                           can skip one that clashes or waits on the owner and take the next (bug of 2026-11-24).
 # A ticket is FREE when it is open, has a work label and no sub-issues (no tracker, no layer), no open
 # blocker (the GitHub link only), none of the labels.skip labels, and is not taken: no linked branch and no
 # open PR that closes it. Order: labels.first (a prefix) by number, then other work labels by number, then
 # labels.last only when nothing else is free (twenty: slice:mvp-*, other slices, slice:nits).
-# The sweep drops a FREE ticket that would change a BUSY file. Which files a ticket will change is known
-# only to a reader of the ticket, so this script does not guess them.
-# GitHub calls per run: 1 PR list, 1 paged GraphQL query, 1 compare per linked branch with no PR.
+# The sweep drops a FREE ticket that would change a BUSY file, unless a TRIAL-CLEAN line covers it. Which
+# files a ticket will change is known only to a reader of the ticket, so this script does not guess them.
+# GitHub calls per run: 1 PR list, 1 paged GraphQL query, 1 compare per linked branch with no PR. A merge
+# trial also runs 1 `git fetch` per PR it needs, in the project's git_dir.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import clash_trial  # noqa: E402
 import projects  # noqa: E402
 
 NAME, _ = projects.from_argv(sys.argv[1:])
@@ -37,6 +44,7 @@ QUERY = """query($owner: String!, $name: String!, $endCursor: String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number
+        body
         labels(first: 30) { nodes { name } }
         subIssues { totalCount }
         blockedBy(first: 20) { nodes { state } }
@@ -69,14 +77,14 @@ def rank(labels):
 
 def main():
     prs = gh("pr", "list", "-R", R, "--state", "open", "--limit", "200",
-             "--json", "number,headRefName,files,isDraft")
+             "--json", "number,headRefName,headRefOid,files,isDraft")
     waiting = sum(not p["isDraft"] for p in prs)
     if waiting > PR_CAP:
         print(f"CAP: {waiting} open PRs, more than {PR_CAP}: start nothing")
         return
     heads = {p["headRefName"]: p["number"] for p in prs}
     busy = {f["path"]: f"PR #{p['number']}" for p in prs for f in p["files"] or []}
-    workers, free = 0, []
+    workers, free, branch_files, bodies = 0, [], set(), {}
     for i in sorted(issues(), key=lambda i: i["number"]):
         n, labels = i["number"], {l["name"] for l in i["labels"]["nodes"]}
         if i["subIssues"]["totalCount"]:
@@ -91,16 +99,22 @@ def main():
         for b in no_pr:
             for path in gh("api", f"repos/{R}/compare/{BASE}...{b}", "--jq", "[.files[].filename]"):
                 busy.setdefault(path, f"#{n} branch {b}")
+                branch_files.add(path)
         if not any(l.startswith(SLICE) for l in labels):
             print(f"NO SLICE: #{n}")
         elif not (labels & SKIP or branches or closing_pr
                   or any(b["state"] == "OPEN" for b in i["blockedBy"]["nodes"])):
             free.append((rank(labels), n))
+            bodies[n] = i.get("body") or ""
     print(f"WORKERS: {workers}/{WORKER_CAP}")
     for path, where in sorted(busy.items()):
         print(f"{'SHARED' if path in SHARED else 'BUSY'}: {path} {where}")
     if any(r < 2 for r, _ in free):
         free = [f for f in free if f[0] < 2]
+    if P.get("git_dir"):
+        for line in clash_trial.lines(P["git_dir"], BASE, prs, [(n, bodies[n]) for _, n in sorted(free)],
+                                      SHARED, branch_files):
+            print(line)
     for _, n in sorted(free):
         print(f"FREE: #{n}")
 
