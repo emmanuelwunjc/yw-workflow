@@ -279,6 +279,9 @@ Use the Agent tool, one worktree per agent (`isolation: "worktree"`, per
 | Fixer | `yw-workflow:fixer` |
 | Documenter (the handoff pass) | `yw-workflow:documenter` |
 
+Each role file sets `model: sonnet`, so a helper runs on Sonnet under a PM on
+any model. Pass no other model (owner, 2026-12-02).
+
 **The cost.** A subagent does not run SessionStart hooks, and the Stop hook
 does not check its output. So it starts without the rules those hooks inject,
 and nothing blocks a reply that breaks them. The PreToolUse hooks still fire

@@ -34,8 +34,9 @@ matches what its issue asked for, and it does not catch a bad design decision.
 so it shows as a reviewer and not as `general-purpose`. That type has no
 Write or Edit tool. It keeps Bash to run tests, so the isolated worktree below is
 what protects the code. If the install predates the type, the Agent tool errors
-on it: start a `general-purpose` helper and put the role first in its
-description (e.g. "Review: PR 12").
+on it: start a `general-purpose` helper with `model: "sonnet"` and put the role
+first in its description (e.g. "Review: PR 12"). The role type runs on Sonnet
+by its own file, so pass it no other model (owner, 2026-12-02).
 
 **Isolate.** Give the reviewer `isolation: "worktree"`. Never point two agents at
 one working directory: file ownership stops two agents editing the same file and
