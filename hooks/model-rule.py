@@ -145,10 +145,18 @@ def closing(text, i):
     return len(text)
 
 
-def scan(text):
-    """(the text without comments and `$(...)` bodies, the bodies that run).
+def backtick(text, i):
+    """The index of the backtick that closes the one before index i."""
+    while i < len(text) and text[i] != "`":
+        i += 2 if text[i] == "\\" else 1
+    return min(i, len(text))
 
-    Single-quoted text stays as it is. An unquoted backtick ends a command.
+
+def scan(text):
+    """(the text without comments and substitution bodies, the bodies that run).
+
+    A substitution is `$(...)` or a backtick pair. `$_` stands in its place, so
+    the argument that holds it stays one word. Single-quoted text stays as it is.
     """
     out, bodies, quote, i = [], [], None, 0
     while i < len(text):
@@ -157,9 +165,11 @@ def scan(text):
             out.append(text[i:i + 2])
             i += 2
             continue
-        if quote != "'" and text.startswith("$(", i):
-            end = closing(text, i + 2)
-            bodies.append(text[i + 2:end])
+        opener = "$(" if text.startswith("$(", i) else "`" if ch == "`" else None
+        if quote != "'" and opener:
+            start = i + len(opener)
+            end = closing(text, start) if opener == "$(" else backtick(text, start)
+            bodies.append(text[start:end])
             out.append("$_")
             i = end + 1
             continue
@@ -171,8 +181,6 @@ def scan(text):
             end = text.find("\n", i)
             i = len(text) if end < 0 else end
             continue
-        elif ch == "`":
-            ch = ";"
         out.append(ch)
         i += 1
     return "".join(out), bodies
