@@ -199,7 +199,7 @@ esac
 ORCA
 echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
 rm -f "$T/start-args"; bash "$HERE/start.sh" --project alpha 7 "$T/spec" > "$T/out" 2>>"$T/err"
-check "terminal: create asks for the claude CLI in a terminal" "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --surface terminal')" 1
+check "terminal: create asks for the claude CLI in a terminal" "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal')" 1
 check "terminal: create makes a top-level workspace" "$(grep -c -x -- --no-parent "$T/create-args")" 1
 check "terminal: worker-start uses that terminal" "$(grep -A1 -x -- --terminal "$T/start-args" | tail -1)" term_cli
 check "terminal: worker-start opens no chat (no --agent)" "$(grep -c -x -- --agent "$T/start-args")" 0
