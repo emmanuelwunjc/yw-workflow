@@ -185,11 +185,13 @@ hooks.
 1. Load Orca's own guide once: `orca skills get orchestration`. Follow it for
    the commands. It changes with each Orca release, so it is not copied here.
 2. Start each worker in the PM's folder, then end the turn. Orca wakes the PM.
+   Each start names `--model sonnet`, builders and reviewers alike, because
+   workers run on Sonnet whatever the default model is (owner, 2026-12-02).
    The quoted `'SPEC'` keeps every `$`, backtick and backslash of the spec as
    written:
 
    ```bash
-   orca orchestration worker-start --agent claude --worktree current \
+   orca orchestration worker-start --agent claude --model sonnet --worktree current \
      --task-title "<ticket>" --spec-file - <<'SPEC'
    <the spec from step 2 of batch mode>
    SPEC

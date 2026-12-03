@@ -382,6 +382,21 @@ for path in subprocess.run(["git", "ls-files", "orca"], cwd=ROOT, capture_output
     check("orca/README.md links %s" % rel,
           rel == "README.md" or "](%s)" % rel in orca_readme)
 
+# 4c. Owner rule 2026-12-02: workers and reviewers run on Sonnet, and the global
+# default is another model. So each start command a skill gives names the model.
+# A start with --terminal is exempt: Orca refuses --model there.
+print("skill start commands name the worker model")
+starts = 0
+for md in sorted((ROOT / "skills").glob("**/*.md")):
+    if md.is_symlink() or "skills/orca-loop/" in md.as_posix():
+        continue
+    for line in md.read_text().replace("\\\n", " ").splitlines():
+        if re.search(r"--agent claude\b|orchestration worker-start\b", line) and "--terminal" not in line:
+            starts += 1
+            check("%s: --model sonnet on %s" % (md.relative_to(ROOT), line.strip()),
+                  re.search(r"--model[ =]sonnet\b", line) is not None)
+check("found skill start commands to scan", starts > 0)
+
 # 5. A version that never moves is a plugin that never updates: `claude plugin
 # update` keys off it, so an edited repo whose version is unchanged installs as
 # the old one.
