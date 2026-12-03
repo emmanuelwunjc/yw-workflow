@@ -22,7 +22,7 @@ Projects:
 
 Free work check:
 
-- [`loop/free_tickets.py`](loop/free_tickets.py) and [`loop/free_tickets.sh`](loop/free_tickets.sh): every free ticket, best first, and the busy files.
+- [`loop/free_tickets.py`](loop/free_tickets.py) and [`loop/free_tickets.sh`](loop/free_tickets.sh): every free ticket, best first, and the busy files. [`loop/clash_trial.py`](loop/clash_trial.py): the merge trial that can clear a busy file for a ticket.
 - [`loop/slots.py`](loop/slots.py): how many workers the sweep may start now.
 - [`loop/slot.sh`](loop/slot.sh): the re-count right before one start.
 - [`loop/precheck.sh`](loop/precheck.sh): passes when a free ticket and a slot exist.
@@ -52,4 +52,4 @@ Cleanup:
 Tests:
 
 - [`loop/selftest.sh`](loop/selftest.sh): runs every test below.
-- [`loop/test-cleanup.sh`](loop/test-cleanup.sh), [`loop/test-free.sh`](loop/test-free.sh), [`loop/test-merge.sh`](loop/test-merge.sh), [`loop/test-pr-wait.sh`](loop/test-pr-wait.sh), [`loop/test-projects.sh`](loop/test-projects.sh), [`loop/test-retired-rules.sh`](loop/test-retired-rules.sh), [`loop/test-review-spec.sh`](loop/test-review-spec.sh), [`loop/test-run-lock.sh`](loop/test-run-lock.sh), [`loop/test-stall.sh`](loop/test-stall.sh), [`loop/test-start-guard.sh`](loop/test-start-guard.sh), [`loop/test-start.sh`](loop/test-start.sh), [`loop/test-start-grill.sh`](loop/test-start-grill.sh), [`loop/test-status.sh`](loop/test-status.sh): one per script, on fake projects, with no network.
+- [`loop/test-cleanup.sh`](loop/test-cleanup.sh), [`loop/test-free.sh`](loop/test-free.sh), [`loop/test-merge.sh`](loop/test-merge.sh), [`loop/test-model.sh`](loop/test-model.sh), [`loop/test-pr-wait.sh`](loop/test-pr-wait.sh), [`loop/test-projects.sh`](loop/test-projects.sh), [`loop/test-retired-rules.sh`](loop/test-retired-rules.sh), [`loop/test-review-spec.sh`](loop/test-review-spec.sh), [`loop/test-run-lock.sh`](loop/test-run-lock.sh), [`loop/test-stall.sh`](loop/test-stall.sh), [`loop/test-start-guard.sh`](loop/test-start-guard.sh), [`loop/test-start.sh`](loop/test-start.sh), [`loop/test-start-grill.sh`](loop/test-start-grill.sh), [`loop/test-status.sh`](loop/test-status.sh): the tests of the scripts, on fake projects, with no network. `test-model.sh` fails for an agent start with no `--model sonnet`.

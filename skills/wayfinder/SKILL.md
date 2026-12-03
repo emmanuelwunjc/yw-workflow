@@ -60,7 +60,8 @@ One child issue per decision, sized to one session. Body is the question and
 nothing else. Each carries `wayfinder:ticket` plus one type label:
 
 - `type:research` runs alone. A `/research` subagent reads docs or APIs to
-  surface a fact a decision waits on. Fire these in parallel.
+  surface a fact a decision waits on. Fire these in parallel, each with
+  `model: "sonnet"`.
 - `type:prototype` needs you. Build the cheapest concrete thing that can be
   reacted to, then react to it together.
 - `type:grill` needs you. Run `/yw-workflow:grill`. This is the default.
@@ -127,7 +128,7 @@ route, so it stays out of Decisions so far.
    fog written down.
 4. **Create the tickets you can specify**, then wire `--add-blocked-by` in a second
    pass, because issues need numbers before they can reference each other.
-5. **Fire the research subagents** in parallel on a throwaway `research/<name>`
+5. **Fire the research subagents**, each with `model: "sonnet"`, in parallel on a throwaway `research/<name>`
    branch each. Load `/yw-workflow:git-worktrees` first: concurrent agents get worktrees.
 6. **Stop.** Charting is one session. It resolves nothing.
 
