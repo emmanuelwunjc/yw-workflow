@@ -127,7 +127,7 @@ def split(text, limit):
     return pieces
 
 
-def generate(conf, anchored=True):
+def generate(conf, anchored=True, source_overrides=None):
     """Render all yw-owner-NN.md rule files from configured Claude sources."""
     rules_cfg = conf["rules"]
     preamble_path = Path(rules_cfg["preamble"])
@@ -143,10 +143,13 @@ def generate(conf, anchored=True):
     replaces = dict(rules_cfg.get("replace") or {})
     missing = set(drops)
     for source in rules_cfg["sources"]:
-        src_path = expand_path(source)
-        if not src_path.is_file():
-            raise SystemExit(f"missing rule source file: {src_path}")
-        text = src_path.read_text(encoding="utf-8")
+        if source_overrides is not None and source in source_overrides:
+            text = source_overrides[source]
+        else:
+            src_path = expand_path(source)
+            if not src_path.is_file():
+                raise SystemExit(f"missing rule source file: {src_path}")
+            text = src_path.read_text(encoding="utf-8")
         if anchored:
             kept, not_found, _ = drop_blocks_anchored(text, drops)
         else:
@@ -193,7 +196,12 @@ def reassemble(agy_files, conf):
     drops = list(rules_cfg.get("drop") or [])
     replaces = dict(rules_cfg.get("replace") or {})
     combined = "".join(_strip_frontmatter(content) for _, content in sorted(agy_files))
-    found = {m.group(1): m.group(2) for m in SOURCE_START_RE.finditer(combined)}
+    found = {}
+    for m in SOURCE_START_RE.finditer(combined):
+        src_key = m.group(1)
+        if src_key in found:
+            return None
+        found[src_key] = m.group(2)
     restored = {}
     for source in rules_cfg["sources"]:
         if source not in found:
@@ -207,17 +215,19 @@ def reassemble(agy_files, conf):
         for old, new in replaces.items():
             body = body.replace(new, old)
         bad_anchor = False
+        seen_anchors = set()
 
         def _restore(match):
             nonlocal bad_anchor
             idx = int(match.group(1))
-            if 0 <= idx < len(dropped):
+            if 0 <= idx < len(dropped) and idx not in seen_anchors:
+                seen_anchors.add(idx)
                 return dropped[idx]
             bad_anchor = True
             return match.group(0)
 
         body = DROP_ANCHOR_RE.sub(_restore, body)
-        if bad_anchor:
+        if bad_anchor or seen_anchors != set(range(len(dropped))):
             return None
         if orig.endswith("\n") and not body.endswith("\n"):
             body += "\n"

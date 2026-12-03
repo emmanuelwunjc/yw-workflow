@@ -369,6 +369,46 @@ def plan_bots(conf, state, resolve="abort", global_plan=None):
     return plan
 
 
+def _strip_bot_hook_entries(node):
+    """Remove only handlers invoking bot_hook.py while preserving sibling hooks."""
+    if isinstance(node, list):
+        kept = []
+        changed = False
+        for item in node:
+            sub, sub_changed = _strip_bot_hook_entries(item)
+            if sub_changed:
+                changed = True
+            if sub is not None:
+                kept.append(sub)
+        return kept, changed
+    if isinstance(node, dict):
+        cmd = node.get("command")
+        if isinstance(cmd, str) and "bot_hook.py" in cmd:
+            return None, True
+        if isinstance(node.get("hooks"), list):
+            new_hooks, sub_changed = _strip_bot_hook_entries(node["hooks"])
+            if sub_changed and not new_hooks:
+                return None, True
+            if sub_changed:
+                updated = dict(node)
+                updated["hooks"] = new_hooks
+                return updated, True
+            return node, False
+        kept_dict = {}
+        changed = False
+        for k, v in node.items():
+            sub, sub_changed = _strip_bot_hook_entries(v)
+            if sub_changed:
+                changed = True
+            if sub is None:
+                continue
+            if sub_changed and isinstance(sub, (list, dict)) and not sub:
+                continue
+            kept_dict[k] = sub
+        return kept_dict, changed
+    return node, False
+
+
 def apply_bots_plan(plan, state):
     """Apply validated bot sync operations."""
     applied = []
@@ -401,11 +441,8 @@ def apply_bots_plan(plan, state):
                 except (OSError, ValueError):
                     doc = None
                 if isinstance(doc, dict):
-                    kept = {
-                        k: v for k, v in doc.items()
-                        if "bot_hook.py" not in json.dumps(v)
-                    }
-                    if kept != doc:
+                    kept, changed = _strip_bot_hook_entries(doc)
+                    if changed:
                         if not kept:
                             bak = backup_once(hj)
                             hj.unlink()

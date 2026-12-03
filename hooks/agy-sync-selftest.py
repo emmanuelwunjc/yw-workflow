@@ -33,12 +33,18 @@ def run_sync(args, env, check_code=None):
     return done
 
 
-def run_hook(hook_py, mode, payload, env):
+def run_hook_raw(hook_py, mode, payload, env):
     done = subprocess.run(
         [sys.executable, str(hook_py), mode],
         input=json.dumps(payload), capture_output=True, text=True, check=True, env=env,
     )
-    return json.loads(done.stdout) if done.stdout.strip() else None
+    out = json.loads(done.stdout) if done.stdout.strip() else None
+    return out, done.stderr
+
+
+def run_hook(hook_py, mode, payload, env):
+    out, _ = run_hook_raw(hook_py, mode, payload, env)
+    return out
 
 
 def main():
@@ -176,6 +182,13 @@ def main():
         agy_mcp_doc = json.loads(agy_mcp.read_text(encoding="utf-8"))
         assert agy_mcp_doc["mcpServers"]["local-db"]["env"]["DB_TOKEN"] == secret_cc
 
+        # Verify installed hooks.json records sys.executable (Python 3.11+ safe on macOS).
+        installed_hooks = json.loads(
+            (home / ".gemini" / "config" / "plugins" / "yw-harness" / "hooks.json").read_text(encoding="utf-8")
+        )
+        ss_cmd = installed_hooks["yw-guards"]["SessionStart"][0]["command"]
+        assert sys.executable in ss_cmd, f"expected sys.executable in hooks.json command, got {ss_cmd!r}"
+
         # State file must contain ZERO raw secret values.
         state_file = home / ".gemini" / "yw-harness-state" / "sync-state.json"
         assert secret_cc not in state_file.read_text(encoding="utf-8"), "secret leaked into sync-state.json"
@@ -231,6 +244,46 @@ def main():
         assert cc_doc_after["mcpServers"]["remote-api"]["type"] == "http"
         assert cc_doc_after["mcpServers"]["remote-api"]["headers"]["Authorization"] == f"Bearer {secret_agy}"
 
+        # Immediate --check after agy -> cc skill symlink must exit 0 (no double-registration).
+        run_sync(["--check", "--scope", "global", "--config", str(conf_path)], env, check_code=0)
+        sk_doc_after = json.loads(skills_json.read_text(encoding="utf-8"))
+        by_path_after = {str(Path(e["path"]).resolve()): e for e in sk_doc_after["entries"]}
+        assert "agy-skill" not in by_path_after[str(cc_skills.resolve())].get("include_only", [])
+
+        # Regression (Finding 2): deleted dropped-block anchor must refuse agy -> cc with zero writes.
+        plugin_hook = home / ".gemini" / "config" / "plugins" / "yw-harness" / "hook.py"
+        cc_before_anchor = cc_main.read_text(encoding="utf-8")
+        cc_mtime_before_anchor = cc_main.stat().st_mtime_ns
+        r01_intact = rule01.read_text(encoding="utf-8")
+        assert "<!-- yw-sync:dropped=0 -->" in r01_intact
+        rule01.write_text(r01_intact.replace("<!-- yw-sync:dropped=0 -->\n", ""), encoding="utf-8")
+        time.sleep(0.02)
+        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=2)
+        assert cc_main.read_text(encoding="utf-8") == cc_before_anchor
+        assert cc_main.stat().st_mtime_ns == cc_mtime_before_anchor
+        run_sync(["--apply", "--scope", "global", "--resolve", "prefer-agy", "--config", str(conf_path)], env, check_code=2)
+        assert cc_main.read_text(encoding="utf-8") == cc_before_anchor
+        assert cc_main.stat().st_mtime_ns == cc_mtime_before_anchor
+        # Restore via prefer-cc.
+        run_sync(["--apply", "--scope", "global", "--resolve", "prefer-cc", "--config", str(conf_path)], env, check_code=0)
+        run_sync(["--check", "--scope", "global", "--config", str(conf_path)], env, check_code=0)
+
+        # Regression (Finding 2): oversized (>24 KB) section in agy rule fails in Phase 1 (exit 3) with zero writes.
+        cc_before_big = cc_main.read_text(encoding="utf-8")
+        cc_mtime_before_big = cc_main.stat().st_mtime_ns
+        r01_before_big = rule01.read_text(encoding="utf-8")
+        rule01.write_text(
+            r01_before_big.replace("- Keep commits small.", "- Keep commits small.\n- " + ("x" * 25000)),
+            encoding="utf-8",
+        )
+        time.sleep(0.02)
+        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=3)
+        assert cc_main.read_text(encoding="utf-8") == cc_before_big, "oversized agy edit must not touch CLAUDE.md"
+        assert cc_main.stat().st_mtime_ns == cc_mtime_before_big
+        # Restore original agy rule and confirm clean sync.
+        rule01.write_text(r01_before_big, encoding="utf-8")
+        run_sync(["--check", "--scope", "global", "--config", str(conf_path)], env, check_code=0)
+
         # ------------------------------------------------------------------
         # 4. 3-way conflict refusal (exit 2, zero writes) and explicit --resolve.
         # ------------------------------------------------------------------
@@ -241,10 +294,34 @@ def main():
         )
         rule01.write_text(agy_before_conflict, encoding="utf-8")
 
+        # Conflict alone: --apply (default --resolve abort) must perform ZERO writes (including sync-state.json).
+        state_before_conflict = state_file.read_text(encoding="utf-8")
+        state_mtime_before = state_file.stat().st_mtime_ns
+        time.sleep(0.02)
         run_sync(["--check", "--scope", "global", "--config", str(conf_path)], env, check_code=2)
-        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=2)
+        r_abort_only = run_sync(["--apply", "--scope", "global", "--config", str(conf_path), "--json"], env, check_code=2)
+        assert json.loads(r_abort_only.stdout)["applied"] == []
         assert cc_main.read_text(encoding="utf-8") == cc_before_conflict, "conflict must not overwrite CC"
         assert rule01.read_text(encoding="utf-8") == agy_before_conflict, "conflict must not overwrite AGY"
+        assert state_file.read_text(encoding="utf-8") == state_before_conflict
+        assert state_file.stat().st_mtime_ns == state_mtime_before
+
+        # Conflict WITH another drifted unit: --apply (default --resolve abort) must STILL write ZERO files.
+        drifted_custom = home / ".gemini" / "config" / "rules" / "abort-check.md"
+        drifted_custom.write_text("# Drifted\nMust not copy on abort.\n", encoding="utf-8")
+        drifted_cc_target = home / ".claude" / "rules" / "abort-check.md"
+        time.sleep(0.02)
+        r_abort_mixed = run_sync(["--apply", "--scope", "global", "--config", str(conf_path), "--json"], env, check_code=2)
+        assert json.loads(r_abort_mixed.stdout)["applied"] == []
+        assert not drifted_cc_target.exists(), "--resolve abort must not write non-conflicting drifted units"
+        assert state_file.read_text(encoding="utf-8") == state_before_conflict
+        assert state_file.stat().st_mtime_ns == state_mtime_before
+
+        # SessionStart must still warn while conflict remains unresolved after --resolve abort.
+        ss_abort = run_hook(plugin_hook, "session-start", {"conversationId": "ss-abort", "cwd": str(home)}, env)
+        joined_abort = "\n".join(s["systemMessage"]["systemMessage"] for s in (ss_abort or {}).get("injectSteps", []))
+        assert "sync drift" in joined_abort.lower(), "SessionStart must warn on unresolved conflict after abort"
+        drifted_custom.unlink()
 
         # Resolve with --resolve prefer-agy.
         run_sync(["--apply", "--scope", "global", "--resolve", "prefer-agy", "--config", str(conf_path)], env, check_code=0)
@@ -272,6 +349,13 @@ def main():
         assert cc_d2["mcpServers"]["local-db"]["args"] == ["-m", "db_cc"], "conflicting server must stay untouched"
         assert "isolated-srv" in cc_d2["mcpServers"], "non-conflicting server must still fast-forward"
 
+        # SessionStart must STILL warn on unresolved MCP conflict after --fast-forward-only.
+        ss_ff_conflict = run_hook(plugin_hook, "session-start", {"conversationId": "ss-ff", "cwd": str(home)}, env)
+        joined_ff_conflict = "\n".join(
+            s["systemMessage"]["systemMessage"] for s in (ss_ff_conflict or {}).get("injectSteps", [])
+        )
+        assert "sync drift" in joined_ff_conflict.lower(), "SessionStart must keep warning on unresolved --fast-forward-only conflict"
+
         # Resolve MCP conflict so global returns to clean in-sync state.
         run_sync(["--apply", "--scope", "global", "--resolve", "prefer-cc", "--config", str(conf_path)], env, check_code=0)
         run_sync(["--check", "--scope", "global", "--config", str(conf_path)], env, check_code=0)
@@ -286,7 +370,6 @@ def main():
         # ------------------------------------------------------------------
         # 5. SessionStart repo injection, freshness check, Claude bridge, dynamic repo hooks.
         # ------------------------------------------------------------------
-        plugin_hook = home / ".gemini" / "config" / "plugins" / "yw-harness" / "hook.py"
         demo_repo = home / "repos" / "demo-app"
         demo_repo.mkdir(parents=True)
         subprocess.run(["git", "init", "-q", "-b", "feat/test", str(demo_repo)], check=True)
@@ -378,6 +461,57 @@ def main():
         }, env)
         assert stop_res["decision"] == "continue" and "repo stop hit" in stop_res["reason"]
 
+        # Malformed repo .claude/settings.json emits a warning to stderr instead of failing silently.
+        bad_settings_repo = home / "repos" / "bad-settings"
+        (bad_settings_repo / ".claude").mkdir(parents=True)
+        (bad_settings_repo / ".claude" / "settings.json").write_text("{broken json", encoding="utf-8")
+        _, bad_st_err = run_hook_raw(plugin_hook, "pre", {
+            "conversationId": "bad-st", "cwd": str(bad_settings_repo),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}},
+        }, env)
+        assert "malformed" in bad_st_err.lower(), f"expected stderr warning on malformed settings.json, got {bad_st_err!r}"
+
+        # Regression (Finding 4): handoff-freshness.py receives SessionStart event and forwards Stop advisory.
+        hf_repo = home / "repos" / "hf-app"
+        hf_repo.mkdir(parents=True)
+        git_base = ["git", "-C", str(hf_repo)]
+        git_commit = git_base + ["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-q"]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(hf_repo)], check=True)
+        (hf_repo / "docs").mkdir()
+        (hf_repo / "docs" / "HANDOFF.md").write_text("# Old handoff without start here\n", encoding="utf-8")
+        subprocess.run(git_base + ["add", "."], check=True)
+        subprocess.run(git_commit + ["-m", "init"], check=True)
+        subprocess.run(git_base + ["checkout", "-q", "-b", "feat/work"], check=True)
+        (hf_repo / "app.py").write_text("print('hi')\n", encoding="utf-8")
+        subprocess.run(git_base + ["add", "app.py"], check=True)
+        subprocess.run(git_commit + ["-m", "add app"], check=True)
+
+        hf_ss = run_hook(plugin_hook, "session-start", {"conversationId": "hf-sess-1", "cwd": str(hf_repo)}, env)
+        hf_ss_text = "\n".join(s["systemMessage"]["systemMessage"] for s in (hf_ss or {}).get("injectSteps", []))
+        assert "HANDOFF SHAPE" in hf_ss_text, f"SessionStart must emit HANDOFF SHAPE, got: {hf_ss_text!r}"
+        assert "gh pr list" in hf_ss_text, "SessionStart must include migration check command"
+        assert "HANDOFF NOTES" not in hf_ss_text, "SessionStart must not fall through to Stop HANDOFF NOTES"
+        assert not (hf_repo / ".git" / "handoff-freshness-sent").exists(), "SessionStart must not burn send_once state"
+
+        tr_clean = home / "hf_clean.jsonl"
+        tr_clean.write_text(
+            json.dumps({"type": "USER_INPUT", "content": "hi"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "content": "Done."}) + "\n",
+            encoding="utf-8",
+        )
+        hf_stop_out, hf_stop_err = run_hook_raw(plugin_hook, "stop", {
+            "conversationId": "hf-sess-1", "cwd": str(hf_repo),
+            "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(tr_clean),
+        }, env)
+        assert hf_stop_out == {"decision": ""}, "handoff-freshness warning must remain non-blocking on Stop"
+        assert "HANDOFF NOTES" in hf_stop_err, f"Stop must forward handoff-freshness additionalContext to stderr, got: {hf_stop_err!r}"
+        # Second Stop in the same session should not repeat once-per-session HANDOFF NOTES.
+        _, hf_stop_err2 = run_hook_raw(plugin_hook, "stop", {
+            "conversationId": "hf-sess-1", "cwd": str(hf_repo),
+            "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(tr_clean),
+        }, env)
+        assert "HANDOFF NOTES" not in hf_stop_err2, "send_once must suppress duplicate Stop warning"
+
         # Freshness drift warning on both agy SessionStart and Claude agy-repo-bridge.py.
         cc_main.write_text(cc_main.read_text(encoding="utf-8") + "- Drift line.\n", encoding="utf-8")
         ss_drift = run_hook(plugin_hook, "session-start", {"conversationId": "ss3", "cwd": str(demo_repo)}, env)
@@ -459,7 +593,16 @@ def main():
             encoding="utf-8",
         )
         (bot_a / ".agents" / "hooks.json").write_text(json.dumps({
-            "legacy": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "python3 ./bot_hook.py pre"}]}]}
+            "legacy": {
+                "PreToolUse": [{
+                    "matcher": "*",
+                    "hooks": [
+                        {"command": "python3 ./bot_hook.py pre"},
+                        {"command": "python3 ./sibling_guard.py pre"},
+                    ],
+                }],
+                "Stop": [{"command": "python3 ./bot_hook.py stop"}],
+            }
         }), encoding="utf-8")
 
         # Bot B has a UUID bot.json and a CUSTOMIZED bot_hook.py (must NEVER be retired or overwritten!).
@@ -504,6 +647,11 @@ def main():
         assert (bot_a / ".agents" / "skills" / "local-sk").resolve() == (bot_a / "skills" / "local-sk").resolve()
         assert not (bot_a / ".agents" / "bot_hook.py").exists(), "uncustomized bot_hook.py must be retired"
         assert list((bot_a / ".agents").glob("bot_hook.py.bak-*")), "retired bot_hook.py must be backed up"
+        # Sibling handler sharing the same top-level hook set key must survive bot_hook.py retirement.
+        bot_a_hooks = json.loads((bot_a / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+        assert "bot_hook.py" not in json.dumps(bot_a_hooks)
+        assert "sibling_guard.py" in json.dumps(bot_a_hooks)
+        assert "Stop" not in bot_a_hooks["legacy"], "event list emptied by bot_hook removal must be pruned"
         assert (bot_b / ".agents" / "bot_hook.py").read_text(encoding="utf-8") == custom_bh, "customized bot_hook.py must stay untouched"
         assert (bot_a / "MEMORY.md").read_text(encoding="utf-8") == "Use AskUserQuestion here.\n", "MEMORY.md must never be auto-edited"
 

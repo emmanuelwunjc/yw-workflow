@@ -190,7 +190,11 @@ def _repo_settings_hooks(root, event_name):
         return []
     try:
         data = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as err:
+        print(f"[yw-harness] malformed or unreadable {settings_path}: {err}", file=sys.stderr)
+        return []
+    if not isinstance(data, dict):
+        print(f"[yw-harness] expected JSON object in {settings_path}", file=sys.stderr)
         return []
     return list((data.get("hooks") or {}).get(event_name) or [])
 
@@ -446,6 +450,7 @@ def _run_claude_md_guard(p, transcript_file, session_id, stop_hook_active):
 
 
 def _run_stop_script(script, args, payload, cwd, env_extra=None):
+    """Run one Stop hook script; return (block_reason, advisory_context)."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     if env_extra:
         env.update(env_extra)
@@ -455,15 +460,21 @@ def _run_stop_script(script, args, payload, cwd, env_extra=None):
         cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=15, env=env,
     )
     if done.returncode == 2:
-        return done.stderr.strip() or f"{script.name} blocked this turn"
+        return done.stderr.strip() or f"{script.name} blocked this turn", None
     if done.returncode == 0 and done.stdout.strip():
         try:
             parsed = json.loads(done.stdout)
         except ValueError:
-            return None
+            return None, None
         if parsed.get("decision") == "block":
-            return parsed.get("reason") or f"{script.name} blocked this turn"
-    return None
+            return parsed.get("reason") or f"{script.name} blocked this turn", None
+        ctx = (parsed.get("hookSpecificOutput") or {}).get("additionalContext")
+        if ctx:
+            return None, str(ctx)
+        msg = parsed.get("systemMessage")
+        if msg:
+            return None, str(msg)
+    return None, None
 
 
 def stop(data):
@@ -500,6 +511,7 @@ def stop(data):
                 return {"decision": "continue", "reason": result["reason"]}
 
             stop_payload = {
+                "hook_event_name": "Stop",
                 "transcript_path": fh.name,
                 "session_id": session_id,
                 "stop_hook_active": stop_hook_active,
@@ -516,7 +528,9 @@ def stop(data):
                     )):
                         env_extra["CLAUDE_CODE_ENTRYPOINT"] = "orca"
                     try:
-                        blk = _run_stop_script(ofl, [], stop_payload, cwd, env_extra)
+                        blk, advisory = _run_stop_script(ofl, [], stop_payload, cwd, env_extra)
+                        if advisory:
+                            print(f"[orca-final-language] {advisory.strip()}", file=sys.stderr)
                         if blk:
                             return {"decision": "continue", "reason": blk}
                     except Exception as err:
@@ -525,7 +539,9 @@ def stop(data):
                 ifg = claude_dir / "issue-first-guard.py"
                 if ifg.is_file():
                     try:
-                        blk = _run_stop_script(ifg, ["check"], stop_payload, cwd)
+                        blk, advisory = _run_stop_script(ifg, ["check"], stop_payload, cwd)
+                        if advisory:
+                            print(f"[issue-first-guard] {advisory.strip()}", file=sys.stderr)
                         if blk:
                             return {"decision": "continue", "reason": blk}
                     except Exception as err:
@@ -535,7 +551,9 @@ def stop(data):
                 ste_off = (Path.home() / ".claude" / ".ste-off").exists() or os.environ.get("STE_OFF") == "1"
                 if ste.is_file() and p.get("enable_ste_guard", True) and not ste_off:
                     try:
-                        blk = _run_stop_script(ste, ["check"], stop_payload, cwd)
+                        blk, advisory = _run_stop_script(ste, ["check"], stop_payload, cwd)
+                        if advisory:
+                            print(f"[ste-guard] {advisory.strip()}", file=sys.stderr)
                         if blk:
                             return {"decision": "continue", "reason": blk}
                     except Exception as err:
@@ -544,7 +562,11 @@ def stop(data):
             hf = p["hooks"] / "handoff-freshness.py"
             if hf.is_file():
                 try:
-                    _run_stop_script(hf, [], stop_payload, cwd)
+                    blk, advisory = _run_stop_script(hf, [], stop_payload, cwd)
+                    if advisory:
+                        print(f"[handoff-freshness] {advisory.strip()}", file=sys.stderr)
+                    if blk:
+                        return {"decision": "continue", "reason": blk}
                 except Exception as err:
                     print(f"agy stop handoff-freshness failed: {err}", file=sys.stderr)
 
@@ -707,7 +729,12 @@ def _fast_freshness_message(p):
 
 
 def _session_start_hook_output(script, cwd, session_id):
-    payload = {"source": "startup", "cwd": cwd, "session_id": session_id}
+    payload = {
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "cwd": cwd,
+        "session_id": session_id,
+    }
     done = subprocess.run(
         [sys.executable, str(script)],
         input=json.dumps(payload), capture_output=True, text=True,

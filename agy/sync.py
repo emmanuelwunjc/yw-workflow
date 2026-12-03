@@ -135,8 +135,10 @@ def run(argv=None):
     has_drift = any(u["status"] == "drift" for u in all_units)
     applied = []
 
-    # Phase 2: apply validated operations (skip conflicting units when resolve == abort).
-    if mode == "apply":
+    # Phase 2: apply validated operations.
+    # Under --resolve abort (without --fast-forward-only), any conflict aborts
+    # before writing any file or updating sync-state.json.
+    if mode == "apply" and (not has_conflict or args.fast_forward_only):
         if "global" in plans:
             applied.extend(apply_global_plan(plans["global"], state, conf))
         if "bots" in plans:

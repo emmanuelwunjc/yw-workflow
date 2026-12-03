@@ -2,6 +2,8 @@
 """Scope 1 (global) bidirectional cc <-> agy sync: rules, skills, plugin, MCP, settings."""
 import json
 import os
+import shlex
+import sys
 from pathlib import Path
 
 import rules as rules_mod
@@ -20,15 +22,16 @@ from sync_state import (
     stat_record,
 )
 
+_PY = shlex.quote(sys.executable)
 PLUGIN_HOOK_SPEC = {
     "SessionStart": [
-        {"type": "command", "command": "python3 ./hook.py session-start", "timeout": 15}
+        {"type": "command", "command": f"{_PY} ./hook.py session-start", "timeout": 15}
     ],
     "PreToolUse": [
         {
             "matcher": "*",
             "hooks": [
-                {"type": "command", "command": "python3 ./hook.py pre", "timeout": 60}
+                {"type": "command", "command": f"{_PY} ./hook.py pre", "timeout": 60}
             ],
         }
     ],
@@ -36,12 +39,12 @@ PLUGIN_HOOK_SPEC = {
         {
             "matcher": "*",
             "hooks": [
-                {"type": "command", "command": "python3 ./hook.py post", "timeout": 30}
+                {"type": "command", "command": f"{_PY} ./hook.py post", "timeout": 30}
             ],
         }
     ],
     "Stop": [
-        {"type": "command", "command": "python3 ./hook.py stop", "timeout": 30}
+        {"type": "command", "command": f"{_PY} ./hook.py stop", "timeout": 30}
     ],
 }
 
@@ -129,8 +132,18 @@ def _discover_managed_skills(conf, claude_settings, installed_plugins):
     skills_cfg = conf.get("skills") or {}
     entries_by_path = {}
     warnings = []
-    agents_skills = expand_path("~/.agents/skills")
-    agents_resolved = agents_skills.resolve() if agents_skills.exists() else None
+    raw_agy_dirs = list(skills_cfg.get("agy_skills_dirs") or [])
+    for default_dir in ("~/.gemini/config/skills", "~/.agents/skills"):
+        if default_dir not in raw_agy_dirs:
+            raw_agy_dirs.append(default_dir)
+    native_agy_dirs = []
+    for raw_dir in raw_agy_dirs:
+        p = expand_path(raw_dir)
+        if p.exists():
+            try:
+                native_agy_dirs.append(p.resolve())
+            except OSError:
+                pass
 
     def register(path_obj, include_only=None, exclude=None):
         key = str(path_obj.resolve())
@@ -174,10 +187,11 @@ def _discover_managed_skills(conf, claude_settings, installed_plugins):
                 skill_md = child / "SKILL.md"
                 if not (child.is_dir() and skill_md.is_file()):
                     continue
-                if agents_resolved and child.is_symlink():
+                if native_agy_dirs and child.is_symlink():
                     try:
-                        if child.resolve().is_relative_to(agents_resolved):
-                            continue  # agy auto-discovers ~/.agents/skills natively
+                        resolved_child = child.resolve()
+                        if any(resolved_child.is_relative_to(d) for d in native_agy_dirs):
+                            continue  # agy auto-discovers native agy skill dirs
                     except OSError:
                         pass
                 if valid_skill_frontmatter(skill_md):
@@ -339,6 +353,30 @@ def _audit_unmapped_claude_hooks(claude_settings, repo_hooks_json):
     return sorted(set(unmapped))
 
 
+def _build_rules_agy_to_cc_op(existing_rule_files, conf, cc_rules_snapshot, rules_dir):
+    """Reassemble agy rule chunks and pre-validate re-generation before any write."""
+    restored = rules_mod.reassemble(list(existing_rule_files.items()), conf)
+    if restored is None:
+        return None
+    try:
+        resplit_chunks = rules_mod.generate(conf, anchored=True, source_overrides=restored)
+    except SystemExit as err:
+        raise ValidationError(f"cannot re-generate rules from agy edits: {err}") from err
+    resplit_map = {
+        f"{rules_mod.PREFIX}{i:02d}.md": txt
+        for i, txt in enumerate(resplit_chunks, 1)
+    }
+    resplit_cc_snap = dict(cc_rules_snapshot, sources=dict(restored))
+    return {
+        "kind": "rules_agy_to_cc",
+        "rules_dir": rules_dir,
+        "restored": restored,
+        "gen_map": resplit_map,
+        "cc_hash": sha256_json(resplit_cc_snap),
+        "agy_hash": sha256_json(resplit_map),
+    }
+
+
 def plan_global(conf, state, resolve="abort", config_path=None):
     """Validate all global inputs and build a zero-write sync plan."""
     p = _resolve_conf_paths(conf, config_path=config_path)
@@ -386,7 +424,14 @@ def plan_global(conf, state, resolve="abort", config_path=None):
     managed_skills, skill_warnings = _discover_managed_skills(conf, cc_settings, cc_plugins)
 
     units_state = state.get("units") or {}
-    plan = {"scope": "global", "units": [], "ops": [], "state_updates": {}, "watched": set()}
+    plan = {
+        "scope": "global",
+        "units": [],
+        "ops": [],
+        "state_updates": {},
+        "watched": set(),
+        "conflicting_watched": set(),
+    }
 
     # --- Unit 1: global:rules ---
     rules_dir = expand_path(conf["rules"]["rules_dir"])
@@ -419,6 +464,14 @@ def plan_global(conf, state, resolve="abort", config_path=None):
         semantic_equal=(existing_rule_files == gen_map),
     )
 
+    def _mark_rules_conflicting():
+        for src in conf["rules"]["sources"]:
+            plan["conflicting_watched"].add(str(expand_path(src)))
+        if rules_dir.is_dir():
+            for rf in sorted(rules_dir.glob(f"{rules_mod.PREFIX}*.md")):
+                plan["conflicting_watched"].add(str(rf))
+
+    reassemble_failed = False
     if cls_rules == "in_sync":
         plan["units"].append(make_unit("global", "rules", "in_sync", f"{len(gen_map)} chunk(s) match"))
         plan["state_updates"]["global:rules"] = {"cc_hash": cc_rules_hash, "agy_hash": gen_rules_hash}
@@ -434,21 +487,17 @@ def plan_global(conf, state, resolve="abort", config_path=None):
             "agy_hash": gen_rules_hash,
         })
     elif cls_rules == "ff_agy_to_cc":
-        restored = rules_mod.reassemble(list(existing_rule_files.items()), conf)
-        if restored is None:
+        op = _build_rules_agy_to_cc_op(existing_rule_files, conf, cc_rules_snapshot, rules_dir)
+        if op is None:
             cls_rules = "conflict"
+            reassemble_failed = True
         else:
             plan["units"].append(make_unit(
                 "global", "rules", "drift",
-                f"agy -> cc ({len(restored)} source file(s))",
+                f"agy -> cc ({len(op['restored'])} source file(s))",
                 direction="agy->cc",
             ))
-            plan["ops"].append({
-                "kind": "rules_agy_to_cc",
-                "conf": conf,
-                "rules_dir": rules_dir,
-                "restored": restored,
-            })
+            plan["ops"].append(op)
     if cls_rules == "conflict":
         if resolve == "prefer-cc":
             plan["units"].append(make_unit(
@@ -464,11 +513,12 @@ def plan_global(conf, state, resolve="abort", config_path=None):
                 "agy_hash": gen_rules_hash,
             })
         elif resolve == "prefer-agy":
-            restored = rules_mod.reassemble(list(existing_rule_files.items()), conf)
-            if restored is None:
+            op = _build_rules_agy_to_cc_op(existing_rule_files, conf, cc_rules_snapshot, rules_dir)
+            if op is None:
+                _mark_rules_conflicting()
                 plan["units"].append(make_unit(
                     "global", "rules", "conflict",
-                    "cannot reverse agy rules without yw-sync markers; use --resolve prefer-cc",
+                    "cannot reverse agy rules without intact yw-sync markers and anchors; use --resolve prefer-cc",
                 ))
             else:
                 plan["units"].append(make_unit(
@@ -476,17 +526,15 @@ def plan_global(conf, state, resolve="abort", config_path=None):
                     "conflict resolved via prefer-agy",
                     direction="agy->cc",
                 ))
-                plan["ops"].append({
-                    "kind": "rules_agy_to_cc",
-                    "conf": conf,
-                    "rules_dir": rules_dir,
-                    "restored": restored,
-                })
+                plan["ops"].append(op)
         else:
-            plan["units"].append(make_unit(
-                "global", "rules", "conflict",
-                "both Claude rule sources and agy yw-owner-*.md changed; pass --resolve prefer-cc|prefer-agy",
-            ))
+            _mark_rules_conflicting()
+            detail = (
+                "cannot reverse agy rules without intact yw-sync markers and anchors; pass --resolve prefer-cc"
+                if reassemble_failed
+                else "both Claude rule sources and agy yw-owner-*.md changed; pass --resolve prefer-cc|prefer-agy"
+            )
+            plan["units"].append(make_unit("global", "rules", "conflict", detail))
 
     # --- Unit 1b: custom non-generated rules (~/.gemini/config/rules/<name>.md <-> ~/.claude/rules/<name>.md) ---
     cc_rules_dir = expand_path(conf["rules"].get("claude_rules_dir") or "~/.claude/rules")
@@ -602,6 +650,7 @@ def plan_global(conf, state, resolve="abort", config_path=None):
             "managed_paths": sorted(set(existing_managed) | set(managed_by_path)),
         }
     else:
+        plan["conflicting_watched"].update({str(skills_file), str(cc_settings_file)})
         plan["units"].append(make_unit(
             "global", "skills", "conflict",
             "managed skills.json entries edited on both sides; pass --resolve prefer-cc|prefer-agy",
@@ -799,6 +848,7 @@ def plan_global(conf, state, resolve="abort", config_path=None):
                 mcp_state_pending[ukey] = {"cc_hash": ah, "agy_hash": ah}
             plan["units"].append(make_unit("global", f"mcp:{sname}", "drift", detail, direction="agy->cc"))
         else:
+            plan["conflicting_watched"].update({str(cc_mcp_file), str(agy_mcp_file)})
             plan["units"].append(make_unit(
                 "global", f"mcp:{sname}", "conflict",
                 f"server edited on both sides (cc: {_mcp_safe_summary(cc_canon)}; agy: {_mcp_safe_summary(agy_canon)})",
@@ -873,6 +923,7 @@ def plan_global(conf, state, resolve="abort", config_path=None):
             new_settings["permissions"] = merged_perms
 
     if settings_conflicts:
+        plan["conflicting_watched"].add(str(settings_file))
         plan["units"].append(make_unit(
             "global", "settings", "conflict",
             f"managed key(s) differ on both sides: {', '.join(settings_conflicts)}; pass --resolve prefer-cc|prefer-agy",
@@ -935,32 +986,17 @@ def apply_global_plan(plan, state, conf):
                 changed, bak = put_file(src_path, text)
                 if changed:
                     applied.append(f"wrote {src_path}" + (f" (backup {bak.name})" if bak else ""))
-            # Re-split cleanly so chunks stay under max_bytes and hashes match both sides.
-            gen_chunks = rules_mod.generate(op["conf"], anchored=True)
-            gen_map = {f"{rules_mod.PREFIX}{i:02d}.md": txt for i, txt in enumerate(gen_chunks, 1)}
+            gen_map = op["gen_map"]
             rules_dir = op["rules_dir"]
             for old in list(rules_dir.glob(f"{rules_mod.PREFIX}*.md")):
                 if old.name not in gen_map:
+                    backup_once(old)
                     old.unlink()
             for name, content in gen_map.items():
                 put_file(rules_dir / name, content)
-            cc_snap = {
-                "sources": {
-                    s: expand_path(s).read_text(encoding="utf-8")
-                    for s in op["conf"]["rules"]["sources"]
-                },
-                "preamble": (
-                    (HERE / op["conf"]["rules"]["preamble"]).read_text(encoding="utf-8")
-                    if not Path(op["conf"]["rules"]["preamble"]).is_absolute()
-                    else Path(op["conf"]["rules"]["preamble"]).read_text(encoding="utf-8")
-                ),
-                "drop": op["conf"]["rules"].get("drop") or [],
-                "replace": op["conf"]["rules"].get("replace") or {},
-                "max_bytes": op["conf"]["rules"]["max_bytes"],
-            }
             units_state["global:rules"] = {
-                "cc_hash": sha256_json(cc_snap),
-                "agy_hash": sha256_json(gen_map),
+                "cc_hash": op["cc_hash"],
+                "agy_hash": op["agy_hash"],
             }
         elif kind == "file_copy":
             dst = op["dst"]
@@ -1005,13 +1041,21 @@ def apply_global_plan(plan, state, conf):
             units_state[ukey] = val
 
     # Refresh watched_files stat records after writes so SessionStart is silent when clean.
+    # Leave conflicting files untouched so SessionStart keeps warning until resolved.
+    conflicting_watched = set(plan.get("conflicting_watched") or ())
+    rules_conflict = any(
+        u["unit"] == "rules" and u["status"] == "conflict"
+        for u in plan["units"]
+    )
     watched = state.setdefault("watched_files", {})
     rules_dir = expand_path(conf["rules"]["rules_dir"])
     all_watched = set(plan["watched"])
-    if rules_dir.is_dir():
+    if not rules_conflict and rules_dir.is_dir():
         for rf in sorted(rules_dir.glob(f"{rules_mod.PREFIX}*.md")):
             all_watched.add(str(rf))
     for w in sorted(all_watched):
+        if w in conflicting_watched:
+            continue
         rec = stat_record(w)
         if rec is not None:
             watched[w] = rec

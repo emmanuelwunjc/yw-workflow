@@ -6,6 +6,10 @@ and active local repos.
 
 ## Commands
 
+Requires Python 3.11+ (used for `tomllib` when reading `~/.handrail.toml`).
+Installing the plugin records the active interpreter path (`sys.executable`) in
+`hooks.json` so hooks run with the same Python 3.11+ binary on macOS.
+
 Check drift or conflicts across all four scopes without writing anything:
 
 ```bash
