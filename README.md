@@ -168,7 +168,7 @@ Each one carries a one-line summary at the top.
 | **need-me** | Shows only what is waiting on you, answerable in one word. |
 | **harden** | Gives a repo the CI and branch protection that make its review gate real. |
 | **handoff** | Keeps `docs/HANDOFF.md` in the shape that lets a fresh session start from it and the open tickets alone. |
-| **goal-tracker** | One pinned issue shows how far a goal is, and a script keeps its progress bars current with no hand edits. |
+| **goal-tracker** | One pinned issue says in plain words what the goal is and when it is due, and a script keeps the tickets under it in order. |
 | **eli5** | Explains a topic to someone with zero background, as a page of big pictures and few words. |
 | **eli5-text** | Explains a topic to someone with zero background, in the conversation, with nothing to open. |
 | **pm** | Gives you one chat that reports status and runs builder and reviewer agents, through Orca when it is installed and subagents when not. |
