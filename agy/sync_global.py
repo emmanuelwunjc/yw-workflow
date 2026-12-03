@@ -1,0 +1,1021 @@
+#!/usr/bin/env python3
+"""Scope 1 (global) bidirectional cc <-> agy sync: rules, skills, plugin, MCP, settings."""
+import json
+import os
+from pathlib import Path
+
+import rules as rules_mod
+from sync_state import (
+    HERE,
+    ValidationError,
+    backup_once,
+    classify_3way,
+    dump_json,
+    expand_path,
+    load_json_strict,
+    make_unit,
+    put_file,
+    sha256_json,
+    sha256_text,
+    stat_record,
+)
+
+PLUGIN_HOOK_SPEC = {
+    "SessionStart": [
+        {"type": "command", "command": "python3 ./hook.py session-start", "timeout": 15}
+    ],
+    "PreToolUse": [
+        {
+            "matcher": "*",
+            "hooks": [
+                {"type": "command", "command": "python3 ./hook.py pre", "timeout": 60}
+            ],
+        }
+    ],
+    "PostToolUse": [
+        {
+            "matcher": "*",
+            "hooks": [
+                {"type": "command", "command": "python3 ./hook.py post", "timeout": 30}
+            ],
+        }
+    ],
+    "Stop": [
+        {"type": "command", "command": "python3 ./hook.py stop", "timeout": 30}
+    ],
+}
+
+MANAGED_PLUGIN_HOOK_KEY = "yw-guards"
+PORTABLE_CLAUDE_HOOKS = {
+    "english-only.py",
+    "no-ai-attribution.py",
+    "git-safety-guard.sh",
+    "no-email-send.py",
+    "require-code-review.py",
+    "slack-language.py",
+    "github-pause.py",
+    "zsh-trap-guard.py",
+    "model-rule.py",
+    "pii-env-guard.py",
+    "claude-md-guard.py",
+    "orca-final-language.py",
+    "issue-first-guard.py",
+    "handoff-freshness.py",
+    "unpushed-branches.py",
+    "ste-guard.py",
+    "agy-repo-bridge.py",
+}
+CLAUDE_ONLY_HOOKS = {
+    "context-handoff.py",
+    "bot-handover.py",
+    "usage-wind-down.py",
+    "plugin-lag.py",
+    "session-end.sh",
+    "chrome-headless-sweep.sh",
+    "module-size.py",
+    "commit-left-behind.py",
+    "synthweave-session-record.py",
+}
+
+
+def valid_skill_frontmatter(skill_md):
+    """True when SKILL.md starts with YAML frontmatter declaring name and description."""
+    try:
+        text = skill_md.read_text(encoding="utf-8").replace("\r\n", "\n")
+    except OSError:
+        return False
+    if not text.startswith("---\n"):
+        return False
+    end = text.find("\n---", 4)
+    if end == -1:
+        return False
+    front = text[4:end]
+    keys = {}
+    for line in front.splitlines():
+        if ":" not in line or line.startswith((" ", "\t", "#")):
+            continue
+        k, _, v = line.partition(":")
+        keys[k.strip()] = v.strip()
+    return bool(keys.get("name")) and bool(keys.get("description"))
+
+
+def _resolve_conf_paths(conf, config_path=None):
+    raw = conf.get("paths") or {}
+    resolved = {
+        "hooks": expand_path(raw.get("hooks") or "${REPO_ROOT}/hooks"),
+        "claude_hooks_dir": expand_path(raw.get("claude_hooks_dir") or "~/.claude/hooks"),
+        "english_only": expand_path(raw["english_only"]) if raw.get("english_only") else None,
+        "state": expand_path(raw.get("state") or "~/.gemini/yw-harness-state"),
+        "sync_script": expand_path(raw.get("sync_script") or "${REPO_ROOT}/agy/sync.py"),
+    }
+    if config_path:
+        resolved["config_path"] = Path(config_path).resolve()
+    return resolved
+
+
+def _disabled_claude_skills(claude_settings):
+    disabled = set()
+    overrides = (claude_settings or {}).get("skillOverrides") or {}
+    for name, val in overrides.items():
+        if val in ("off", False):
+            disabled.add(name)
+        elif isinstance(val, dict) and (val.get("enabled") is False or val.get("state") == "off"):
+            disabled.add(name)
+    return disabled
+
+
+def _discover_managed_skills(conf, claude_settings, installed_plugins):
+    """Build desired managed skill entries list (absolute paths, validated) and warnings."""
+    skills_cfg = conf.get("skills") or {}
+    entries_by_path = {}
+    warnings = []
+    agents_skills = expand_path("~/.agents/skills")
+    agents_resolved = agents_skills.resolve() if agents_skills.exists() else None
+
+    def register(path_obj, include_only=None, exclude=None):
+        key = str(path_obj.resolve())
+        entry = {"path": key}
+        if include_only is not None:
+            entry["include_only"] = sorted(set(include_only))
+        if exclude:
+            entry["exclude"] = sorted(set(exclude))
+        entries_by_path[key] = entry
+
+    # 1. All valid skills in yw-workflow/skills (dynamic discovery).
+    repo_dir_raw = skills_cfg.get("auto_discover_repo")
+    if repo_dir_raw:
+        repo_dir = expand_path(repo_dir_raw)
+        if not repo_dir.is_dir():
+            raise ValidationError(f"configured repo skills dir does not exist: {repo_dir}")
+        valid = []
+        for child in sorted(repo_dir.iterdir()):
+            skill_md = child / "SKILL.md"
+            if child.is_dir() and skill_md.is_file():
+                if valid_skill_frontmatter(skill_md):
+                    valid.append(child.name)
+                else:
+                    warnings.append(f"invalid frontmatter in {skill_md}")
+        if valid:
+            register(repo_dir)
+
+    # 2. Active top-level ~/.claude/skills (honoring skillOverrides: "off").
+    claude_dir_raw = skills_cfg.get("auto_discover_claude")
+    if claude_dir_raw:
+        claude_dir = expand_path(claude_dir_raw)
+        if claude_dir.is_dir():
+            disabled = _disabled_claude_skills(claude_settings)
+            active = []
+            for child in sorted(claude_dir.iterdir()):
+                if child.name.startswith(".") or child.name in disabled:
+                    continue
+                if child.is_symlink() and not child.exists():
+                    warnings.append(f"broken symlink in claude skills: {child}")
+                    continue
+                skill_md = child / "SKILL.md"
+                if not (child.is_dir() and skill_md.is_file()):
+                    continue
+                if agents_resolved and child.is_symlink():
+                    try:
+                        if child.resolve().is_relative_to(agents_resolved):
+                            continue  # agy auto-discovers ~/.agents/skills natively
+                    except OSError:
+                        pass
+                if valid_skill_frontmatter(skill_md):
+                    active.append(child.name)
+                else:
+                    warnings.append(f"invalid frontmatter in {skill_md}")
+            if active:
+                register(claude_dir, include_only=active)
+
+    # 3. Curated enabled Claude plugins (resolved dynamically from installed_plugins.json).
+    plugin_includes = skills_cfg.get("plugin_skill_includes") or {}
+    enabled_plugins = (claude_settings or {}).get("enabledPlugins") or {}
+    plugins_map = (installed_plugins or {}).get("plugins") or {}
+    for full_key, is_on in sorted(enabled_plugins.items()):
+        if not is_on:
+            continue
+        short_name = full_key.split("@", 1)[0]
+        specs = plugin_includes.get(short_name) or plugin_includes.get(full_key)
+        if not specs:
+            continue
+        records = plugins_map.get(full_key) or []
+        install_path = None
+        for rec in reversed(records):
+            cand = Path(rec.get("installPath") or "").expanduser()
+            if cand.is_dir():
+                install_path = cand
+                break
+        if install_path is None:
+            continue
+        for spec in specs:
+            subpath = spec.get("subpath", "")
+            target = (install_path / subpath) if subpath else install_path
+            if not target.is_dir():
+                continue
+            inc = spec.get("include_only")
+            if inc is not None:
+                existing_inc = [
+                    n for n in inc
+                    if (target / n / "SKILL.md").is_file()
+                    and valid_skill_frontmatter(target / n / "SKILL.md")
+                ]
+                if existing_inc:
+                    register(target, include_only=existing_inc)
+            else:
+                has_any = any(
+                    (c / "SKILL.md").is_file() and valid_skill_frontmatter(c / "SKILL.md")
+                    for c in target.iterdir()
+                    if c.is_dir()
+                )
+                if has_any:
+                    register(target)
+
+    # 4. Explicit entries in harness.json (validated to exist before any write).
+    for raw_entry in skills_cfg.get("entries") or []:
+        p = expand_path(raw_entry["path"])
+        if not p.is_dir():
+            raise ValidationError(f"configured skill path does not exist: {p}")
+        inc = raw_entry.get("include_only")
+        if inc:
+            for sname in inc:
+                if not (p / sname / "SKILL.md").is_file():
+                    raise ValidationError(
+                        f"configured skill {sname!r} missing SKILL.md under {p}"
+                    )
+        register(p, include_only=inc, exclude=raw_entry.get("exclude"))
+
+    return list(entries_by_path.values()), warnings
+
+
+def _normalize_mcp_server(name, cfg, side):
+    """Normalize one MCP server into (canonical_dict | None, warning | None)."""
+    if not isinstance(cfg, dict):
+        return None, f"MCP server {name!r} on {side} is not a JSON object"
+    srv_type = str(cfg.get("type") or "").lower()
+    if srv_type == "sse":
+        return None, (
+            f"MCP server {name!r} uses legacy SSE transport; agy supports Streamable HTTP "
+            "or stdio (wrap with `mcp-remote` if needed)"
+        )
+    if cfg.get("command"):
+        canon = {"type": "stdio", "command": str(cfg["command"])}
+        if cfg.get("args"):
+            canon["args"] = [str(a) for a in cfg["args"]]
+        if cfg.get("env"):
+            canon["env"] = {str(k): str(v) for k, v in cfg["env"].items()}
+        if cfg.get("cwd"):
+            canon["cwd"] = str(Path(str(cfg["cwd"])).expanduser())
+        return canon, None
+    url = cfg.get("url") or cfg.get("serverUrl")
+    if url:
+        canon = {"type": "http", "url": str(url)}
+        if cfg.get("headers"):
+            canon["headers"] = {str(k): str(v) for k, v in cfg["headers"].items()}
+        return canon, None
+    return None, f"MCP server {name!r} on {side} has neither command nor url"
+
+
+def _canon_to_agy_mcp(canon):
+    if canon["type"] == "stdio":
+        out = {"command": canon["command"]}
+        if canon.get("args"):
+            out["args"] = list(canon["args"])
+        if canon.get("env"):
+            out["env"] = dict(canon["env"])
+        if canon.get("cwd"):
+            out["cwd"] = canon["cwd"]
+        return out
+    out = {"url": canon["url"]}
+    if canon.get("headers"):
+        out["headers"] = dict(canon["headers"])
+    return out
+
+
+def _canon_to_cc_mcp(canon):
+    out = dict(canon)
+    return out
+
+
+def _mcp_safe_summary(canon):
+    """Non-secret structural summary for reports (env/header key names only)."""
+    if not canon:
+        return "absent"
+    parts = [f"type={canon['type']}"]
+    if canon.get("env"):
+        parts.append(f"env_keys={sorted(canon['env'].keys())}")
+    if canon.get("headers"):
+        parts.append(f"header_keys={sorted(canon['headers'].keys())}")
+    return ", ".join(parts)
+
+
+def _audit_unmapped_claude_hooks(claude_settings, repo_hooks_json):
+    """Return list of active Claude hook scripts not mapped in yw-harness or known Claude-only."""
+    known = PORTABLE_CLAUDE_HOOKS | CLAUDE_ONLY_HOOKS
+    unmapped = []
+    for source_label, doc in (
+        ("~/.claude/settings.json", claude_settings),
+        ("hooks/hooks.json", repo_hooks_json),
+    ):
+        if not doc:
+            continue
+        hooks_map = doc.get("hooks") or {}
+        for event, groups in hooks_map.items():
+            for group in groups or []:
+                for h in group.get("hooks") or []:
+                    cmd = str(h.get("command") or "").strip()
+                    if not cmd:
+                        continue
+                    tokens = cmd.replace("${CLAUDE_PLUGIN_ROOT}/", "").split()
+                    script = next(
+                        (
+                            Path(t).name
+                            for t in tokens
+                            if t.endswith((".py", ".sh"))
+                        ),
+                        None,
+                    )
+                    if script and script not in known:
+                        unmapped.append(f"{source_label}:{event}:{script}")
+    return sorted(set(unmapped))
+
+
+def plan_global(conf, state, resolve="abort", config_path=None):
+    """Validate all global inputs and build a zero-write sync plan."""
+    p = _resolve_conf_paths(conf, config_path=config_path)
+
+    # Pre-validate required paths BEFORE any write.
+    if not p["hooks"].is_dir():
+        raise ValidationError(f"configured hooks directory does not exist: {p['hooks']}")
+    for req in ("no-ai-attribution.py", "git-safety-guard.sh", "claude-md-guard.py"):
+        if not (p["hooks"] / req).is_file():
+            raise ValidationError(f"required hook missing under {p['hooks']}: {req}")
+    if p["english_only"] is not None and not p["english_only"].is_file():
+        raise ValidationError(f"configured english_only guard does not exist: {p['english_only']}")
+
+    # Pre-validate all target & source JSON files BEFORE any write.
+    skills_file = expand_path(conf["skills_file"])
+    settings_file = expand_path(conf["settings_file"])
+    plugin_dir = expand_path(conf["plugin_dir"])
+    mcp_cfg = conf.get("mcp") or {}
+    cc_mcp_file = expand_path(mcp_cfg.get("claude_file") or "~/.claude.json")
+    agy_mcp_file = expand_path(mcp_cfg.get("agy_file") or "~/.gemini/config/mcp_config.json")
+    skills_cfg = conf.get("skills") or {}
+    cc_settings_file = expand_path(skills_cfg.get("claude_settings") or "~/.claude/settings.json")
+    cc_plugins_file = expand_path(
+        skills_cfg.get("claude_installed_plugins") or "~/.claude/plugins/installed_plugins.json"
+    )
+
+    cur_skills = load_json_strict(skills_file, allow_empty=True)
+    cur_settings = load_json_strict(settings_file, allow_empty=False)
+    cur_plugin_hooks = load_json_strict(plugin_dir / "hooks.json", allow_empty=True)
+    cur_plugin_paths = load_json_strict(plugin_dir / "paths.json", allow_empty=True)
+    cur_plugin_meta = load_json_strict(plugin_dir / "plugin.json", allow_empty=True)
+    cur_cc_json = load_json_strict(cc_mcp_file, allow_empty=True)
+    cur_agy_mcp = load_json_strict(agy_mcp_file, allow_empty=True)
+    cc_settings = load_json_strict(cc_settings_file, allow_empty=True)
+    cc_plugins = load_json_strict(cc_plugins_file, allow_empty=True)
+    repo_hooks_json = load_json_strict(p["hooks"] / "hooks.json", allow_empty=True)
+
+    # Validate rules generation (sources exist, drop entries match, byte cap fits).
+    try:
+        gen_chunks = rules_mod.generate(conf, anchored=True)
+    except SystemExit as err:
+        raise ValidationError(str(err)) from err
+
+    # Validate skills discovery + explicit paths.
+    managed_skills, skill_warnings = _discover_managed_skills(conf, cc_settings, cc_plugins)
+
+    units_state = state.get("units") or {}
+    plan = {"scope": "global", "units": [], "ops": [], "state_updates": {}, "watched": set()}
+
+    # --- Unit 1: global:rules ---
+    rules_dir = expand_path(conf["rules"]["rules_dir"])
+    gen_map = {f"{rules_mod.PREFIX}{i:02d}.md": txt for i, txt in enumerate(gen_chunks, 1)}
+    existing_rule_files = {}
+    if rules_dir.is_dir():
+        for rf in sorted(rules_dir.glob(f"{rules_mod.PREFIX}*.md")):
+            existing_rule_files[rf.name] = rf.read_text(encoding="utf-8")
+
+    cc_rules_snapshot = {
+        "sources": {s: expand_path(s).read_text(encoding="utf-8") for s in conf["rules"]["sources"]},
+        "preamble": (
+            (HERE / conf["rules"]["preamble"]).read_text(encoding="utf-8")
+            if not Path(conf["rules"]["preamble"]).is_absolute()
+            else Path(conf["rules"]["preamble"]).read_text(encoding="utf-8")
+        ),
+        "drop": conf["rules"].get("drop") or [],
+        "replace": conf["rules"].get("replace") or {},
+        "max_bytes": conf["rules"]["max_bytes"],
+    }
+    cc_rules_hash = sha256_json(cc_rules_snapshot)
+    agy_rules_hash = sha256_json(existing_rule_files) if existing_rule_files else None
+    gen_rules_hash = sha256_json(gen_map)
+    base_rules = units_state.get("global:rules") or {}
+    cls_rules = classify_3way(
+        cc_rules_hash,
+        agy_rules_hash,
+        base_rules.get("cc_hash"),
+        base_rules.get("agy_hash"),
+        semantic_equal=(existing_rule_files == gen_map),
+    )
+
+    if cls_rules == "in_sync":
+        plan["units"].append(make_unit("global", "rules", "in_sync", f"{len(gen_map)} chunk(s) match"))
+        plan["state_updates"]["global:rules"] = {"cc_hash": cc_rules_hash, "agy_hash": gen_rules_hash}
+    elif cls_rules == "ff_cc_to_agy":
+        plan["units"].append(make_unit(
+            "global", "rules", "drift", f"cc -> agy ({len(gen_map)} chunk(s))", direction="cc->agy"
+        ))
+        plan["ops"].append({
+            "kind": "rules_cc_to_agy",
+            "rules_dir": rules_dir,
+            "gen_map": gen_map,
+            "cc_hash": cc_rules_hash,
+            "agy_hash": gen_rules_hash,
+        })
+    elif cls_rules == "ff_agy_to_cc":
+        restored = rules_mod.reassemble(list(existing_rule_files.items()), conf)
+        if restored is None:
+            cls_rules = "conflict"
+        else:
+            plan["units"].append(make_unit(
+                "global", "rules", "drift",
+                f"agy -> cc ({len(restored)} source file(s))",
+                direction="agy->cc",
+            ))
+            plan["ops"].append({
+                "kind": "rules_agy_to_cc",
+                "conf": conf,
+                "rules_dir": rules_dir,
+                "restored": restored,
+            })
+    if cls_rules == "conflict":
+        if resolve == "prefer-cc":
+            plan["units"].append(make_unit(
+                "global", "rules", "drift",
+                "conflict resolved via prefer-cc",
+                direction="cc->agy",
+            ))
+            plan["ops"].append({
+                "kind": "rules_cc_to_agy",
+                "rules_dir": rules_dir,
+                "gen_map": gen_map,
+                "cc_hash": cc_rules_hash,
+                "agy_hash": gen_rules_hash,
+            })
+        elif resolve == "prefer-agy":
+            restored = rules_mod.reassemble(list(existing_rule_files.items()), conf)
+            if restored is None:
+                plan["units"].append(make_unit(
+                    "global", "rules", "conflict",
+                    "cannot reverse agy rules without yw-sync markers; use --resolve prefer-cc",
+                ))
+            else:
+                plan["units"].append(make_unit(
+                    "global", "rules", "drift",
+                    "conflict resolved via prefer-agy",
+                    direction="agy->cc",
+                ))
+                plan["ops"].append({
+                    "kind": "rules_agy_to_cc",
+                    "conf": conf,
+                    "rules_dir": rules_dir,
+                    "restored": restored,
+                })
+        else:
+            plan["units"].append(make_unit(
+                "global", "rules", "conflict",
+                "both Claude rule sources and agy yw-owner-*.md changed; pass --resolve prefer-cc|prefer-agy",
+            ))
+
+    # --- Unit 1b: custom non-generated rules (~/.gemini/config/rules/<name>.md <-> ~/.claude/rules/<name>.md) ---
+    cc_rules_dir = expand_path(conf["rules"].get("claude_rules_dir") or "~/.claude/rules")
+    custom_names = set()
+    if rules_dir.is_dir():
+        for f in rules_dir.glob("*.md"):
+            if not f.name.startswith(rules_mod.PREFIX) and ".bak-" not in f.name:
+                custom_names.add(f.name)
+    if cc_rules_dir.is_dir():
+        for f in cc_rules_dir.glob("*.md"):
+            if ".bak-" not in f.name:
+                custom_names.add(f.name)
+    for cname in sorted(custom_names):
+        cc_f = cc_rules_dir / cname
+        agy_f = rules_dir / cname
+        cc_txt = cc_f.read_text(encoding="utf-8") if cc_f.is_file() else None
+        agy_txt = agy_f.read_text(encoding="utf-8") if agy_f.is_file() else None
+        ch = sha256_text(cc_txt) if cc_txt is not None else None
+        ah = sha256_text(agy_txt) if agy_txt is not None else None
+        ukey = f"global:custom_rule:{cname}"
+        b = units_state.get(ukey) or {}
+        c = classify_3way(ch, ah, b.get("cc_hash"), b.get("agy_hash"), semantic_equal=(ch == ah))
+        if c == "in_sync":
+            plan["state_updates"][ukey] = {"cc_hash": ch, "agy_hash": ah}
+        elif c == "ff_cc_to_agy" or (c == "conflict" and resolve == "prefer-cc"):
+            plan["units"].append(make_unit("global", f"custom_rule:{cname}", "drift", "cc -> agy", direction="cc->agy"))
+            plan["ops"].append({"kind": "file_copy", "unit_key": ukey, "dst": agy_f, "content": cc_txt, "hash": ch})
+        elif c == "ff_agy_to_cc" or (c == "conflict" and resolve == "prefer-agy"):
+            plan["units"].append(make_unit("global", f"custom_rule:{cname}", "drift", "agy -> cc", direction="agy->cc"))
+            plan["ops"].append({"kind": "file_copy", "unit_key": ukey, "dst": cc_f, "content": agy_txt, "hash": ah})
+        else:
+            plan["units"].append(make_unit("global", f"custom_rule:{cname}", "conflict", "edited on both sides"))
+
+    # --- Unit 2: global:skills (skills.json merge + agy->cc skill symlinks) ---
+    existing_skills_doc = dict(cur_skills) if cur_skills is not None else {}
+    existing_entries = list(existing_skills_doc.get("entries") or [])
+    base_skills = units_state.get("global:skills") or {}
+    prev_managed_paths = set(base_skills.get("managed_paths") or [])
+    managed_by_path = {e["path"]: e for e in managed_skills}
+
+    # Separate user custom entries from previously/currently managed entries.
+    user_entries = []
+    existing_managed = {}
+    for entry in existing_entries:
+        if not isinstance(entry, dict) or not entry.get("path"):
+            user_entries.append(entry)
+            continue
+        norm = str(Path(entry["path"]).expanduser().resolve())
+        if norm in managed_by_path or norm in prev_managed_paths:
+            existing_managed[norm] = dict(entry, path=norm)
+        else:
+            user_entries.append(entry)
+
+    merged_skills_doc = {}
+    if "inherits" in existing_skills_doc:
+        merged_skills_doc["inherits"] = existing_skills_doc["inherits"]
+    for k, v in existing_skills_doc.items():
+        if k not in ("inherits", "entries"):
+            merged_skills_doc[k] = v
+    merged_skills_doc["entries"] = user_entries + [managed_by_path[k] for k in sorted(managed_by_path)]
+
+    cc_skills_hash = sha256_json(managed_by_path)
+    agy_skills_hash = sha256_json(existing_managed) if cur_skills is not None else None
+    same_skills = cur_skills is not None and (existing_skills_doc == merged_skills_doc)
+    cls_skills = classify_3way(
+        cc_skills_hash,
+        agy_skills_hash,
+        base_skills.get("cc_hash"),
+        base_skills.get("agy_hash"),
+        semantic_equal=same_skills,
+    )
+    # Note: if cur_skills exists with custom user entries only (existing_managed empty) and no baseline,
+    # treat as clean ff_cc_to_agy so custom entries are preserved without false conflict.
+    if cls_skills == "conflict" and not base_skills and not existing_managed:
+        cls_skills = "ff_cc_to_agy"
+
+    if cls_skills == "in_sync":
+        plan["units"].append(make_unit(
+            "global", "skills", "in_sync",
+            f"{len(managed_skills)} managed path(s), {len(user_entries)} user entry/entries preserved",
+        ))
+        plan["state_updates"]["global:skills"] = {
+            "cc_hash": cc_skills_hash,
+            "agy_hash": cc_skills_hash,
+            "managed_paths": sorted(managed_by_path),
+        }
+    elif cls_skills == "ff_cc_to_agy" or (cls_skills == "conflict" and resolve == "prefer-cc"):
+        plan["units"].append(make_unit(
+            "global", "skills", "drift",
+            f"cc -> agy ({len(managed_skills)} managed path(s), preserving {len(user_entries)} user entry/entries)",
+            direction="cc->agy",
+        ))
+        plan["ops"].append({
+            "kind": "write_json",
+            "path": skills_file,
+            "data": merged_skills_doc,
+            "unit_key": "global:skills",
+            "state_val": {
+                "cc_hash": cc_skills_hash,
+                "agy_hash": cc_skills_hash,
+                "managed_paths": sorted(managed_by_path),
+            },
+        })
+    elif cls_skills == "ff_agy_to_cc" or (cls_skills == "conflict" and resolve == "prefer-agy"):
+        plan["units"].append(make_unit(
+            "global", "skills", "in_sync" if resolve == "prefer-agy" else "drift",
+            "preserving manual agy edits in skills.json",
+            direction="agy->cc",
+        ))
+        plan["state_updates"]["global:skills"] = {
+            "cc_hash": cc_skills_hash,
+            "agy_hash": agy_skills_hash,
+            "managed_paths": sorted(set(existing_managed) | set(managed_by_path)),
+        }
+    else:
+        plan["units"].append(make_unit(
+            "global", "skills", "conflict",
+            "managed skills.json entries edited on both sides; pass --resolve prefer-cc|prefer-agy",
+        ))
+
+    for w in skill_warnings:
+        plan["units"].append(make_unit("global", "skills:warning", "warning", w))
+
+    # --- Unit 2b: agy -> cc new skill symlinks (~/.gemini/config/skills/<name> -> ~/.claude/skills/<name>) ---
+    claude_skills_dir = expand_path(skills_cfg.get("auto_discover_claude") or "~/.claude/skills")
+    for agy_sdir_raw in skills_cfg.get("agy_skills_dirs") or []:
+        agy_sdir = expand_path(agy_sdir_raw)
+        if not agy_sdir.is_dir():
+            continue
+        for child in sorted(agy_sdir.iterdir()):
+            skill_md = child / "SKILL.md"
+            if not (child.is_dir() and skill_md.is_file() and valid_skill_frontmatter(skill_md)):
+                continue
+            target_link = claude_skills_dir / child.name
+            if target_link.is_symlink():
+                try:
+                    if target_link.resolve() == child.resolve():
+                        continue
+                except OSError:
+                    pass
+                plan["units"].append(make_unit(
+                    "global", f"agy_skill:{child.name}", "conflict",
+                    f"{target_link} points elsewhere ({os.readlink(target_link)})",
+                ))
+            elif target_link.exists():
+                plan["units"].append(make_unit(
+                    "global", f"agy_skill:{child.name}", "conflict",
+                    f"{target_link} exists as a non-symlink directory (name collision)",
+                ))
+            else:
+                plan["units"].append(make_unit(
+                    "global", f"agy_skill:{child.name}", "drift",
+                    f"agy -> cc symlink {target_link} -> {child}",
+                    direction="agy->cc",
+                ))
+                plan["ops"].append({"kind": "symlink", "link": target_link, "target": child.resolve()})
+
+    # --- Unit 3: global:plugin (~/.gemini/config/plugins/yw-harness/) ---
+    stop_cfg = conf.get("stop") or {}
+    fresh_cfg = conf.get("freshness") or {}
+    desired_paths_json = {
+        "hooks": str(p["hooks"].resolve()),
+        "claude_hooks_dir": str(p["claude_hooks_dir"]),
+        "english_only": str(p["english_only"].resolve()) if p["english_only"] else None,
+        "state": str(p["state"]),
+        "sync_script": str(p["sync_script"].resolve()),
+        "default_negation": bool(stop_cfg.get("default_negation", True)),
+        "enable_ste_guard": bool(stop_cfg.get("enable_ste_guard", True)),
+        "auto_sync_fast_forward": bool(fresh_cfg.get("auto_sync_fast_forward", False)),
+    }
+    if p.get("config_path"):
+        desired_paths_json["config_path"] = str(p["config_path"])
+
+    desired_hooks_doc = dict(cur_plugin_hooks) if cur_plugin_hooks is not None else {}
+    desired_hooks_doc[MANAGED_PLUGIN_HOOK_KEY] = PLUGIN_HOOK_SPEC
+    desired_plugin_meta = {"name": plugin_dir.name}
+    desired_hook_py = (HERE / "hook.py").read_text(encoding="utf-8")
+
+    desired_plugin_bundle = {
+        "plugin.json": desired_plugin_meta,
+        "hooks.json:yw-guards": PLUGIN_HOOK_SPEC,
+        "paths.json": desired_paths_json,
+        "hook.py": desired_hook_py,
+    }
+    existing_hook_py = (
+        (plugin_dir / "hook.py").read_text(encoding="utf-8")
+        if (plugin_dir / "hook.py").is_file()
+        else None
+    )
+    if existing_hook_py is None and cur_plugin_hooks is None:
+        agy_plugin_hash = None
+        same_plugin = False
+    else:
+        existing_plugin_bundle = {
+            "plugin.json": cur_plugin_meta,
+            "hooks.json:yw-guards": (cur_plugin_hooks or {}).get(MANAGED_PLUGIN_HOOK_KEY),
+            "paths.json": cur_plugin_paths,
+            "hook.py": existing_hook_py,
+        }
+        agy_plugin_hash = sha256_json(existing_plugin_bundle)
+        same_plugin = existing_plugin_bundle == desired_plugin_bundle
+
+    cc_plugin_hash = sha256_json(desired_plugin_bundle)
+    base_plugin = units_state.get("global:plugin") or {}
+    cls_plugin = classify_3way(
+        cc_plugin_hash,
+        agy_plugin_hash,
+        base_plugin.get("cc_hash"),
+        base_plugin.get("agy_hash"),
+        semantic_equal=same_plugin,
+    )
+    if cls_plugin == "in_sync":
+        plan["units"].append(make_unit("global", "plugin", "in_sync", f"{plugin_dir} up to date"))
+        plan["state_updates"]["global:plugin"] = {"cc_hash": cc_plugin_hash, "agy_hash": cc_plugin_hash}
+    elif cls_plugin == "ff_cc_to_agy" or (cls_plugin == "conflict" and resolve == "prefer-cc"):
+        plan["units"].append(make_unit(
+            "global", "plugin", "drift",
+            f"install/update {plugin_dir} (never touches ~/.gemini/config/hooks.json)",
+            direction="cc->agy",
+        ))
+        plan["ops"].append({
+            "kind": "install_plugin",
+            "plugin_dir": plugin_dir,
+            "plugin_meta": desired_plugin_meta,
+            "hooks_doc": desired_hooks_doc,
+            "paths_json": desired_paths_json,
+            "hook_py": desired_hook_py,
+            "state_val": {"cc_hash": cc_plugin_hash, "agy_hash": cc_plugin_hash},
+        })
+    elif cls_plugin == "ff_agy_to_cc" or (cls_plugin == "conflict" and resolve == "prefer-agy"):
+        plan["units"].append(make_unit(
+            "global", "plugin", "drift" if resolve == "abort" else "in_sync",
+            f"manual edit detected in {plugin_dir}; preserving local plugin files",
+            direction="agy->cc",
+        ))
+        plan["state_updates"]["global:plugin"] = {"cc_hash": cc_plugin_hash, "agy_hash": agy_plugin_hash}
+    else:
+        plan["units"].append(make_unit(
+            "global", "plugin", "conflict",
+            f"both yw-workflow and {plugin_dir} changed; pass --resolve prefer-cc|prefer-agy",
+        ))
+
+    unmapped_hooks = _audit_unmapped_claude_hooks(cc_settings, repo_hooks_json)
+    if unmapped_hooks:
+        plan["units"].append(make_unit(
+            "global", "hooks:unmapped", "warning",
+            f"{len(unmapped_hooks)} unmapped Claude hook(s): {', '.join(unmapped_hooks)}",
+        ))
+
+    # --- Unit 4: global:mcp (per-server 3-way hash sync, zero secret storage/output) ---
+    cc_servers_raw = dict((cur_cc_json or {}).get("mcpServers") or {})
+    agy_servers_raw = dict((cur_agy_mcp or {}).get("mcpServers") or {})
+    all_srv_names = sorted(set(cc_servers_raw) | set(agy_servers_raw) | {
+        k.split("global:mcp:", 1)[1] for k in units_state if k.startswith("global:mcp:")
+    })
+    cc_mcp_updates = {}
+    agy_mcp_updates = {}
+    cc_mcp_deletes = set()
+    agy_mcp_deletes = set()
+    mcp_state_pending = {}
+
+    for sname in all_srv_names:
+        cc_canon, cc_warn = (
+            _normalize_mcp_server(sname, cc_servers_raw[sname], "cc")
+            if sname in cc_servers_raw
+            else (None, None)
+        )
+        agy_canon, agy_warn = (
+            _normalize_mcp_server(sname, agy_servers_raw[sname], "agy")
+            if sname in agy_servers_raw
+            else (None, None)
+        )
+        if cc_warn:
+            plan["units"].append(make_unit("global", f"mcp:{sname}", "warning", cc_warn))
+            continue
+        if agy_warn:
+            plan["units"].append(make_unit("global", f"mcp:{sname}", "warning", agy_warn))
+            continue
+
+        ch = sha256_json(cc_canon) if cc_canon is not None else None
+        ah = sha256_json(agy_canon) if agy_canon is not None else None
+        ukey = f"global:mcp:{sname}"
+        base = units_state.get(ukey) or {}
+        c = classify_3way(ch, ah, base.get("cc_hash"), base.get("agy_hash"), semantic_equal=(ch == ah))
+
+        if c == "in_sync":
+            if ch is None and ah is None:
+                mcp_state_pending[ukey] = None  # prune deleted server from state
+            else:
+                plan["units"].append(make_unit("global", f"mcp:{sname}", "in_sync", _mcp_safe_summary(cc_canon)))
+                mcp_state_pending[ukey] = {"cc_hash": ch, "agy_hash": ah}
+        elif c == "ff_cc_to_agy" or (c == "conflict" and resolve == "prefer-cc"):
+            if cc_canon is None:
+                agy_mcp_deletes.add(sname)
+                detail = "cc -> agy remove server"
+                mcp_state_pending[ukey] = None
+            else:
+                agy_mcp_updates[sname] = _canon_to_agy_mcp(cc_canon)
+                detail = f"cc -> agy ({_mcp_safe_summary(cc_canon)})"
+                mcp_state_pending[ukey] = {"cc_hash": ch, "agy_hash": ch}
+            plan["units"].append(make_unit("global", f"mcp:{sname}", "drift", detail, direction="cc->agy"))
+        elif c == "ff_agy_to_cc" or (c == "conflict" and resolve == "prefer-agy"):
+            if agy_canon is None:
+                cc_mcp_deletes.add(sname)
+                detail = "agy -> cc remove server"
+                mcp_state_pending[ukey] = None
+            else:
+                cc_mcp_updates[sname] = _canon_to_cc_mcp(agy_canon)
+                detail = f"agy -> cc ({_mcp_safe_summary(agy_canon)})"
+                mcp_state_pending[ukey] = {"cc_hash": ah, "agy_hash": ah}
+            plan["units"].append(make_unit("global", f"mcp:{sname}", "drift", detail, direction="agy->cc"))
+        else:
+            plan["units"].append(make_unit(
+                "global", f"mcp:{sname}", "conflict",
+                f"server edited on both sides (cc: {_mcp_safe_summary(cc_canon)}; agy: {_mcp_safe_summary(agy_canon)})",
+            ))
+
+    if agy_mcp_updates or agy_mcp_deletes:
+        new_agy_mcp = dict(cur_agy_mcp or {})
+        srvs = dict(new_agy_mcp.get("mcpServers") or {})
+        for sname in agy_mcp_deletes:
+            srvs.pop(sname, None)
+        srvs.update(agy_mcp_updates)
+        new_agy_mcp["mcpServers"] = srvs
+        plan["ops"].append({"kind": "write_json", "path": agy_mcp_file, "data": new_agy_mcp})
+    if cc_mcp_updates or cc_mcp_deletes:
+        new_cc_json = dict(cur_cc_json or {})
+        srvs = dict(new_cc_json.get("mcpServers") or {})
+        for sname in cc_mcp_deletes:
+            srvs.pop(sname, None)
+        srvs.update(cc_mcp_updates)
+        new_cc_json["mcpServers"] = srvs
+        plan["ops"].append({"kind": "write_json", "path": cc_mcp_file, "data": new_cc_json})
+    for ukey, val in mcp_state_pending.items():
+        plan["state_updates"][ukey] = val
+
+    # --- Unit 5: global:settings (safe merge, billing keys untouched, manual edits detected) ---
+    wanted_settings = conf.get("settings") or {}
+    existing_settings = dict(cur_settings) if cur_settings is not None else {}
+    new_settings = dict(existing_settings)
+    base_settings = units_state.get("global:settings") or {}
+    base_keys = base_settings.get("keys") or {}
+    next_base_keys = dict(base_keys)
+    settings_changed = False
+    settings_conflicts = []
+    settings_preserved = []
+
+    for k, want_val in wanted_settings.items():
+        if k == "permissions":
+            continue
+        want_h = sha256_json(want_val)
+        has_cur = k in existing_settings
+        cur_h = sha256_json(existing_settings[k]) if has_cur else None
+        bk = base_keys.get(k) or {}
+        if not has_cur:
+            new_settings[k] = want_val
+            settings_changed = True
+            next_base_keys[k] = {"cc_hash": want_h, "agy_hash": want_h}
+            continue
+        c = classify_3way(want_h, cur_h, bk.get("cc_hash"), bk.get("agy_hash"), semantic_equal=(want_h == cur_h))
+        if c == "in_sync":
+            next_base_keys[k] = {"cc_hash": want_h, "agy_hash": cur_h}
+        elif c == "ff_cc_to_agy" or (c == "conflict" and resolve == "prefer-cc"):
+            new_settings[k] = want_val
+            settings_changed = True
+            next_base_keys[k] = {"cc_hash": want_h, "agy_hash": want_h}
+        elif c == "ff_agy_to_cc" or (c == "conflict" and resolve == "prefer-agy"):
+            settings_preserved.append(k)
+            next_base_keys[k] = {"cc_hash": want_h, "agy_hash": cur_h}
+        else:
+            settings_conflicts.append(k)
+
+    # Permissions lists: union-merge so user allow/ask/deny entries are never dropped.
+    wanted_perms = wanted_settings.get("permissions") or {}
+    if wanted_perms:
+        cur_perms = dict(existing_settings.get("permissions") or {})
+        merged_perms = dict(cur_perms)
+        for kind, items in wanted_perms.items():
+            joined = list(dict.fromkeys(list(cur_perms.get(kind) or []) + list(items)))
+            if joined != list(cur_perms.get(kind) or []):
+                merged_perms[kind] = joined
+                settings_changed = True
+        if merged_perms != (existing_settings.get("permissions") or {}):
+            new_settings["permissions"] = merged_perms
+
+    if settings_conflicts:
+        plan["units"].append(make_unit(
+            "global", "settings", "conflict",
+            f"managed key(s) differ on both sides: {', '.join(settings_conflicts)}; pass --resolve prefer-cc|prefer-agy",
+        ))
+    elif settings_changed:
+        plan["units"].append(make_unit(
+            "global", "settings", "drift",
+            f"safe merge into {settings_file} (billing and user keys preserved)",
+            direction="cc->agy",
+        ))
+        plan["ops"].append({
+            "kind": "write_json",
+            "path": settings_file,
+            "data": new_settings,
+            "unit_key": "global:settings",
+            "state_val": {"keys": next_base_keys},
+        })
+    else:
+        detail = "in sync"
+        if settings_preserved:
+            detail = f"in sync (preserving manual agy values for {', '.join(settings_preserved)})"
+        plan["units"].append(make_unit("global", "settings", "in_sync", detail))
+        plan["state_updates"]["global:settings"] = {"keys": next_base_keys}
+
+    # Watched files for SessionStart fast freshness check.
+    for src in conf["rules"]["sources"]:
+        plan["watched"].add(str(expand_path(src)))
+    for rf in sorted(rules_dir.glob(f"{rules_mod.PREFIX}*.md")) if rules_dir.is_dir() else []:
+        plan["watched"].add(str(rf))
+    for wpath in (skills_file, settings_file, cc_settings_file, cc_mcp_file, agy_mcp_file):
+        plan["watched"].add(str(wpath))
+
+    return plan
+
+
+def apply_global_plan(plan, state, conf):
+    """Execute validated global operations and update sync-state.json in memory."""
+    applied = []
+    units_state = state.setdefault("units", {})
+
+    for op in plan["ops"]:
+        kind = op["kind"]
+        if kind == "rules_cc_to_agy":
+            rules_dir = op["rules_dir"]
+            rules_dir.mkdir(parents=True, exist_ok=True)
+            gen_map = op["gen_map"]
+            for old in list(rules_dir.glob(f"{rules_mod.PREFIX}*.md")):
+                if old.name not in gen_map:
+                    backup_once(old)
+                    old.unlink()
+                    applied.append(f"removed stale {old}")
+            for name, content in gen_map.items():
+                changed, bak = put_file(rules_dir / name, content)
+                if changed:
+                    applied.append(f"wrote {rules_dir / name}" + (f" (backup {bak.name})" if bak else ""))
+            units_state["global:rules"] = {"cc_hash": op["cc_hash"], "agy_hash": op["agy_hash"]}
+        elif kind == "rules_agy_to_cc":
+            for src, text in op["restored"].items():
+                src_path = expand_path(src)
+                changed, bak = put_file(src_path, text)
+                if changed:
+                    applied.append(f"wrote {src_path}" + (f" (backup {bak.name})" if bak else ""))
+            # Re-split cleanly so chunks stay under max_bytes and hashes match both sides.
+            gen_chunks = rules_mod.generate(op["conf"], anchored=True)
+            gen_map = {f"{rules_mod.PREFIX}{i:02d}.md": txt for i, txt in enumerate(gen_chunks, 1)}
+            rules_dir = op["rules_dir"]
+            for old in list(rules_dir.glob(f"{rules_mod.PREFIX}*.md")):
+                if old.name not in gen_map:
+                    old.unlink()
+            for name, content in gen_map.items():
+                put_file(rules_dir / name, content)
+            cc_snap = {
+                "sources": {
+                    s: expand_path(s).read_text(encoding="utf-8")
+                    for s in op["conf"]["rules"]["sources"]
+                },
+                "preamble": (
+                    (HERE / op["conf"]["rules"]["preamble"]).read_text(encoding="utf-8")
+                    if not Path(op["conf"]["rules"]["preamble"]).is_absolute()
+                    else Path(op["conf"]["rules"]["preamble"]).read_text(encoding="utf-8")
+                ),
+                "drop": op["conf"]["rules"].get("drop") or [],
+                "replace": op["conf"]["rules"].get("replace") or {},
+                "max_bytes": op["conf"]["rules"]["max_bytes"],
+            }
+            units_state["global:rules"] = {
+                "cc_hash": sha256_json(cc_snap),
+                "agy_hash": sha256_json(gen_map),
+            }
+        elif kind == "file_copy":
+            dst = op["dst"]
+            if op["content"] is None:
+                if dst.exists():
+                    backup_once(dst)
+                    dst.unlink()
+                    applied.append(f"removed {dst}")
+            else:
+                changed, bak = put_file(dst, op["content"])
+                if changed:
+                    applied.append(f"wrote {dst}" + (f" (backup {bak.name})" if bak else ""))
+            units_state[op["unit_key"]] = {"cc_hash": op["hash"], "agy_hash": op["hash"]}
+        elif kind == "write_json":
+            changed, bak = put_file(op["path"], dump_json(op["data"]))
+            if changed:
+                applied.append(f"wrote {op['path']}" + (f" (backup {bak.name})" if bak else ""))
+            if op.get("unit_key") and "state_val" in op:
+                units_state[op["unit_key"]] = op["state_val"]
+        elif kind == "symlink":
+            link = op["link"]
+            link.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(op["target"], link)
+            applied.append(f"symlinked {link} -> {op['target']}")
+        elif kind == "install_plugin":
+            pdir = op["plugin_dir"]
+            for fname, text in (
+                ("plugin.json", dump_json(op["plugin_meta"])),
+                ("hooks.json", dump_json(op["hooks_doc"])),
+                ("paths.json", dump_json(op["paths_json"])),
+                ("hook.py", op["hook_py"]),
+            ):
+                changed, bak = put_file(pdir / fname, text)
+                if changed:
+                    applied.append(f"wrote {pdir / fname}" + (f" (backup {bak.name})" if bak else ""))
+            units_state["global:plugin"] = op["state_val"]
+
+    for ukey, val in plan["state_updates"].items():
+        if val is None:
+            units_state.pop(ukey, None)
+        else:
+            units_state[ukey] = val
+
+    # Refresh watched_files stat records after writes so SessionStart is silent when clean.
+    watched = state.setdefault("watched_files", {})
+    rules_dir = expand_path(conf["rules"]["rules_dir"])
+    all_watched = set(plan["watched"])
+    if rules_dir.is_dir():
+        for rf in sorted(rules_dir.glob(f"{rules_mod.PREFIX}*.md")):
+            all_watched.add(str(rf))
+    for w in sorted(all_watched):
+        rec = stat_record(w)
+        if rec is not None:
+            watched[w] = rec
+        else:
+            watched.pop(w, None)
+
+    return applied

@@ -82,6 +82,14 @@ CASES = [
     ("ordinary PR", ALLOW, 'gh pr create --body "a normal body"'),
     ("a PR that merely mentions the product by name", ALLOW,
      'gh pr create --body "adds a Claude Code hook"'),
+    ("PR body carrying an Antigravity footer", BLOCK,
+     'gh pr create --body "fix stuff\n\nGenerated with Antigravity"'),
+    ("PR body carrying a Gemini footer", BLOCK,
+     'gh pr create --body "fix stuff\n\nGenerated with [Gemini](https://example.com)"'),
+    ("commit message carrying a Gemini co-author trailer", BLOCK,
+     'git commit -m "fix: thing\n\nCo-Authored-By: Gemini <noreply@google.com>"'),
+    ("commit message carrying a human google.com co-author trailer", ALLOW,
+     'git commit -m "fix: thing\n\nCo-Authored-By: Ada Lovelace <ada@google.com>"'),
 ]
 
 
