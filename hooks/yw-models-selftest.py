@@ -50,6 +50,10 @@ def main():
         orca = Path(tmp, "orca")
         orca.write_text(
             "#!/bin/sh\n"
+            "if [ \"$FAIL_ORCA\" = \"$1 $2\" ]; then\n"
+            "  echo \"simulated failure on $1 $2\" >&2\n"
+            "  exit 1\n"
+            "fi\n"
             "case \"$1 $2\" in\n"
             "  'bot list') echo '%s' ;;\n"
             "  'automations list') echo '%s' ;;\n"
@@ -113,6 +117,15 @@ def main():
               yw_models.subagent_spec(show_agy, "Plan")["model"] == "opus",
               show_agy["subagent_types"])
 
+        # 3b. Repeat use of the same preset preserves previous_preset
+        ru_repeat = run("use", "agy-week", "--until", "2099-02-01", "--no-automations")
+        saved_repeat = json.loads(Path(tmp, ".yw-models.json").read_text())
+        check("repeat use agy-week preserves previous_preset claude",
+              ru_repeat.returncode == 0
+              and saved_repeat.get("previous_preset") == "claude"
+              and saved_repeat.get("until") == "2099-02-01",
+              saved_repeat)
+
         # 4. use claude restores all runsIn=new bot automations with --agent bot
         log.unlink()
         rc = run("use", "claude")
@@ -138,6 +151,18 @@ def main():
         check("expired show reminds to rerun use", "yw-models use claude" in rs.stdout, rs.stdout)
         check("expired flags use fallback preset",
               run("flags", "worker").stdout.splitlines() == ["--agent", "claude", "--model", "sonnet", "--surface", "terminal"])
+
+        # 5b. set after expiration clears stale until and applies the new override
+        r_set_exp = run("set", "worker", "claude", "haiku")
+        saved_after_exp = json.loads(state_path.read_text())
+        eff_after_exp = yw_models.resolve(yw_models.load_catalog(), saved_after_exp)
+        check("set after expiration clears until and applies override",
+              r_set_exp.returncode == 0
+              and "until" not in saved_after_exp
+              and not eff_after_exp["expired"]
+              and eff_after_exp["roles"]["worker"]["model"] == "haiku"
+              and run("flags", "worker").stdout.splitlines() == ["--agent", "claude", "--model", "haiku", "--surface", "terminal"],
+              saved_after_exp)
 
         # 6. Validation errors on use
         check("use unknown preset fails", run("use", "missing").returncode != 0)
@@ -166,6 +191,22 @@ def main():
               ra.returncode == 0 and len(log.read_text().splitlines()) == 2, ra.stderr)
         check("set unknown role fails", run("set", "nope", "claude", "sonnet").returncode != 0)
         check("set bad surface fails", run("set", "worker", "claude", "sonnet", "-", "web").returncode != 0)
+        check("set unknown short flag fails", run("set", "worker", "claude", "sonnet", "-x").returncode != 0)
+
+        # 7b. set bot overrides preset bot exceptions and prints manual bot settings
+        run("use", "agy-week", "--no-automations")
+        rb = run("set", "bot", "antigravity", "gemini-4-neon", "high")
+        eff_bot = yw_models.load_effective(tmp)
+        check("set bot exits 0 and prints manual bot settings",
+              rb.returncode == 0
+              and "Orca bot settings (manual step, no CLI):" in rb.stdout
+              and "Matteo Wu: antigravity / gemini-4-neon / effort high" in rb.stdout,
+              rb.stdout + rb.stderr)
+        check("bot_spec follows bot override instead of preset exception",
+              yw_models.bot_spec(eff_bot, "Matteo Wu") == {
+                  "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "chat"
+              },
+              yw_models.bot_spec(eff_bot, "Matteo Wu"))
 
         # 8. Missing orca on PATH does not prevent saving preset
         no_orca_env = dict(os.environ, HOME=tmp, PATH="/usr/bin:/bin")
@@ -174,6 +215,13 @@ def main():
         check("use without orca saves state and exits 0",
               r_no.returncode == 0 and json.loads(state_path.read_text()).get("preset") == "agy-week",
               r_no.stderr)
+
+        # 8b. Failing orca calls return exit code 1
+        for fail_cmd in ("bot list", "automations list", "automations edit"):
+            r_fail = run("use", "agy-week", custom_env=dict(env, FAIL_ORCA=fail_cmd))
+            check("use returns 1 when orca %s fails" % fail_cmd,
+                  r_fail.returncode == 1 and "Warning:" in r_fail.stderr,
+                  "rc=%d stderr=%r" % (r_fail.returncode, r_fail.stderr))
 
         # 9. Corrupt state falls back cleanly
         state_path.write_text("{bad json")

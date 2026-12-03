@@ -100,6 +100,7 @@ BASH = [
     ("chat grill", BLOCK, CREATE % ("grill-4", "--model opus --surface chat")),
     ("no agent", ALLOW, "orca worktree create --name x --json"),
     ("other agent blocked under claude preset", BLOCK, "orca worktree create --name x --agent codex"),
+    ("wrong agent with matching model and surface", BLOCK, "orca worktree create --name w-1 --agent codex " + OK),
     ("antigravity blocked under claude preset", BLOCK, CREATE_AGY % ("x", AGY)),
     ("agent in a variable", BLOCK, 'orca worktree create --name x --agent "$A"'),
     ("flags inside the prompt do not count", BLOCK,
@@ -118,9 +119,12 @@ BASH = [
     ("bot edit by --id, sonnet", BLOCK, "orca automations edit --id bot-1 --model sonnet"),
     ("bot edit, opus", ALLOW, "orca automations edit bot-1 --model opus"),
     ("bot edit, --agent bot", ALLOW, "orca automations edit bot-1 --agent bot"),
+    ("bot edit, --agent bot with --model blocked", BLOCK, "orca automations edit bot-1 --agent bot --model sonnet"),
+    ("bot edit, --agent bot with --effort blocked", BLOCK, "orca automations edit bot-1 --agent bot --effort high"),
     ("bot edit, antigravity blocked in claude", BLOCK,
      "orca automations edit bot-1 --agent antigravity --model gemini-4-neon --effort high"),
     ("project edit, sonnet", ALLOW, "orca automations edit proj-1 --model sonnet"),
+    ("project edit after flags, sonnet", ALLOW, "orca automations edit --model sonnet proj-1"),
     ("unknown id, sonnet", BLOCK, "orca automations edit nope --model sonnet"),
     ("edit with no model", ALLOW, "orca automations edit bot-1 --disabled"),
 ]
@@ -140,6 +144,7 @@ AGY_BASH = [
     ("worker missing effort", BLOCK, CREATE_AGY % ("w-1", "--model gemini-4-neon --surface terminal")),
     ("worker wrong effort", BLOCK, CREATE_AGY % ("w-1", "--model gemini-4-neon --effort low --surface terminal")),
     ("worker on claude blocked in agy-week", BLOCK, CREATE % ("w-1", OK)),
+    ("wrong agent with matching agy flags", BLOCK, "orca worktree create --name w-1 --agent claude " + AGY),
     ("plan on agy", ALLOW, CREATE_AGY % ("plan-1", AGY)),
     ("plan on opus blocked in agy-week", BLOCK, CREATE % ("plan-1", PLAN)),
     ("grill on agy", ALLOW, CREATE_AGY % ("grill-1", AGY)),
@@ -164,8 +169,24 @@ AGY_BASH = [
      "orca automations edit matteo-1 --agent bot"),
     ("matteo automation on agy blocked", BLOCK,
      "orca automations edit matteo-1 --agent antigravity --model gemini-4-neon --effort high"),
+    ("matteo automation on agy after flags blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high matteo-1"),
+    ("matteo automation on opus after flags allowed", ALLOW,
+     "orca automations edit --model opus matteo-1"),
+    ("matteo automation on agy after = flags blocked", BLOCK,
+     "orca automations edit --agent=antigravity --model=gemini-4-neon --effort=high matteo-1"),
+    ("matteo automation on agy after boolean flag blocked", BLOCK,
+     "orca automations edit --disabled matteo-1 --agent antigravity --model gemini-4-neon --effort high"),
+    ("matteo automation on agy after flags and boolean flag blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high --disabled matteo-1"),
+    ("matteo automation on agy after -- separator blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high -- matteo-1"),
     ("create matteo automation on opus allowed", ALLOW,
      'orca automations create --name n --bot "Matteo Wu" --model opus --prompt p'),
+    ("create matteo automation by bot id on agy blocked", BLOCK,
+     "orca automations create --name n --bot bot-matteo-id --agent antigravity --model gemini-4-neon --effort high --prompt p"),
+    ("create matteo automation by bot id on opus allowed", ALLOW,
+     "orca automations create --name n --bot bot-matteo-id --model opus --prompt p"),
     ("create twenty automation on agy allowed", ALLOW,
      "orca automations create --name n --bot Twenty --agent antigravity --model gemini-4-neon --effort high"),
     ("create twenty automation on sonnet blocked", BLOCK,
@@ -189,6 +210,17 @@ CUSTOM_BASH = [
      "orca automations create --name n --bot b --agent claude --model sonnet"),
     ("bot automation on the default blocked", BLOCK,
      "orca automations create --name n --bot b --model opus"),
+]
+
+CHAT_ROLE_BASH = [
+    ("chat review worker-start with reviewer flags", ALLOW,
+     "orca orchestration worker-start --name review-1 --agent antigravity --model gemini-4-neon --effort high --spec x"),
+    ("chat review worker-start rejects worker flags", BLOCK,
+     "orca orchestration worker-start --name review-1 --agent claude --model haiku --spec x"),
+    ("chat review worker-start via --worktree with reviewer flags", ALLOW,
+     "orca orchestration worker-start --worktree name:review-1 --agent antigravity --model gemini-4-neon --effort high --spec x"),
+    ("chat review worker-start via --worktree rejects worker flags", BLOCK,
+     "orca orchestration worker-start --worktree name:review-1 --agent claude --model haiku --spec x"),
 ]
 
 
@@ -281,6 +313,14 @@ def main():
             if '"model": "%s"' % model not in got.stdout:
                 failures.append("custom, agent %s: want %s got %s" % (kind, model, got.stdout))
 
+        # Non-worker role on chat surface via worker-start (--name and --worktree)
+        ywm("set", "reviewer", "antigravity", "gemini-4-neon", "high", "chat")
+        for name, want, command in CHAT_ROLE_BASH:
+            got = run("Bash", {"command": command})
+            if got.returncode != want or "Traceback" in got.stderr or (
+                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
+                failures.append("chat-role, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+
         # A repo config cannot change the roles or disable model_rule
         state_file.unlink()
         repo = Path(tmp, "repo")
@@ -306,7 +346,7 @@ def main():
 
     for line in failures:
         print("FAIL " + line)
-    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(CUSTOM_BASH) + 14
+    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 14
     print("%d of %d cases pass" % (total - len(failures), total))
     sys.exit(1 if failures else 0)
 

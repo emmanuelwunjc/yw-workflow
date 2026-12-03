@@ -233,7 +233,7 @@ def cmd_set(args):
             surface_flag, i = arg.split("=", 1)[1], i + 1
         elif arg == "--no-automations":
             apply_auto, i = False, i + 1
-        elif arg.startswith("--"):
+        elif arg.startswith("-") and arg != "-":
             sys.exit("unknown flag: %s" % arg)
         else:
             pos.append(arg)

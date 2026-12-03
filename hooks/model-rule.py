@@ -70,6 +70,9 @@ PREFIX_ROLES = (("plan-", ("plan",)), ("grill-", ("grill",)),
                 ("review-", ("reviewer",)), ("loop-", ("worker", "reviewer")))
 STARTS = (("orchestration", "worker-start"), ("worktree", "create"), ("agent", "launch"),
           ("automations", "create"), ("automations", "edit"))
+AUTO_EDIT_BOOL_FLAGS = frozenset({
+    "--json", "--once", "--enabled", "--disabled", "--reuse-session", "--fresh-session",
+})
 
 
 def settings():
@@ -225,6 +228,28 @@ def flags(args):
     return found
 
 
+def positional_arg(args, bool_flags=()):
+    """First positional argument, skipping option flags and their values."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return args[i + 1] if i + 1 < len(args) else ""
+        if arg.startswith("--"):
+            name, eq, _ = arg.partition("=")
+            if eq or name in bool_flags:
+                i += 1
+            elif i + 1 < len(args) and not args[i + 1].startswith("--"):
+                i += 2
+            else:
+                i += 1
+        elif arg.startswith("-") and len(arg) > 1:
+            i += 1
+        else:
+            return arg
+    return ""
+
+
 def workspace_name(pair, found, cwd):
     if pair == ("worktree", "create"):
         return found.get("--name", "")
@@ -305,7 +330,8 @@ def problem(pair, args, cwd, effective):
     if pair == ("orchestration", "worker-start"):
         if found.get("--terminal"):
             return None
-        keys = workspace_roles(found.get("--name", "")) if found.get("--name") else ("worker",)
+        target = found.get("--name") or re.split(r"[/:]", found.get("--worktree", "").rstrip("/"))[-1]
+        keys = workspace_roles(target)
         for key in keys:
             role = roles[key]
             if role["surface"] == "chat" and matches_role(found, role, require_surface=False):
@@ -330,7 +356,7 @@ def problem(pair, args, cwd, effective):
             bot_ref = found["--bot"]
             bot_name = bot_ref if bot_ref in effective["bots"] else (lookup_bot_name(bot_ref) if need_name else bot_ref)
         else:
-            ident = found.get("--id") or next((a for a in args[:1] if not a.startswith("--")), "")
+            ident = found.get("--id") or positional_arg(args, AUTO_EDIT_BOOL_FLAGS)
             is_bot, bot_name = lookup_bot_automation(ident, need_name=need_name)
             if not is_bot:
                 return None
