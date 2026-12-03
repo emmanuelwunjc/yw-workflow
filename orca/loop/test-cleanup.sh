@@ -520,4 +520,19 @@ sed 's/^ *"live_terminal_max": 40,/"live_terminal_max": 39,/; s/{"live_terminal_
 [ "$(PROJECTS_JSON=$work/max39.json PS=load.json bash "$dir/load.sh" --all-projects 2>/dev/null)" = 39 ] \
   && ! PS=load.json PROJECTS_JSON=$work/projects.json bash "$dir/load.sh" --all-projects > /dev/null 2>&1 \
   && echo "ok load.sh reads live_terminal_max when LIVE_MAX is unset" || { echo "FAIL load.sh live_terminal_max"; fail=1; }
+# A workspace whose terminal close_done.py closed has no agent row. It retires like one whose agents are
+# all done, and keeps the worker_done kind: a `kind: pr` with no MERGED PR stays.
+jq '(.result.worktrees[] | select(.path | endswith("/nopr") or endswith("/detached"))) |= (.agents = [] | .liveTerminalCount = 0)' "$FIX/ps.json" > "$FIX/ps-closed.json"
+closedrun() { cp "$work/ledger-seed" "$CLEANUP_LEDGER"; PS=ps-closed.json bash "$dir/cleanup.sh" 2>/dev/null | awk '$1 == "RETIRE" && ($2 == "nopr" || $2 == "detached") {print $2}' | sort | tr '\n' ' '; }
+mkdir -p "$BOT_HOME/logs"; rm -f "$BOT_HOME/logs/closed.tsv"
+[ "$(closedrun)" = "detached " ] && echo "ok no closed list: no agent row retires no branch with no PR" || { echo "FAIL no closed list: $(closedrun)"; fail=1; }
+printf '%s\treport\n%s\tpr\n' "$work/ws/nopr" "$work/ws/detached" > "$BOT_HOME/logs/closed.tsv"
+[ "$(closedrun)" = "nopr " ] && echo "ok closed report retires, closed kind pr with no MERGED PR stays" || { echo "FAIL closed list: $(closedrun)"; fail=1; }
+# A line there says nothing about a workspace that still has an agent row: its agent state and kind count.
+verdict() { cp "$work/ledger-seed" "$CLEANUP_LEDGER"; bash "$dir/cleanup.sh" 2>/dev/null | awk -v n="$1" '$2 == n && $1 ~ /^(CLOSE|KEEP)$/ {print $1}'; }
+printf '%s\treport\n' "$work/ws/nopridle" > "$BOT_HOME/logs/closed.tsv"
+[ "$(verdict nopridle)" = KEEP ] && echo "ok closed list: an idle agent row still holds its workspace" || { echo "FAIL closed list hides an idle agent: $(verdict nopridle)"; fail=1; }
+printf '%s\tpr\n' "$work/ws/detached" > "$BOT_HOME/logs/closed.tsv"
+[ "$(verdict detached)" = CLOSE ] && echo "ok closed list: its kind does not replace that of a live agent row" || { echo "FAIL closed list kind on an agent row: $(verdict detached)"; fail=1; }
+rm -f "$BOT_HOME/logs/closed.tsv"
 exit $fail

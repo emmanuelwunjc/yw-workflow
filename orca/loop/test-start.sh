@@ -21,7 +21,7 @@ esac
 ORCA
 chmod +x "$T/bin/"*
 echo "fix #652" > "$T/spec"
-export T PATH="$T/bin:$PATH" SUBMIT_WAIT_SECS=0
+export T PATH="$T/bin:$PATH" SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=1  # a watcher that start.sh leaves ends with $T
 # A fake bot home and two fake projects. alpha has its own worker rules (a path under BOT_HOME).
 export BOT_HOME=$T/home; mkdir -p "$BOT_HOME"; echo "Alpha rule: read ALPHA.md first." > "$BOT_HOME/rules-alpha.txt"
 cat > "$T/projects.json" <<J
@@ -153,6 +153,11 @@ check "brief sent at once: no Enter" "$(submit 0)" "0 0"
 check "brief sent after one more Enter" "$(submit 1)" "1 0"
 check "brief never sent: 3 Enters, exit 3" "$(submit 99)" "3 3"
 check "brief never sent: says so" "$(grep -c 'still unsent in term_t' "$T/out")" 1
+# The start records the dispatch and its terminal for close_done.py, which closes it after worker_done.
+rm -rf "$BOT_HOME/closing"; echo 0 > "$T/clear_after"
+sed -i.bak 's/dispatchId=d /dispatchId=ctx_s /' "$T/bin/orca"; SUBMIT_WAIT_SECS=0 bash "$HERE/start.sh" - "$T/spec" >/dev/null 2>>"$T/err"
+check "start records the dispatch's terminal for the close" "$(jq -r .terminal "$BOT_HOME/closing/ctx_s" 2>/dev/null)" term_t
+rm -rf "$BOT_HOME/closing"; sed -i.bak 's/dispatchId=ctx_s /dispatchId=d /' "$T/bin/orca"
 # Only the last "❯" line is the input box, so the history line "❯ fix #652" is no unsent brief.
 check "history line is not an unsent brief" "$(submit 0)" "0 0"
 # No rendered screen: send no Enter into a screen that cannot be read.
