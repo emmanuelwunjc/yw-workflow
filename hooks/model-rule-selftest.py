@@ -39,6 +39,31 @@ BASH = [
     ("commit message with the words", ALLOW, 'git commit -m "docs: orca orchestration worker-start"'),
     ("heredoc that only writes the words", ALLOW, "cat > f <<'EOF'\norca orchestration worker-start --spec x\nEOF"),
     ("apostrophe in a comment", ALLOW, "# don't\norca orchestration check"),
+    ("trailing comment", ALLOW, "ls # orca worktree create --agent claude"),
+    ("comment line", ALLOW, "# orca orchestration worker-start --agent claude\nls"),
+    ("grep -c", ALLOW, "grep -c 'orca orchestration worker-start' skills/pm/SKILL.md"),
+    ("grep for bare words", ALLOW, "grep -n orca orchestration worker-start skills/pm/SKILL.md"),
+    ("python3 -c that prints", ALLOW, "python3 -c 'print(\"orca worktree create --agent claude\")'"),
+    ("echo of the words", ALLOW, "echo run orca worktree create --agent claude"),
+    ("heredoc to a script", ALLOW, "cat > start.sh <<'EOF'\norca orchestration worker-start --spec x\nEOF"),
+    ("heredoc appended to zsh.md", ALLOW, "cat >> docs/zsh.md <<'EOF'\norca worktree create --agent claude\nEOF"),
+    ("heredoc through tee", ALLOW, "tee orca/loop/start.sh <<'EOF'\norca worktree create --agent claude\nEOF"),
+    ("single-quoted substitution", ALLOW, "git commit -m 'docs: out=$(orca orchestration worker-start --spec x)'"),
+    ("bash -c that ends in a quote", ALLOW,
+     "bash -c '" + CREATE % ("x", OK) + ' --prompt "do it"' + "'"),
+    ("bash -c worker-start that ends in a quote", ALLOW,
+     "bash -c 'orca orchestration worker-start --terminal term_1 --spec \"do it\"'"),
+    ("sh -c, help then echo", ALLOW, "sh -c 'orca worktree create --help; echo \"done\"'"),
+    ("substitution before an apostrophe", ALLOW, 'echo "h: $(' + CREATE % ("x", OK) + ' --json) it\'s up"'),
+    ("nested quotes in a quoted substitution", ALLOW,
+     'echo "$(orca worktree create --name x --agent claude --prompt "a # b" ' + OK + ')"'),
+    ("bad start in bash -c that ends in a quote", BLOCK, "bash -c 'orca orchestration worker-start --spec \"x\"'"),
+    ("backticks after =", BLOCK, "h=`orca orchestration worker-start --spec x`"),
+    ("bash -ec", BLOCK, "bash -ec 'orca orchestration worker-start --spec x'"),
+    ("eval", BLOCK, 'eval "orca orchestration worker-start --spec x"'),
+    ("after a wrapper", BLOCK, "FOO=1 timeout -s KILL 60 orca orchestration worker-start --spec x"),
+    ("after then", BLOCK, "if true; then orca orchestration worker-start --spec x; fi"),
+    ("shell heredoc after cd", BLOCK, "cd /tmp && sh <<EOF\norca orchestration worker-start --spec x\nEOF"),
     ("unreadable quoting around a start", BLOCK, 'orca orchestration worker-start --spec "x'),
     # b. worktree create and agent launch
     ("sonnet terminal", ALLOW, CREATE % ("loop-1", OK)),
@@ -112,7 +137,7 @@ def main():
         env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ.get("PATH", ""))
 
         def run(tool, data, cwd=tmp):
-            return subprocess.run([sys.executable, HOOK], env=env, capture_output=True, text=True,
+            return subprocess.run([sys.executable, HOOK], env=env, capture_output=True, text=True, cwd=cwd,
                                   input=json.dumps({"tool_name": tool, "tool_input": data, "cwd": cwd}))
 
         for name, want, command in BASH:

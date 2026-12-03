@@ -27,9 +27,13 @@ Rewrites (updatedInput, no permissionDecision, so permissions still apply):
   In auto mode Claude Code can deny a changed call once. The model then sends
   the changed call again, which passes.
 
-Reads `orca`, a path to it, and `$ORCA_CLI_COMMAND` in any spelling.
+Reads `orca`, a path to it, and `$ORCA_CLI_COMMAND` in any spelling, where the
+shell runs it: first in a command, after a wrapper such as `timeout`, inside
+`$(...)` or backticks, and in the text of `bash -c`, `eval` or a shell heredoc.
+Comments, quoted text and other heredocs are data.
 
-Misses: a command inside a script file, a shell alias or another variable that
+Misses: a command inside a script file, a start that another program runs (e.g.
+`python3 -c`, `ssh`, `find -exec`), a shell alias or another variable that
 holds `orca`, `orca terminal create --command claude`, a project automation
 (no `--bot`), and agents the Workflow tool starts.
 
@@ -51,9 +55,13 @@ import handrail_config
 OPERATORS = set(";&|()<>\n")
 ORCA_VAR = re.compile(r"^\$\{?ORCA_CLI_COMMAND\b")
 HEREDOC = re.compile(
-    r"^(?P<head>.*?)<<-?\s*[\\'\"]?(?P<tag>\w+)['\"]?(?P<tail>[^\n]*)\n"
+    r"^(?P<head>[^\n]*?)<<-?\s*[\\'\"]?(?P<tag>\w+)['\"]?(?P<tail>[^\n]*)\n"
     r"(?P<body>.*?)^\s*(?P=tag)\s*$", re.M | re.S)
-SHELL_HEAD = re.compile(r"\b(ba|z)?sh\b[^|;&]*$")
+SHELLS = ("bash", "sh", "zsh")
+SHELL_C = re.compile(r"^-[a-z]*c$")
+KEYWORDS = ("!", "{", "if", "then", "elif", "else", "while", "until", "do")
+WRAPPERS = ("env", "timeout", "time", "nohup", "command", "exec", "xargs", "sudo", "nice", "caffeinate")
+ASSIGNMENT = re.compile(r"^\w+\+?=")
 SUBCOMMAND = re.compile(r"worker-start|worktree\s+create|agent\s+launch|automations\s+(create|edit)")
 NAMED_ROLES = ("plan", "grill")  # a workspace named <role>-... has that role
 STARTS = (("orchestration", "worker-start"), ("worktree", "create"), ("agent", "launch"),
@@ -97,38 +105,116 @@ def tokens(text):
     return list(lexer)
 
 
+def command_positions(segment):
+    """The indexes of a simple command that can name its program.
+
+    One index, after assignments and shell keywords. After a wrapper such as
+    `timeout 60`, every later word, because the wrapper's own arguments vary.
+    """
+    for i, word in enumerate(segment):
+        if word in KEYWORDS or ASSIGNMENT.match(word):
+            continue
+        return range(i, len(segment)) if os.path.basename(word) in WRAPPERS else range(i, i + 1)
+    return range(0)
+
+
+def reads_shell(head):
+    """True when the command that takes a heredoc is a shell. `> x.sh` is a file."""
+    words = re.sub(r"\d*>>?\s*\S+", " ", re.split(r"[;|&(]", head)[-1]).split()
+    return any(os.path.basename(words[i]) in SHELLS for i in command_positions(words))
+
+
+def closing(text, i):
+    """The index of the `)` that closes a `$(` whose body starts at i."""
+    depth, quote = 1, None
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            i += 1
+        elif quote == '"' and text.startswith("$(", i):
+            i = closing(text, i + 2)
+        elif quote:
+            quote = None if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "()":
+            depth += 1 if ch == "(" else -1
+            if not depth:
+                return i
+        i += 1
+    return len(text)
+
+
+def scan(text):
+    """(the text without comments and `$(...)` bodies, the bodies that run).
+
+    Single-quoted text stays as it is. An unquoted backtick ends a command.
+    """
+    out, bodies, quote, i = [], [], None, 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote != "'" and text.startswith("$(", i):
+            end = closing(text, i + 2)
+            bodies.append(text[i + 2:end])
+            out.append("$_")
+            i = end + 1
+            continue
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (not i or text[i - 1] in " \t\n;&|()"):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        elif ch == "`":
+            ch = ";"
+        out.append(ch)
+        i += 1
+    return "".join(out), bodies
+
+
+def segments(words):
+    """The simple commands: the words between two operators."""
+    current = []
+    for word in words:
+        if set(word) <= OPERATORS:
+            yield current
+            current = []
+        else:
+            current.append(word)
+    yield current
+
+
 def orca_calls(command, depth=0):
-    """(subcommand pair, argument list) for each orca start in the command.
+    """(subcommand pair, argument list) for each orca start the command runs.
 
     Raises ValueError when the quoting cannot be read.
     """
     text = command.replace("\\\n", " ")
     # A heredoc body is data, unless a shell reads it.
-    text = HEREDOC.sub(lambda m: m.group(0) if SHELL_HEAD.search(m["head"])
+    text = HEREDOC.sub(lambda m: m.group(0) if reads_shell(m["head"])
                        else m["head"] + m["tail"], text)
-    try:
-        words = tokens(text)
-    except ValueError:  # often an apostrophe in a comment
-        words = tokens(re.sub(r"(?m)(^|\s)#[^\n]*$", r"\1", text))
-    for i, word in enumerate(words):
-        bare = word.lstrip("`$") if word.startswith("`") else word
-        if os.path.basename(bare) == "orca" or ORCA_VAR.match(bare):
-            pair = tuple(words[i + 1:i + 3])
-            if pair in STARTS:
-                args = []
-                for arg in words[i + 3:]:
-                    if set(arg) <= OPERATORS:
-                        break
-                    args.append(arg.rstrip("`"))
-                yield pair, args
-        # A command inside quotes: "$(orca ...)", bash -c '...', eval "..."
-        inner = None
-        if "$(" in word:
-            inner = word.split("$(", 1)[1]
-        elif i and (words[i - 1] in ("eval", "-c", "-lc")):
-            inner = word
-        if inner and depth < 3 and SUBCOMMAND.search(inner):
-            yield from orca_calls(inner.rstrip(')"'), depth + 1)
+    text, inner = scan(text)
+    for segment in segments(tokens(text)):
+        positions = command_positions(segment)
+        for i in positions:
+            word = segment[i]
+            if os.path.basename(word) == "orca" or ORCA_VAR.match(word):
+                pair = tuple(segment[i + 1:i + 3])
+                if pair in STARTS:
+                    yield pair, segment[i + 3:]
+        if any(os.path.basename(segment[i]) in SHELLS for i in positions):
+            inner += [segment[j + 1] for j in range(len(segment) - 1) if SHELL_C.match(segment[j])]
+        if positions and segment[positions[0]] == "eval":
+            inner.append(" ".join(segment[positions[0] + 1:]))
+    for body in inner:
+        if depth < 3 and SUBCOMMAND.search(body):
+            yield from orca_calls(body, depth + 1)
 
 
 def flags(args):
