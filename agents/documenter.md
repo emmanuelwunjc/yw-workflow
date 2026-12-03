@@ -1,5 +1,6 @@
 ---
 name: documenter
+model: sonnet
 description: Writes and updates docs, READMEs and handoff notes from what the code does.
 tools: Read, Write, Edit, Bash, Grep, Glob
 ---
