@@ -111,14 +111,19 @@ line. The one change it makes alone is to cut the bar block (between
 `<!-- tracker-progress:start -->` and `<!-- tracker-progress:end -->`) that
 older versions wrote. The bars are derived data, so no text is lost.
 
-The run writes no body, and exits 1 with a message, in three cases:
+The run writes no body, and exits 1 with a message, in these cases:
 
 - The body holds other text (a second line, a section). The message says to
   move it into `docs/tracker.md` or its ticket.
 - The body has no `ELI5:` line. Only the owner can write it. The message says
   what to write, e.g. `ELI5: This page counts the tickets of the v2 release,
   one group per part.` Ask the owner for the wording if the goal is not clear.
-- The body has no goal line. The message gives the form.
+- The body has no goal line: the second line does not start with `Goal:`, or
+  nothing follows it. The message gives the form. The sync does not check the
+  due date.
+- The goal line is above the ELI5 line.
+
+An `ELI5:` line with no text after it counts as no `ELI5:` line.
 
 The rest of the run still happens: the moves, the layer states, the warnings
 and the list of issues with no `slice:` label. So a sync never cuts text that

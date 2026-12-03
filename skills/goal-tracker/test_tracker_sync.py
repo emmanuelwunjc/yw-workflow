@@ -514,6 +514,38 @@ def test_missing_goal_is_refused_and_says_what_to_write():
     expect_refusal(ELI5_LINE, "no goal line", "Goal:", "due date")
 
 
+def test_a_second_line_that_is_no_goal_line_is_refused():
+    for second in ("some note, no goal", "## Order", "Goal:", "Goal:   "):
+        expect_refusal(ELI5_LINE + "\n\n" + second, "no goal line", "Goal:")
+    expect_refusal(GOAL_LINE + "\n\n" + ELI5_LINE, "ELI5: line first")
+
+
+def test_an_empty_eli5_is_refused():
+    for first in ("ELI5:", "ELI5:   "):
+        expect_refusal(first + "\n\n" + GOAL_LINE, "no ELI5 line", "plain words")
+
+
+def test_body_none_in_the_map_reaches_sync_and_migrate_from_the_command_line():
+    # The path a repo uses: the map line, through main(). The body holds text and
+    # bars, so a dropped write_body would refuse it (exit 1) on either command.
+    kids = {12: [issue(201, [], title="Layer: Core")]}
+    saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups
+    made = []
+    tracker_sync.children_of = lambda repo, n: kids.get(n, [])
+    tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call) or {}
+    tracker_sync.layer_groups = lambda repo, t, layers, config: (OLD_BARS + "\n\n" + OLD_BODY, GROUPS)
+    text = "tracker: 12\nbody: none\nlayers:\n" '  "slice:core": "Layer: Core"\n'
+    try:
+        for argv in (["--sync", "--dry-run"], ["--migrate", "--dry-run"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, out = run_main(argv, [], text)
+            assert (code, err.getvalue()) == (0, ""), (argv, code, out, err.getvalue())
+    finally:
+        tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups = saved
+    assert not [c for c in made if "body" in c[2]], made
+
+
 def test_sync_refuses_an_old_body_and_writes_no_body():
     made = []
     saved = tracker_sync.children_of, tracker_sync.run, tracker_sync.layer_groups

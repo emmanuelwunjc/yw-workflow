@@ -50,15 +50,18 @@ def shape(body):
         raise ValueError(f"The tracker body holds text besides one {ELI5} line and one {GOAL} "
                          f"line. Move that text into {GUIDE} or into its ticket, cut it from "
                          f"the body, then run --sync again. {refuse}")
-    if not eli5:
+    if not eli5 or not eli5[0].removeprefix(ELI5).strip():
         raise ValueError(f"The tracker body has no ELI5 line. Write one line that starts with "
                          f"`{ELI5}` and says in plain words what the tracker holds, e.g. "
                          f"`{ELI5} This page counts the tickets of the v2 release, one group "
                          f"per part.` Put it above the goal line, then run --sync again. {refuse}")
-    if not rest:
+    if not rest or not rest[0].startswith(GOAL) or not rest[0].removeprefix(GOAL).strip():
         raise ValueError(f"The tracker body has no goal line. Write one line that starts with "
                          f"`{GOAL}` and names the goal and the due date, e.g. `{GOAL} v2 is "
                          f"out. Due 2026-12-16.`, then run --sync again. {refuse}")
+    if lines[0] != eli5[0]:
+        raise ValueError(f"Put the {ELI5} line first and the {GOAL} line second, then run "
+                         f"--sync again. {refuse}")
     return f"{eli5[0]}\n\n{rest[0]}"
 
 
