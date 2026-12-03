@@ -220,7 +220,7 @@ in its self-test.
 
 A helper started without an agent type shows as `general-purpose` in Claude
 Code, whatever it does. The plugin ships four named types, so the label tells
-you the job.
+you the job. Each type runs on Sonnet, whatever model the session uses.
 
 | Type | Job |
 |---|---|
