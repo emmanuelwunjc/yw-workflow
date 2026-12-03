@@ -70,15 +70,16 @@ DEFAULTS = {
     # Off by default, the owner's call on 2026-11-24: a team writing Slack in
     # more than one language would otherwise be blocked on every post.
     "slack_language": False,
+    "model_rule": True,
 }
 
-# What the CI action enforces no matter what a repo's config says. Six rules are
+# What the CI action enforces no matter what a repo's config says. Seven rules are
 # absent because they cannot run server-side rather than by choice:
 # ask_user_question needs a live turn to inspect, git_safety blocks a git
 # command as it is typed, which branch protection covers in CI,
 # context_handoff and bot_handover read a live session's transcript, which CI
-# has none of, and zsh_traps and slack_language block a shell command as it is
-# typed.
+# has none of, and zsh_traps, slack_language and model_rule block a tool call as
+# it is made.
 CI_FLOOR = ("em_dash", "ai_attribution", "require_review", "handoff_freshness")
 
 # Rules a repo may add to the CI floor. Enabling is one-way: CI ignores a later
@@ -129,6 +130,16 @@ VALUE_DEFAULTS = {
                     [0x3400, 0x4DBF], [0x4E00, 0x9FFF], [0xAC00, 0xD7AF],
                     [0xF900, 0xFAFF], [0xFF00, 0xFFEF], [0x20000, 0x2FFFF]],
         },
+    },
+    # The model and surface each agent role starts with: the owner's rule of
+    # 2026-12-03. model-rule.py reads this from the user config only, so a repo
+    # cannot change it.
+    "model_rule": {
+        "bot": {"model": "opus", "surface": "chat"},
+        "plan": {"model": "opus", "surface": "terminal"},
+        "grill": {"model": "opus", "surface": "terminal"},
+        "worker": {"model": "sonnet", "surface": "terminal"},
+        "subagent": {"model": "sonnet", "surface": "terminal"},
     },
     "require_review": {
         "trivial_lines": 25,

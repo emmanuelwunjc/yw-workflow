@@ -1,6 +1,7 @@
 #!/bin/bash
-# Owner rule 2026-12-02: loop workers, reviewers and grills run on Sonnet, and the global default is
-# another model. So every command in this folder that starts an agent names --model sonnet.
+# Owner rules 2026-12-02 and 2026-12-03: loop workers and reviewers run on Sonnet, grills on Opus, and
+# the global default is not to be relied on. So every command in this folder that starts an agent names
+# its model: --model opus in start-grill.sh, --model sonnet everywhere else.
 # Reads every file here but the tests, joins "\" continuations, and skips comment lines. Usage: bash test-model.sh
 python3 -I - "$(cd "$(dirname "$0")" && pwd)" <<'PY'
 import pathlib, re, sys
@@ -13,10 +14,11 @@ for f in sorted(pathlib.Path(sys.argv[1]).iterdir()):
             continue
         if re.search(r"--agent\b|\bagent launch\b", line):
             seen += 1
-            if not re.search(r"--model[ =]sonnet\b", line):
+            want = "opus" if f.name == "start-grill.sh" else "sonnet"
+            if not re.search(rf"--model[ =]{want}\b", line):
                 bad.append(f"{f.name}: {line.strip()}")
 for b in bad:
-    print("FAIL no --model sonnet:", b)
+    print("FAIL wrong or no --model:", b)
 if seen < 2:
     print(f"FAIL the scan found {seen} start calls, want at least start.sh and start-grill.sh")
 sys.exit(1 if bad or seen < 2 else 0)
