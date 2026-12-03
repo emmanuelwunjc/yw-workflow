@@ -35,6 +35,7 @@ echo '{"result":{"truncated":false,"worktrees":[{"repoId":"rid-alpha","path":"/w
 check "prints the workspace path" "$(bash "$S" 416 "who gets a reply")" /w/grill-416-the-bot-replies-by-mail
 check "name comes from the title" "$(sed -n '4p' "$T/args")" grill-416-the-bot-replies-by-mail
 check "the grill opens as a claude CLI terminal" "$(grep -A1 -x -- --surface "$T/args" | tail -1)" terminal
+check "the grill runs on Opus" "$(grep -A1 -x -- --model "$T/args" | tail -1)" opus
 grep -q -- '--no-parent' "$T/args" && grep -q -- '--activate' "$T/args"; check "no parent, activate" $? 0
 check "a term_ handle: nothing removed" "$([ -f "$T/rm-args" ] && echo removed || echo kept)" kept
 grep -q 'Topics: who gets a reply.' "$T/args"; check "extra topic text is in the prompt" $? 0
