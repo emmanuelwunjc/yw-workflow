@@ -528,5 +528,11 @@ mkdir -p "$BOT_HOME/logs"; rm -f "$BOT_HOME/logs/closed.tsv"
 [ "$(closedrun)" = "detached " ] && echo "ok no closed list: no agent row retires no branch with no PR" || { echo "FAIL no closed list: $(closedrun)"; fail=1; }
 printf '%s\treport\n%s\tpr\n' "$work/ws/nopr" "$work/ws/detached" > "$BOT_HOME/logs/closed.tsv"
 [ "$(closedrun)" = "nopr " ] && echo "ok closed report retires, closed kind pr with no MERGED PR stays" || { echo "FAIL closed list: $(closedrun)"; fail=1; }
+# A line there says nothing about a workspace that still has an agent row: its agent state and kind count.
+verdict() { cp "$work/ledger-seed" "$CLEANUP_LEDGER"; bash "$dir/cleanup.sh" 2>/dev/null | awk -v n="$1" '$2 == n && $1 ~ /^(CLOSE|KEEP)$/ {print $1}'; }
+printf '%s\treport\n' "$work/ws/nopridle" > "$BOT_HOME/logs/closed.tsv"
+[ "$(verdict nopridle)" = KEEP ] && echo "ok closed list: an idle agent row still holds its workspace" || { echo "FAIL closed list hides an idle agent: $(verdict nopridle)"; fail=1; }
+printf '%s\tpr\n' "$work/ws/detached" > "$BOT_HOME/logs/closed.tsv"
+[ "$(verdict detached)" = CLOSE ] && echo "ok closed list: its kind does not replace that of a live agent row" || { echo "FAIL closed list kind on an agent row: $(verdict detached)"; fail=1; }
 rm -f "$BOT_HOME/logs/closed.tsv"
 exit $fail

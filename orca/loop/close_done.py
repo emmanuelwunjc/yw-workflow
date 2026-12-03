@@ -114,13 +114,17 @@ def check(dispatch, rec):
     mine = next((a for a in agents if a.get("address") == term), None)
     if not mine:
         raise Wait("no agent row for the terminal")
+    # The record keeps the prompt of the first look after the dispatch settles, in any state. Another one
+    # means somebody gave the agent more work.
+    if rec.setdefault("prompt", mine.get("prompt")) != mine.get("prompt"):
+        raise Keep("its agent got a new prompt after worker_done")
     if mine.get("state") == "done":
         since = mine["stateStartedAt"] / 1000
         if since > done_at + SETTLE:
             raise Keep("its agent worked again after worker_done")
-        # A new prompt after worker_done means somebody gave the agent more work.
-        if rec.setdefault("prompt", mine.get("prompt")) != mine.get("prompt"):
-            raise Keep("its agent got a new prompt after worker_done")
+        # A second "done" is a second turn. A Stop hook that continues a turn after "done" keeps it too.
+        if rec.setdefault("done_since", mine["stateStartedAt"]) != mine["stateStartedAt"]:
+            raise Keep("its agent worked again after it was done")
 
     if "agentWait" not in seen:
         raise Wait("Orca did not look for a prompt that waits")
