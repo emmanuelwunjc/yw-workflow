@@ -21,10 +21,10 @@ GitHub holds the state. A ticket waits only on a "blocked by" link or a label. T
 | `free_tickets.py`, `free_tickets.sh` | Prints every free ticket, best first, and the files busy in open PRs and branches. It does not cut the list at the worker cap. |
 | `clash_trial.py` | Merge trial of a free ticket against open PRs, from the names on the ticket's `Files:` line. Prints `CLASH:`, `TRIAL-CLEAN:` and `UNKNOWN:` lines through `free_tickets.py`. With no trial, the file rule stays. |
 | `slots.py`, `slot.sh`, `precheck.sh` | `SLOTS` = worker cap less held tickets less live workers. `slot.sh` re-counts right before a start. `precheck.sh` passes when there is a free ticket and a slot. |
-| `start-guard.sh`, `start.sh`, `stall.sh`, `pr_wait.sh`, `start-grill.sh` | The sweep: one sweep at a time, a start lock per ticket, the stall alarm, the open PR check, and a grill per ticket (a claude CLI terminal, like every agent the loop starts). |
+| `start-guard.sh`, `start.sh`, `stall.sh`, `pr_wait.sh`, `start-grill.sh`, `retired_rules.sh` | The sweep: one sweep at a time, a start lock per ticket, the stall alarm, the open PR check, the retired-rule check, and a grill per ticket (a claude CLI terminal, like every agent the loop starts). |
 | `review-spec.sh`, `reviewer-*.txt`, `worker-rules.txt`, `merge.sh` | Worker and reviewer specs, and the merge after a pass. |
 | `cleanup.sh`, `load.sh`, `status-sync.sh` | Close finished workspaces (dry run unless `--apply`), the load check that starts a cleanup, and the sidebar status. |
-| `run-lock.sh` | Sourced by `cleanup.sh`, `status-sync.sh` and `pr_wait.sh`: one run per script and project at a time, and a time limit on each `gh` and `orca` call (`LOOP_CALL_SECS`, default 300), except `orca worktree rm`. A second run prints one `BUSY` line and exits 3: act on nothing from it, because the first run goes on. A cut call prints a `TIMEOUT` line and fails the run. |
+| `run-lock.sh` | Sourced by `cleanup.sh`, `status-sync.sh`, `pr_wait.sh` and `retired_rules.sh`: one run per script and project at a time, and a time limit on each `gh` and `orca` call (`LOOP_CALL_SECS`, default 300), except `orca worktree rm`. A second run prints one `BUSY` line and exits 3: act on nothing from it, because the first run goes on. A cut call prints a `TIMEOUT` line and fails the run. |
 | `test-*.sh`, `selftest.sh` | The tests. `bash <loop>/selftest.sh` runs them all on fake projects, with no network. |
 
 The head comment of each script says what each output line means. Read it before you act on a line.
@@ -36,10 +36,22 @@ The head comment of each script says what each output line means. Read it before
 3. Go down the `FREE:` lines in order. Read each ticket and name the files it changes. Drop it on a `CLASH:` line, on a clash with a `BUSY:` file or a ticket kept before it, when it has a worker, or when it waits on the owner (add the `owner_wait` label). Stop at `SLOTS` kept tickets. A `BUSY:` file with a `TRIAL-CLEAN: #<n> <file>` line is no clash for ticket `<n>` with the PRs on that line. It can still clash with a ticket kept before it. Report each `UNKNOWN:` line in step 7. A ticket gets a merge trial only when its `Files:` line names a `.py` file and, in backticks, a function or class in it, e.g. ``Files: scripts/foo.py (`bar`)``.
 4. Take the guard: `bash <loop>/start-guard.sh take`. For each kept ticket: `gh issue develop --list` (a branch means another sweep took it), `gh issue develop <n> -R <repo> --name ticket-<n>`, run inside the project's `git_dir` (it fails outside a git folder, also with `-R`), `bash <loop>/slot.sh --project <p> <n>`, write the spec, then `bash <loop>/start.sh --project <p> <item|-> <spec> <n> <n>`. On a failed start, delete the `ticket-<n>` branch to free the ticket. Release the guard at the end. A take that exits 1 leaves its queue to the sweep that holds the guard, and that run must not release. A take from the session that holds the guard leaves no queue: that session took it already. The holder's release then frees the guard and exits 3 with a `QUEUED:` line: run the sweep again from step 1, through take (yw-workflow #363). A release from another Orca session than the one that took the guard removes nothing and exits 1.
 5. Run `bash <loop>/stall.sh --project <p> <free> <started> <room> <explained> [<clash n>...]`, with the number of each "clash with <PR or ticket>" drop after the counts. Pass no ticket kept in this run. A `FALSE WAIT:` line names a drop on a closed PR or ticket: that ticket is free, so start it. On a `STALL:` line, set the first free ticket's item to Needs you, once. After a `CAP:` line in step 1, run `bash <loop>/stall.sh --project <p> --cap` instead: it prints `CAP:`. The cap is the bot's own work: step 6 moves the open PRs. Never set Needs you for the cap itself (twenty item 846 went to the owner three times on 2026-11-30).
-6. Run `bash <loop>/pr_wait.sh --project <p>`. Act on each `WAIT <pr> <reason>` line: `no-reviewer` and `fix-review` start one adversarial reviewer from `review-spec.sh`, `conflict` starts one conflict worker, `idle` sets the item to Needs you.
+6. Run `bash <loop>/pr_wait.sh --project <p>`. Act on each `WAIT <pr> <reason>` line: `no-reviewer` and `fix-review` start one adversarial reviewer from `review-spec.sh`, `conflict` starts one conflict worker, `stalled-block` starts one fix worker (the last review is BLOCK, no agent works on the PR, and only merges of main came after it), `idle` sets the item to Needs you. A PR whose last review is BLOCK, with no agent on it, gets `stalled-block` and never `idle`, however long it sat. `stalled-block` repeats every sweep until an agent works on the PR (no cap on repeat fix workers yet).
+6b. Run `bash <loop>/retired_rules.sh`. It prints nothing when the bot has no retired phrases. On a `RETIRED item <n> <phrase>` line, restart that item's work under the owner's new rule: tell its worker the new rule, or start a new worker. On a `RETIRED report <from> <type> <phrase>` line (unread mail only: mail you read is old and prints nothing), answer that worker under the new rule (or start a new one if it is gone). The check also reads an item's wait text and question. See "Retired rules" below.
 7. Print one line per started ticket, one per dropped ticket with its reason, and one per WAIT action.
 
 Comment on an item only when its state changes: a new question, a merge, a blocked or failed worker, or done.
+
+## Retired rules
+
+When the owner replaces a rule (e.g. the 0.50 USD per-build cap became "under 5 USD needs no ask"), work that waits on the old rule must restart under the new one. The bot lists the old phrases in `$BOT_HOME/retired-rules.txt` (e.g. `~/.orca/bots/twenty/retired-rules.txt`), one phrase per line:
+
+```
+# retired 2026-12-01: the per-build spend cap
+0.50 USD
+```
+
+A line that is blank or starts with `#` is skipped. A phrase is plain text, and any case matches. With no file, or no phrase in it, `retired_rules.sh` prints nothing. The file is the bot's, so one run covers every project in `projects.json`. Add a phrase when the owner replaces a rule. Delete it when no open item or unread mail mentions it any more.
 
 ## Cleanup
 
