@@ -14,6 +14,45 @@ from pathlib import Path
 from memory_hygiene_lib import HygieneError, normalize_fact, verify_bot_paths
 
 FORGET_TIMEOUT = 30
+_STATUS_BOOL_KEYS = ("ok", "success", "forgotten", "found", "changed")
+_COUNT_OR_LIST_KEYS = (
+    "removed",
+    "matched",
+    "deleted",
+    "count",
+    "removedCount",
+    "matchedCount",
+    "deletedCount",
+    "forgottenCount",
+    "removedLines",
+    "forgottenLines",
+)
+
+
+def _dict_reports_failure(obj):
+    if obj.get("error"):
+        return True
+    for key in _STATUS_BOOL_KEYS:
+        if key in obj:
+            val = obj[key]
+            if val is False:
+                return True
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val <= 0:
+                return True
+    for key in _COUNT_OR_LIST_KEYS:
+        if key in obj:
+            val = obj[key]
+            if val is None:
+                return True
+            if isinstance(val, bool):
+                if val is False:
+                    return True
+                continue
+            if isinstance(val, (int, float)) and val <= 0:
+                return True
+            if isinstance(val, list) and not val:
+                return True
+    return False
 
 
 def run_forget(orca_cmd, bot_name, fact):
@@ -53,13 +92,8 @@ def run_forget(orca_cmd, bot_name, fact):
         )
     ok_flag = payload.get("ok") is True or payload.get("success") is True
     result = payload.get("result")
-    nested_fail = isinstance(result, dict) and (
-        result.get("ok") is False
-        or result.get("success") is False
-        or result.get("forgotten") is False
-        or bool(result.get("error"))
-    )
-    if not ok_flag or payload.get("error") or nested_fail:
+    nested_fail = isinstance(result, dict) and _dict_reports_failure(result)
+    if not ok_flag or _dict_reports_failure(payload) or nested_fail:
         raise HygieneError(
             "orca forget reported failure for bot %r fact %r: %s"
             % (bot_name, normalized, json.dumps(payload))

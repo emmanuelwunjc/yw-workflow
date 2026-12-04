@@ -5,6 +5,7 @@ Run:
   python3 skills/orca-bot/test_memory_hygiene.py
   /usr/bin/python3 skills/orca-bot/test_memory_hygiene.py
 """
+from argparse import Namespace
 import json
 import os
 import sys
@@ -16,12 +17,19 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from memory_hygiene_lib import normalize_fact  # noqa: E402
+from memory_hygiene import resolve_targets  # noqa: E402
+from memory_hygiene_lib import HygieneError, normalize_fact  # noqa: E402
 from memory_hygiene_testkit import (  # noqa: E402
+    FAIL_FORGET_PAYLOADS,
+    OK_FORGET_PAYLOADS,
+    empty_flag_cases,
     make_bot,
     make_stub_orca,
+    prepare_symlink_case,
     read_stub_calls,
+    run_apply_with_payload,
     run_cli,
+    setup_dry_run_bots,
     snapshot,
     write_dated_file,
 )
@@ -46,22 +54,7 @@ class MemoryHygieneTests(unittest.TestCase):
     def test_dry_run_thresholds_pointers_and_json_no_mutation(self):
         with tempfile.TemporaryDirectory() as d:
             bots = Path(d) / "bots"
-            make_bot(bots, "ok-bot", memory_lines=["- Rule %d" % i for i in range(60)])
-            make_bot(bots, "warn-bot", memory_lines=["- Rule %d" % i for i in range(61)])
-            make_bot(bots, "urgent-bot", memory_lines=["- Rule %d" % i for i in range(151)])
-            cliff_lines = [
-                "- Current Home Chat handover: memory/HANDOFF.md",
-                "- 2026-12-01 Home Chat handover: memory/handoff-2026-12-01-101010.md · from: home-chat",
-                "- 2026-12-02 Handover: memory/handoff.md",
-                "- Rule: archive memory/handoff-*.md to memory/archive/",
-                "- 2026-12-03 Merged PR #42 at abc1234 via worker-12",
-                "- 2026-12-03 Dispatched task_feeb1234 in ctx_6b372488",
-                "- Rule: send worker_done when finished",
-            ] + ["- Padding %d" % i for i in range(193)]
-            cliff = make_bot(bots, "cliff-bot", bot_name="Cliff Display", memory_lines=cliff_lines)
-            write_dated_file(cliff / "memory" / "HANDOFF.md", "# Canonical\n", 1700000000)
-            write_dated_file(cliff / "memory" / "handoff-2026-12-01.md", "# Old\n", 1700000100)
-            write_dated_file(cliff / "memory" / "archive" / "handoff-2026-11-30.md", "# Archived\n", 1700000050)
+            setup_dry_run_bots(bots)
 
             before = snapshot(bots)
             res = run_cli(["--bots-root", str(bots), "--json"])
@@ -175,32 +168,44 @@ class MemoryHygieneTests(unittest.TestCase):
                 self.assertEqual(len(read_stub_calls(log)), 1)
                 self.assertTrue(old_file.exists())
 
-    def test_symlink_rejection_across_all_targets(self):
-        def _prep(kind):
-            def fn(bots, outside):
-                if kind == "bot_home":
-                    (bots / "bad-bot").symlink_to(outside)
-                    return
-                home = make_bot(bots, "bad-bot")
-                if kind == "memory_dir":
-                    (home / "memory").rmdir()
-                    (home / "memory").symlink_to(outside)
-                elif kind == "archive_dir":
-                    (home / "memory" / "archive").symlink_to(outside)
-                elif kind == "memory_md":
-                    target = outside / "target.md"
-                    target.write_text("- 2026-12-01 Handover: memory/handoff-1.md\n", encoding="utf-8")
-                    (home / "MEMORY.md").symlink_to(target)
-                elif kind == "handoff_md":
-                    target = outside / "handoff.md"
-                    target.write_text("# outside\n", encoding="utf-8")
-                    (home / "memory" / "HANDOFF.md").symlink_to(target)
-                elif kind == "unarchived_file":
-                    (home / "memory" / "handoff-2026-12-01.md").symlink_to(outside / "missing.md")
-            return fn
+    def test_empty_and_whitespace_flags_fail_and_mutate_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            bots = tmp / "bots"
+            stub, log = make_stub_orca(tmp)
+            home = make_bot(bots, "alpha", memory_lines=["- 2026-12-01 Handover: memory/handoff-1.md"])
+            write_dated_file(home / "memory" / "handoff-1.md", "# old\n", 1700000000)
+            before = snapshot(bots)
+            for argv in empty_flag_cases(bots, stub):
+                res = run_cli(argv, cwd=str(bots))
+                self.assertNotEqual(res.returncode, 0, argv)
+                self.assertFalse(json.loads(res.stdout)["ok"], argv)
+                self.assertEqual(snapshot(bots), before, argv)
+                self.assertEqual(read_stub_calls(log), [], argv)
+            for ns in (
+                Namespace(bot="", bot_home=None, bots_root=str(bots), all_bots=False),
+                Namespace(bot="alpha", bot_home="", bots_root=str(bots), all_bots=False),
+                Namespace(bot=None, bot_home=None, bots_root="", all_bots=False),
+            ):
+                with self.assertRaises(HygieneError):
+                    resolve_targets(ns)
 
+    def test_forget_payload_validation_rejects_zero_match_and_keeps_valid_shapes(self):
+        for payload in FAIL_FORGET_PAYLOADS:
+            res, out, calls, handoff_exists = run_apply_with_payload(payload)
+            self.assertNotEqual(res.returncode, 0, payload)
+            self.assertFalse(out["ok"], payload)
+            self.assertEqual(len(calls), 1, payload)
+            self.assertTrue(handoff_exists, payload)
+        for payload in OK_FORGET_PAYLOADS:
+            res, out, calls, handoff_exists = run_apply_with_payload(payload)
+            self.assertEqual(res.returncode, 0, (payload, res.stderr))
+            self.assertTrue(out["ok"], payload)
+            self.assertEqual(len(calls), 2, payload)
+            self.assertFalse(handoff_exists, payload)
+
+    def test_symlink_rejection_across_all_targets(self):
         for label in ("bot_home", "memory_dir", "archive_dir", "memory_md", "handoff_md", "unarchived_file"):
-            prepare = _prep(label)
             with tempfile.TemporaryDirectory() as d:
                 tmp = Path(d)
                 bots = tmp / "bots"
@@ -208,7 +213,7 @@ class MemoryHygieneTests(unittest.TestCase):
                 outside = tmp / "outside"
                 outside.mkdir()
                 stub, log = make_stub_orca(tmp)
-                prepare(bots, outside)
+                prepare_symlink_case(label, bots, outside)
 
                 dry = run_cli(["--bot", "bad-bot", "--bots-root", str(bots), "--json"])
                 self.assertNotEqual(dry.returncode, 0, label)

@@ -6,6 +6,7 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -22,10 +23,15 @@ with open(log_path, "a", encoding="utf-8") as fh:
 
 mode = os.environ.get("ORCA_STUB_MODE", "ok")
 fail_on = os.environ.get("ORCA_STUB_FAIL_ON", "")
+resp_json = os.environ.get("ORCA_STUB_RESPONSE_JSON", "")
 args = sys.argv[1:]
 fact = ""
 if "--fact" in args:
     fact = args[args.index("--fact") + 1]
+
+if resp_json and (not fail_on or fail_on in fact):
+    print(resp_json)
+    sys.exit(0)
 
 if fail_on and fail_on in fact:
     if mode == "exit":
@@ -103,7 +109,7 @@ def snapshot(root):
     return state
 
 
-def run_cli(args, env_extra=None):
+def run_cli(args, env_extra=None, cwd=None):
     """Run memory_hygiene.py with the active Python interpreter."""
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -113,7 +119,7 @@ def run_cli(args, env_extra=None):
         env.update(env_extra)
     return subprocess.run(
         [sys.executable, str(CLI), *args],
-        env=env, capture_output=True, text=True,
+        env=env, cwd=cwd, capture_output=True, text=True,
     )
 
 
@@ -122,3 +128,113 @@ def read_stub_calls(log):
     if not log.exists():
         return []
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
+
+
+def prepare_symlink_case(kind, bots, outside):
+    """Create one symlink-escape fixture under bots pointing into outside."""
+    if kind == "bot_home":
+        (bots / "bad-bot").symlink_to(outside)
+        return
+    home = make_bot(bots, "bad-bot")
+    if kind == "memory_dir":
+        (home / "memory").rmdir()
+        (home / "memory").symlink_to(outside)
+    elif kind == "archive_dir":
+        (home / "memory" / "archive").symlink_to(outside)
+    elif kind == "memory_md":
+        target = outside / "target.md"
+        target.write_text("- 2026-12-01 Handover: memory/handoff-1.md\n", encoding="utf-8")
+        (home / "MEMORY.md").symlink_to(target)
+    elif kind == "handoff_md":
+        target = outside / "handoff.md"
+        target.write_text("# outside\n", encoding="utf-8")
+        (home / "memory" / "HANDOFF.md").symlink_to(target)
+    elif kind == "unarchived_file":
+        (home / "memory" / "handoff-2026-12-01.md").symlink_to(outside / "missing.md")
+
+
+def run_apply_with_payload(payload):
+    """Run --apply against a stub returning payload; return result tuple."""
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        bots = tmp / "bots"
+        stub, log = make_stub_orca(tmp)
+        home = make_bot(
+            bots, "alpha-bot",
+            memory_lines=[
+                "- 2026-12-01 Handover: memory/handoff-1.md",
+                "- 2026-12-02 Handover: memory/handoff-2.md",
+            ],
+        )
+        old_file = home / "memory" / "handoff-1.md"
+        write_dated_file(old_file, "# old\n", 1700000000)
+        res = run_cli(
+            ["--apply", "--bot", "alpha-bot", "--bots-root", str(bots),
+             "--orca-cmd", str(stub), "--json"],
+            env_extra={
+                "ORCA_STUB_LOG": str(log),
+                "ORCA_STUB_RESPONSE_JSON": json.dumps(payload),
+            },
+        )
+        return res, json.loads(res.stdout), read_stub_calls(log), old_file.exists()
+
+
+FAIL_FORGET_PAYLOADS = [
+    {"ok": True, "forgotten": False},
+    {"ok": True, "removed": 0},
+    {"ok": True, "matched": 0},
+    {"ok": True, "result": {"removed": 0}},
+    {"ok": True, "result": {"matched": 0}},
+    {"ok": True, "result": {"forgotten": False}},
+    {"ok": True, "removed": []},
+    {"ok": True, "removed": False},
+    {"ok": True, "removed": None},
+    {"ok": True, "found": 0},
+    {"ok": True, "changed": False},
+    {"ok": True, "result": {"deletedCount": 0}},
+    {"ok": True, "result": {"forgottenLines": []}},
+]
+
+OK_FORGET_PAYLOADS = [
+    {"ok": True},
+    {"ok": True, "removed": 1},
+    {"ok": True, "forgotten": True},
+    {"ok": True, "result": {"removed": 1}},
+    {"ok": True, "result": {"forgotten": True}},
+    {"ok": True, "removed": True},
+]
+
+
+def empty_flag_cases(bots, stub):
+    """Return CLI argv lists testing empty and whitespace-only flags."""
+    return [
+        ["--apply", "--bot-home", "", "--bot", "alpha", "--bots-root", str(bots), "--orca-cmd", str(stub), "--json"],
+        ["--apply", "--bot-home", "   ", "--bot", "alpha", "--bots-root", str(bots), "--orca-cmd", str(stub), "--json"],
+        ["--bots-root", "", "--json"],
+        ["--bots-root", "   ", "--json"],
+        ["--bot", "", "--bots-root", str(bots), "--json"],
+        ["--bot", "   ", "--bots-root", str(bots), "--json"],
+        ["--apply", "--bot", "alpha", "--bots-root", str(bots), "--forget-fact", "", "--orca-cmd", str(stub), "--json"],
+        ["--apply", "--bot", "alpha", "--bots-root", str(bots), "--forget-fact", "   ", "--orca-cmd", str(stub), "--json"],
+        ["--apply", "--bot", "alpha", "--bots-root", str(bots), "--orca-cmd", "   ", "--json"],
+    ]
+
+
+def setup_dry_run_bots(bots):
+    """Create ok, warn, urgent, and cliff bot fixtures under bots."""
+    make_bot(bots, "ok-bot", memory_lines=["- Rule %d" % i for i in range(60)])
+    make_bot(bots, "warn-bot", memory_lines=["- Rule %d" % i for i in range(61)])
+    make_bot(bots, "urgent-bot", memory_lines=["- Rule %d" % i for i in range(151)])
+    cliff_lines = [
+        "- Current Home Chat handover: memory/HANDOFF.md",
+        "- 2026-12-01 Home Chat handover: memory/handoff-2026-12-01-101010.md · from: home-chat",
+        "- 2026-12-02 Handover: memory/handoff.md",
+        "- Rule: archive memory/handoff-*.md to memory/archive/",
+        "- 2026-12-03 Merged PR #42 at abc1234 via worker-12",
+        "- 2026-12-03 Dispatched task_feeb1234 in ctx_6b372488",
+        "- Rule: send worker_done when finished",
+    ] + ["- Padding %d" % i for i in range(193)]
+    cliff = make_bot(bots, "cliff-bot", bot_name="Cliff Display", memory_lines=cliff_lines)
+    write_dated_file(cliff / "memory" / "HANDOFF.md", "# Canonical\n", 1700000000)
+    write_dated_file(cliff / "memory" / "handoff-2026-12-01.md", "# Old\n", 1700000100)
+    write_dated_file(cliff / "memory" / "archive" / "handoff-2026-11-30.md", "# Archived\n", 1700000050)

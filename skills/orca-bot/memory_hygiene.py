@@ -27,6 +27,8 @@ from memory_hygiene_lib import (  # noqa: E402
     verify_bot_paths,
 )
 
+DEFAULT_BOTS_ROOT = Path.home() / ".orca" / "bots"
+
 
 def parse_args(argv):
     """Parse CLI arguments and validate mode and target combinations."""
@@ -41,7 +43,7 @@ def parse_args(argv):
     parser.add_argument("--all-bots", action="store_true",
                         help="Target all bot homes under --bots-root")
     parser.add_argument("--bot-home", help="Path to a single bot home directory")
-    parser.add_argument("--bots-root", default=str(Path.home() / ".orca" / "bots"),
+    parser.add_argument("--bots-root", default=None,
                         help="Directory containing bot homes (default ~/.orca/bots)")
     parser.add_argument("--orca-cmd", default=None,
                         help="Orca CLI executable (default ORCA_CLI_COMMAND or 'orca')")
@@ -53,16 +55,26 @@ def parse_args(argv):
                         help="Copy newest memory/handoff-*.md to memory/HANDOFF.md if missing")
     args = parser.parse_args(argv)
 
+    for flag, val in (
+        ("--bot", args.bot),
+        ("--bot-home", args.bot_home),
+        ("--bots-root", args.bots_root),
+        ("--orca-cmd", args.orca_cmd),
+    ):
+        if val is not None and not val.strip():
+            raise HygieneError("%s cannot be empty" % flag)
+    for raw in args.forget_fact:
+        if not raw.strip() or not normalize_fact(raw):
+            raise HygieneError("--forget-fact normalized to empty string: %r" % raw)
+
     if args.dry_run and args.apply:
         raise HygieneError("cannot combine --dry-run and --apply")
-    if args.bot and args.all_bots:
+    if args.bot is not None and args.all_bots:
         raise HygieneError("cannot combine --bot and --all-bots")
-    if args.bot_home and args.all_bots:
+    if args.bot_home is not None and args.all_bots:
         raise HygieneError("cannot combine --bot-home and --all-bots")
-    if args.apply and not (args.bot or args.all_bots):
+    if args.apply and args.bot is None and not args.all_bots:
         raise HygieneError("--apply requires --bot <name> or --all-bots")
-    if args.orca_cmd is not None and not args.orca_cmd.strip():
-        raise HygieneError("--orca-cmd cannot be empty")
     return args
 
 
@@ -80,20 +92,29 @@ def _discover_entries(bots_root):
 
 def resolve_targets(args):
     """Resolve target bot home Path objects from CLI arguments."""
-    if args.bot_home:
+    if args.bot is not None and not args.bot.strip():
+        raise HygieneError("--bot cannot be empty")
+    if args.bot_home is not None:
+        if not args.bot_home.strip():
+            raise HygieneError("--bot-home cannot be empty")
         home = Path(args.bot_home).expanduser()
         verify_bot_paths(home)
         resolved = resolve_bot_name(home)
-        if args.bot and args.bot not in (resolved, home.name):
+        if args.bot is not None and args.bot not in (resolved, home.name):
             raise HygieneError(
                 "--bot %r does not match %s (resolved name %r)"
                 % (args.bot, home, resolved)
             )
         return [home]
 
-    bots_root = Path(args.bots_root).expanduser()
+    if args.bots_root is None:
+        bots_root = DEFAULT_BOTS_ROOT
+    else:
+        if not args.bots_root.strip():
+            raise HygieneError("--bots-root cannot be empty")
+        bots_root = Path(args.bots_root).expanduser()
     entries = _discover_entries(bots_root)
-    if not args.bot:
+    if args.bot is None:
         return entries
 
     matches = []
@@ -185,9 +206,6 @@ def run_cli(argv):
         mode = "apply" if args.apply else "dry-run"
         raw_orca = args.orca_cmd if args.orca_cmd is not None else os.environ.get("ORCA_CLI_COMMAND", "")
         orca_cmd = raw_orca.strip() or "orca"
-        for raw in args.forget_fact:
-            if not normalize_fact(raw):
-                raise HygieneError("--forget-fact normalized to empty string: %r" % raw)
 
         targets = resolve_targets(args)
         audits = [audit_bot(target) for target in targets]
