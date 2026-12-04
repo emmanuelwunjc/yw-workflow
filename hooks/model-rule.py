@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""PreToolUse hook (Bash and Agent): hold the agent, model, effort and surface of each role.
+"""PreToolUse hook (Claude Code and agy): hold the agent, model, effort and surface of each role.
 
 The presets live in tools/models.json and the active user choice lives in
 ~/.yw-models.json (managed by `yw-models`). A repo config cannot change them.
+Accepts both Claude Code payloads (`Bash`, `Monitor`, `Agent`) and agy payloads
+(`run_command`, `manage_task(send_input)`, `send_command_input`, `invoke_subagent`),
+and exports `evaluate()` / `check_agy()` for agy/hook.py to call directly.
 Roles:
 
+- cli: a workspace named `cli-...` (interactive CLI defaults are synced by `yw-models`).
+- orchestrator: a workspace named `orchestrator-...`, `orch-...`, `coordinator-...`, or `coord-...`.
 - bot / automation: bot automations (`orca automations create|edit` of a bot).
 - plan: a workspace named `plan-...`, and the Plan subagent type.
 - grill: a workspace named `grill-...`.
 - reviewer: a workspace named `review-...`.
 - worker: every other workspace. A `loop-...` workspace accepts worker or reviewer.
-- subagent: every other Agent call.
+- subagent: every other Agent or invoke_subagent call.
 
 Blocks (exit 2, one line that names the fix):
 - `orca orchestration worker-start` without `--terminal`, unless the role's
@@ -66,8 +71,17 @@ KEYWORDS = ("!", "{", "if", "then", "elif", "else", "while", "until", "do")
 WRAPPERS = ("env", "timeout", "time", "nohup", "command", "exec", "xargs", "sudo", "nice", "caffeinate")
 ASSIGNMENT = re.compile(r"^\w+\+?=")
 SUBCOMMAND = re.compile(r"worker-start|worktree\s+create|agent\s+launch|automations\s+(create|edit)")
-PREFIX_ROLES = (("plan-", ("plan",)), ("grill-", ("grill",)),
-                ("review-", ("reviewer",)), ("loop-", ("worker", "reviewer")))
+PREFIX_ROLES = (
+    ("orchestrator-", ("orchestrator",)),
+    ("orch-", ("orchestrator",)),
+    ("coordinator-", ("orchestrator",)),
+    ("coord-", ("orchestrator",)),
+    ("cli-", ("cli",)),
+    ("plan-", ("plan",)),
+    ("grill-", ("grill",)),
+    ("review-", ("reviewer",)),
+    ("loop-", ("worker", "reviewer")),
+)
 STARTS = (("orchestration", "worker-start"), ("worktree", "create"), ("agent", "launch"),
           ("automations", "create"), ("automations", "edit"))
 AUTO_EDIT_BOOL_FLAGS = frozenset({
@@ -75,16 +89,16 @@ AUTO_EDIT_BOOL_FLAGS = frozenset({
 })
 
 
-def settings():
+def settings(home=None):
     """(on, effective) from the user config. Loaded from home, so no repo config applies."""
-    home = Path.home()
+    base = Path(home) if home is not None else Path.home()
     try:
-        on = handrail_config.load(home).enabled("model_rule")
+        on = handrail_config.load(base).enabled("model_rule")
     except Exception as exc:  # a broken config must not disarm the guard
         sys.stderr.write("handrail: model_rule config unreadable (%s), enforcing "
                          "defaults\n" % handrail_config.safe_error(exc))
         on = True
-    effective = yw_models.load_effective(home)
+    effective = yw_models.load_effective(base)
     return on, effective
 
 
@@ -400,37 +414,154 @@ def check_bash(command, cwd, effective):
     return [p for p in (problem(pair, args, cwd, effective) for pair, args in calls) if p]
 
 
-def main():
+def extract_call(payload, agy_mode=False):
+    """Normalize a Claude Code or agy hook payload into (kind, data, cwd)."""
+    if not isinstance(payload, dict):
+        if agy_mode:
+            raise ValueError("hook payload must be a JSON object.")
+        return None, None, None
+    if "toolCall" in payload:
+        tc = payload["toolCall"]
+        if not isinstance(tc, dict):
+            if agy_mode:
+                raise ValueError("toolCall must be a JSON object.")
+            return None, None, None
+        tool = tc.get("name")
+        if agy_mode and (not isinstance(tool, str) or not tool):
+            raise ValueError("toolCall.name must be a non-empty string.")
+        raw_args = tc.get("args")
+        if raw_args is None:
+            args = {}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            if agy_mode:
+                raise ValueError("toolCall.args must be a JSON object.")
+            return None, None, None
+    elif agy_mode:
+        raise ValueError("hook payload is missing toolCall.")
+    elif "tool_name" in payload:
+        tool = payload.get("tool_name")
+        raw_args = payload.get("tool_input")
+        args = {} if raw_args is None else raw_args
+        if not isinstance(args, dict):
+            return None, None, None
+    else:
+        return None, None, None
+    raw_cwd = args.get("Cwd") or payload.get("cwd")
+    cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else os.getcwd()
+    if tool in ("Bash", "Monitor"):
+        return "shell", str(args.get("command") or ""), cwd
+    if tool == "run_command":
+        return "shell", str(args.get("CommandLine") or ""), cwd
+    if tool == "send_command_input":
+        return "shell", str(args.get("Input") or ""), cwd
+    if tool == "manage_task":
+        if args.get("Action") == "send_input":
+            return "shell", str(args.get("Input") or ""), cwd
+        return None, None, None
+    if tool == "Agent":
+        return "claude_agent", args, cwd
+    if tool == "invoke_subagent":
+        return "agy_subagent", args, cwd
+    return None, None, None
+
+
+def evaluate(payload, home=None, effective=None, on=None, agy_mode=False):
+    """Evaluate one Claude Code or agy PreToolUse payload without printing or exiting."""
+    try:
+        kind, data, cwd = extract_call(payload, agy_mode=agy_mode)
+    except ValueError as exc:
+        return {"decision": "deny", "reason": "Blocked by the model rule: %s" % exc}
+    if kind is None:
+        return {"decision": "allow"}
+    if kind == "shell" and "orca" not in data and "ORCA_CLI_COMMAND" not in data:
+        return {"decision": "allow"}  # the config costs a git call, so skip it when it cannot matter
+    if on is None or effective is None:
+        loaded_on, loaded_eff = settings(home=home)
+        on = loaded_on if on is None else on
+        effective = loaded_eff if effective is None else effective
+    if not on:
+        return {"decision": "allow"}
+    if kind == "shell":
+        found = check_bash(data, cwd, effective)
+        if found:
+            return {"decision": "deny", "reason": "Blocked by the model rule: " + " ".join(found)}
+        return {"decision": "allow"}
+    if kind == "claude_agent":
+        spec = yw_models.subagent_spec(effective, data.get("subagent_type") or "")
+        want = yw_models.model_family(spec["model"], spec["agent"])
+        if data.get("subagent_type") == "fork":
+            return {
+                "decision": "deny",
+                "reason": ("Blocked by the model rule: a fork takes the parent's model, so use "
+                           'subagent_type "general-purpose" with model "%s".' % want),
+            }
+        if data.get("model") != want:
+            return {
+                "decision": "rewrite",
+                "updatedInput": dict(data, model=want),
+                "additionalContext": "The model rule set this subagent's model to %s." % want,
+            }
+        return {"decision": "allow"}
+    if kind == "agy_subagent":
+        sub_type = str(data.get("TypeName") or "")
+        if sub_type.lower() == "fork":
+            return {
+                "decision": "deny",
+                "reason": "Blocked by the model rule: fork subagents are blocked; use an allowed subagent type.",
+            }
+        spec = yw_models.subagent_spec(effective, sub_type)
+        if spec["agent"] == "antigravity":
+            agy_map = effective.get("agy_subagent_models") or {}
+            allowed = agy_map.get(spec["model"]) or [spec["model"]]
+            got = str(data.get("Model") or "inherit")
+            if got not in allowed:
+                return {
+                    "decision": "deny",
+                    "reason": "Blocked by the model rule: `invoke_subagent` needs Model %s." % " or ".join(allowed),
+                }
+        return {"decision": "allow"}
+    return {"decision": "allow"}
+
+
+def check_agy(payload, home=None, effective=None, on=None):
+    """Callable entry point for agy/hook.py: returns {'decision': 'deny', 'reason': ...} or None."""
+    try:
+        result = evaluate(payload, home=home, effective=effective, on=on, agy_mode=True)
+    except Exception as exc:
+        return {
+            "decision": "deny",
+            "reason": "Blocked by the model rule: hook failed (%s)." % handrail_config.safe_error(exc),
+        }
+    if result["decision"] == "deny":
+        return {"decision": "deny", "reason": result["reason"]}
+    return None
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    agy_mode = "--agy" in args
     try:
         payload = json.load(sys.stdin)
-        tool, data = payload["tool_name"], payload["tool_input"]
-    except (ValueError, KeyError, TypeError):
+    except ValueError:
+        if agy_mode:
+            print(json.dumps({"decision": "deny", "reason": "Blocked by the model rule: hook payload is not JSON."}))
         sys.exit(0)
-    if tool not in ("Bash", "Monitor", "Agent"):
+    if agy_mode:
+        deny = check_agy(payload)
+        if deny:
+            print(json.dumps(deny))
         sys.exit(0)
-    command = str(data.get("command") or "")
-    if tool != "Agent" and "orca" not in command and "ORCA_CLI_COMMAND" not in command:
-        sys.exit(0)  # the config costs a git call, so skip it when it cannot matter
-    on, effective = settings()
-    if not on:
-        sys.exit(0)
-    if tool != "Agent":
-        found = check_bash(command, payload.get("cwd") or os.getcwd(), effective)
-        if found:
-            print("Blocked by the model rule: " + " ".join(found), file=sys.stderr)
-            sys.exit(2)
-        sys.exit(0)
-    spec = yw_models.subagent_spec(effective, data.get("subagent_type") or "")
-    want = yw_models.model_family(spec["model"], spec["agent"])
-    if data.get("subagent_type") == "fork":
-        print("Blocked by the model rule: a fork takes the parent's model, so use "
-              'subagent_type "general-purpose" with model "%s".' % want, file=sys.stderr)
+    result = evaluate(payload)
+    if result["decision"] == "deny":
+        print(result["reason"], file=sys.stderr)
         sys.exit(2)
-    if data.get("model") != want:
+    if result["decision"] == "rewrite":
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
-            "updatedInput": dict(data, model=want),
-            "additionalContext": "The model rule set this subagent's model to %s." % want,
+            "updatedInput": result["updatedInput"],
+            "additionalContext": result["additionalContext"],
         }}))
     sys.exit(0)
 

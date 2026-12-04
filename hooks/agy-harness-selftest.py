@@ -215,6 +215,42 @@ with tempfile.TemporaryDirectory() as tmp_str:
                                 "toolCall": {"name": "run_command", "args": {"CommandLine": "git reset --hard"}}})
     assert out is None and "git status" in err
 
+    # 3b. End-to-end yw-models phase 2 enforcement through agy/hook.py -> hooks/model-rule.py --agy.
+    ywm_cli = str(ROOT / "tools" / "yw-models")
+    ywm_env = dict(os.environ, HOME=str(tmp))
+    # Default claude preset: orchestrator and cli require opus terminal.
+    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --agent claude --model sonnet --surface terminal")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --agent claude --model opus --surface terminal") is None
+    assert call("run_command", CommandLine="orca worktree create --name cli-1 --agent claude --model sonnet --surface terminal")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name cli-1 --agent claude --model opus --surface terminal") is None
+
+    # Switch to agy-week, tier orchestrator to low, and set subagent to antigravity gemini-4-neon.
+    subprocess.run([ywm_cli, "use", "agy-week", "--no-automations"], env=ywm_env, check=True, capture_output=True)
+    subprocess.run([ywm_cli, "tier", "orchestrator", "low"], env=ywm_env, check=True, capture_output=True)
+    subprocess.run([ywm_cli, "set", "subagent", "antigravity", "gemini-4-neon"], env=ywm_env, check=True, capture_output=True)
+
+    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --agent antigravity --model gemini-4-neon --effort high --surface terminal")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --agent antigravity --model gemini-4-neon --effort low --surface terminal") is None
+    assert call("run_command", CommandLine="orca worktree create --name cli-1 --agent claude --model opus --surface terminal")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name cli-1 --agent antigravity --model gemini-4-neon --effort high --surface terminal") is None
+    assert call("manage_task", Action="send_input", TaskId="t1", Input="orca orchestration worker-start --spec x")["decision"] == "deny"
+    assert call("send_command_input", Input="orca worktree create --name cli-1 --agent claude --model opus --surface terminal")["decision"] == "deny"
+
+    # invoke_subagent enforces fork ban and agy_subagent_models (gemini-4-neon -> inherit or pro).
+    assert call("invoke_subagent", TypeName="fork", Role="R", Prompt="p")["decision"] == "deny"
+    assert call("invoke_subagent", TypeName="research", Role="R", Prompt="p", Model="flash")["decision"] == "deny"
+    assert call("invoke_subagent", TypeName="research", Role="R", Prompt="p", Model="pro") is None
+    assert call("invoke_subagent", TypeName="research", Role="R", Prompt="p") is None
+
+    # Malformed pre payloads fail closed with deny JSON.
+    for bad_pre in ("[]", '"bad"', {"toolCall": "run_command"},
+                    {"toolCall": {"name": "run_command", "args": "bad"}}):
+        assert hook("pre", bad_pre)["decision"] == "deny", f"expected deny for {bad_pre!r}"
+
+    state_file = tmp / ".yw-models.json"
+    if state_file.exists():
+        state_file.unlink()
+
     # 4. Hook adapter Stop tests (PR #401 blocker 1 + mutant kills).
     transcript = tmp / "t.jsonl"
     dash = chr(0x2014)
