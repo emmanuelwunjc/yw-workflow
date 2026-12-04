@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # Close the terminals of finished worker workspaces of one project. Files stay on disk.
-# Usage: cleanup.sh [--project <name> | --all-projects] [--apply [--remove]] [--run-scoped]
+# Usage: cleanup.sh [--project <name> | --all-projects | --standalone [--root <dir>]] [--apply [--remove]] [--run-scoped]
 # The project's ws_root, repo, git_dir, setup_links and retire_hold_days come from
 # projects.json (projects.py). --all-projects runs once per project, each run
 # after a `PROJECT <name>` line, and exits 1 when any run fails.
+# --standalone (or automatic fallback when --project/--all-projects, PROJECTS_JSON,
+# and $BOT_HOME/projects.json are all absent) runs without projects.json, gh, or
+# status-sync.sh. --root <dir> scopes standalone mode to <dir> (when it is in
+# orca worktree ps) or its subdirectories; without --root, standalone mode checks
+# every workspace in orca worktree ps. Plain folders (non-git) close finished
+# terminals and never retire or get removed; local-only git repos skip remote
+# and PR checks while still checking working-tree cleanliness and active items.
 # Default is a dry run: one line per workspace, CLOSE or KEEP with the reason.
 # --apply runs `orca terminal close --worktree path:<dir> --all` for each CLOSE.
 # Inputs come from one `orca worktree ps` call, one `gh pr list` call, the
@@ -50,26 +57,60 @@
 # A gh or orca call over LOOP_CALL_SECS (default 300) is cut with a TIMEOUT line, and the run
 # fails. `orca worktree rm` has no limit. A busy status-sync.sh logs set-status `busy`.
 set -euo pipefail
-LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
-if [ "$ALL_PROJECTS" = 1 ]; then
-  rc=0 names=$(pall) || exit 2
-  for p in $names; do echo "PROJECT $p"; bash "$0" --project "$p" "$@" || rc=1; done
-  exit $rc
+LOOP=$(cd "$(dirname "$0")" && pwd)
+standalone=0 root_arg= has_proj=0 all_proj=0 rest=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --standalone) standalone=1; shift ;;
+    --root) [ $# -ge 2 ] || { echo "--root needs a folder" >&2; exit 2; }; root_arg=$2; shift 2 ;;
+    --root=*) root_arg=${1#*=}; shift ;;
+    --project) [ $# -ge 2 ] || { echo "--project needs a name" >&2; exit 2; }; has_proj=1; rest+=("$1" "$2"); shift 2 ;;
+    --project=*) has_proj=1; rest+=("$1"); shift ;;
+    --all-projects) all_proj=1; rest+=("$1"); shift ;;
+    *) rest+=("$1"); shift ;;
+  esac
+done
+[ -n "${BOT_HOME:-}" ] || { echo "BOT_HOME is not set: export the bot's home folder, e.g. BOT_HOME=~/.orca/bots/<bot>" >&2; exit 2; }
+if [ -n "$root_arg" ]; then
+  [ "$has_proj" = 0 ] && [ "$all_proj" = 0 ] || { echo "--root is for standalone mode only" >&2; exit 2; }
+  standalone=1
+  [ -d "$root_arg" ] || { echo "root folder does not exist: $root_arg" >&2; exit 2; }
+  case "$root_arg" in /*) root=${root_arg%/} ;; *) root=$(cd "$root_arg" && pwd) ;; esac
+  [ -n "$root" ] || root=/
 fi
-root=$(pget ws_root)
-repo=$(pget repo)
-# Untracked symlinks into the primary checkout come from the session setup
-# (e.g. .venv), so they are not worker output. One target per line.
-setup_target=$(python3 -I "$LOOP/projects.py" get "$PROJECT" setup_links 2>/dev/null || true)
-# Any checkout of the repo. Every workspace shares its `origin`.
-git_dir=$(pget git_dir)
+if [ "$standalone" = 1 ]; then
+  [ "$has_proj" = 0 ] && [ "$all_proj" = 0 ] || { echo "--standalone cannot be combined with --project or --all-projects" >&2; exit 2; }
+elif [ "$has_proj" = 0 ] && [ "$all_proj" = 0 ] && [ -z "${PROJECTS_JSON:-}" ] && [ ! -f "$BOT_HOME/projects.json" ]; then
+  standalone=1
+fi
+if [ "$standalone" = 0 ]; then
+  . "$LOOP/project.sh" ${rest[@]+"${rest[@]}"}; set -- ${ARGS[@]+"${ARGS[@]}"}
+  if [ "$ALL_PROJECTS" = 1 ]; then
+    rc=0 names=$(pall) || exit 2
+    for p in $names; do echo "PROJECT $p"; bash "$0" --project "$p" "$@" || rc=1; done
+    exit $rc
+  fi
+  root=$(pget ws_root)
+  repo=$(pget repo)
+  # Untracked symlinks into the primary checkout come from the session setup
+  # (e.g. .venv), so they are not worker output. One target per line.
+  setup_target=$(python3 -I "$LOOP/projects.py" get "$PROJECT" setup_links 2>/dev/null || true)
+  # Any checkout of the repo. Every workspace shares its `origin`.
+  git_dir=$(pget git_dir)
+  project=$PROJECT
+  hold=${RETIRE_HOLD_DAYS:-$(pget retire_hold_days)}
+else
+  set -- ${rest[@]+"${rest[@]}"}
+  PROJECT=standalone project=standalone root=${root:-} repo= setup_target= git_dir=
+  hold=${RETIRE_HOLD_DAYS:-7}
+fi
 apply=0 run_scoped=0 remove=0 scoped=false
 for arg in "$@"; do
   case "$arg" in
     --apply) apply=1 ;;
     --run-scoped) run_scoped=1 ;;
     --remove) remove=1 ;;
-    *) echo "usage: $0 [--project <name> | --all-projects] [--apply [--remove]] [--run-scoped]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--project <name> | --all-projects | --standalone [--root <dir>]] [--apply [--remove]] [--run-scoped]" >&2; exit 2 ;;
   esac
 done
 [ "$remove$apply" = 10 ] && { echo "--remove needs --apply: the terminals close first." >&2; exit 2; }
@@ -79,8 +120,6 @@ case "$kind" in daily | load | manual) ;; *) echo "CLEANUP_KIND is daily, load o
 # The owner allowed the daily run to close and remove by rule (2026-11-24, #246).
 # A Run-scoped worker list still needs the owner in chat.
 [ "$kind" = daily ] && [ "$run_scoped" = 1 ] && { echo "CLEANUP_KIND=daily: --run-scoped needs the owner in chat. Stop." >&2; exit 2; }
-project=$PROJECT
-hold=${RETIRE_HOLD_DAYS:-$(pget retire_hold_days)}
 case "$hold" in "" | *[!0-9]*) echo "RETIRE_HOLD_DAYS is a whole number of days" >&2; exit 2 ;; esac
 # One run per project at a time, and a time limit on each gh and orca call (#354).
 . "$LOOP/run-lock.sh"; run_lock
@@ -139,7 +178,7 @@ while [ -n "$bot" ]; do
 done
 canceled_paths=$(jq -nr --slurpfile c <(printf '%s' "$canceled") --slurpfile d <(printf '%s' "$workers") '
   [$c[0][].links[]? | select(.kind == "dispatch") | .ref] as $refs
-  | $d[0][] | select(IN(.dispatchId; $refs[])) | (.resource.worktreeId // .projection.workspace.id // "") | split("::")[1] // empty')
+  | $d[0][] | select(IN(.dispatchId; $refs[])) | ((.resource.worktreeId // .projection.workspace.id // "") | split("::") | if length > 1 then .[1] else .[0] end) | select(. != "")')
 # The workspaces an In progress or Needs you item of any bot links by a dispatch
 # (its first or its latest): path TAB `item <n> of <bot> <status>`. They never
 # retire or go. Read from Orca on each run. A failed read prints one ERROR line
@@ -162,10 +201,14 @@ while IFS= read -r b; do
   done
 done <<<"$bots"
 held_rows=$(jq -nr --slurpfile h <(printf '%s' "$open_items") --slurpfile d <(printf '%s' "$workers") '
-  $d[0][] | .dispatchId as $id | ((.resource.worktreeId // .projection.workspace.id // "") | split("::")[1] // empty) as $p
+  $d[0][] | .dispatchId as $id | ((.resource.worktreeId // .projection.workspace.id // "") | split("::") | if length > 1 then .[1] else .[0] end) as $p | select($p != "")
   | first($h[0][] | select(any(.links[]?; .kind == "dispatch" and (.ref == $id or .latest == $id))))
   | [$p, "item \(.number) of \(.bot) \(if .status == "needs_you" then "Needs you" else "In progress" end)"] | @tsv')
-prs=$(gh pr list -R "$repo" --state all --limit 100000 --json number,headRefName,state,headRefOid)
+if [ "$standalone" = 1 ]; then
+  prs='[]'
+else
+  prs=$(gh pr list -R "$repo" --state all --limit 100000 --json number,headRefName,state,headRefOid)
+fi
 # path TAB dispatch TAB why TAB last ask TAB merged PR (or empty), one line
 # per worker that waits:
 # each open dispatch (outcome in_progress) of a workspace, and each agent not
@@ -187,7 +230,7 @@ wait_rows=$(jq -nr --slurpfile ps <(printf '%s' "$ps_json") --slurpfile d <(prin
       | select((.value.payload // "{}") | fromjson | has("stopReason") | not);
     def ask($t): [asks($t).value][0]
       | (if .type == "question" then .body else .subject // .body end) // "-" | gsub("\\s+"; " ") | .[0:80];
-    def path: (.resource.worktreeId // .projection.workspace.id // "") | split("::")[1] // "";
+    def path: (.resource.worktreeId // .projection.workspace.id // "") | split("::") | if length > 1 then .[1] else .[0] end;
   [$m | to_entries[] | select(.value.type == "worker_done" and ((.value.payload // "{}") | fromjson | .outcome) != "failed") | {i: .key, h: .value.from_handle, d: (.value | did // null)}] as $done
   | [$d[] | select(.projection.outcome == "in_progress")] as $open
   | [$ps.result.worktrees[] | .path as $p
@@ -222,13 +265,65 @@ kind_rows=$(jq -nr --argjson c "$closed" --slurpfile ps <(printf '%s' "$ps_json"
 # branch is deleted, so a reviewer's checkout of it holds no local work.
 # A local origin/<name> ref stays after its branch is deleted on GitHub (no
 # prune), so `--remotes` alone can hide commits that exist only here.
-live_heads=$({ git -C "$git_dir" ls-remote --heads origin | cut -f1; jq -r '.[].headRefOid // empty' <<<"$prs"; } | sed 's/^/^/')
+if [ "$standalone" = 1 ]; then
+  live_heads=''
+else
+  live_heads=$({ git -C "$git_dir" ls-remote --heads origin | cut -f1; jq -r '.[].headRefOid // empty' <<<"$prs"; } | sed 's/^/^/')
+fi
 
+WS_MAP=$(mktemp)
+trap 'rm -f "${WS_MAP:-}"; run_unlock' EXIT
+python3 -I -c '
+import json, os, sys
+from collections import Counter
+
+standalone = sys.argv[1] == "1"
+root = sys.argv[2].rstrip("/")
+map_path = sys.argv[3]
+ps = json.load(sys.stdin)
+ps_paths = [w.get("path") for w in (ps.get("result") or {}).get("worktrees") or [] if w.get("path")]
+
+if not standalone:
+    paths = [os.path.join(root, d) for d in sorted(os.listdir(root))
+             if not d.startswith(".") and os.path.isdir(os.path.join(root, d))] if os.path.isdir(root) else []
+elif root:
+    if root in {p.rstrip("/") for p in ps_paths}:
+        paths = [root]
+    elif os.path.isdir(root):
+        paths = [os.path.join(root, d) for d in sorted(os.listdir(root))
+                 if not d.startswith(".") and os.path.isdir(os.path.join(root, d))]
+    else:
+        paths = []
+else:
+    paths = list(dict.fromkeys(p.rstrip("/") or "/" for p in ps_paths))
+
+counts = Counter(os.path.basename(p.rstrip("/")) or p for p in paths)
+with open(map_path, "w") as f:
+    for p in paths:
+        p = p.rstrip("/") or "/"
+        base = os.path.basename(p) or p
+        name = base if counts[base] == 1 else p
+        f.write(f"{name}\t{p}\n")
+' "$standalone" "${root:-}" "$WS_MAP" <<<"$ps_json"
+
+ws_name() { # dir -> display name
+  local n
+  n=$(awk -F'\t' -v p="$1" '$2 == p {print $1; exit}' "$WS_MAP")
+  printf '%s\n' "${n:-${1##*/}}"
+}
+ws_path_for() { # display name -> workspace path
+  local p
+  p=$(awk -F'\t' -v n="$1" '$1 == n {print $2; exit}' "$WS_MAP")
+  if [ -n "$p" ]; then printf '%s\n' "$p"
+  elif [ -n "${root:-}" ]; then printf '%s\n' "${root%/}/$1"
+  else printf '%s\n' "$1"; fi
+}
 setup_link() { # link target -> exit 0 when it starts with one of the setup_links
   local t; while IFS= read -r t; do [ -n "$t" ] && [[ "$1" == "$t"* ]] && return 0; done <<<"$setup_target"; return 1
 }
 decide() { # dir -> prints "CLOSE|KEEP <reason>"
-  local dir=$1 row waits branch up states own unpushed status line tracked=0 untracked=0 ignored=0 p kind n
+  local dir=$1 name row waits branch up states own unpushed status line tracked=0 untracked=0 ignored=0 p kind n item remotes repo_heads
+  name=$(ws_name "$dir")
   row=$(awk -F'\t' -v p="$dir" '$1 == p' <<<"$ps_rows")
   [ -z "$row" ] && { echo "KEEP no orca worktree ps row"; return; }
   [ "$(cut -f3 <<<"$row")" = 1 ] && { echo "KEEP bot home or main worktree"; return; }
@@ -243,25 +338,54 @@ decide() { # dir -> prints "CLOSE|KEEP <reason>"
   nodone=; if [ "$scoped" = true ]; then
     nodone=$(awk -F'\t' '$3 == "no worker_done"' <<<"$waits"); waits=$(awk -F'\t' '$3 != "no worker_done"' <<<"$waits")
   fi
-  [ -n "$waits" ] && { echo "KEEP waits: $(head -1 <<<"$waits" | cut -f3)"; awk -F'\t' -v n="${dir##*/}" '{print ($5 == "" ? "WAITING " n " " $2 " " $4 : "NUDGE: " n " " $2 " PR " $5 " merged")}' <<<"$waits"; return; }
-  git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "KEEP not a git worktree"; return; }
+  [ -n "$waits" ] && { echo "KEEP waits: $(head -1 <<<"$waits" | cut -f3)"; awk -F'\t' -v n="$name" '{print ($5 == "" ? "WAITING " n " " $2 " " $4 : "NUDGE: " n " " $2 " PR " $5 " merged")}' <<<"$waits"; return; }
+  if [ "$standalone" = 1 ]; then
+    item=$(awk -F'\t' -v p="$dir" '$1 == p {print $2; exit}' <<<"$held_rows")
+    [ -n "$item" ] && { echo "KEEP $item, no retire"; return; }
+  fi
+  kind=$(awk -F'\t' -v p="$dir" '$1 == p {print $2}' <<<"$kind_rows")
+  if ! git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if [ "$standalone" = 1 ]; then
+      case "$kind" in report | review) [ -z "${skip_live:-}" ] && { echo "CLOSE kind $kind"; return; } ;; esac
+      [ "$kind" = pr ] && { echo "KEEP kind pr, no MERGED PR"; return; }
+      [ "$(cut -f5 <<<"$row")" != 1 ] && { echo "KEEP not every agent done"; return; }
+      [ -n "${skip_live:-}" ] && { echo "KEEP plain folder"; return; }
+      echo "CLOSE folder"; return
+    fi
+    echo "KEEP not a git worktree"; return
+  fi
   branch=$(git -C "$dir" symbolic-ref --short -q HEAD || true)
-  # A branch may push under another name (local r3/x, upstream origin/feat/x): its PR has the upstream name.
-  up=$([ -n "$branch" ] && git -C "$dir" rev-parse --abbrev-ref '@{u}' 2>/dev/null | sed 's|^origin/||')
-  states=$([ -n "$branch" ] && awk -F'\t' -v b="$branch" -v u="${up:-}" '$1 == b || (u != "" && $1 == u) {print $2}' <<<"$pr_rows" | sort -u | tr '\n' ' ')
-  # Pushed: on origin/main or on a live remote branch. The branch's own origin
-  # ref counts only after its PR merged (squash-merged, then deleted on GitHub).
-  # Other stale origin refs never count, for a branch or a detached HEAD.
-  own=; case " $states" in *" MERGED "*) own="^refs/remotes/origin/${up:-$branch}" ;; esac
-  unpushed=$(git -C "$dir" rev-list --count --ignore-missing HEAD ^origin/main ${own:+"$own"} --stdin <<<"$live_heads")
-  # A reviewer's detached HEAD can be an older head of a PR, whose newest head
-  # is not fetched here. GitHub still links the commit to the PR: one call.
-  # On an HTTP error gh prints the error JSON to stdout and exits 1: any gh
-  # error, a 422 or a rate limit, means KEEP.
-  if [ "$unpushed" != 0 ] && [ -z "$branch" ]; then
-    n=$(gh api "repos/$repo/commits/$(git -C "$dir" rev-parse HEAD)/pulls" --jq length 2>/dev/null || echo error)
-    case "$n" in "" | *[!0-9]*) n=0 ;; esac
-    [ "$n" != 0 ] && unpushed=0
+  if [ "$standalone" = 1 ]; then
+    remotes=$(git -C "$dir" remote 2>/dev/null || true)
+    if [ -z "$remotes" ]; then
+      unpushed=0
+    else
+      repo_heads=$(git -C "$dir" ls-remote --heads origin 2>/dev/null | cut -f1 | sed 's/^/^/' || true)
+      if [ -n "$repo_heads" ] || git -C "$dir" rev-parse --verify -q refs/remotes/origin/main >/dev/null 2>&1; then
+        unpushed=$(git -C "$dir" rev-list --count --ignore-missing HEAD ^origin/main --stdin <<<"$repo_heads")
+      else
+        echo "KEEP remote unreachable"; return
+      fi
+    fi
+    states=""
+  else
+    # A branch may push under another name (local r3/x, upstream origin/feat/x): its PR has the upstream name.
+    up=$([ -n "$branch" ] && git -C "$dir" rev-parse --abbrev-ref '@{u}' 2>/dev/null | sed 's|^origin/||')
+    states=$([ -n "$branch" ] && awk -F'\t' -v b="$branch" -v u="${up:-}" '$1 == b || (u != "" && $1 == u) {print $2}' <<<"$pr_rows" | sort -u | tr '\n' ' ')
+    # Pushed: on origin/main or on a live remote branch. The branch's own origin
+    # ref counts only after its PR merged (squash-merged, then deleted on GitHub).
+    # Other stale origin refs never count, for a branch or a detached HEAD.
+    own=; case " $states" in *" MERGED "*) own="^refs/remotes/origin/${up:-$branch}" ;; esac
+    unpushed=$(git -C "$dir" rev-list --count --ignore-missing HEAD ^origin/main ${own:+"$own"} --stdin <<<"$live_heads")
+    # A reviewer's detached HEAD can be an older head of a PR, whose newest head
+    # is not fetched here. GitHub still links the commit to the PR: one call.
+    # On an HTTP error gh prints the error JSON to stdout and exits 1: any gh
+    # error, a 422 or a rate limit, means KEEP.
+    if [ "$unpushed" != 0 ] && [ -z "$branch" ]; then
+      n=$(gh api "repos/$repo/commits/$(git -C "$dir" rev-parse HEAD)/pulls" --jq length 2>/dev/null || echo error)
+      case "$n" in "" | *[!0-9]*) n=0 ;; esac
+      [ "$n" != 0 ] && unpushed=0
+    fi
   fi
   [ "$unpushed" != 0 ] && { echo "KEEP $unpushed unpushed commits"; return; }
   # --ignored: `git worktree remove` deletes ignored files, e.g. a run record
@@ -279,7 +403,6 @@ decide() { # dir -> prints "CLOSE|KEEP <reason>"
   [ "$untracked" != 0 ] && { echo "KEEP $untracked untracked files"; return; }
   [ "$ignored" != 0 ] && { echo "KEEP $ignored ignored files"; return; }
   [ -z "$branch" ] && [ -n "$nodone" ] && { echo "KEEP detached, no worker_done after its last ask, run-scoped"; return; }
-  kind=$(awk -F'\t' -v p="$dir" '$1 == p {print $2}' <<<"$kind_rows")
   # A report or review closes its terminal with no MERGED PR. The lifecycle
   # check (skip_live) skips this, so an OPEN or CLOSED-only PR never retires.
   case "$kind" in report | review) [ -z "${skip_live:-}" ] && { echo "CLOSE kind $kind"; return; } ;; esac
@@ -294,7 +417,7 @@ decide() { # dir -> prints "CLOSE|KEEP <reason>"
 }
 
 report() { # the verdict line, any WAITING lines as they are, then one RETIRE, HOLD, REMOVE or BACK line
-  local v first r row name st age item; v=$(decide "$1"); first=${v%%$'\n'*}; name=$(basename "$1")
+  local v first r row name st age item; v=$(decide "$1"); first=${v%%$'\n'*}; name=$(ws_name "$1")
   echo "${first%% *} $name (${first#* })"
   [ "$v" = "$first" ] || echo "${v#*$'\n'}"
   read -r st age <<<"$(awk -F'\t' -v n="$name" '$1 == n {print $2, $3}' <<<"$life_rows")"
@@ -311,17 +434,22 @@ report() { # the verdict line, any WAITING lines as they are, then one RETIRE, H
   elif [ "$age" -lt "$hold" ]; then echo "HOLD $name (retired ${age}d ago, hold ${hold}d)"
   else echo "REMOVE $name (${r#* }, held ${age}d)"; fi
 }
-export -f decide report setup_link
-export ps_rows pr_rows setup_target live_heads wait_rows scoped repo kind_rows life_rows hold canceled_paths held_rows
+export -f decide report setup_link ws_name
+export ps_rows pr_rows setup_target live_heads wait_rows scoped repo kind_rows life_rows hold canceled_paths held_rows standalone WS_MAP
 [ "$scoped" = true ] && echo "NOTE worker-list is scoped to one Run (--run-scoped): the waits guard was not checked for dispatches outside it. CLOSE needs every agent done and a MERGED PR or a detached HEAD."
 # Each workspace costs several git calls, so 8 run at a time.
-lines=$(for dir in "$root"/*/; do [ -d "$dir" ] || continue; printf '%s\0' "${dir%/}"; done \
+lines=$(python3 -I -c 'import sys; sys.stdout.write("\0".join(l.rstrip("\n").split("\t", 1)[1] for l in open(sys.argv[1]) if "\t" in l))' "$WS_MAP" \
   | xargs -0 -P 8 -I{} bash -c 'report "$1"' _ {} | sort -k2)
 grep -Ev '^(WAITING|NUDGE:|RETIRE|HOLD|REMOVE|BACK) ' <<<"$lines"
 for l in WAITING NUDGE: RETIRE HOLD REMOVE BACK; do grep "^$l " <<<"$lines" || true; done
 log() { # workspace action reason result sha from to -> one ledger line. Append only.
+  local ws_path sha=-
+  ws_path=$(ws_path_for "$1")
+  if [ -z "${5:-}" ] && [ -n "$ws_path" ] && [ -d "$ws_path" ]; then
+    sha=$(git -C "$ws_path" rev-parse --short HEAD 2>/dev/null | grep . || echo -)
+  fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(TZ=America/New_York date +%Y-%m-%dT%H:%M:%S%z)" "$kind" "$1" "$2" "$3" \
-    "${5:-$(git -C "$root/$1" rev-parse --short HEAD 2>/dev/null | grep . || echo -)}" "$4" "$project" "${6:--}" "${7:--}" >> "$ledger"
+    "${5:-$sha}" "$4" "$project" "${6:--}" "${7:--}" >> "$ledger"
 }
 # Each KEEP, and in a dry run each planned close, move and remove.
 while read -r v name reason; do
@@ -338,7 +466,9 @@ closed=0 failed=0 removed=0 retired=0 closed_names= failed_names=
 if [ "$apply" = 1 ]; then
   # About 3 seconds per close, so a long list runs in the background.
   while IFS= read -r name; do
-    if orca terminal close --worktree "path:$root/$name" --all >/dev/null; then
+    [ -n "$name" ] || continue
+    ws_path=$(ws_path_for "$name")
+    if orca terminal close --worktree "path:$ws_path" --all >/dev/null; then
       echo "closed $name"; closed=$((closed + 1)); closed_names+=" $name"; log "$name" close-terminal "" ok
     else
       echo "FAILED $name"; failed=$((failed + 1)); failed_names+=" $name"; log "$name" close-terminal "" failed
@@ -347,7 +477,7 @@ if [ "$apply" = 1 ]; then
   back_names=$(awk '$1 == "BACK" {printf " %s", $2}' <<<"$lines")
   # The sidebar label of each closed and each BACK workspace, by the status-sync.sh rule.
   # With no name, status-sync.sh would set every workspace, so none skips it.
-  if [ -n "$closed_names$back_names" ]; then
+  if [ "$standalone" = 0 ] && [ -n "$closed_names$back_names" ]; then
     # Exit 3: another status-sync.sh run holds its lock. That is no failure: it sets the labels by the same rule.
     res=ok rc=0; bash "$LOOP/status-sync.sh" --project "$PROJECT" --apply $closed_names $back_names || rc=$?
     case $rc in 0) ;; 3) res=busy ;; *) failed=$((failed + 1)); res=failed ;; esac
@@ -366,10 +496,12 @@ if [ "$remove" = 1 ]; then
   # Retired -> removed. The terminals close first: a failed close stops the rm.
   # No --force: git refuses a worktree with changes. No --delete-branch.
   while read -r name reason; do
-    sha=$(git -C "$root/$name" rev-parse --short HEAD 2>/dev/null | grep . || echo -) # read before the rm
-    orca terminal close --worktree "path:$root/$name" --all >/dev/null || { echo "FAILED remove $name (terminal close)"; failed=$((failed + 1)); log "$name" remove "${reason:1:${#reason}-2}" failed "$sha" retired removed; continue; }
+    [ -n "$name" ] || continue
+    ws_path=$(ws_path_for "$name")
+    sha=$([ -d "$ws_path" ] && git -C "$ws_path" rev-parse --short HEAD 2>/dev/null | grep . || echo -) # read before the rm
+    orca terminal close --worktree "path:$ws_path" --all >/dev/null || { echo "FAILED remove $name (terminal close)"; failed=$((failed + 1)); log "$name" remove "${reason:1:${#reason}-2}" failed "$sha" retired removed; continue; }
     # No time limit (command orca): a remove cut halfway leaves a half-deleted workspace.
-    if command orca worktree rm --worktree "path:$root/$name" >/dev/null; then
+    if command orca worktree rm --worktree "path:$ws_path" >/dev/null; then
       echo "removed $name"; removed=$((removed + 1)); log "$name" remove "${reason:1:${#reason}-2}" ok "$sha" retired removed
     else
       echo "FAILED remove $name"; failed=$((failed + 1)); log "$name" remove "${reason:1:${#reason}-2}" failed "$sha" retired removed

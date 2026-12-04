@@ -45,7 +45,7 @@ Comment on an item only when its state changes: a new question, a merge, a block
 
 ## Finished worker terminals
 
-`start.sh` runs `close_done.py start <dispatch> <terminal>`. A background watcher closes the terminal about 2 minutes after the dispatch succeeds with its `worker_done`. It never closes a terminal that waits on a prompt or on an answer to its ask, whose agent works again or got a new prompt (a second turn after its first `done` counts, also one that a Stop hook started), that `orca orchestration worker-keep-open` holds, or that it cannot prove belongs to the dispatch. A failed dispatch stays too. Another start path that makes its own terminal for `worker-start --terminal` runs the same `start` command. Pass only a terminal you made for that dispatch. The log is `$BOT_HOME/logs/close.log`.
+`start.sh` runs `close_done.py start <dispatch> <terminal>`. A background watcher closes the terminal about 2 minutes after the dispatch succeeds with its `worker_done`. It never closes a terminal that waits on a prompt or on an answer to its ask, whose agent works again or got a new prompt (a second turn after its first `done` counts, also one that a Stop hook started), that `orca orchestration worker-keep-open` holds, or that it cannot prove belongs to the dispatch. A failed dispatch stays too. Another start path that makes its own terminal for `worker-start --terminal` runs the same `start` command (pass `--bot-home <path>` when `BOT_HOME` is unset). Pass only a terminal you made for that dispatch. The log is `$BOT_HOME/logs/close.log`. `close_done.py` reads Orca directly and runs without `projects.json` or `gh`.
 
 ## Retired rules
 
@@ -61,6 +61,10 @@ A line that is blank or starts with `#` is skipped. A phrase is plain text, and 
 ## Cleanup
 
 Run `bash <loop>/load.sh --all-projects` and `bash <loop>/cleanup.sh --all-projects` (a dry run). It prints `CLOSE` and `KEEP` lines with reasons, and writes them to the ledger. Close with `--apply`. Remove clean, retired, held workspaces with `--apply --remove`. A worker's `worker_done` carries `kind: pr|report|review`, and the kind decides when its terminal may close. A workspace that an In progress or Needs you item of any bot links by a dispatch never retires or is removed: it gets a `KEEP` line with the item number.
+
+### Standalone cleanup
+
+Bots running outside `projects.json` (plain folder workspaces or local-only git repos with no GitHub remote) run `bash <loop>/cleanup.sh --standalone` (or omit `--project` when `PROJECTS_JSON` is unset and `$BOT_HOME/projects.json` is absent). Pass `--root <dir>` to limit the scan to one folder or root directory, and `--apply` to close finished worker terminals. Plain folders stay on disk even with `--remove`, local-only git repos skip remote and PR checks while still checking `git status`, and workspaces linked to `In progress` or `Needs you` items of any bot stay `KEEP`.
 
 ## Add a project
 
