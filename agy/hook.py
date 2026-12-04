@@ -477,7 +477,10 @@ def _load_steps(transcript):
     """Load agy transcript steps, switching to transcript_full.jsonl when truncated."""
     tpath = Path(transcript)
     steps = _read_jsonl(tpath)
-    if any("content" in (s.get("truncated_fields") or []) for s in steps):
+    if any(
+        isinstance(tf, (list, tuple, set)) and "content" in tf
+        for tf in (s.get("truncated_fields") for s in steps)
+    ):
         full = tpath.with_name("transcript_full.jsonl")
         if full.is_file():
             return _read_jsonl(full)
