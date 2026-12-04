@@ -316,23 +316,49 @@ with tempfile.TemporaryDirectory() as tmp:
     check("format: a JSON config is read when it is the only one",
           load(home, json_only).enabled("negation"), True)
 
-    # Without tomllib a .toml cannot be read, and silently applying defaults
-    # would leave the user enforcing a policy they did not write.
+    # Without tomllib (Python 3.9/3.10), the shared stdlib TOML fallback reads
+    # .handrail.toml identically to tomllib, including multi-line arrays,
+    # triple-quoted strings, inline tables, and array-of-tables sections.
     toml_only = init_repo(tmp / "tomlonly")
-    write(toml_only, ".handrail.toml", "[rules]\nnegation = true\n")
+    write(
+        toml_only,
+        ".handrail.toml",
+        "[rules]\nnegation = true\n\n"
+        "[pii_env_guard]\nallow_patterns = [\n  \"foo\",\n  # inline comment\n  \"bar\",\n]\n\n"
+        "[context_handoff]\nwindows = { \"claude-sonnet\" = 200000 }\n\n"
+        "[notes]\nbasic = \"\"\"\nline 1\n[rules]\nnegation = false\n\"\"\"\n"
+        "lit = '''\nraw \\n text\n'''\n\n"
+        "[[items]]\nname = \"first\"\n",
+    )
     real_tomllib, cfg.tomllib = cfg.tomllib, None
-    cases += 1
     try:
-        load(home, toml_only)
-        failures.append("FAIL format: a .toml loaded with no tomllib available")
-    except RuntimeError as exc:
-        # This module's own message survives safe_error, because it wrote the
-        # text and any path in it is already sanitised. Dropping it leaves the
-        # user with "RuntimeError" and a config that silently does nothing.
-        cases += 1
-        if "tomllib" not in cfg.safe_error(exc):
-            failures.append("FAIL format: the reason a .toml cannot be read "
-                            "was discarded, got: " + cfg.safe_error(exc))
+        c_fb = load(home, toml_only)
+        check("fallback format: .handrail.toml reads with tomllib=None",
+              c_fb.enabled("negation"), True)
+        check("fallback format: multi-line array parsed",
+              c_fb.value("pii_env_guard", "allow_patterns"), ["foo", "bar"])
+        check("fallback format: inline table parsed",
+              c_fb.value("context_handoff", "windows"), {"claude-sonnet": 200000})
+        parsed_fb = cfg.parse_toml((toml_only / ".handrail.toml").read_text(encoding="utf-8"))
+        check("fallback format: triple-quoted strings parsed",
+              parsed_fb["notes"],
+              {"basic": "line 1\n[rules]\nnegation = false\n", "lit": "raw \\n text\n"})
+        check("fallback format: [[items]] parsed",
+              parsed_fb["items"], [{"name": "first"}])
+
+        for bad_name, bad_toml in (
+            ("unterminated array", "[pii_env_guard]\nallow_patterns = [\n  \"foo\",\n"),
+            ("unterminated multiline", "[notes]\nx = \"\"\"\nhello\n"),
+            ("duplicate table", "[\"SECRET TOKEN\"]\nx = 1\n[\"SECRET TOKEN\"]\ny = 2\n"),
+        ):
+            cases += 1
+            try:
+                cfg.parse_toml(bad_toml)
+                failures.append("FAIL fallback invalid (%s): accepted malformed TOML" % bad_name)
+            except ValueError as exc:
+                cases += 1
+                if "SECRET TOKEN" in cfg.safe_error(exc):
+                    failures.append("FAIL fallback invalid (%s): leaked raw text" % bad_name)
     finally:
         cfg.tomllib = real_tomllib
 
