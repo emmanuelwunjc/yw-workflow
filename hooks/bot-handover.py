@@ -45,6 +45,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -152,12 +153,13 @@ def is_home_chat():
 
 def chat_start(transcript):
     """Epoch seconds of the transcript's first timestamp, else its mtime."""
-    with open(transcript) as fh:
+    with open(transcript, encoding="utf-8", errors="replace") as fh:
         for _, raw in zip(range(HEAD_LINES), fh):
             try:
-                stamp = json.loads(raw).get("timestamp")
-                # Python before 3.11 reads no "Z" suffix.
-                stamp = stamp.replace("Z", "+00:00")
+                entry = json.loads(raw)
+                stamp = entry.get("timestamp") or entry.get("created_at")
+                # Python before 3.11 reads no "Z" suffix, and 3.9/3.10 accept <=6 fractional digits.
+                stamp = re.sub(r"\.(\d{6})\d+", r".\1", stamp).replace("Z", "+00:00")
                 return datetime.datetime.fromisoformat(stamp).timestamp()
             except (ValueError, TypeError, AttributeError):
                 continue
@@ -182,7 +184,11 @@ def fresh_handoff(home, glob, since):
 
 def state_path(session):
     name = "".join(c for c in str(session) if c.isalnum() or c in "-_")
-    return name and Path.home() / ".claude" / "state" / "bot-handover" / name
+    if not name:
+        return ""
+    override = os.environ.get("YW_HARNESS_STATE_DIR")
+    base = Path(override) if override else (Path.home() / ".claude" / "state")
+    return base / "bot-handover" / name
 
 
 def respond(data, now):
@@ -196,11 +202,15 @@ def respond(data, now):
     enabled, cfg = settings()
     if not enabled:
         return None
-    transcript = data["transcript_path"]
+    transcript = data.get("transcript_path")
+    if not isinstance(transcript, str) or not transcript:
+        return None
     found = context_handoff.context_tokens(transcript)
     if found is None:
         return None
     tokens, model = found
+    if not model and isinstance(data.get("model_name"), str) and data["model_name"] != "auto":
+        model = data["model_name"]
     wind = context_handoff.settings()[1]
     limit = context_handoff.window(wind, model) * wind["first_percent"] // 100
     if tokens * 100 < limit * cfg["near_percent"]:

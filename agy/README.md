@@ -67,7 +67,7 @@ from their `.bak-<date>` copies.
 | `harness.json` | Declarative paths, skill discovery rules, hook defaults, and safe settings |
 | `preamble.md` | Header added above synced rules explaining `agy` tool mapping and active guards |
 | `rules.py` | Fence-aware rule splitter, idempotent writer, and `agy -> cc` reassembler |
-| `hook.py` | Global `agy` lifecycle adapter (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) plus dynamic repo `.claude/settings.json` dispatch |
+| `hook.py` | Global `agy` lifecycle adapter (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) plus dynamic repo `.claude/settings.json` dispatch |
 | `sync.py` | Unified bidirectional CLI entrypoint |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
@@ -114,6 +114,11 @@ Self-tests:
 - `hooks/agy-repo-bridge.py` runs on Claude Code `SessionStart` (`startup|clear`)
   to inject repo `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, and unmirrored
   `.agents/skills/` and run the same fast drift check.
+- `agy/hook.py` runs `context-handoff.py` and `bot-handover.py` on `PreInvocation`,
+  `PostInvocation`, and `Stop`, reading `agy` `PLANNER_RESPONSE` token counts,
+  resolving model context windows from `tools/models.json` and
+  `agy/harness.json`, storing `agy` state under `~/.gemini/yw-harness-state/`,
+  and failing open on missing or malformed transcripts.
 
 ## Limits (checked on agy 1.5.23)
 

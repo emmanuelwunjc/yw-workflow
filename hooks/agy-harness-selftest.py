@@ -331,11 +331,228 @@ with tempfile.TemporaryDirectory() as tmp_str:
     stop_call(f"a {dash} b", "s1")
     assert stop_call(f"a {dash} b", "s1") == {"decision": ""}, "the block budget must end a loop"
 
+    # 5. Context handoff & bot handover via PreInvocation, PostInvocation, and Stop.
+    def agy_usage_line(tokens, model="gemini-4-hydrogen-high", created_at="2026-12-04T05:00:00Z"):
+        row = {
+            "type": "PLANNER_RESPONSE",
+            "created_at": created_at,
+            "input_tokens": 1000 if tokens >= 1000 else tokens,
+            "cache_read_tokens": tokens - 1000 if tokens >= 1000 else 0,
+            "cache_creation_tokens": None,
+            "output_tokens": 50,
+        }
+        if model is not None:
+            row["model"] = model
+        return json.dumps(row)
+
+    def injected_text(out):
+        steps = (out or {}).get("injectSteps") or []
+        return "\n".join(s["systemMessage"]["systemMessage"] for s in steps)
+
+    def iso_ago(hours):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+
+    # 5a. Worker below threshold is silent; at/above 30% winds down and blocks one Stop.
+    ctx_tr = tmp / "ctx_worker.jsonl"
+    ctx_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(299_999) + "\n"
+        + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.5), "content": "next"}) + "\n",
+        encoding="utf-8",
+    )
+    assert hook("pre-invocation", {
+        "conversationId": "w1", "cwd": str(repo), "transcriptPath": str(ctx_tr), "invocationNum": 1,
+    }) == {}
+    assert hook("post-invocation", {
+        "conversationId": "w1", "cwd": str(repo), "transcriptPath": str(ctx_tr),
+    }) == {}
+
+    ctx_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(300_000) + "\n"
+        + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.5), "content": "next"}) + "\n",
+        encoding="utf-8",
+    )
+    w_pre = hook("pre-invocation", {
+        "conversationId": "w1", "cwd": str(repo), "transcriptPath": str(ctx_tr), "invocationNum": 1,
+    })
+    w_pre_txt = injected_text(w_pre)
+    assert "Wind down now" in w_pre_txt and "300k" in w_pre_txt, f"expected wind-down, got {w_pre!r}"
+    assert (tmp / "state" / "context-handoff" / "w1").is_file()
+    assert not (tmp / ".claude" / "state" / "context-handoff" / "w1").exists()
+
+    # Same step on PostInvocation stays silent; next 10% step (400k) warns again.
+    ctx_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(330_000) + "\n",
+        encoding="utf-8",
+    )
+    assert hook("post-invocation", {
+        "conversationId": "w1", "cwd": str(repo), "transcriptPath": str(ctx_tr),
+    }) == {}
+    ctx_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(400_000) + "\n",
+        encoding="utf-8",
+    )
+    w_post = hook("post-invocation", {
+        "conversationId": "w1", "cwd": str(repo), "transcriptPath": str(ctx_tr),
+    })
+    assert "Wind down now" in injected_text(w_post) and "400k" in injected_text(w_post)
+
+    # Stop blocks once while docs/HANDOFF.md is untouched, then allows the next Stop.
+    ctx_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(400_000) + "\n"
+        + json.dumps({"type": "PLANNER_RESPONSE", "content": "Done."}) + "\n",
+        encoding="utf-8",
+    )
+    stop_blk = hook("stop", {
+        "conversationId": "w1", "cwd": str(repo),
+        "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(ctx_tr),
+    })
+    assert stop_blk["decision"] == "continue" and "spawn no new subagents" in stop_blk["reason"]
+    assert hook("stop", {
+        "conversationId": "w1", "cwd": str(repo),
+        "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(ctx_tr),
+    }) == {"decision": ""}
+
+    # 5b. Unknown model falls back to 200k default window; display modelName resolves via models.json.
+    unk_tr = tmp / "ctx_unk.jsonl"
+    unk_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(59_999, model="unknown-agy-model") + "\n",
+        encoding="utf-8",
+    )
+    assert hook("post-invocation", {
+        "conversationId": "w_unk", "cwd": str(repo), "transcriptPath": str(unk_tr),
+    }) == {}
+    unk_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(60_000, model="unknown-agy-model") + "\n",
+        encoding="utf-8",
+    )
+    assert "~60k" in injected_text(hook("post-invocation", {
+        "conversationId": "w_unk", "cwd": str(repo), "transcriptPath": str(unk_tr),
+    }))
+
+    disp_tr = tmp / "ctx_disp.jsonl"
+    disp_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(299_999, model=None) + "\n",
+        encoding="utf-8",
+    )
+    assert hook("post-invocation", {
+        "conversationId": "w_disp", "cwd": str(repo), "transcriptPath": str(disp_tr),
+        "modelName": "Gemini 4 Neon (High)",
+    }) == {}
+    disp_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(300_000, model=None) + "\n",
+        encoding="utf-8",
+    )
+    assert "Wind down now" in injected_text(hook("post-invocation", {
+        "conversationId": "w_disp", "cwd": str(repo), "transcriptPath": str(disp_tr),
+        "modelName": "Gemini 4 Neon (High)",
+    }))
+
+    # 5c. Bot Home Chat handover notice (memory/handoff-<date>.md, MEMORY.md, orca bot new-chat).
+    bot_home = tmp / ".orca" / "bots" / "demo-bot"
+    (bot_home / "memory").mkdir(parents=True)
+    (bot_home / "bot.json").write_text(json.dumps({"name": "DemoBot"}), encoding="utf-8")
+    (bot_home / "MEMORY.md").write_text("# Memory\n", encoding="utf-8")
+    stub_orca = tmp / "stub-orca"
+
+    def set_stub_orca(is_home):
+        body = json.dumps({"ok": True, "result": {"chats": [
+            {"id": "c1", "self": True, "home": is_home, "closed": False}
+        ]}})
+        stub_orca.write_text(f"#!/bin/sh\ncat <<'END'\n{body}\nEND\n", encoding="utf-8")
+        stub_orca.chmod(0o755)
+
+    set_stub_orca(True)
+    orca_env = {"ORCA_CLI_COMMAND": str(stub_orca)}
+
+    bot_tr = tmp / "bot_home.jsonl"
+    # Below near threshold: silent.
+    bot_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(6), "content": "hi"}) + "\n"
+        + agy_usage_line(200_000, model="gemini-pro-orchestrator-neon") + "\n"
+        + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.2), "content": "mail"}) + "\n",
+        encoding="utf-8",
+    )
+    assert hook("pre-invocation", {
+        "conversationId": "b1", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
+    }, env_extra=orca_env) == {}
+
+    # Near limit (240k) and >=4h old: asks for handoff file and MEMORY.md, not new-chat yet.
+    bot_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(6), "content": "hi"}) + "\n"
+        + agy_usage_line(240_000, model="gemini-pro-orchestrator-neon") + "\n"
+        + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.2), "content": "mail"}) + "\n",
+        encoding="utf-8",
+    )
+    b_near = injected_text(hook("pre-invocation", {
+        "conversationId": "b1", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
+    }, env_extra=orca_env))
+    assert "memory/handoff-20*.md" in b_near and "MEMORY.md" in b_near and "orca bot new-chat" not in b_near
+
+    # At limit (300k) even inside 4h: limit wins over 4h guard, and mid-turn PreInvocation skips WRITE spam.
+    bot_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "hi"}) + "\n"
+        + agy_usage_line(300_000, model="gemini-pro-orchestrator-neon") + "\n"
+        + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.1), "content": "mail"}) + "\n",
+        encoding="utf-8",
+    )
+    b_lim = injected_text(hook("pre-invocation", {
+        "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
+    }, env_extra=orca_env))
+    assert "memory/handoff-20*.md" in b_lim and "limit wins" in b_lim and "Wind down now" in b_lim
+
+    bot_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "hi"}) + "\n"
+        + agy_usage_line(300_000, model="gemini-pro-orchestrator-neon") + "\n",
+        encoding="utf-8",
+    )
+    assert hook("pre-invocation", {
+        "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 2,
+    }, env_extra=orca_env) == {}
+
+    # After writing memory/handoff-<date>.md and MEMORY.md pointer, PostInvocation emits orca bot new-chat once.
+    (bot_home / "memory" / "handoff-2026-12-04.md").write_text("# Handover\n", encoding="utf-8")
+    (bot_home / "MEMORY.md").write_text("- 2026-12-04 handover: memory/handoff-2026-12-04.md\n", encoding="utf-8")
+    b_clear = injected_text(hook("post-invocation", {
+        "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+    }, env_extra=orca_env))
+    assert "orca bot new-chat" in b_clear and "memory/handoff-2026-12-04.md" in b_clear
+    assert (tmp / "state" / "bot-handover" / "b2").is_file()
+    assert hook("post-invocation", {
+        "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+    }, env_extra=orca_env) == {}
+
+    # Side chat (home=False) emits no bot handover notice.
+    set_stub_orca(False)
+    b_side = injected_text(hook("pre-invocation", {
+        "conversationId": "b_side", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
+    }, env_extra=orca_env))
+    assert "orca bot new-chat" not in b_side and "memory/handoff" not in b_side and "Wind down now" in b_side
+
+    # 5d. Fail-open edge cases on PreInvocation and PostInvocation.
+    bad_tr = tmp / "bad_ctx.jsonl"
+    bad_tr.write_text("{not json\n" + json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": "bad"}) + "\n", encoding="utf-8")
+    for mode in ("pre-invocation", "post-invocation"):
+        assert hook(mode, "{not json") == {}
+        assert hook(mode, {"conversationId": "f1", "cwd": str(repo)}) == {}
+        assert hook(mode, {"conversationId": "f1", "cwd": str(repo), "transcriptPath": str(tmp / "nope.jsonl")}) == {}
+        assert hook(mode, {"conversationId": "f1", "cwd": str(repo), "transcriptPath": str(bad_tr)}) == {}
+
     # Stop fails open on invalid JSON stdin and on missing claude-md-guard.py.
     assert hook("stop", "{not json") == {"decision": ""}
     (tmp / "plugin" / "paths.json").write_text(json.dumps(
         dict(conf["paths"], hooks=str(tmp / "missing_hooks"), english_only=str(tmp / "gone"))
     ), encoding="utf-8")
+    assert hook("pre-invocation", {"conversationId": "f2", "cwd": str(repo), "transcriptPath": str(ctx_tr)}) == {}
+    assert hook("post-invocation", {"conversationId": "f2", "cwd": str(repo), "transcriptPath": str(ctx_tr)}) == {}
     assert hook("stop", {"conversationId": "s_fail", "cwd": str(repo),
                          "transcriptPath": str(transcript)}) == {"decision": ""}
     assert call("write_file", Path="a", Content="fine")["decision"] == "deny"  # pre fails closed

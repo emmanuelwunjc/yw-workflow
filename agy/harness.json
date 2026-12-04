@@ -22,6 +22,9 @@
     "default_negation": true,
     "enable_ste_guard": true
   },
+  "context_handoff": {
+    "antigravity_default_window": 1000000
+  },
   "freshness": {
     "auto_sync_fast_forward": false
   },

@@ -188,6 +188,13 @@ def main():
         )
         ss_cmd = installed_hooks["yw-guards"]["SessionStart"][0]["command"]
         assert sys.executable in ss_cmd, f"expected sys.executable in hooks.json command, got {ss_cmd!r}"
+        for ev in ("PreInvocation", "PostInvocation"):
+            ev_cmd = installed_hooks["yw-guards"][ev][0]["command"]
+            assert sys.executable in ev_cmd, f"expected sys.executable in {ev} command, got {ev_cmd!r}"
+        installed_paths = json.loads(
+            (home / ".gemini" / "config" / "plugins" / "yw-harness" / "paths.json").read_text(encoding="utf-8")
+        )
+        assert installed_paths.get("antigravity_default_window") == 1000000
 
         # State file must contain ZERO raw secret values.
         state_file = home / ".gemini" / "yw-harness-state" / "sync-state.json"
