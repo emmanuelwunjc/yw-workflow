@@ -22,7 +22,8 @@ case "$1 $2" in
 esac
 ORCA
 chmod +x "$T/bin/"*
-export T PATH="$T/bin:$PATH" BOT_HOME=$T/home
+export T PATH="$T/bin:$PATH" HOME="$T/user-home" BOT_HOME=$T/home
+mkdir -p "$HOME"
 # Two fake projects: alpha (alone in its own file, the default) and beta (in a two-project file).
 echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha"}, "beta": {"repo": "o/beta", "orca_repo_id": "rid-beta"}}}' > "$T/projects.json"
 jq '{projects: {alpha: .projects.alpha}}' "$T/projects.json" > "$T/alpha.json"
@@ -36,6 +37,13 @@ check "prints the workspace path" "$(bash "$S" 416 "who gets a reply")" /w/grill
 check "name comes from the title" "$(sed -n '4p' "$T/args")" grill-416-the-bot-replies-by-mail
 check "the grill opens as a claude CLI terminal" "$(grep -A1 -x -- --surface "$T/args" | tail -1)" terminal
 check "the grill runs on Opus" "$(grep -A1 -x -- --model "$T/args" | tail -1)" opus
+# Active preset agy-week switches grill flags to Antigravity without editing start-grill.sh.
+python3 "$HERE/../../tools/yw_models.py" use agy-week --no-automations >/dev/null
+rm -f "$T/args"; bash "$S" 416 >/dev/null
+check "agy-week preset: grill asks for antigravity gemini-4-neon high terminal" \
+  "$(tr '\n' ' ' < "$T/args" | grep -c -- '--agent antigravity --model gemini-4-neon --effort high --surface terminal')" 1
+rm -f "$HOME/.yw-models.json"
+bash "$S" 416 "who gets a reply" >/dev/null
 grep -q -- '--no-parent' "$T/args" && grep -q -- '--activate' "$T/args"; check "no parent, activate" $? 0
 check "a term_ handle: nothing removed" "$([ -f "$T/rm-args" ] && echo removed || echo kept)" kept
 grep -q 'Topics: who gets a reply.' "$T/args"; check "extra topic text is in the prompt" $? 0
@@ -53,7 +61,7 @@ grep -q 'Repo: o/beta.' "$T/args" && ! grep -q 'o/alpha' "$T/gh.log" "$T/args"; 
 # handle) fails the grill and removes the new workspace.
 echo '{"ok":true,"result":{"worktree":{"id":"r::/w/grill-416-x","path":"/w/grill-416-x"},"launch":{"outcome":{"kind":"terminal","handle":"orca_session_id:abc"}}}}' > "$T/create-out"
 out=$(bash "$S" 416 2>&1); r=$?; check "a chat handle: exit 1" $r 1
-case "$out" in *"no claude terminal"*) r=0 ;; *) r=1 ;; esac; check "  and it says no terminal" $r 0
+case "$out" in *"no agent terminal"*) r=0 ;; *) r=1 ;; esac; check "  and it says no terminal" $r 0
 check "  and the new workspace is removed" "$(tr '\n' ' ' < "$T/rm-args" 2>/dev/null)" "worktree rm --worktree path:/w/grill-416-x --force "
 rm -f "$T/create-out" "$T/rm-args"
 
