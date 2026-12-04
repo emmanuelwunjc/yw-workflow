@@ -374,6 +374,51 @@ def main():
         run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=0)
         assert json.loads(settings_json.read_text(encoding="utf-8"))["toolPermission"] == "ask"
 
+        # Regression (#466): agy omits default-false keys such as allowNonWorkspaceAccess on save.
+        st_false = json.loads(settings_json.read_text(encoding="utf-8"))
+        st_false["allowNonWorkspaceAccess"] = False
+        settings_json.write_text(json.dumps(st_false, indent=2) + "\n", encoding="utf-8")
+        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=0)
+        st_omitted = json.loads(settings_json.read_text(encoding="utf-8"))
+        st_omitted.pop("allowNonWorkspaceAccess", None)
+        settings_json.write_text(json.dumps(st_omitted, indent=2) + "\n", encoding="utf-8")
+        r_omitted_chk = run_sync(["--check", "--scope", "global", "--config", str(conf_path), "--json"], env, check_code=0)
+        omitted_units = {u["unit"]: u for u in json.loads(r_omitted_chk.stdout)["units"]}
+        assert omitted_units["settings"]["status"] == "in_sync", omitted_units["settings"]
+
+        # Explicit allowNonWorkspaceAccess: true is preserved on manual agy edit and conflicts without baseline.
+        st_true = json.loads(settings_json.read_text(encoding="utf-8"))
+        st_true["allowNonWorkspaceAccess"] = True
+        settings_json.write_text(json.dumps(st_true, indent=2) + "\n", encoding="utf-8")
+        r_true_chk = run_sync(["--check", "--scope", "global", "--config", str(conf_path), "--json"], env, check_code=0)
+        true_units = {u["unit"]: u for u in json.loads(r_true_chk.stdout)["units"]}
+        assert true_units["settings"]["status"] == "in_sync"
+        assert "allowNonWorkspaceAccess" in true_units["settings"]["detail"]
+        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=0)
+        assert json.loads(settings_json.read_text(encoding="utf-8"))["allowNonWorkspaceAccess"] is True
+
+        state_doc_466 = json.loads(state_file.read_text(encoding="utf-8"))
+        state_doc_466["units"]["global:settings"]["keys"].pop("allowNonWorkspaceAccess", None)
+        state_file.write_text(json.dumps(state_doc_466, indent=2) + "\n", encoding="utf-8")
+        r_466_conflict = run_sync(["--check", "--scope", "global", "--config", str(conf_path), "--json"], env, check_code=2)
+        conflict_units = {u["unit"]: u for u in json.loads(r_466_conflict.stdout)["units"]}
+        assert conflict_units["settings"]["status"] == "conflict"
+        assert "allowNonWorkspaceAccess" in conflict_units["settings"]["detail"]
+        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=2)
+        assert json.loads(settings_json.read_text(encoding="utf-8"))["allowNonWorkspaceAccess"] is True
+
+        run_sync(["--apply", "--scope", "global", "--resolve", "prefer-cc", "--config", str(conf_path)], env, check_code=0)
+        assert json.loads(settings_json.read_text(encoding="utf-8"))["allowNonWorkspaceAccess"] is False
+        st_resaved = json.loads(settings_json.read_text(encoding="utf-8"))
+        st_resaved.pop("allowNonWorkspaceAccess", None)
+        settings_json.write_text(json.dumps(st_resaved, indent=2) + "\n", encoding="utf-8")
+        run_sync(["--check", "--scope", "global", "--config", str(conf_path)], env, check_code=0)
+        st_mtime_omitted = settings_json.stat().st_mtime_ns
+        time.sleep(0.02)
+        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=0)
+        assert settings_json.stat().st_mtime_ns == st_mtime_omitted, "omitted default-false apply must not rewrite settings.json"
+        assert "allowNonWorkspaceAccess" not in json.loads(settings_json.read_text(encoding="utf-8"))
+
         # ------------------------------------------------------------------
         # 5. SessionStart repo injection, freshness check, Claude bridge, dynamic repo hooks.
         # ------------------------------------------------------------------
