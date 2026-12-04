@@ -243,15 +243,15 @@ with tempfile.TemporaryDirectory() as d:
 
     comment_dir = tmp / "dir_as_comment"
     comment_dir.mkdir()
-    for dir_args in (
-        ["42", "--status", "needs-you", "--comment-file", str(comment_dir)],
-        ["42", "--status", "needs-you", f"--comment-file={comment_dir}"],
+    for label, dir_args in (
+        ("--comment-file", ["42", "--status", "needs-you", "--comment-file", str(comment_dir)]),
+        ("--comment-file=<path>", ["42", "--status", "needs-you", f"--comment-file={comment_dir}"]),
     ):
         if log.exists():
             log.unlink()
         res = run_ask(bindir, log, dir_args)
         check(
-            f"exits 1 on directory for {dir_args[3].split('=')[0]}",
+            f"exits 1 on directory for {label}",
             res.returncode == 1
             and not log.exists()
             and f"needs-you: cannot read --comment-file: {comment_dir}" in res.stderr
