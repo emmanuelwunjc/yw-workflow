@@ -420,4 +420,23 @@ r = e.run()
 check("invalid UTF-8 alongside valid usage line still winds down",
       warned(r) and "~300k" in context(r[1]), True)
 
+# --- issue #439: validate positive-int windows and default_window in window() -
+for bad in (False, True, 0, -1, 200_000.5, "200000", None):
+    check("window() ignores windows value %r and falls back to default_window" % (bad,),
+          _hook.window({"windows": {"x-": bad}, "default_window": 350_000}, "x-1"),
+          350_000)
+    check("window() ignores invalid longer prefix %r and keeps valid shorter one" % (bad,),
+          _hook.window({"windows": {"x-": 500_000, "x-bad": bad}, "default_window": 350_000},
+                       "x-bad-1"),
+          500_000)
+    check("window() falls back to DEFAULTS on invalid default_window=%r (unknown model)" % (bad,),
+          _hook.window({"windows": {}, "default_window": bad}, "unknown-model"),
+          _hook.DEFAULTS["default_window"])
+    check("window() falls back to DEFAULTS on invalid default_window=%r (non-str model)" % (bad,),
+          _hook.window({"windows": {}, "default_window": bad}, None),
+          _hook.DEFAULTS["default_window"])
+
+check("window() handles empty cfg dict safely",
+      _hook.window({}, "unknown-model"), _hook.DEFAULTS["default_window"])
+
 finish("input")
