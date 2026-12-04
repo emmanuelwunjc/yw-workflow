@@ -180,7 +180,7 @@ def _load_agy_catalog_info():
     if isinstance(explicit, dict):
         for k, v in explicit.items():
             if isinstance(k, str) and k and _is_pos_int(v):
-                windows[k] = v
+                windows[k.lower()] = v
 
     agy_models = set()
     targets = catalog.get("cli_targets")
@@ -211,35 +211,36 @@ def _load_agy_catalog_info():
                         if isinstance(mid, str) and mid:
                             agy_models.add(mid)
                             if _is_pos_int(role_cfg.get("context_window")):
-                                windows.setdefault(mid, role_cfg["context_window"])
+                                windows.setdefault(mid.lower(), role_cfg["context_window"])
 
     agy_default = _agy_default_window()
     if agy_default is not None:
         for mid in agy_models:
-            windows.setdefault(mid, agy_default)
+            windows.setdefault(mid.lower(), agy_default)
         for prefix in AGY_MODEL_PREFIXES:
-            windows.setdefault(prefix, agy_default)
+            windows.setdefault(prefix.lower(), agy_default)
     return windows, display_to_id
 
 
 def settings():
     """(enabled, values). A config that cannot be read means defaults."""
     agy_windows, _ = _load_agy_catalog_info()
+    windows = {k.lower(): v for k, v in DEFAULTS["windows"].items()}
+    windows.update(agy_windows)
     try:
         cfg = handrail_config.load()
         enabled = cfg.enabled(RULE)
         values = {key: cfg.value(RULE, key) for key in DEFAULTS}
     except Exception:
         out = dict(DEFAULTS)
-        windows = dict(DEFAULTS["windows"])
-        windows.update(agy_windows)
         out["windows"] = windows
         return True, out
     ok = _is_pos_int
-    windows = dict(DEFAULTS["windows"])
-    windows.update(agy_windows)
     if isinstance(values["windows"], dict):
-        windows.update((k, v) for k, v in values["windows"].items() if ok(v))
+        windows.update(
+            (k.lower(), v) for k, v in values["windows"].items()
+            if isinstance(k, str) and k and ok(v)
+        )
     out = {key: val if ok(val) else DEFAULTS[key]
            for key, val in values.items() if key != "windows"}
     for key in ("first_percent", "step_percent"):
@@ -254,18 +255,18 @@ def window(cfg, model):
     agy_windows, display_to_id = _load_agy_catalog_info()
     if isinstance(model, str):
         model = display_to_id.get(model, model)
-    windows = dict(agy_windows)
-    windows.update(cfg["windows"])
     if not isinstance(model, str):
         return cfg["default_window"]
-    keys = [k for k in windows if model.startswith(k)]
-    if not keys:
-        lower = model.lower()
-        keys = [k for k in windows if lower.startswith(k.lower())]
+    windows = dict(agy_windows)
+    windows.update(
+        (k.lower(), v) for k, v in cfg["windows"].items()
+        if isinstance(k, str) and k
+    )
+    lower = model.lower()
+    keys = [k for k in windows if lower.startswith(k)]
     if not keys:
         return cfg["default_window"]
-    best = max(keys, key=lambda k: (len(k), k in cfg["windows"]))
-    return windows[best]
+    return windows[max(keys, key=len)]
 
 
 def _entry_usage(entry):

@@ -8,7 +8,7 @@ Run: ./hooks/context-handoff-notices-selftest.py
 """
 from context_handoff_testkit import (
     MIN, T0, Env, blocked, check, context, deadline, finish,
-    output, silent, usage_line, user_line, warned)
+    output, planner_line, silent, usage_line, user_line, warned)
 import json
 import os
 
@@ -100,17 +100,6 @@ check("an unknown model falls back to a 200k window: 60k winds down",
 e = Env()
 check("no model on the line: the 200k fallback too",
       warned(e.at(60_000, model=None)), True)
-
-def planner_line(tokens, model="gemini-flash-worker-agy"):
-    in_tok = 1000 if tokens >= 1000 else tokens
-    return json.dumps({
-        "type": "PLANNER_RESPONSE",
-        "model": model,
-        "input_tokens": in_tok,
-        "cache_read_tokens": tokens - in_tok,
-        "cache_creation_tokens": 0,
-    })
-
 
 e = Env()
 e.write(planner_line(60_000))
