@@ -442,8 +442,25 @@ def run_target_cases(failures: list) -> int:
     judge("an honored override allows the merge", out, asked, ALLOW, [])
     if "review gate skipped" not in out.stderr:
         failures.append("  the honored override is not announced on stderr")
+
+    # Gate 1 blocks a whole Bash call before any watch command in it can run,
+    # so the message tells the caller to watch in one call and merge in the
+    # next (#276).
+    out, asked = run(f"cd {dirs['O']} && gh pr checks 26 --watch && gh pr merge 26",
+                     dirs["S"], None)
+    judge("chaining watch and merge still blocks on pending check",
+          out, asked, BLOCK, ["other/repo#26"])
+    want_watch_msg = (
+        "Run `gh pr checks 26 --watch` in its own Bash call, "
+        "then run the merge in the next call."
+    )
+    if want_watch_msg not in out.stderr:
+        failures.append(
+            "  pending-check block message does not tell caller to watch in "
+            "its own Bash call and merge in the next call"
+        )
     shutil.rmtree(tmp, ignore_errors=True)
-    return len(TARGET_CASES) + 3
+    return len(TARGET_CASES) + 4
 
 
 # A verdict posted with `gh pr review --comment` is a review in state
