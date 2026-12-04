@@ -156,7 +156,7 @@ def _load_mutable_state(catalog, effective):
 def _print_table(effective):
     header = "Active preset: %s" % effective["preset"]
     if effective["expired"]:
-        header += (" (preset %s ended on %s; run `yw-models use %s` to update automations and bot settings)"
+        header += (" (preset %s ended on %s; run `yw-models use %s` to update CLI defaults, automations and bot settings)"
                    % (effective["configured_preset"], effective["until"], effective["preset"]))
     elif effective["until"]:
         header += " (until %s, then %s)" % (effective["until"], effective["previous_preset"])
@@ -420,8 +420,9 @@ def cmd_reset(args):
             else:
                 print("[dry-run] Role %s already matches preset %s." % (role, updated_eff["preset"]))
         else:
-            if had_override:
+            if had_override or effective["expired"]:
                 yw_models.save_state(state)
+            if had_override:
                 print("Reset %s -> %s (%s) from preset %s." % (
                     role, yw_models.format_short(spec), spec["surface"], updated_eff["preset"]))
             else:

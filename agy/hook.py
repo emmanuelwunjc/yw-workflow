@@ -227,6 +227,47 @@ def _run_repo_command(cmd_template, root, payload, fail_closed=False):
     return None, None
 
 
+def _is_agy_model_rule_call(data):
+    """True when an agy tool call is governed by hooks/model-rule.py."""
+    call = data.get("toolCall")
+    if not isinstance(call, dict):
+        return False
+    name = call.get("name", "")
+    args = call.get("args") or {}
+    if not isinstance(args, dict):
+        return False
+    if name in ("run_command", "send_command_input", "invoke_subagent"):
+        return True
+    if name == "manage_task" and args.get("Action") == "send_input":
+        return True
+    return False
+
+
+def run_agy_model_rule(script, data):
+    """Run hooks/model-rule.py --agy on a native agy payload; return deny reason or None."""
+    call = data.get("toolCall") or {}
+    args = call.get("args") or {}
+    raw_cwd = args.get("Cwd") or data.get("cwd") or ""
+    cwd = raw_cwd if isinstance(raw_cwd, str) and os.path.isdir(raw_cwd) else None
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    done = subprocess.run(
+        [sys.executable, str(script), "--agy"],
+        input=json.dumps(data),
+        capture_output=True, text=True, cwd=cwd, timeout=20, env=env,
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"{script.name} exited {done.returncode}: {done.stderr[-300:]}")
+    out = done.stdout.strip()
+    if not out:
+        return None
+    parsed = json.loads(out)
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"{script.name} returned non-object JSON")
+    if parsed.get("decision") == "deny":
+        return parsed.get("reason") or f"{script.name} blocked this call"
+    return None
+
+
 def _global_pre_guards(p, payload):
     """Return ordered guard scripts to run for one Claude-shaped payload."""
     tool = payload["tool_name"]
@@ -258,14 +299,11 @@ def _global_pre_guards(p, payload):
                 guards.append(hooks_dir / "no-ai-attribution.py")
                 guards.append(hooks_dir / "git-safety-guard.sh")
                 for opt in ("require-code-review.py", "slack-language.py",
-                            "zsh-trap-guard.py", "model-rule.py", "pii-env-guard.py"):
+                            "zsh-trap-guard.py", "pii-env-guard.py"):
                     add_optional(hooks_dir / opt)
             if claude_dir:
                 for opt in ("no-email-send.py", "github-pause.py"):
                     add_optional(claude_dir / opt)
-    elif tool == "Agent":
-        if hooks_dir:
-            add_optional(hooks_dir / "model-rule.py")
     elif tool.startswith("mcp__"):
         if claude_dir:
             add_optional(claude_dir / "no-email-send.py")
@@ -275,10 +313,26 @@ def _global_pre_guards(p, payload):
 def pre(data):
     """Deny, or say nothing. Never return 'allow' (that would skip agy prompts)."""
     try:
+        if not isinstance(data, dict):
+            return {"decision": "deny", "reason": "BLOCKED: the agy hook payload must be a JSON object."}
+        call = data.get("toolCall")
+        if call is not None and not isinstance(call, dict):
+            return {"decision": "deny", "reason": "BLOCKED: toolCall must be a JSON object."}
+        if isinstance(call, dict) and call.get("args") is not None and not isinstance(call.get("args"), dict):
+            return {"decision": "deny", "reason": "BLOCKED: toolCall.args must be a JSON object."}
         calls = claude_calls(data)
         if not calls:
             return None
         p = load_config()
+        hooks_dir = p.get("hooks")
+        if hooks_dir and not hooks_dir.is_dir():
+            raise FileNotFoundError(f"hooks directory missing: {hooks_dir}")
+        if _is_agy_model_rule_call(data):
+            model_rule = (hooks_dir / "model-rule.py") if hooks_dir else None
+            if model_rule and model_rule.is_file():
+                reason = run_agy_model_rule(model_rule, data)
+                if reason:
+                    return {"decision": "deny", "reason": reason}
         for payload in calls:
             for guard in _global_pre_guards(p, payload):
                 reason, warning = run_guard(guard, payload)

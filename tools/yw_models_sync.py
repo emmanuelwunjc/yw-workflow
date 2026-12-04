@@ -22,8 +22,6 @@ def resolve_cli_model(target_cfg, model, effort=""):
     if isinstance(entry, dict):
         if effort in entry:
             return entry[effort]
-        if not effort and "" in entry:
-            return entry[""]
         if effort and "" in entry:
             labels = target_cfg.get("display_effort_labels") or {}
             label = labels.get(effort)

@@ -414,21 +414,42 @@ def check_bash(command, cwd, effective):
     return [p for p in (problem(pair, args, cwd, effective) for pair, args in calls) if p]
 
 
-def extract_call(payload):
+def extract_call(payload, agy_mode=False):
     """Normalize a Claude Code or agy hook payload into (kind, data, cwd)."""
     if not isinstance(payload, dict):
+        if agy_mode:
+            raise ValueError("hook payload must be a JSON object.")
         return None, None, None
-    if isinstance(payload.get("toolCall"), dict):
-        tool = payload["toolCall"].get("name")
-        args = payload["toolCall"].get("args") or {}
+    if "toolCall" in payload:
+        tc = payload["toolCall"]
+        if not isinstance(tc, dict):
+            if agy_mode:
+                raise ValueError("toolCall must be a JSON object.")
+            return None, None, None
+        tool = tc.get("name")
+        if agy_mode and (not isinstance(tool, str) or not tool):
+            raise ValueError("toolCall.name must be a non-empty string.")
+        raw_args = tc.get("args")
+        if raw_args is None:
+            args = {}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            if agy_mode:
+                raise ValueError("toolCall.args must be a JSON object.")
+            return None, None, None
+    elif agy_mode:
+        raise ValueError("hook payload is missing toolCall.")
     elif "tool_name" in payload:
         tool = payload.get("tool_name")
-        args = payload.get("tool_input") or {}
+        raw_args = payload.get("tool_input")
+        args = {} if raw_args is None else raw_args
+        if not isinstance(args, dict):
+            return None, None, None
     else:
         return None, None, None
-    if not isinstance(args, dict):
-        return None, None, None
-    cwd = args.get("Cwd") or payload.get("cwd") or os.getcwd()
+    raw_cwd = args.get("Cwd") or payload.get("cwd")
+    cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else os.getcwd()
     if tool in ("Bash", "Monitor"):
         return "shell", str(args.get("command") or ""), cwd
     if tool == "run_command":
@@ -446,9 +467,12 @@ def extract_call(payload):
     return None, None, None
 
 
-def evaluate(payload, home=None, effective=None, on=None):
+def evaluate(payload, home=None, effective=None, on=None, agy_mode=False):
     """Evaluate one Claude Code or agy PreToolUse payload without printing or exiting."""
-    kind, data, cwd = extract_call(payload)
+    try:
+        kind, data, cwd = extract_call(payload, agy_mode=agy_mode)
+    except ValueError as exc:
+        return {"decision": "deny", "reason": "Blocked by the model rule: %s" % exc}
     if kind is None:
         return {"decision": "allow"}
     if kind == "shell" and "orca" not in data and "ORCA_CLI_COMMAND" not in data:
@@ -503,7 +527,13 @@ def evaluate(payload, home=None, effective=None, on=None):
 
 def check_agy(payload, home=None, effective=None, on=None):
     """Callable entry point for agy/hook.py: returns {'decision': 'deny', 'reason': ...} or None."""
-    result = evaluate(payload, home=home, effective=effective, on=on)
+    try:
+        result = evaluate(payload, home=home, effective=effective, on=on, agy_mode=True)
+    except Exception as exc:
+        return {
+            "decision": "deny",
+            "reason": "Blocked by the model rule: hook failed (%s)." % handrail_config.safe_error(exc),
+        }
     if result["decision"] == "deny":
         return {"decision": "deny", "reason": result["reason"]}
     return None
@@ -518,14 +548,16 @@ def main(argv=None):
         if agy_mode:
             print(json.dumps({"decision": "deny", "reason": "Blocked by the model rule: hook payload is not JSON."}))
         sys.exit(0)
+    if agy_mode:
+        deny = check_agy(payload)
+        if deny:
+            print(json.dumps(deny))
+        sys.exit(0)
     result = evaluate(payload)
     if result["decision"] == "deny":
-        if agy_mode:
-            print(json.dumps({"decision": "deny", "reason": result["reason"]}))
-            sys.exit(0)
         print(result["reason"], file=sys.stderr)
         sys.exit(2)
-    if result["decision"] == "rewrite" and not agy_mode:
+    if result["decision"] == "rewrite":
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "updatedInput": result["updatedInput"],

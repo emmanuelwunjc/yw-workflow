@@ -155,9 +155,24 @@ def main():
         }))
         rs = run("show")
         check("expired on until date falls back to claude", "Active preset: claude" in rs.stdout, rs.stdout)
-        check("expired show reminds to rerun use", "yw-models use claude" in rs.stdout, rs.stdout)
+        check("expired show reminds to rerun use with CLI defaults",
+              "yw-models use claude" in rs.stdout and "CLI defaults" in rs.stdout, rs.stdout)
         check("expired flags use fallback preset",
               run("flags", "worker").stdout.splitlines() == ["--agent", "claude", "--model", "sonnet", "--surface", "terminal"])
+
+        # 5a. single-role reset after expiration clears stale until and overrides
+        r_rst_exp = run("reset", "worker")
+        saved_after_rst_exp = json.loads(state_path.read_text())
+        check("single-role reset after expiration clears stale until and overrides",
+              r_rst_exp.returncode == 0
+              and "until" not in saved_after_rst_exp
+              and "overrides" not in saved_after_rst_exp
+              and saved_after_rst_exp.get("preset") == "claude",
+              saved_after_rst_exp)
+        state_path.write_text(json.dumps({
+            "preset": "agy-week", "previous_preset": "claude", "until": today,
+            "overrides": {"worker": {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"}},
+        }))
 
         # 5b. set after expiration clears stale until and applies the new override
         r_set_exp = run("set", "worker", "claude", "haiku")
@@ -196,6 +211,7 @@ def main():
         check("set automation applies to runsIn=new automations",
               ra.returncode == 0 and len(log.read_text().splitlines()) == 2, ra.stderr)
         check("set unknown role fails", run("set", "nope", "claude", "sonnet").returncode != 0)
+        check("set bad effort fails", run("set", "worker", "claude", "sonnet", "ultra").returncode != 0)
         check("set bad surface fails", run("set", "worker", "claude", "sonnet", "-", "web").returncode != 0)
         check("set unknown short flag fails", run("set", "worker", "claude", "sonnet", "-x").returncode != 0)
 
@@ -307,17 +323,63 @@ def main():
               r_tier_clear.returncode == 0 and run("flags", "worker").stdout.splitlines() == [
                   "--agent", "antigravity", "--model", "gemini-4-neon", "--surface", "terminal"])
 
-        # set --dry-run does not mutate state or settings
+        # set cli --dry-run does not mutate state, ~/.claude/settings.json, or agy settings
+        claude_cfg.parent.mkdir(parents=True, exist_ok=True)
+        pre_claude = {"model": "opus", "theme": "light"}
+        claude_cfg.write_text(json.dumps(pre_claude, indent=2) + "\n", encoding="utf-8")
+        if claude_bak.exists():
+            claude_bak.unlink()
         before_state = state_path.read_text()
+        before_agy_text = agy_cfg.read_text()
+        before_claude_text = claude_cfg.read_text()
         r_set_dry = run("set", "cli", "claude", "sonnet", "low", "--dry-run")
-        check("set --dry-run exits 0 and leaves state intact",
-              r_set_dry.returncode == 0 and state_path.read_text() == before_state, r_set_dry.stderr)
+        check("set cli --dry-run exits 0 and leaves state and CLI settings intact",
+              r_set_dry.returncode == 0
+              and state_path.read_text() == before_state
+              and claude_cfg.read_text() == before_claude_text
+              and agy_cfg.read_text() == before_agy_text
+              and not claude_bak.exists(),
+              r_set_dry.stdout + r_set_dry.stderr)
 
-        # reset --dry-run leaves overrides and settings intact
+        # set cli (non-dry-run) updates ~/.claude/settings.json and creates a dated backup
+        r_set_cli_claude = run("set", "cli", "claude", "sonnet", "low")
+        got_set_claude = json.loads(claude_cfg.read_text())
+        check("set cli updates ~/.claude/settings.json and creates dated backup",
+              r_set_cli_claude.returncode == 0
+              and got_set_claude.get("model") == "sonnet"
+              and got_set_claude.get("effortLevel") == "low"
+              and got_set_claude.get("theme") == "light"
+              and claude_bak.exists()
+              and json.loads(claude_bak.read_text()) == pre_claude,
+              r_set_cli_claude.stdout + r_set_cli_claude.stderr)
+
+        # set cli (non-dry-run) updates agy settings and preserves daily backup
+        r_set_cli_agy = run("set", "cli", "antigravity", "gemini-4-neon", "medium")
+        check("set cli updates agy settings and keeps daily backup",
+              r_set_cli_agy.returncode == 0
+              and json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Neon (Medium)"
+              and json.loads(agy_bak.read_text()) == orig_agy,
+              r_set_cli_agy.stdout + r_set_cli_agy.stderr)
+
+        # reset --dry-run (single role and all roles) leaves state, CLI settings, and automations untouched
+        before_state = state_path.read_text()
+        before_agy_text = agy_cfg.read_text()
+        before_claude_text = claude_cfg.read_text()
         r_reset_dry = run("reset", "cli", "--dry-run")
         check("reset cli --dry-run leaves state and agy settings intact",
               r_reset_dry.returncode == 0 and state_path.read_text() == before_state
               and json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Neon (Medium)", r_reset_dry.stderr)
+        if log.exists():
+            log.unlink()
+        r_reset_all_dry = run("reset", "--dry-run")
+        check("reset --dry-run (all roles) leaves state, CLI settings, and automations intact",
+              r_reset_all_dry.returncode == 0
+              and "[dry-run]" in r_reset_all_dry.stdout
+              and state_path.read_text() == before_state
+              and agy_cfg.read_text() == before_agy_text
+              and claude_cfg.read_text() == before_claude_text
+              and not log.exists(),
+              r_reset_all_dry.stdout + r_reset_all_dry.stderr)
 
         # reset single role reverts only that role and re-syncs cli
         r_reset_cli = run("reset", "cli")
@@ -339,6 +401,8 @@ def main():
 
         # Claude CLI settings sync: model + effortLevel + unrelated key preservation
         claude_cfg.parent.mkdir(parents=True, exist_ok=True)
+        if claude_bak.exists():
+            claude_bak.unlink()
         orig_claude = {"model": "sonnet", "theme": "dark", "useG1Credits": True}
         claude_cfg.write_text(json.dumps(orig_claude, indent=2) + "\n", encoding="utf-8")
         r_use_claude = run("use", "claude", "--no-automations")
