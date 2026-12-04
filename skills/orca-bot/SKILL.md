@@ -3,7 +3,7 @@ name: orca-bot
 description: The general rules every Orca bot follows (which language goes where, how to hand work to workers, when an item is Needs you or Waiting, the boss-bot convention, how a bot home is laid out), plus a setup step that points a bot's home at them. Use when a bot loads it at the start of a session, when the owner says "set up the bot", "orca-bot setup <name>", or "add the bot rules", or right after `orca bot create`.
 origin: authored
 tags: [orca, bots, setup, language, workers]
-version: 1.2.0
+version: 1.3.0
 ---
 
 # Orca bot
@@ -72,12 +72,15 @@ the wrong language on 2026-11-23.
 - **Send every edit to a worker.** That includes a small edit in the bot's own
   `skills/` folder. The bot does reads, status and digests itself. Its context
   is for coordinating. Source: owner, 2026-11-23.
-- **Start each worker and reviewer on Sonnet, in a CLI terminal.** Make the
-  terminal first: `orca worktree create` or `orca agent launch`, each with
-  `--agent claude --model sonnet --surface terminal`. Then run
-  `orca orchestration worker-start --terminal <term_ handle>`. Bots and their
-  automations run on Opus. Close the terminal after the worker's `worker_done`.
-  The hook `model-rule.py` holds this. Source: owner, 2026-12-02 and 2026-12-03.
+- **Start each worker and reviewer from the active model preset, in a CLI terminal.**
+  Read the role flags dynamically (`yw-models flags worker` or
+  `yw-models flags reviewer`). Make the terminal first: `orca worktree create`
+  or `orca agent launch` with `$(yw-models flags worker)` (or `reviewer`). Then
+  run `orca orchestration worker-start --terminal <term_ handle>`. Bots and
+  their automations follow the `bot` and `automation` roles in the active
+  preset. Close the terminal after the worker's `worker_done`. The hook
+  `model-rule.py` holds these role settings. Source: owner, 2026-12-02,
+  2026-12-03, and 2026-12-04.
 - **Close a worker's terminal after its `worker_done`.** A finished worker
   still uses compute. Never close one that still waits for an answer.
   Source: owner, 2026-11-24.
@@ -100,6 +103,14 @@ Use this when an owner has more than one bot and names one of them the boss.
   A child that asks for setup gets an answer by mail, and the owner does the
   copying (or runs the setup step above).
 - The owner stays above every bot. The owner's word wins over the boss's.
+- **Never bypass a project's PM bot.** A boss or status bot never opens repo
+  tickets, dispatches repo workers, or runs PR review, fix, or merge loops
+  directly in a repo owned by a PM bot. It hands priorities, scope changes, and
+  owner decisions to the owning PM bot via
+  `orca orchestration send --to bot:<pm-bot> --type handoff`. When a boss bot
+  already started work in a PM-owned repo by mistake, it hands coordination
+  back to the owning PM bot without spawning duplicate workers. Source: owner,
+  2026-12-03.
 
 Orca has no org field, and every bot runs as the owner, so this is a
 convention that nothing enforces. Source: owner decision 2026-11-24.
@@ -134,6 +145,12 @@ setup is a separate step.
 - **Ask the owner once.** In a live chat, ask in the chat. Put Needs you on an
   item only for a question raised while the owner is away. Source: owner,
   2026-11-24.
+- **Single-source-of-truth items across bots.** A single-project task gets an
+  item only on its owning PM bot. When a boss or status bot hands off
+  single-project work to a PM bot, it creates no duplicate shadow `Waiting`
+  item on itself. The boss bot's item list holds only cross-project or global
+  work, owner-only to-dos, and external-channel actions that the boss bot owns
+  directly. Source: owner, 2026-12-03.
 
 ### 6. Handover near the context limit
 
