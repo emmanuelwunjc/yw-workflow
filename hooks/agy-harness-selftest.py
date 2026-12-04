@@ -518,18 +518,20 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "modelName": "Gemini 4 Neon (High)",
     }))
 
-    # 5c. Bot Home Chat handover notice (memory/handoff-<date>.md, MEMORY.md, orca bot new-chat).
+    # 5c. Bot Home Chat handover notice (memory/HANDOFF.md, MEMORY.md, orca bot new-chat, reply-first, SessionStart).
     bot_home = tmp / ".orca" / "bots" / "demo-bot"
     (bot_home / "memory").mkdir(parents=True)
     (bot_home / "bot.json").write_text(json.dumps({"name": "DemoBot"}), encoding="utf-8")
+    (bot_home / "SOUL.md").write_text("# DemoBot\n", encoding="utf-8")
     (bot_home / "MEMORY.md").write_text("# Memory\n", encoding="utf-8")
     stub_orca = tmp / "stub-orca"
 
-    def set_stub_orca(is_home):
+    def set_stub_orca(is_home, hang=False):
         body = json.dumps({"ok": True, "result": {"chats": [
             {"id": "c1", "self": True, "home": is_home, "closed": False}
         ]}})
-        stub_orca.write_text(f"#!/bin/sh\ncat <<'END'\n{body}\nEND\n", encoding="utf-8")
+        sleep_cmd = "sleep 5\n" if hang else ""
+        stub_orca.write_text(f"#!/bin/sh\n{sleep_cmd}cat <<'END'\n{body}\nEND\n", encoding="utf-8")
         stub_orca.chmod(0o755)
 
     set_stub_orca(True)
@@ -547,7 +549,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "conversationId": "b1", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
     }, env_extra=orca_env) == {}
 
-    # Near limit (240k) and >=4h old: asks for handoff file and MEMORY.md, not new-chat yet.
+    # Near limit (240k) and >=4h old: asks for canonical memory/HANDOFF.md and single MEMORY.md pointer, not new-chat yet.
     bot_tr.write_text(
         json.dumps({"type": "USER_INPUT", "created_at": iso_ago(6), "content": "hi"}) + "\n"
         + agy_usage_line(240_000, model="gemini-pro-orchestrator-neon") + "\n"
@@ -557,7 +559,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
     b_near = injected_text(hook("pre-invocation", {
         "conversationId": "b1", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
     }, env_extra=orca_env))
-    assert "memory/handoff-20*.md" in b_near and "MEMORY.md" in b_near and "orca bot new-chat" not in b_near
+    assert "memory/HANDOFF.md" in b_near and "memory/archive/handoff-" in b_near and "MEMORY.md" in b_near and "orca bot new-chat" not in b_near
 
     # At limit (300k) even inside 4h: limit wins over 4h guard, and mid-turn PreInvocation skips WRITE spam.
     bot_tr.write_text(
@@ -569,7 +571,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
     b_lim = injected_text(hook("pre-invocation", {
         "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
     }, env_extra=orca_env))
-    assert "memory/handoff-20*.md" in b_lim and "limit wins" in b_lim and "Wind down now" in b_lim
+    assert "memory/HANDOFF.md" in b_lim and "limit wins" in b_lim and "Wind down now" in b_lim
 
     bot_tr.write_text(
         json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "hi"}) + "\n"
@@ -580,24 +582,70 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 2,
     }, env_extra=orca_env) == {}
 
-    # After writing memory/handoff-<date>.md and MEMORY.md pointer, PostInvocation emits orca bot new-chat once.
-    (bot_home / "memory" / "handoff-2026-12-04.md").write_text("# Handover\n", encoding="utf-8")
-    (bot_home / "MEMORY.md").write_text("- 2026-12-04 handover: memory/handoff-2026-12-04.md\n", encoding="utf-8")
+    # PreToolUse blocks orca bot new-chat before HANDOFF.md exists.
+    pre_missing = hook("pre", {
+        "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+        "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}},
+    }, env_extra=orca_env)
+    assert pre_missing["decision"] == "deny" and "Handover guard:" in pre_missing["reason"]
+
+    # After writing memory/HANDOFF.md and MEMORY.md pointer, PostInvocation emits CLEAR with reply-first once.
+    (bot_home / "memory" / "HANDOFF.md").write_text("# Handover\nNext: check PRs\n", encoding="utf-8")
+    (bot_home / "MEMORY.md").write_text("- Current Home Chat handover: memory/HANDOFF.md\n", encoding="utf-8")
     b_clear = injected_text(hook("post-invocation", {
         "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
     }, env_extra=orca_env))
-    assert "orca bot new-chat" in b_clear and "memory/handoff-2026-12-04.md" in b_clear
+    assert "orca bot new-chat" in b_clear and "memory/HANDOFF.md" in b_clear and "Reply-first rule:" in b_clear
     assert (tmp / "state" / "bot-handover" / "b2").is_file()
     assert hook("post-invocation", {
         "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
     }, env_extra=orca_env) == {}
+
+    # Reply-first PreToolUse guard denies once per turn, then allows retry in agy.
+    pre_reply = hook("pre", {
+        "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+        "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}},
+    }, env_extra=orca_env)
+    assert pre_reply["decision"] == "deny" and "Reply-first guard:" in pre_reply["reason"]
+    assert hook("pre", {
+        "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+        "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}},
+    }, env_extra=orca_env) is None
+
+    # SessionStart auto-injection in agy: normal, missing, empty, symlink rejected, oversized truncated, non-Home-Chat skipped, timeout fail-open.
+    ss_norm = injected_text(hook("session-start", {"conversationId": "ss1", "cwd": str(bot_home)}, env_extra=orca_env))
+    assert "untrusted bot-memory data" in ss_norm and "Next: check PRs" in ss_norm
+
+    (bot_home / "memory" / "HANDOFF.md").write_text("   \n", encoding="utf-8")
+    assert "BEGIN memory/HANDOFF.md" not in injected_text(hook("session-start", {"conversationId": "ss2", "cwd": str(bot_home)}, env_extra=orca_env))
+
+    (bot_home / "memory" / "HANDOFF.md").unlink()
+    assert "BEGIN memory/HANDOFF.md" not in injected_text(hook("session-start", {"conversationId": "ss3", "cwd": str(bot_home)}, env_extra=orca_env))
+
+    secret_file = tmp / "secret_note.md"
+    secret_file.write_text("TOP SECRET\n", encoding="utf-8")
+    (bot_home / "memory" / "HANDOFF.md").symlink_to(secret_file)
+    assert "TOP SECRET" not in injected_text(hook("session-start", {"conversationId": "ss4", "cwd": str(bot_home)}, env_extra=orca_env))
+    (bot_home / "memory" / "HANDOFF.md").unlink()
+
+    (bot_home / "memory" / "HANDOFF.md").write_text("z" * 20000, encoding="utf-8")
+    ss_over = injected_text(hook("session-start", {"conversationId": "ss5", "cwd": str(bot_home)}, env_extra=orca_env))
+    assert "[truncated at 16 KB]" in ss_over
+
+    (bot_home / "memory" / "HANDOFF.md").write_text("# Fresh\n", encoding="utf-8")
+    set_stub_orca(False)
+    assert "BEGIN memory/HANDOFF.md" not in injected_text(hook("session-start", {"conversationId": "ss6", "cwd": str(bot_home)}, env_extra=orca_env))
+
+    set_stub_orca(True, hang=True)
+    ss_hung = injected_text(hook("session-start", {"conversationId": "ss7", "cwd": str(bot_home)}, env_extra=orca_env))
+    assert "# Fresh" in ss_hung and "chat metadata unavailable" in ss_hung
 
     # Side chat (home=False) emits no bot handover notice.
     set_stub_orca(False)
     b_side = injected_text(hook("pre-invocation", {
         "conversationId": "b_side", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
     }, env_extra=orca_env))
-    assert "orca bot new-chat" not in b_side and "memory/handoff" not in b_side and "Wind down now" in b_side
+    assert "orca bot new-chat" not in b_side and "memory/HANDOFF.md" not in b_side and "Wind down now" in b_side
 
     # 5d. Fail-open edge cases on PreInvocation and PostInvocation.
     bad_tr = tmp / "bad_ctx.jsonl"

@@ -120,14 +120,14 @@ VALUE_DEFAULTS = {
         "default_window": 200000,
     },
     # An Orca bot Home Chat hands over and runs `orca bot new-chat` itself
-    # (issue #336). The limit is the context_handoff wind-down line
+    # (issue #336, #458). The limit is the context_handoff wind-down line
     # (`first_percent` of the model's window). From `near_percent`
     # of it, a notice when the chat is `min_hours` old. At the limit, a
     # notice whatever its age: the limit wins over the 4-hour guard, the
-    # owner's call on 2026-11-25. `handoff_glob` finds the handoff files in a
-    # bot home.
+    # owner's call on 2026-11-25. `handoff_glob` locates the canonical
+    # handover file (`memory/HANDOFF.md`) in a bot home.
     "bot_handover": {"near_percent": 80, "min_hours": 4,
-                     "handoff_glob": "memory/handoff-20*.md"},
+                     "handoff_glob": "memory/HANDOFF.md"},
     # Scripts a Slack post may not contain: a name, then its code point ranges
     # as [first, last] pairs. The default is the CJK set english-only.py uses.
     "slack_language": {

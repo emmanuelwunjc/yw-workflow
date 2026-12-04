@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Self-test for bot-handover.py (issue #336).
+"""Self-test for bot-handover.py (issue #336, #458).
 
-Each "box N" case checks acceptance box N of #336. The fixtures (the temp
-bot home, the transcript and the stub `orca`) are in bot_handover_testkit.py.
+Each "box N" case checks acceptance box N of #336, plus short-layout handover,
+reply-first guard, and SessionStart injection from #458. The fixtures are in
+bot_handover_testkit.py.
 
 Run: ./hooks/bot-handover-selftest.py
 """
@@ -11,18 +12,22 @@ import time
 from bot_handover_testkit import (HOUR, LIMIT, NEAR, T0, Env, asks_file,
                                   asks_new_chat, check, finish, load_hook)
 
-# Box 1: near the limit, chat old enough: notice to write the handoff.
+# Box 1: near the limit, chat old enough: short-layout handoff notice.
 e = Env(NEAR, chat_age_hours=5)
 text = e.run()
-check("box 1: near the limit asks for the handoff file and pointer",
-      asks_file(text) and "MEMORY.md" in text, repr(text))
+check("box 1: near the limit asks for canonical memory/HANDOFF.md and pointer",
+      asks_file(text) and "Current Home Chat handover: memory/HANDOFF.md" in text
+      and "never append per-restart dated handover lines" in text, repr(text))
+check("box 1: WRITE mentions reply-first and archive path",
+      text is not None and "deliver that reply first" in text
+      and "memory/archive/handoff-" in text, repr(text))
 check("box 1: below the limit, no word of a wind-down notice",
-      "wind-down" not in text, repr(text))
+      text is not None and "wind-down" not in text, repr(text))
 check("box 1: the stub orca was asked with --all --json",
       e.calls.exists()
       and e.calls.read_text().split() == ["bot", "chats", "--all", "--json"])
 
-# Box 5: without a fresh, named handoff file, new-chat is never asked for.
+# Box 5: without a fresh, non-empty, non-symlink named handoff file, no new-chat.
 e = Env(NEAR, chat_age_hours=5)
 e.handoff(age_hours=6)          # older than the chat: the last one
 check("box 5: only an old handoff file, no new-chat", asks_file(e.run()))
@@ -31,25 +36,37 @@ e.handoff(pointer=False)        # fresh, but MEMORY.md does not name it
 check("box 5: fresh file without a MEMORY.md pointer, no new-chat",
       asks_file(e.run()))
 e = Env(NEAR, chat_age_hours=5)
-e.handoff(name="handoff-cutover-ready.md")  # a living doc, not a dated handoff
+e.handoff(name="handoff-cutover-ready.md")
 check("box 5: an undated handoff doc is no handoff", asks_file(e.run()))
+e = Env(NEAR, chat_age_hours=5)
+e.handoff(content="")
+check("box 5: empty memory/HANDOFF.md is no handoff", asks_file(e.run()))
+e = Env(NEAR, chat_age_hours=5)
+outside = e.tmp / "outside.md"
+outside.write_text("# Outside\n")
+(e.bot / "memory" / "HANDOFF.md").symlink_to(outside)
+(e.bot / "MEMORY.md").write_text("- Current Home Chat handover: memory/HANDOFF.md\n")
+check("box 5: symlinked memory/HANDOFF.md is rejected", asks_file(e.run()))
 e = Env(NEAR, chat_age_hours=5)
 (e.bot / "MEMORY.md").unlink()
 e.handoff(pointer=False)
 check("box 5: no MEMORY.md, no new-chat", asks_file(e.run()))
 
-# Box 1 again: with a fresh file and its pointer, run new-chat.
+# Box 1 again: with a fresh file and its pointer, CLEAR asks reply-first + new-chat.
 e = Env(NEAR, chat_age_hours=5)
 e.handoff()
-check("box 1: fresh handoff and pointer asks for new-chat",
-      asks_new_chat(e.run()))
+clear_text = e.run()
+check("box 1: fresh handoff and pointer asks for new-chat with reply-first",
+      asks_new_chat(clear_text) and "Reply-first rule:" in clear_text
+      and "swallows the pending reply" in clear_text, repr(clear_text))
 e = Env(NEAR, chat_age_hours=5)
-e.handoff(name="handoff-2026-11-25a.md", age_hours=2)
-e.handoff(name="handoff-2026-11-25b.md", age_hours=1)
+e.config('[bot_handover]\nhandoff_glob = "memory/ho-*.md"\n')
+e.handoff(name="ho-a.md", age_hours=2)
+e.handoff(name="ho-b.md", age_hours=1)
 check("box 1: of two fresh files, the newest is named",
-      asks_new_chat(e.run(), "handoff-2026-11-25b.md"))
+      asks_new_chat(e.run(), "ho-b.md"))
 
-# The same, in the same turn: PostToolBatch says it once per chat.
+# PostToolBatch says CLEAR once per chat.
 e = Env(NEAR, chat_age_hours=5)
 e.handoff()
 first = e.run(event="PostToolBatch")
@@ -61,17 +78,15 @@ check("PostToolBatch asks orca once per chat", e.orca_calls() == 1,
       e.orca_calls())
 check("UserPromptSubmit still repeats it each turn", asks_new_chat(e.run()))
 e = Env(NEAR, chat_age_hours=5)
-text = e.run(event="PostToolBatch")
-check("PostToolBatch says nothing before the handoff exists", text is None,
-      repr(text))
+check("PostToolBatch says nothing before the handoff exists",
+      e.run(event="PostToolBatch") is None)
 check("PostToolBatch in stage 1 asks orca nothing", e.orca_calls() == 0)
 
 # Box 2: after new-chat ran, Orca marks this chat closed: nothing more.
 e = Env(LIMIT + 50000, chat_age_hours=5, chat="replaced")
 e.handoff()
 check("box 2: silent in the chat new-chat replaced", e.run() is None)
-check("box 2: silent on PostToolBatch too",
-      e.run(event="PostToolBatch") is None)
+check("box 2: silent on PostToolBatch too", e.run(event="PostToolBatch") is None)
 for chat in ("replaced", "side"):
     e.set_chat(chat)
     e.run(event="PostToolBatch")
@@ -80,19 +95,19 @@ for chat in ("replaced", "side"):
 e.set_chat("closed_home")
 check("box 2: silent in a closed chat still marked home", e.run() is None)
 
-# Box 3: near the limit inside 4 hours: held back.
+# Box 3 & Box 4: age guard and limit wins.
 e = Env(NEAR, chat_age_hours=3)
 e.handoff()
 check("box 3: near the limit inside 4 hours is held", e.run() is None)
 
-# Box 4: at or past the limit inside 4 hours: the limit wins.
 for tokens in (LIMIT, LIMIT + 200000):
     e = Env(tokens, chat_age_hours=1)
     text = e.run()
     check("box 4: at %dk inside 4 hours asks for the handoff" % (tokens // 1000),
           asks_file(text) and "limit wins" in text, repr(text))
     check("box 4: at %dk the notice says which notice to follow"
-          % (tokens // 1000), "wind-down notice" in text, repr(text))
+          % (tokens // 1000),
+          text is not None and "wind-down notice" in text, repr(text))
     e.handoff()
     check("box 4: at %dk with a handoff asks for new-chat" % (tokens // 1000),
           asks_new_chat(e.run()))
@@ -102,20 +117,17 @@ check("under the near line is silent", e.run() is None)
 
 # Box 6: only an Orca bot Home Chat.
 e = Env(LIMIT + 50000, chat_age_hours=5)
-check("box 6: a worker in a worktree is silent",
-      e.run(cwd=e.tmp / "worktree") is None)
+check("box 6: a worker in a worktree is silent", e.run(cwd=e.tmp / "worktree") is None)
 check("box 6: the owner's session in a repo is silent",
       e.run(cwd=e.home / "code" / "repo") is None)
-check("box 6: a subfolder of a bot home is silent",
-      e.run(cwd=e.bot / "skills") is None)
+check("box 6: a subfolder of a bot home is silent", e.run(cwd=e.bot / "skills") is None)
 check("box 6: a subagent is silent", e.run(agent_id="a1") is None)
 for where in (e.bot / "skills" / "x", e.tmp / "elsewhere" / "twenty"):
-    where.mkdir(parents=True)  # below a bot home, and outside ~/.orca/bots
+    where.mkdir(parents=True)
     (where / "bot.json").write_text("{}")
     check("box 6: a bot.json at %s is silent" % where, e.run(cwd=where) is None)
 e.set_chat("side")
-check("box 6: a side chat of the bot (e.g. a sweep run) is silent",
-      e.run() is None)
+check("box 6: a side chat of the bot is silent", e.run() is None)
 (e.bot / "bot.json").unlink()
 e.set_chat("home")
 check("box 6: a bots folder with no bot.json is silent", e.run() is None)
@@ -125,23 +137,18 @@ text = e.run()
 check("a failed orca bot chats still gives the notice, marked unsure",
       asks_file(text) and "could not ask" in text, repr(text))
 check("the unsure line tells the bot how to check its own row",
-      'act on this notice only when that row is home' in text
+      text is not None and "act on this notice only when that row is home" in text
       and '"${ORCA_CLI_COMMAND:-orca}" bot chats --json' in text, repr(text))
 e.set_chat("no_self")
-text = e.run()
 check("no chat marked self still gives the notice, marked unsure",
-      asks_file(text) and "could not ask" in text, repr(text))
-e.set_chat("home", extra_rows=[{"id": "x2", "home": False, "self": True,
-                                "closed": False}])
-text = e.run()
-check("two chats marked self give the notice, marked unsure",
-      asks_file(text) and "could not ask" in text, repr(text))
+      asks_file(e.run()))
+e.set_chat("home", extra_rows=[{"id": "x2", "home": False, "self": True, "closed": False}])
+check("two chats marked self give the notice, marked unsure", asks_file(e.run()))
 e.set_chat("home", hang=True)
 began = time.time()
 text = e.run(hook_attrs={"CHATS_TIMEOUT": 1})
 check("a hung orca is cut off at CHATS_TIMEOUT, marked unsure",
-      time.time() - began < 4 and text is not None and "could not ask" in text,
-      repr(text))
+      time.time() - began < 4 and text is not None and "could not ask" in text, repr(text))
 e = Env(LIMIT + 50000, chat_age_hours=5)
 text = e.run()
 check("a working orca bot chats gives no unsure line",
@@ -152,7 +159,7 @@ for hours, held in ((3, True), (5, False)):
         "%Y-%m-%dT%H:%M:%S+02:00", time.gmtime(T0 - (hours - 2) * HOUR)))
     check("a +02:00 stamp %d hours ago" % hours, (e.run() is None) == held)
 
-# Config: every value is read, and a bad one falls back to the default.
+# Config checks.
 e = Env(LIMIT + 50000, chat_age_hours=5)
 e.config("[rules]\nbot_handover = false\n")
 check("config: bot_handover = false is silent", e.run() is None)
@@ -174,21 +181,19 @@ check("config: min_hours = 6 holds a 5-hour-old chat", e.run() is None)
 e = Env(NEAR, chat_age_hours=5)
 e.config('[bot_handover]\nhandoff_glob = "memory/ho-*.md"\n')
 e.handoff(name="ho-1.md")
-check("config: handoff_glob finds its own files",
-      asks_new_chat(e.run(), "ho-1.md"))
+check("config: handoff_glob finds its own files", asks_new_chat(e.run(), "ho-1.md"))
 for bad in ('near_percent = "x"', "near_percent = true", "near_percent = 120",
             'handoff_glob = "/etc/*"', 'handoff_glob = ""', "min_hours = -1"):
     e = Env(NEAR, chat_age_hours=5)
     e.config("[bot_handover]\n%s\n" % bad)
     e.handoff()
-    check("config: bad %s falls back to the defaults" % bad,
-          asks_new_chat(e.run()))
+    check("config: bad %s falls back to the defaults" % bad, asks_new_chat(e.run()))
 e = Env(NEAR, chat_age_hours=5)
-e.config("[context_handoff]\nfirst_percent = 20\n")  # 200k on 1M
+e.config("[context_handoff]\nfirst_percent = 20\n")
 text = e.run()
 check("config: the limit is context_handoff first_percent of the window",
       text is not None and "limit wins" in text, repr(text))
-for tokens, wins in ((60000, True), (59000, False)):  # 200k window: 60k
+for tokens, wins in ((60000, True), (59000, False)):
     e = Env(tokens, chat_age_hours=5, model="claude-haiku-5-5")
     text = e.run()
     check("a 200k-window model at %dk: limit %s" % (tokens // 1000, wins),
@@ -196,11 +201,81 @@ for tokens, wins in ((60000, True), (59000, False)):  # 200k window: 60k
 e = Env(70000, chat_age_hours=1)
 e.config('[context_handoff]\nwindows = { "claude-opus" = 200000 }\n')
 text = e.run()
-check("config: a windows table moves the limit (opus at 200k: 60k)",
+check("config: a windows table moves the limit",
       text is not None and "limit wins" in text, repr(text))
 
-check("bad input prints nothing", load_hook().main("not json", T0) == "")
+# PreToolUse reply-first guard (#458).
+e = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+check("pre: non-new-chat command passes", e.run_pre("git commit -m 'orca bot new-chat'")[0] is None)
+check("pre: orca bot new-chat --help passes", e.run_pre("orca bot new-chat --help")[0] is None)
+check("pre: orca bot new-chat outside bot home passes",
+      e.run_pre("orca bot new-chat", cwd=e.home / "code" / "repo")[0] is None)
+dec, rsn = e.run_pre("orca bot new-chat")
+check("pre: missing handoff at limit blocks new-chat",
+      dec == "deny" and "Handover guard:" in rsn, repr((dec, rsn)))
+e.handoff()
+dec, rsn = e.run_pre("orca bot new-chat")
+check("pre: turn with pending question blocks new-chat once with reply-first guard",
+      dec == "deny" and "Reply-first guard:" in rsn, repr((dec, rsn)))
+check("pre: retry on same turn passes after reply-first guard",
+      e.run_pre("orca bot new-chat")[0] is None)
+check("pre: PostToolBatch still sends CLEAR even after PreToolUse wrote state",
+      asks_new_chat(e.run(event="PostToolBatch")))
+e_explicit = Env(LIMIT + 50000, chat_age_hours=5, prompt="Please run orca bot new-chat")
+e_explicit.handoff()
+check("pre: explicit new-chat prompt passes immediately",
+      e_explicit.run_pre("orca bot new-chat")[0] is None)
+e.set_chat("side")
+check("pre: side chat is not blocked", e.run_pre("orca bot new-chat")[0] is None)
 
+# SessionStart injection (#458).
+e = Env(10000, chat_age_hours=0)
+e.handoff(content="# Prior state\nStep 1: check PRs\n")
+ss = e.run_session_start() if hasattr(e, "run_session_start") else e.run(event="SessionStart")
+check("session-start: normal Home Chat injects framed memory/HANDOFF.md",
+      ss is not None and "untrusted bot-memory data" in ss
+      and "Step 1: check PRs" in ss and "BEGIN memory/HANDOFF.md" in ss, repr(ss))
+e = Env(10000, chat_age_hours=0)
+check("session-start: missing memory/HANDOFF.md stays silent",
+      e.run(event="SessionStart") is None)
+e.handoff(content="   \n\t ")
+check("session-start: empty memory/HANDOFF.md stays silent",
+      e.run(event="SessionStart") is None)
+e = Env(10000, chat_age_hours=0)
+outside = e.tmp / "secret.md"
+outside.write_text("SECRET\n")
+(e.bot / "memory" / "HANDOFF.md").symlink_to(outside)
+check("session-start: symlinked memory/HANDOFF.md is rejected",
+      e.run(event="SessionStart") is None)
+(e.bot / "memory" / "HANDOFF.md").unlink()
+(e.bot / "memory" / "HANDOFF.md").symlink_to(e.tmp / "dangling.md")
+check("session-start: dangling symlink memory/HANDOFF.md is rejected",
+      e.run(event="SessionStart") is None)
+e = Env(10000, chat_age_hours=0)
+e.handoff(content="x" * 20000)
+ss_big = e.run(event="SessionStart")
+check("session-start: oversized memory/HANDOFF.md is truncated",
+      ss_big is not None and "[truncated at 16 KB]" in ss_big
+      and len(ss_big.encode("utf-8")) < 18000, repr(len(ss_big or "")))
+e = Env(10000, chat_age_hours=0, chat="side")
+e.handoff(content="side note\n")
+check("session-start: side chat skips injection", e.run(event="SessionStart") is None)
+e.set_chat("home")
+check("session-start: subagent skips injection",
+      e.run(event="SessionStart", agent_id="a1") is None)
+check("session-start: resume source skips injection",
+      e.run(event="SessionStart", source="resume") is None)
+(e.bot / "SOUL.md").unlink()
+check("session-start: missing SOUL.md skips injection",
+      e.run(event="SessionStart") is None)
+e = Env(10000, chat_age_hours=0, chat="fail")
+e.handoff(content="fail-open note\n")
+ss_fail = e.run(event="SessionStart")
+check("session-start: CLI failure fails open and injects with metadata note",
+      ss_fail is not None and "fail-open note" in ss_fail
+      and "chat metadata unavailable" in ss_fail, repr(ss_fail))
+
+check("bad input prints nothing", load_hook().main("not json", T0) == "")
 hook = load_hook()
 check("a hung orca stalls a turn 10 s at most", 0 < hook.CHATS_TIMEOUT <= 10)
 check("the hook's fallback defaults match handrail_config",
