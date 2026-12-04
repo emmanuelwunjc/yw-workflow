@@ -63,39 +63,40 @@ step_percent / grace_minutes / windows / default_window, in .handrail.toml
 (see handrail_config.py). A `windows` table in config adds to the default one.
 """
 import json
-import os
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-try:
-    import handrail_config
-except Exception:  # a broken config module still leaves the defaults below
-    handrail_config = None
+from context_handoff_session import (
+    STATE_TTL_SECONDS,
+    TAIL_BYTES,
+    USAGE_FIELDS,
+    _entry_usage,
+    context_tokens,
+    read_state,
+    state_dir,
+    write_state,
+)
+from context_handoff_windows import (
+    AGY_MODEL_PREFIXES,
+    DEFAULTS,
+    RULE,
+    _agy_default_window,
+    _load_agy_catalog_info,
+    handrail_config,
+    settings,
+    window,
+)
 try:
     import handoff_touch
 except Exception:  # a missing or broken helper leaves no detector: see respond()
     handoff_touch = None
 HANDOFF = getattr(handoff_touch, "HANDOFF", "docs/HANDOFF.md")
 
-RULE = "context_handoff"
-# The same values as handrail_config.VALUE_DEFAULTS, for a broken config
-# module. The input self-test checks the two match.
-DEFAULTS = {"first_percent": 30, "step_percent": 10, "grace_minutes": 15,
-            "windows": {"claude-opus": 1000000, "claude-sonnet": 1000000,
-                        "claude-haiku": 200000},
-            "default_window": 200000}
 # Background task types that are agents the grace waits for. A "shell" task,
 # e.g. the notice's own sleep timer, is not one (#183).
 AGENT_TASKS = ("subagent", "workflow")
-USAGE_FIELDS = ("input_tokens", "cache_read_input_tokens",
-                "cache_creation_input_tokens")
-STATE_TTL_SECONDS = 7 * 24 * 3600
-# ponytail: only the transcript's tail is read, because a long session's file
-# is tens of MB and this runs after every tool call. A last assistant line
-# further back than this is missed, and the hook stays silent.
-TAIL_BYTES = 2 * 1024 * 1024
 
 WRITE = ("write the handoff now: load the yw-workflow:handoff skill, then %s "
          "on a docs/handoff-* branch, or a `## Handoff notes` section in the "
@@ -133,232 +134,6 @@ UNSEEN = (" This check sees only %s. If the handoff notes are already in the "
 UNSEEN_FOLDER = (" This check sees only %s in a git repo, and this folder is "
                  "not a git repo. If you have written the handoff somewhere, "
                  "say where and stop again." % HANDOFF)
-
-
-def _is_pos_int(val):
-    return isinstance(val, int) and not isinstance(val, bool) and val > 0
-
-
-def _read_json_quiet(path):
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _agy_default_window():
-    env_win = os.environ.get("YW_AGY_DEFAULT_WINDOW")
-    if env_win:
-        try:
-            parsed = int(env_win)
-            if parsed > 0:
-                return parsed
-        except ValueError:
-            pass
-    root = Path(__file__).resolve().parent.parent
-    harness_path = os.environ.get("YW_AGY_HARNESS_CONFIG") or (root / "agy" / "harness.json")
-    doc = _read_json_quiet(harness_path)
-    cfg = doc.get("context_handoff")
-    win = cfg.get("antigravity_default_window") if isinstance(cfg, dict) else None
-    return win if _is_pos_int(win) else None
-
-
-# Unlisted Antigravity / Gemini execution model prefixes that inherit
-# antigravity_default_window when not overridden by catalog or config windows.
-AGY_MODEL_PREFIXES = ("gemini-", "gemini ", "antigravity")
-
-
-def _merge_windows(target, raw):
-    if isinstance(raw, dict):
-        target.update(
-            (k.lower(), v) for k, v in raw.items()
-            if isinstance(k, str) and k and _is_pos_int(v)
-        )
-
-
-def _load_agy_catalog_info():
-    """Return (windows_map, display_to_id) from tools/models.json and agy config."""
-    root = Path(__file__).resolve().parent.parent
-    catalog_path = os.environ.get("YW_MODELS_CATALOG") or (root / "tools" / "models.json")
-    catalog = _read_json_quiet(catalog_path)
-    windows = {}
-    display_to_id = {}
-    _merge_windows(windows, catalog.get("context_windows"))
-
-    agy_models = set()
-    targets = catalog.get("cli_targets")
-    agy_target = targets.get("antigravity") if isinstance(targets, dict) else None
-    disp_models = agy_target.get("display_models") if isinstance(agy_target, dict) else None
-    if isinstance(disp_models, dict):
-        for mid, labels in disp_models.items():
-            if not isinstance(mid, str) or not mid:
-                continue
-            agy_models.add(mid)
-            if isinstance(labels, dict):
-                for label in labels.values():
-                    if isinstance(label, str) and label:
-                        display_to_id[label] = mid
-
-    presets = catalog.get("presets")
-    if isinstance(presets, dict):
-        for preset in presets.values():
-            if not isinstance(preset, dict):
-                continue
-            for group in ("roles", "bots", "subagent_types"):
-                mapping = preset.get(group)
-                if not isinstance(mapping, dict):
-                    continue
-                for role_cfg in mapping.values():
-                    if isinstance(role_cfg, dict) and role_cfg.get("agent") == "antigravity":
-                        mid = role_cfg.get("model")
-                        if isinstance(mid, str) and mid:
-                            agy_models.add(mid)
-                            if _is_pos_int(role_cfg.get("context_window")):
-                                windows.setdefault(mid.lower(), role_cfg["context_window"])
-
-    agy_default = _agy_default_window()
-    if agy_default is not None:
-        for mid in agy_models:
-            windows.setdefault(mid.lower(), agy_default)
-        for prefix in AGY_MODEL_PREFIXES:
-            windows.setdefault(prefix.lower(), agy_default)
-    return windows, display_to_id
-
-
-def settings():
-    """(enabled, values). A config that cannot be read means defaults."""
-    agy_windows, _ = _load_agy_catalog_info()
-    windows = {k.lower(): v for k, v in DEFAULTS["windows"].items()}
-    windows.update(agy_windows)
-    try:
-        cfg = handrail_config.load()
-        enabled = cfg.enabled(RULE)
-        values = {key: cfg.value(RULE, key) for key in DEFAULTS}
-    except Exception:
-        out = dict(DEFAULTS)
-        out["windows"] = windows
-        return True, out
-    ok = _is_pos_int
-    _merge_windows(windows, values["windows"])
-    out = {key: val if ok(val) else DEFAULTS[key]
-           for key, val in values.items() if key != "windows"}
-    for key in ("first_percent", "step_percent"):
-        if out[key] > 100:
-            out[key] = DEFAULTS[key]
-    out["windows"] = windows
-    return enabled, out
-
-
-def window(cfg, model):
-    """The context window of this model: the longest matching prefix."""
-    agy_windows, display_to_id = _load_agy_catalog_info()
-    raw_default = cfg.get("default_window") if isinstance(cfg, dict) else None
-    default = raw_default if _is_pos_int(raw_default) else DEFAULTS["default_window"]
-    if isinstance(model, str):
-        model = display_to_id.get(model, model)
-    if not isinstance(model, str):
-        return default
-    windows = dict(agy_windows)
-    _merge_windows(windows, cfg.get("windows") if isinstance(cfg, dict) else None)
-    lower = model.lower()
-    keys = [k for k in windows if lower.startswith(k)]
-    if not keys:
-        return default
-    return windows[max(keys, key=len)]
-
-
-def _entry_usage(entry):
-    """Return (tokens, model) for one Claude Code or agy transcript line, or None."""
-    if not isinstance(entry, dict) or entry.get("isSidechain"):
-        return None
-    etype = entry.get("type")
-    if etype == "assistant":
-        msg = entry.get("message")
-        if not isinstance(msg, dict):
-            return None
-        usage = msg.get("usage")
-        if not isinstance(usage, dict):
-            return None
-        values = [usage.get(k, 0) for k in USAGE_FIELDS]
-        if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in values):
-            return None
-        # Claude Code writes synthetic assistant lines (API errors, usage-limit
-        # notices, "No response requested.") with every field 0. Read as a size,
-        # one looks like a /compact and the same step warns twice.
-        total = sum(values)
-        return (total, msg.get("model")) if total else None
-    if etype == "PLANNER_RESPONSE":
-        usage = entry.get("usage") if isinstance(entry.get("usage"), dict) else entry
-        raw_in = usage.get("input_tokens")
-        raw_read = usage["cache_read_tokens"] if "cache_read_tokens" in usage else usage.get("cache_read_input_tokens")
-        raw_create = usage["cache_creation_tokens"] if "cache_creation_tokens" in usage else usage.get("cache_creation_input_tokens")
-        values = []
-        for val in (raw_in, raw_read, raw_create):
-            if val is None:
-                values.append(0)
-            elif isinstance(val, int) and not isinstance(val, bool) and val >= 0:
-                values.append(val)
-            else:
-                return None
-        total = sum(values)
-        model = entry.get("model") or usage.get("model")
-        return (total, model) if total else None
-    return None
-
-
-def context_tokens(path):
-    """(size, model id) at the last main-thread assistant message, or None."""
-    with open(path, "rb") as fh:
-        fh.seek(0, 2)
-        fh.seek(max(0, fh.tell() - TAIL_BYTES))
-        lines = fh.read().splitlines()
-    for raw in reversed(lines):
-        try:
-            entry = json.loads(raw.decode("utf-8", errors="replace"))
-        except ValueError:
-            continue
-        found = _entry_usage(entry)
-        if found is not None:
-            return found
-    return None
-
-
-def state_dir():
-    override = os.environ.get("YW_HARNESS_STATE_DIR")
-    if override:
-        return Path(override) / "context-handoff"
-    return Path.home() / ".claude" / "state" / "context-handoff"
-
-
-def read_state(path):
-    """step: the last step a notice was given for (-1: none). noticed: when.
-    deadline_sent / stop_blocked: each said once per notice."""
-    state = {"step": -1, "noticed": None, "deadline_sent": False,
-             "stop_blocked": False}
-    try:
-        saved = json.loads(path.read_text())
-        if isinstance(saved.get("step"), int):
-            state["step"] = saved["step"]
-        if isinstance(saved.get("noticed"), (int, float)):
-            state["noticed"] = saved["noticed"]
-        state["deadline_sent"] = saved.get("deadline_sent") is True
-        state["stop_blocked"] = saved.get("stop_blocked") is True
-    except (OSError, ValueError, AttributeError):
-        pass
-    return state
-
-
-def write_state(path, state, now):
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(state))
-        cutoff = now - STATE_TTL_SECONDS
-        for old in path.parent.glob("*"):
-            if old.stat().st_mtime < cutoff:
-                old.unlink()
-    except OSError:
-        pass
 
 
 def wording():

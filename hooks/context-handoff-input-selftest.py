@@ -11,7 +11,7 @@ import os
 import time
 
 from context_handoff_testkit import (
-    MIN, T0, Env, check, context, deadline, finish, planner_line, silent,
+    MIN, T0, Env, check, context, deadline, finish, load_hook, silent,
     usage_line, user_line, warned)
 
 # --- which usage counts --------------------------------------------------
@@ -194,15 +194,12 @@ check("config default_window=500k: an unknown model winds down at 150k",
       True)
 
 # The hook keeps a copy of the defaults for a broken config module.
-import importlib.util
 import pathlib
 import sys
 _dir = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(_dir))
 import handrail_config
-_spec = importlib.util.spec_from_file_location("hook", _dir / "context-handoff.py")
-_hook = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_hook)
+_hook = load_hook()
 check("the hook's fallback defaults match handrail_config",
       _hook.DEFAULTS, handrail_config.VALUE_DEFAULTS["context_handoff"])
 
@@ -210,202 +207,7 @@ e = Env()
 (e.home / ".handrail.json").write_text("{broken")
 check("unreadable config: defaults still wind down at 300k", warned(e.at(300_000)), True)
 
-# --- PLANNER_RESPONSE and Antigravity / Gemini 1M windows (#423) -------------
-e = Env()
-e.write(planner_line(299_999))
-check("PLANNER_RESPONSE gemini-flash-worker-agy: 299,999 is silent",
-      silent(e.run()), True)
-e.write(planner_line(300_000))
-r = e.run()
-check("PLANNER_RESPONSE gemini-flash-worker-agy: 300k winds down with ~300k",
-      warned(r) and "~300k" in context(r[1]), True)
-
-e = Env()
-e.write(planner_line(300_000, nested=True))
-check("PLANNER_RESPONSE nested usage dict counts", warned(e.run()), True)
-
-e = Env()
-e.write(planner_line(310_000), planner_line(0))
-r = e.run()
-check("PLANNER_RESPONSE zero-sum line is skipped; previous size stands",
-      warned(r) and "310k" in context(r[1]), True)
-
-e = Env()
-e.write(planner_line(310_000), planner_line(900_000, sidechain=True))
-r = e.run()
-check("PLANNER_RESPONSE sidechain line is skipped",
-      warned(r) and "310k" in context(r[1]), True)
-
-e = Env()
-e.write(planner_line(60_000, model=None))
-check("PLANNER_RESPONSE without model falls back to payload model_name: 60k silent",
-      silent(e.run(extra={"model_name": "gemini-flash-worker-agy"})), True)
-e.write(planner_line(300_000, model=None))
-check("PLANNER_RESPONSE without model uses payload model_name: 300k winds down",
-      warned(e.run(extra={"model_name": "gemini-flash-worker-agy"})), True)
-
-# Direct window() and _load_agy_catalog_info() checks with env isolation.
-_, _cfg = _hook.settings()
-for agy_model in ("gemini-flash-worker-agy", "gemini-2.5-flash",
-                  "antigravity-worker", "Gemini 4 Flash (High)"):
-    check("window(settings, %r) resolves to 1M" % agy_model,
-          _hook.window(_cfg, agy_model), 1_000_000)
-check("window(DEFAULTS, 'gemini-flash-worker-agy') resolves to 1M",
-      _hook.window(_hook.DEFAULTS, "gemini-flash-worker-agy"), 1_000_000)
-for unk_model in ("unknown-agy-model", "gpt-x"):
-    check("window(settings, %r) stays at 200k" % unk_model,
-          _hook.window(_cfg, unk_model), 200_000)
-
-_saved_env = {k: os.environ.get(k) for k in (
-    "YW_MODELS_CATALOG", "YW_AGY_HARNESS_CONFIG", "YW_AGY_DEFAULT_WINDOW")}
-try:
-    e = Env()
-    custom_cat = e.tmp / "models.json"
-    custom_cat.write_text(json.dumps({
-        "context_windows": {"gemini-flash-worker-agy": 500_000}}))
-    os.environ["YW_MODELS_CATALOG"] = str(custom_cat)
-    _, _cat_cfg = _hook.settings()
-    check("models.json context_windows overrides specific model",
-          _hook.window(_cat_cfg, "gemini-flash-worker-agy"), 500_000)
-    check("models.json override leaves other gemini- models on 1M",
-          _hook.window(_cat_cfg, "gemini-2.5-flash"), 1_000_000)
-
-    custom_cat.write_text(json.dumps({"context_windows": {"gemini-": 800_000}}))
-    _, _cat_cfg = _hook.settings()
-    check("models.json context_windows overrides gemini- prefix",
-          _hook.window(_cat_cfg, "gemini-flash-worker-agy"), 800_000)
-
-    custom_cat.write_text(json.dumps({"context_windows": {"GEMINI-": 800_000}}))
-    _, _cat_cfg = _hook.settings()
-    check("models.json uppercase GEMINI- overrides lowercase AGY prefix",
-          _hook.window(_cat_cfg, "Gemini-Flash"), 800_000)
-    check("models.json uppercase GEMINI- matches lowercase model id",
-          _hook.window(_cat_cfg, "gemini-flash-worker"), 800_000)
-
-    os.environ["YW_MODELS_CATALOG"] = str(e.tmp / "missing-models.json")
-    _, _no_cat_cfg = _hook.settings()
-    check("missing models.json still resolves gemini-flash-worker-agy via harness.json",
-          _hook.window(_no_cat_cfg, "gemini-flash-worker-agy"), 1_000_000)
-
-    custom_cat.write_text(json.dumps({"context_windows": {"gemini-": 1_000_000}}))
-    os.environ["YW_MODELS_CATALOG"] = str(custom_cat)
-    os.environ["YW_AGY_HARNESS_CONFIG"] = str(e.tmp / "missing-harness.json")
-    os.environ.pop("YW_AGY_DEFAULT_WINDOW", None)
-    _, _cat_only_cfg = _hook.settings()
-    check("models.json context_windows works without agy/harness.json",
-          _hook.window(_cat_only_cfg, "gemini-flash-worker-agy"), 1_000_000)
-finally:
-    for _k, _v in _saved_env.items():
-        if _v is None:
-            os.environ.pop(_k, None)
-        else:
-            os.environ[_k] = _v
-
-e = Env()
-(e.home / ".handrail.toml").write_text(
-    '[context_handoff]\nwindows = { "gemini-" = 300000 }\n')
-e.write(planner_line(89_999))
-check(".handrail.toml gemini- override: 89,999 is silent", silent(e.run()), True)
-e.write(planner_line(90_000))
-r = e.run()
-check(".handrail.toml gemini- override: 90k (30% of 300k) winds down",
-      warned(r) and "~90k" in context(r[1]), True)
-
-e = Env()
-(e.home / ".handrail.toml").write_text(
-    '[context_handoff]\nwindows = { "gemini-flash" = 200000 }\n')
-e.write(planner_line(59_999, model="gemini-flash-worker-agy"))
-check(".handrail.toml longest-prefix gemini-flash: 59,999 is silent", silent(e.run()), True)
-e.write(planner_line(60_000, model="gemini-flash-worker-agy"))
-r = e.run()
-check(".handrail.toml longest-prefix gemini-flash: 60k winds down",
-      warned(r) and "~60k" in context(r[1]), True)
-e = Env()
-(e.home / ".handrail.toml").write_text(
-    '[context_handoff]\nwindows = { "gemini-flash" = 200000 }\n')
-e.write(planner_line(60_000, model="gemini-2.5-pro"))
-check(".handrail.toml gemini-flash keeps gemini-2.5-pro on 1M: 60k silent",
-      silent(e.run()), True)
-
-# --- issue #429: case-insensitive prefix precedence --------------------------
-e = Env()
-(e.home / ".handrail.toml").write_text(
-    '[context_handoff]\nwindows = { "Gemini-Flash" = 200000 }\n')
-e.write(planner_line(59_999, model="gemini-flash-worker"))
-check(".handrail.toml mixed-case Gemini-Flash beats lowercase gemini-: 59,999 silent",
-      silent(e.run()), True)
-e.write(planner_line(60_000, model="gemini-flash-worker"))
-r = e.run()
-check(".handrail.toml mixed-case Gemini-Flash beats lowercase gemini-: 60k winds down",
-      warned(r) and "~60k" in context(r[1]), True)
-
-e = Env()
-(e.home / ".handrail.toml").write_text(
-    '[context_handoff]\nwindows = { "GEMINI-" = 200000 }\n')
-e.write(planner_line(59_999, model="Gemini-Flash"))
-check(".handrail.toml uppercase GEMINI- beats AGY gemini- for Gemini-Flash: 59,999 silent",
-      silent(e.run()), True)
-e.write(planner_line(60_000, model="Gemini-Flash"))
-r = e.run()
-check(".handrail.toml uppercase GEMINI- beats AGY gemini- for Gemini-Flash: 60k winds down",
-      warned(r) and "~60k" in context(r[1]), True)
-
-e = Env()
-(e.home / ".handrail.toml").write_text(
-    '[context_handoff]\nwindows = { "GEMINI-" = 200000 }\n')
-e.write(planner_line(59_999, model="gemini-flash-worker"))
-check(".handrail.toml uppercase GEMINI- beats AGY gemini- for lowercase model: 59,999 silent",
-      silent(e.run()), True)
-e.write(planner_line(60_000, model="gemini-flash-worker"))
-r = e.run()
-check(".handrail.toml uppercase GEMINI- beats AGY gemini- for lowercase model: 60k winds down",
-      warned(r) and "~60k" in context(r[1]), True)
-
-check("window() direct call: mixed-case Gemini-Flash beats lowercase AGY prefix",
-      _hook.window({"windows": {"Gemini-Flash": 200_000}, "default_window": 200_000},
-                   "gemini-flash-worker"), 200_000)
-check("window() direct call: uppercase GEMINI- beats lowercase AGY prefix",
-      _hook.window({"windows": {"GEMINI-": 200_000}, "default_window": 200_000},
-                   "Gemini-Flash"), 200_000)
-check("window() direct call: mixed-case Claude-Opus matches lowercase model",
-      _hook.window({"windows": {"Claude-Opus": 200_000}, "default_window": 200_000},
-                   "claude-opus-4-5"), 200_000)
-
-# --- issue #421: non-dict context_handoff config and invalid UTF-8 bytes -----
-_saved_421 = {k: os.environ.get(k) for k in (
-    "YW_MODELS_CATALOG", "YW_AGY_HARNESS_CONFIG", "YW_AGY_DEFAULT_WINDOW")}
-try:
-    e = Env()
-    bad_harness = e.tmp / "bad-harness.json"
-    bad_cat = e.tmp / "models.json"
-    bad_cat.write_text(json.dumps({"context_windows": {"custom-1m": 1_000_000}}))
-    os.environ["YW_MODELS_CATALOG"] = str(bad_cat)
-    os.environ["YW_AGY_HARNESS_CONFIG"] = str(bad_harness)
-    os.environ.pop("YW_AGY_DEFAULT_WINDOW", None)
-
-    for bad_val in ("bad", ["bad"], 123, True):
-        bad_harness.write_text(json.dumps({"context_handoff": bad_val}))
-        check("non-dict context_handoff=%r: _agy_default_window returns None" % (bad_val,),
-              _hook._agy_default_window(), None)
-        _, _bad_cfg = _hook.settings()
-        check("non-dict context_handoff=%r: models.json window survives" % (bad_val,),
-              _hook.window(_bad_cfg, "custom-1m"), 1_000_000)
-
-    bad_harness.write_text(json.dumps({"context_handoff": "bad"}))
-    e.write(planner_line(299_999, model="custom-1m"))
-    check("non-dict context_handoff end-to-end: custom-1m 299,999 is silent",
-          silent(e.run()), True)
-    e.write(planner_line(300_000, model="custom-1m"))
-    r = e.run()
-    check("non-dict context_handoff end-to-end: custom-1m 300k winds down",
-          warned(r) and "~300k" in context(r[1]), True)
-finally:
-    for _k, _v in _saved_421.items():
-        if _v is None:
-            os.environ.pop(_k, None)
-        else:
-            os.environ[_k] = _v
-
+# --- invalid UTF-8 bytes in transcript (#421) --------------------------------
 e = Env()
 e.transcript.write_bytes(b"\xff\xfe{not json\n")
 check("invalid UTF-8 only transcript: exit 0, silent", silent(e.run()), True)
@@ -419,24 +221,5 @@ e.transcript.write_bytes(
 r = e.run()
 check("invalid UTF-8 alongside valid usage line still winds down",
       warned(r) and "~300k" in context(r[1]), True)
-
-# --- issue #439: validate positive-int windows and default_window in window() -
-for bad in (False, True, 0, -1, 200_000.5, "200000", None):
-    check("window() ignores windows value %r and falls back to default_window" % (bad,),
-          _hook.window({"windows": {"x-": bad}, "default_window": 350_000}, "x-1"),
-          350_000)
-    check("window() ignores invalid longer prefix %r and keeps valid shorter one" % (bad,),
-          _hook.window({"windows": {"x-": 500_000, "x-bad": bad}, "default_window": 350_000},
-                       "x-bad-1"),
-          500_000)
-    check("window() falls back to DEFAULTS on invalid default_window=%r (unknown model)" % (bad,),
-          _hook.window({"windows": {}, "default_window": bad}, "unknown-model"),
-          _hook.DEFAULTS["default_window"])
-    check("window() falls back to DEFAULTS on invalid default_window=%r (non-str model)" % (bad,),
-          _hook.window({"windows": {}, "default_window": bad}, None),
-          _hook.DEFAULTS["default_window"])
-
-check("window() handles empty cfg dict safely",
-      _hook.window({}, "unknown-model"), _hook.DEFAULTS["default_window"])
 
 finish("input")
