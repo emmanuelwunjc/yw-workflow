@@ -3,6 +3,8 @@
 
 Usage:
   python3 agy/sync.py [--check | --dry-run | --apply] \
+    [--profile core-bot|dev-loop] [--preset NAME] [--skills CSV] \
+    [--bot NAME] [--bot-home PATH] \
     [--scope global|bots|agents|repos|all] \
     [--resolve abort|prefer-cc|prefer-agy] \
     [--fast-forward-only] [--config PATH] [--json]
@@ -23,13 +25,20 @@ sys.dont_write_bytecode = True
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from sync_global import apply_global_plan, plan_global  # noqa: E402
+from sync_global import (  # noqa: E402
+    DEFAULT_CORE_BOT_SKILLS,
+    PROFILES,
+    _load_tools_models,
+    apply_global_plan,
+    plan_global,
+)
 from sync_scopes import apply_bots_plan, plan_agents, plan_bots, plan_repos  # noqa: E402
 from sync_state import (  # noqa: E402
     ValidationError,
     expand_path,
     load_json_strict,
     load_state,
+    make_unit,
     save_state,
 )
 
@@ -42,6 +51,33 @@ def parse_args(argv=None):
     mode.add_argument("--check", action="store_true", help="Read-only drift and conflict check (default).")
     mode.add_argument("--dry-run", action="store_true", help="Show planned changes without writing.")
     mode.add_argument("--apply", action="store_true", help="Apply safe changes and update sync-state.json.")
+    parser.add_argument(
+        "--profile",
+        choices=PROFILES,
+        default="dev-loop",
+        help="Sync profile: core-bot or dev-loop (default: dev-loop).",
+    )
+    parser.add_argument(
+        "--preset",
+        default=None,
+        help="Model preset name from tools/models.json (defaults to agy-3tier under core-bot).",
+    )
+    parser.add_argument(
+        "--skills",
+        default=None,
+        help="Comma-separated starter skill names to link/register.",
+    )
+    parser.add_argument(
+        "--bot",
+        default=None,
+        help="Target a specific Orca bot by name or id.",
+    )
+    parser.add_argument(
+        "--bot-home",
+        type=Path,
+        default=None,
+        help="Target a specific bot home directory non-destructively.",
+    )
     parser.add_argument(
         "--scope",
         choices=("global", "bots", "agents", "repos", "all"),
@@ -74,7 +110,10 @@ def _selected_scopes(scope):
 
 
 def _format_human(report):
-    lines = [f"mode={report['mode']} scope={report['scope']} exit={report['exit_code']}"]
+    lines = [
+        f"mode={report['mode']} profile={report.get('profile', 'dev-loop')} "
+        f"scope={report['scope']} exit={report['exit_code']}"
+    ]
     for u in report["units"]:
         tag = u["status"].upper().ljust(8)
         direction = f" [{u['direction']}]" if u.get("direction") else ""
@@ -83,19 +122,39 @@ def _format_human(report):
         lines.append("applied:")
         for item in report["applied"]:
             lines.append(f"  + {item}")
+    if report.get("bot_steps"):
+        lines.extend(["", *report["bot_steps"]])
     return "\n".join(lines)
+
+
+def _parse_skills_csv(raw_csv, profile):
+    if raw_csv is not None:
+        return [s.strip() for s in raw_csv.split(",") if s.strip()]
+    if profile == "core-bot":
+        return list(DEFAULT_CORE_BOT_SKILLS)
+    return None
 
 
 def run(argv=None):
     args = parse_args(argv)
     mode = "apply" if args.apply else ("dry-run" if args.dry_run else "check")
     resolve = "abort" if args.fast_forward_only else args.resolve
+    selected_skills = _parse_skills_csv(args.skills, args.profile)
 
     try:
         config_path = args.config.expanduser()
         if not config_path.is_file():
             raise ValidationError(f"config file does not exist: {config_path}")
         conf = load_json_strict(config_path)
+        if args.preset is not None:
+            ym_mod, _, _ = _load_tools_models()
+            if ym_mod is None:
+                raise ValidationError("tools/models.json unavailable for --preset")
+            cat = ym_mod.load_catalog()
+            if args.preset not in cat["presets"]:
+                raise ValidationError(
+                    f"unknown preset: {args.preset} (available: {', '.join(sorted(cat['presets']))})"
+                )
         state_dir = expand_path((conf.get("paths") or {}).get("state") or "~/.gemini/yw-harness-state")
         state_path = state_dir / "sync-state.json"
         state = load_state(state_path)
@@ -104,17 +163,52 @@ def run(argv=None):
         plans = {}
         # Phase 1: validate and plan ALL requested scopes before writing a single byte.
         if "global" in scopes:
-            plans["global"] = plan_global(conf, state, resolve=resolve, config_path=config_path)
+            plans["global"] = plan_global(
+                conf,
+                state,
+                resolve=resolve,
+                config_path=config_path,
+                profile=args.profile,
+                preset_name=args.preset,
+                selected_skills=selected_skills,
+            )
         if "bots" in scopes:
-            plans["bots"] = plan_bots(conf, state, resolve=resolve, global_plan=plans.get("global"))
+            plans["bots"] = plan_bots(
+                conf,
+                state,
+                resolve=resolve,
+                global_plan=plans.get("global"),
+                profile=args.profile,
+                selected_skills=selected_skills,
+                bot_name=args.bot,
+                bot_home=args.bot_home,
+            )
         if "agents" in scopes:
             bots_list = plans["bots"]["discovered"] if "bots" in plans else None
-            plans["agents"] = plan_agents(conf, state, bots_list=bots_list)
+            effective_preset = args.preset if args.preset is not None else (
+                "agy-3tier" if args.profile == "core-bot" else None
+            )
+            plans["agents"] = plan_agents(
+                conf,
+                state,
+                bots_list=bots_list,
+                profile=args.profile,
+                preset_name=effective_preset,
+            )
         if "repos" in scopes:
-            plans["repos"] = plan_repos(conf, state, global_plan=plans.get("global"))
+            if args.profile == "core-bot" and args.scope == "all":
+                plans["repos"] = {
+                    "scope": "repos",
+                    "units": [make_unit("repos", "profile", "skipped", "repo bridging skipped under core-bot profile")],
+                    "ops": [],
+                    "state_updates": {},
+                }
+            else:
+                plans["repos"] = plan_repos(conf, state, global_plan=plans.get("global"))
     except ValidationError as err:
         report = {
             "mode": mode,
+            "profile": args.profile,
             "scope": args.scope,
             "exit_code": 3,
             "error": str(err),
@@ -160,14 +254,18 @@ def run(argv=None):
     else:
         exit_code = 0
 
+    bot_steps = (plans.get("global") or {}).get("bot_steps") or []
     report = {
         "mode": mode,
+        "profile": args.profile,
         "scope": args.scope,
         "resolve": resolve,
         "exit_code": exit_code,
         "units": all_units,
         "applied": applied,
     }
+    if bot_steps:
+        report["bot_steps"] = bot_steps
     if args.as_json:
         print(json.dumps(report, indent=2))
     else:
