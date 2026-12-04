@@ -846,11 +846,12 @@ def main():
                 assert expected_sk in repo_sk_entry["include_only"]
                 assert (bot_home / ".agents" / "skills" / expected_sk).resolve() == (ROOT / "skills" / expected_sk).resolve()
 
-        # Verify paths.json disables english_only and ste_guard.
+        # Verify paths.json disables english_only, ste_guard, and default_negation.
         cb_paths = json.loads(
             (cb_home / ".gemini" / "config" / "plugins" / "yw-harness" / "paths.json").read_text(encoding="utf-8")
         )
         assert cb_paths["english_only"] is None
+        assert cb_paths["default_negation"] is False
         assert cb_paths["enable_ste_guard"] is False
 
         # Verify ~/.handrail.toml core-bot switches + preserved sections + backup.
@@ -862,8 +863,12 @@ def main():
         for active_key in ("no_email_send", "pii_env_guard", "model_rule", "context_handoff", "bot_handover"):
             assert f"{active_key} = true" in hr_after, f"{active_key} must be enabled in ~/.handrail.toml"
         for off_key in (
+            "em_dash",
+            "negation",
+            "git_safety",
             "require_review",
-            "require_code_review",
+            "ai_attribution",
+            "zsh_traps",
             "issue_first_guard",
             "handoff_freshness",
             "ste_guard",
@@ -871,6 +876,7 @@ def main():
             "slack_language",
         ):
             assert f"{off_key} = false" in hr_after, f"{off_key} must be disabled in ~/.handrail.toml"
+        assert "require_code_review" not in hr_after
 
         # Verify SOUL.md, MEMORY.md, custom memory, and docs untouched; starter memory seeded.
         assert (bot_home / "SOUL.md").read_text(encoding="utf-8") == soul_orig
@@ -964,6 +970,56 @@ def main():
             capture_output=True, text=True, env=cb_env,
         )
         assert r_notoml_bad.returncode == 3, f"malformed TOML without tomllib must exit 3, got {r_notoml_bad.returncode}"
+
+        # Regression: multi-line arrays, triple-quoted strings, and [[items]] after [rules]
+        # parse without error under Python 3.9 fallback and _merge_handrail_toml keeps [[items]] intact.
+        complex_toml = (
+            "[rules]\n"
+            "negation = false\n\n"
+            "[[items]]\n"
+            "name = \"a\"\n"
+            "require_review = true\n\n"
+            "[pii_env_guard]\n"
+            "allow_patterns = [\n"
+            "  \"foo\",\n"
+            "  \"bar\",\n"
+            "]\n\n"
+            "[notes]\n"
+            "body = \"\"\"\n"
+            "hello\n"
+            "[rules]\n"
+            "require_review = true\n"
+            "\"\"\"\n"
+            "raw = '''\n"
+            "literal \\n text\n"
+            "'''\n"
+        )
+        cb_state_doc = json.loads(cb_state_file.read_text(encoding="utf-8"))
+        cb_state_doc.get("units", {}).pop("global:handrail", None)
+        cb_state_file.write_text(json.dumps(cb_state_doc, indent=2) + "\n", encoding="utf-8")
+        cb_handrail.write_text(complex_toml, encoding="utf-8")
+        r_complex = subprocess.run(
+            [
+                sys.executable, "-c", no_toml_script, str(SYNC_PY),
+                "--apply", "--profile", "core-bot", "--bot", "demo-named-bot",
+                "--config", str(cb_conf_path),
+            ],
+            capture_output=True, text=True, env=cb_env,
+        )
+        assert r_complex.returncode == 0, f"complex TOML apply failed: {r_complex.stdout}\n{r_complex.stderr}"
+        merged_complex = cb_handrail.read_text(encoding="utf-8")
+        rules_part, items_part = merged_complex.split("[[items]]", 1)
+        assert "require_review = false" in rules_part
+        assert "name = \"a\"\nrequire_review = true" in items_part
+        assert "model_rule = true" not in items_part
+        assert "allow_patterns = [\n  \"foo\",\n  \"bar\",\n]" in merged_complex
+        assert 'body = """\nhello\n[rules]\nrequire_review = true\n"""' in merged_complex
+        assert "raw = '''\nliteral \\n text\n'''" in merged_complex
+
+        # Verify shared _parse_handrail_rules matches tomllib on Python 3.11+ too.
+        import sync_global
+        parsed_rules = sync_global._parse_handrail_rules(complex_toml, cb_handrail)
+        assert parsed_rules == {"negation": False}, parsed_rules
 
     print("agy sync self-test passed")
 

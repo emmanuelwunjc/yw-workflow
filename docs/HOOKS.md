@@ -193,10 +193,17 @@ branch-protection decision, and it belongs with the people who own the branch.
 
 ## Config
 
-**Read this first: only `claude-md-guard.py`, `no-ai-attribution.py`,
+**Read this first: in Claude Code, `claude-md-guard.py`, `no-ai-attribution.py`,
 `context-handoff.py`, `bot-handover.py`, `zsh-trap-guard.py`,
-`slack-language.py`, `model-rule.py` and `pii-env-guard.py` consult the config today.** The `[rules]` switches and
-`policy_doc` work for the first two,
+`slack-language.py`, `model-rule.py`, `pii-env-guard.py`, and
+`no-email-send.py` consult `.handrail.toml` directly; under `agy/hook.py`, all
+global pre, stop, and session-start guards (`em_dash`, `negation`,
+`ask_user_question`, `git_safety`, `require_review`, `ai_attribution`,
+`handoff_freshness`, `issue_first_guard`, `ste_guard`, `english_only`,
+`no_email_send`, `zsh_traps`, `slack_language`, `pii_env_guard`,
+`context_handoff`, `bot_handover`, `model_rule`) honor their `[rules]`
+switches.** The `[rules]` switches and `policy_doc` work for
+`claude-md-guard.py`, `no-ai-attribution.py`, and `no-email-send.py`,
 `context-handoff.py` reads its switch and its `[context_handoff]` values,
 `bot-handover.py` reads its switch, its `[bot_handover]` values and
 the `[context_handoff]` values that set its limit,
@@ -206,9 +213,11 @@ switch, `policy_doc`, and `[pii_env_guard] allow_patterns`.
 The other value keys below are parsed and are not yet read by any guard, so
 `trivial_lines` and `protected` change nothing until the unit that wires them
 lands. `git-safety-guard.sh` still hardcodes `main` and `master`, and
-`require-code-review.py` still hardcodes 25 lines. The CI half is not wired
-either: the action runs the guards' `scan` entry points, which never read a
-config.
+`require-code-review.py` still hardcodes 25 lines. When run directly in Claude
+Code, `git-safety-guard.sh`, `require-code-review.py`, and
+`handoff-freshness.py` do not read `[rules]` switches yet. The CI half is not
+wired either: the action runs the guards' `scan` entry points, which never read
+a config.
 
 Every rule is on by default except two. Negation-then-correction is the one
 heuristic with known false positives. `slack_language` is off because a team
@@ -273,9 +282,11 @@ Block messages explain their rule on their own terms and append `See
 <policy_doc>.` only when that file is configured and present. A citation
 pointing at a file the reader does not have is worse than none.
 
-Where tomllib is missing (Python before 3.11), `.handrail.json` is read instead.
-With both files present a session reads the TOML and warns. The CI half of that
-rule, which fails the job instead, is written and not yet wired.
+On Python 3.9 and 3.10 (where `tomllib` is absent), `handrail_config.py` parses
+`.handrail.toml` using a shared stdlib-only TOML fallback, and `.handrail.json`
+remains supported. With both files present a session reads the TOML and warns.
+The CI half of that rule, which fails the job instead, is written and not yet
+wired.
 
 Repo-controlled text is kept out of block messages, because a guard's stderr is
 handed to the model as the reason it was blocked and anything in it reads as an

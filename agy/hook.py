@@ -277,7 +277,46 @@ def run_agy_model_rule(script, data):
     return None
 
 
-def _global_pre_guards(p, payload):
+def _load_handrail_config(p):
+    """Import hooks/handrail_config.py from the configured hooks directory."""
+    hooks_dir = p.get("hooks")
+    if not hooks_dir:
+        return None
+    hc_path = hooks_dir / "handrail_config.py"
+    if not hc_path.is_file():
+        return None
+    hooks_str = str(hooks_dir)
+    if hooks_str not in sys.path:
+        sys.path.insert(0, hooks_str)
+    import handrail_config
+    return handrail_config
+
+
+def _load_policy(p, cwd=None):
+    """Return (handrail_config_module, Config | None), failing safe to defaults."""
+    hc = _load_handrail_config(p)
+    if hc is None:
+        return None, None
+    try:
+        return hc, hc.load(cwd=cwd)
+    except Exception as exc:
+        sys.stderr.write(
+            "handrail: config unreadable (%s), enforcing defaults\n"
+            % hc.safe_error(exc)
+        )
+        return hc, None
+
+
+def _rule_enabled(hc, policy, rule, default=True):
+    """True when rule is enabled by policy, falling back to DEFAULTS on error."""
+    if policy is not None:
+        return policy.enabled(rule)
+    if hc is not None and rule in hc.DEFAULTS:
+        return hc.DEFAULTS[rule]
+    return default
+
+
+def _global_pre_guards(p, payload, hc=None, policy=None):
     """Return ordered guard scripts to run for one Claude-shaped payload."""
     tool = payload["tool_name"]
     hooks_dir = p.get("hooks")
@@ -289,33 +328,49 @@ def _global_pre_guards(p, payload):
         if path and path.is_file():
             guards.append(path)
 
+    no_email_script = None
+    if claude_dir and (claude_dir / "no-email-send.py").is_file():
+        no_email_script = claude_dir / "no-email-send.py"
+    elif hooks_dir and (hooks_dir / "no-email-send.py").is_file():
+        no_email_script = hooks_dir / "no-email-send.py"
+
     if tool in ("Write", "Edit", "NotebookEdit"):
-        if p.get("english_only"):
+        if p.get("english_only") and _rule_enabled(hc, policy, "english_only", True):
             guards.append(p["english_only"])
-        if hooks_dir:
+        if hooks_dir and _rule_enabled(hc, policy, "pii_env_guard", True):
             add_optional(hooks_dir / "pii-env-guard.py")
     elif tool == "Bash":
         if from_workflow:
             if hooks_dir:
-                guards.append(hooks_dir / "no-ai-attribution.py")
-                add_optional(hooks_dir / "pii-env-guard.py")
-            if claude_dir:
-                add_optional(claude_dir / "no-email-send.py")
+                if _rule_enabled(hc, policy, "ai_attribution", True):
+                    guards.append(hooks_dir / "no-ai-attribution.py")
+                if _rule_enabled(hc, policy, "pii_env_guard", True):
+                    add_optional(hooks_dir / "pii-env-guard.py")
+            if _rule_enabled(hc, policy, "no_email_send", True):
+                add_optional(no_email_script)
         else:
-            if p.get("english_only"):
+            if p.get("english_only") and _rule_enabled(hc, policy, "english_only", True):
                 guards.append(p["english_only"])
             if hooks_dir:
-                guards.append(hooks_dir / "no-ai-attribution.py")
-                guards.append(hooks_dir / "git-safety-guard.sh")
-                for opt in ("require-code-review.py", "slack-language.py",
-                            "zsh-trap-guard.py", "pii-env-guard.py"):
-                    add_optional(hooks_dir / opt)
+                if _rule_enabled(hc, policy, "ai_attribution", True):
+                    guards.append(hooks_dir / "no-ai-attribution.py")
+                if _rule_enabled(hc, policy, "git_safety", True):
+                    guards.append(hooks_dir / "git-safety-guard.sh")
+                for opt, rule_key, default_on in (
+                    ("require-code-review.py", "require_review", True),
+                    ("slack-language.py", "slack_language", False),
+                    ("zsh-trap-guard.py", "zsh_traps", True),
+                    ("pii-env-guard.py", "pii_env_guard", True),
+                ):
+                    if _rule_enabled(hc, policy, rule_key, default_on):
+                        add_optional(hooks_dir / opt)
+            if _rule_enabled(hc, policy, "no_email_send", True):
+                add_optional(no_email_script)
             if claude_dir:
-                for opt in ("no-email-send.py", "github-pause.py"):
-                    add_optional(claude_dir / opt)
+                add_optional(claude_dir / "github-pause.py")
     elif tool.startswith("mcp__"):
-        if claude_dir:
-            add_optional(claude_dir / "no-email-send.py")
+        if _rule_enabled(hc, policy, "no_email_send", True):
+            add_optional(no_email_script)
     return guards
 
 
@@ -342,8 +397,13 @@ def pre(data):
                 reason = run_agy_model_rule(model_rule, data)
                 if reason:
                     return {"decision": "deny", "reason": reason}
+        policy_cache = {}
         for payload in calls:
-            for guard in _global_pre_guards(p, payload):
+            cwd_key = payload["cwd"]
+            if cwd_key not in policy_cache:
+                policy_cache[cwd_key] = _load_policy(p, cwd=cwd_key)
+            hc, policy = policy_cache[cwd_key]
+            for guard in _global_pre_guards(p, payload, hc=hc, policy=policy):
                 reason, warning = run_guard(guard, payload)
                 if warning:
                     print(f"[hook warning] {warning}", file=sys.stderr)
@@ -466,8 +526,9 @@ def turn_entries(transcript, cwd=None):
     return entries
 
 
-def _user_explicitly_set_negation():
+def _user_explicitly_set_negation(p):
     """True when ~/.handrail.toml or ~/.handrail.json explicitly configures negation."""
+    hc = _load_handrail_config(p)
     home = Path.home()
     for name in (".handrail.toml", ".handrail.json"):
         cfg = home / name
@@ -477,6 +538,8 @@ def _user_explicitly_set_negation():
             text = cfg.read_text(encoding="utf-8")
             if name.endswith(".json"):
                 parsed = json.loads(text)
+            elif hc is not None:
+                parsed = hc.parse_toml(text)
             else:
                 import tomllib
                 parsed = tomllib.loads(text)
@@ -498,7 +561,7 @@ def _run_claude_md_guard(p, transcript_file, session_id, stop_hook_active):
     hc = getattr(guard, "handrail_config", None)
     orig_neg = hc.DEFAULTS.get("negation") if hc else None
     changed_neg = False
-    if hc and p.get("default_negation", True) and not _user_explicitly_set_negation():
+    if hc and p.get("default_negation", True) and not _user_explicitly_set_negation(p):
         hc.DEFAULTS["negation"] = True
         changed_neg = True
     try:
@@ -706,6 +769,7 @@ def stop(data):
     try:
         if cwd and os.path.isdir(cwd):
             os.chdir(cwd)
+        hc, policy = _load_policy(p, cwd=cwd or old_cwd)
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8") as fh:
             fh.writelines(json.dumps(e) + "\n" for e in entries)
             fh.flush()
@@ -740,7 +804,7 @@ def stop(data):
                         print(f"agy stop orca-final-language failed: {err}", file=sys.stderr)
 
                 ifg = claude_dir / "issue-first-guard.py"
-                if ifg.is_file():
+                if ifg.is_file() and _rule_enabled(hc, policy, "issue_first_guard", True):
                     try:
                         blk, advisory = _run_stop_script(ifg, ["check"], stop_payload, cwd)
                         if advisory:
@@ -752,7 +816,12 @@ def stop(data):
 
                 ste = claude_dir / "ste-guard.py"
                 ste_off = (Path.home() / ".claude" / ".ste-off").exists() or os.environ.get("STE_OFF") == "1"
-                if ste.is_file() and p.get("enable_ste_guard", True) and not ste_off:
+                if (
+                    ste.is_file()
+                    and p.get("enable_ste_guard", True)
+                    and _rule_enabled(hc, policy, "ste_guard", True)
+                    and not ste_off
+                ):
                     try:
                         blk, advisory = _run_stop_script(ste, ["check"], stop_payload, cwd)
                         if advisory:
@@ -765,7 +834,7 @@ def stop(data):
             hooks_dir = p.get("hooks")
             if hooks_dir:
                 hf = hooks_dir / "handoff-freshness.py"
-                if hf.is_file():
+                if hf.is_file() and _rule_enabled(hc, policy, "handoff_freshness", True):
                     try:
                         blk, advisory = _run_stop_script(hf, [], stop_payload, cwd)
                         if advisory:
@@ -776,7 +845,13 @@ def stop(data):
                         print(f"agy stop handoff-freshness failed: {err}", file=sys.stderr)
 
                 ch = hooks_dir / "context-handoff.py"
-                if ch.is_file() and isinstance(transcript_path, str) and transcript_path and os.path.isfile(transcript_path):
+                if (
+                    ch.is_file()
+                    and _rule_enabled(hc, policy, "context_handoff", True)
+                    and isinstance(transcript_path, str)
+                    and transcript_path
+                    and os.path.isfile(transcript_path)
+                ):
                     ch_payload = dict(stop_payload, transcript_path=transcript_path)
                     if isinstance(data.get("modelName"), str) and data["modelName"] and data["modelName"] != "auto":
                         ch_payload["model_name"] = data["modelName"]
@@ -984,7 +1059,13 @@ def session_start(data):
         messages.extend(_repo_bridge_messages(cwd))
         hooks_dir = p.get("hooks")
         if hooks_dir and cwd and os.path.isdir(cwd):
-            for name in ("handoff-freshness.py", "unpushed-branches.py"):
+            hc, policy = _load_policy(p, cwd=cwd)
+            for name, rule_key in (
+                ("handoff-freshness.py", "handoff_freshness"),
+                ("unpushed-branches.py", None),
+            ):
+                if rule_key and not _rule_enabled(hc, policy, rule_key, True):
+                    continue
                 script = hooks_dir / name
                 if script.is_file():
                     try:
