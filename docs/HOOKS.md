@@ -33,6 +33,13 @@ and `surface`:
   `gemini-4-neon` at `high` effort in terminal, and Claude Code subagents stay
   on Claude (`sonnet`, and `opus` for `Plan`). Per-bot exceptions can also be
   configured under `bots` in `tools/models.json`.
+- `agy-3tier`: 3-tier Antigravity preset. Tier 1 (`bot`, `automation`) runs
+  Antigravity `gemini-pro-orchestrator-neon` in chat (`automations_follow_bot: true`).
+  Tier 2 (`plan`, `grill`, `orchestrator`, and `Plan` subagents) runs
+  Antigravity `gemini-4-neon` at `high` effort in terminal. Tier 3 (`worker`,
+  `reviewer`, `cli`, and `subagent`) runs Antigravity `gemini-4-hydrogen` at
+  `high` effort in terminal, syncing `~/.gemini/antigravity-cli/settings.json`
+  to `Gemini 4 Hydrogen (High)`.
 
 `yw-models` also syncs the `cli` role to `~/.claude/settings.json` or
 `~/.gemini/antigravity-cli/settings.json` (using display model mappings from

@@ -8,8 +8,10 @@ import re
 import subprocess
 from pathlib import Path
 
+from sync_global import valid_skill_frontmatter
 from sync_state import (
     REPO_ROOT,
+    ValidationError,
     backup_once,
     classify_3way,
     dump_json,
@@ -122,9 +124,23 @@ def is_uncustomized_legacy_bot_hook(path):
     return bool(funcs) and funcs <= LEGACY_BOT_HOOK_FUNCS
 
 
-def _discover_bots(conf):
+def _discover_bots(conf, bot_name=None, bot_home=None):
     bots_cfg = conf.get("bots") or {}
     bots_dir = expand_path(bots_cfg.get("dir") or "~/.orca/bots")
+    if bot_home is not None:
+        bh = expand_path(bot_home)
+        if not bh.is_dir():
+            raise ValidationError(f"bot home does not exist: {bh}")
+        bjson = bh / "bot.json"
+        meta = load_json_strict(bjson, allow_empty=True) or {}
+        entry = {
+            "id": bh.name,
+            "name": str(bot_name or meta.get("name") or bh.name),
+            "agent": str(meta.get("agent") or meta.get("agentId") or "antigravity"),
+            "path": bh,
+        }
+        return [entry], "bot-home"
+
     # Map bot UUIDs and folder names from local ~/.orca/bots/*/bot.json.
     id_to_dir = {}
     local_meta = {}
@@ -143,12 +159,13 @@ def _discover_bots(conf):
     raw, err = _run_orca_json(["bot", "list"], "ORCA_BOTS_JSON")
     items = _extract_list(raw, "bots")
     discovered = []
+    source_note = f"fallback ({err})" if err else "fallback"
     if items is not None:
         for item in items:
             if not isinstance(item, dict):
                 continue
             raw_id = str(item.get("id") or item.get("folder") or "").strip()
-            bot_name = str(item.get("name") or raw_id).strip()
+            bot_label = str(item.get("name") or raw_id).strip()
             path_str = item.get("path") or item.get("dir") or item.get("directory")
             if path_str:
                 bot_path = Path(path_str).expanduser()
@@ -160,21 +177,42 @@ def _discover_bots(conf):
                 continue
             discovered.append({
                 "id": bot_path.name,
-                "name": bot_name,
+                "name": bot_label,
                 "agent": str(item.get("agent") or item.get("agentId") or ""),
                 "path": bot_path,
             })
-        return discovered, "orca"
+        source_note = "orca"
+    else:
+        # Fallback: scan ~/.orca/bots/*/bot.json
+        for bdir, meta in local_meta.items():
+            discovered.append({
+                "id": bdir.name,
+                "name": str(meta.get("name") or bdir.name),
+                "agent": str(meta.get("agent") or meta.get("agentId") or "antigravity"),
+                "path": bdir,
+            })
 
-    # Fallback: scan ~/.orca/bots/*/bot.json
-    for bdir, meta in local_meta.items():
-        discovered.append({
-            "id": bdir.name,
-            "name": str(meta.get("name") or bdir.name),
-            "agent": str(meta.get("agent") or meta.get("agentId") or "antigravity"),
-            "path": bdir,
-        })
-    return discovered, f"fallback ({err})" if err else "fallback"
+    if bot_name is not None:
+        if not bot_name or bot_name in (".", "..") or "/" in bot_name or "\\" in bot_name:
+            raise ValidationError(f"invalid bot name: {bot_name!r}")
+        matched = [
+            b for b in discovered
+            if b["id"] == bot_name or b["name"] == bot_name or b["path"].name == bot_name
+        ]
+        if matched:
+            return matched, source_note
+        cand = bots_dir / bot_name
+        if cand.is_dir():
+            meta = load_json_strict(cand / "bot.json", allow_empty=True) or {}
+            return [{
+                "id": cand.name,
+                "name": str(meta.get("name") or cand.name),
+                "agent": str(meta.get("agent") or meta.get("agentId") or "antigravity"),
+                "path": cand,
+            }], "bot-dir"
+        raise ValidationError(f"bot not found: {bot_name} (under {bots_dir})")
+
+    return discovered, source_note
 
 
 def _global_harness_active(conf, global_plan=None):
@@ -207,11 +245,24 @@ def _scan_claude_refs(bot_path):
     return hits
 
 
-def plan_bots(conf, state, resolve="abort", global_plan=None):
-    """Scope 2 (bots): agy-notes.md, skill symlink parity, legacy bot_hook retirement, ref audit."""
-    bots, source_note = _discover_bots(conf)
+def plan_bots(
+    conf,
+    state,
+    resolve="abort",
+    global_plan=None,
+    profile="dev-loop",
+    selected_skills=None,
+    bot_name=None,
+    bot_home=None,
+):
+    """Scope 2 (bots): agy-notes.md, starter skills, symlink parity, legacy bot_hook retirement, ref audit."""
+    bots, source_note = _discover_bots(conf, bot_name=bot_name, bot_home=bot_home)
     bots_cfg = conf.get("bots") or {}
     notes_rel = bots_cfg.get("notes_rel") or ".agents/rules/agy-notes.md"
+    repo_skills_raw = (conf.get("skills") or {}).get("auto_discover_repo") or "${REPO_ROOT}/skills"
+    repo_skills_dir = expand_path(repo_skills_raw)
+    if selected_skills is not None and not repo_skills_dir.is_dir():
+        raise ValidationError(f"configured repo skills dir does not exist: {repo_skills_dir}")
     harness_ready = _global_harness_active(conf, global_plan=global_plan)
     units_state = state.get("units") or {}
     plan = {"scope": "bots", "units": [], "ops": [], "state_updates": {}, "discovered": bots}
@@ -220,13 +271,15 @@ def plan_bots(conf, state, resolve="abort", global_plan=None):
         plan["units"].append(make_unit("bots", "discovery", "in_sync", f"0 local bots found ({source_note})"))
         return plan
 
+    templates_mem = REPO_ROOT / "skills" / "orca-bot" / "templates" / "memory"
+
     for bot in bots:
         bid = bot["id"]
         bpath = bot["path"]
         agent = bot["agent"].lower()
 
         # 1. .agents/rules/agy-notes.md (for antigravity bots, 3-way hash protected).
-        if agent in ("antigravity", "agy", ""):
+        if agent in ("antigravity", "agy", "") or bot_home is not None or bot_name is not None:
             notes_path = bpath / notes_rel
             wanted_notes = _render_bot_notes(bot["name"])
             cc_h = sha256_text(wanted_notes)
@@ -262,14 +315,92 @@ def plan_bots(conf, state, resolve="abort", global_plan=None):
                     f"{notes_path} differs from template; pass --resolve prefer-cc|prefer-agy",
                 ))
 
+        # 1b. Selected starter skill symlinks in .agents/skills/ (non-destructive).
+        agy_sdir = bpath / ".agents" / "skills"
+        managed_starter = set()
+        if selected_skills is not None:
+            linked_ok = 0
+            missing_starter = []
+            for sname in selected_skills:
+                src_skill = repo_skills_dir / sname
+                skill_md = src_skill / "SKILL.md"
+                if not (src_skill.is_dir() and skill_md.is_file() and valid_skill_frontmatter(skill_md)):
+                    missing_starter.append(sname)
+                    continue
+                managed_starter.add(sname)
+                dst_link = agy_sdir / sname
+                target = src_skill.resolve()
+                if dst_link.is_symlink():
+                    try:
+                        if dst_link.exists() and dst_link.resolve() == target:
+                            linked_ok += 1
+                            continue
+                    except OSError:
+                        pass
+                    plan["units"].append(make_unit(
+                        "bots", f"{bid}:skill:{sname}", "drift",
+                        f"link .agents/skills/{sname} -> {target}",
+                        direction="cc->agy",
+                    ))
+                    plan["ops"].append({"kind": "repair_symlink", "link": dst_link, "target": target})
+                elif dst_link.exists():
+                    plan["units"].append(make_unit(
+                        "bots", f"{bid}:skill:{sname}", "warning",
+                        f"{dst_link} exists as non-symlink; preserved",
+                    ))
+                else:
+                    plan["units"].append(make_unit(
+                        "bots", f"{bid}:skill:{sname}", "drift",
+                        f"link .agents/skills/{sname} -> {target}",
+                        direction="cc->agy",
+                    ))
+                    plan["ops"].append({"kind": "repair_symlink", "link": dst_link, "target": target})
+            if linked_ok:
+                plan["units"].append(make_unit(
+                    "bots", f"{bid}:starter-skills", "in_sync",
+                    f"{linked_ok} starter skill(s) linked",
+                ))
+            if missing_starter:
+                plan["units"].append(make_unit(
+                    "bots", f"{bid}:skills-missing", "warning",
+                    f"starter skill(s) absent on disk (skipped): {', '.join(missing_starter)}",
+                ))
+
+        # 1c. Seed missing starter memory/*.md templates without touching SOUL.md or MEMORY.md.
+        if (profile == "core-bot" or bot_name is not None or bot_home is not None) and templates_mem.is_dir():
+            bot_mem = bpath / "memory"
+            if bot_mem.exists() and not bot_mem.is_dir():
+                raise ValidationError(f"{bot_mem} is a plain file; expected directory")
+            seeded_ok = 0
+            for src_mem in sorted(templates_mem.glob("*.md")):
+                dst_mem = bot_mem / src_mem.name
+                if dst_mem.exists() or dst_mem.is_symlink():
+                    seeded_ok += 1
+                    continue
+                plan["units"].append(make_unit(
+                    "bots", f"{bid}:memory:{src_mem.name}", "drift",
+                    f"seed {dst_mem}", direction="cc->agy",
+                ))
+                plan["ops"].append({
+                    "kind": "write_new_file",
+                    "path": dst_mem,
+                    "content": src_mem.read_text(encoding="utf-8"),
+                })
+            if seeded_ok:
+                plan["units"].append(make_unit(
+                    "bots", f"{bid}:memory", "in_sync",
+                    f"{seeded_ok} starter memory file(s) present",
+                ))
+
         # 2. Skill symlink parity (.claude/skills <-> .agents/skills) + broken link repair.
         cc_sdir = bpath / ".claude" / "skills"
-        agy_sdir = bpath / ".agents" / "skills"
         local_skills = bpath / "skills"
         cc_names = {p.name: p for p in cc_sdir.iterdir()} if cc_sdir.is_dir() else {}
         agy_names = {p.name: p for p in agy_sdir.iterdir()} if agy_sdir.is_dir() else {}
 
         for sname in sorted(set(cc_names) | set(agy_names)):
+            if sname in managed_starter:
+                continue
             cc_p = cc_names.get(sname)
             agy_p = agy_names.get(sname)
             cc_broken = cc_p is not None and cc_p.is_symlink() and not cc_p.exists()
@@ -297,6 +428,8 @@ def plan_bots(conf, state, resolve="abort", global_plan=None):
                 continue
 
             if cc_broken:
+                if profile == "core-bot":
+                    continue
                 if agy_p is not None and agy_p.exists():
                     plan["units"].append(make_unit(
                         "bots", f"{bid}:skill:{sname}", "drift",
@@ -321,7 +454,7 @@ def plan_bots(conf, state, resolve="abort", global_plan=None):
                     "link": agy_sdir / sname,
                     "target": cc_p.resolve(),
                 })
-            elif agy_p is not None and cc_p is None and (agy_p / "SKILL.md").is_file():
+            elif profile != "core-bot" and agy_p is not None and cc_p is None and (agy_p / "SKILL.md").is_file():
                 plan["units"].append(make_unit(
                     "bots", f"{bid}:skill:{sname}", "drift",
                     f"agy -> cc link .claude/skills/{sname}", direction="agy->cc",
@@ -421,6 +554,11 @@ def apply_bots_plan(plan, state):
                 applied.append(f"wrote {op['path']}" + (f" (backup {bak.name})" if bak else ""))
             if op.get("unit_key"):
                 units_state[op["unit_key"]] = op["state_val"]
+        elif kind == "write_new_file":
+            dst = op["path"]
+            if not dst.exists() and not dst.is_symlink():
+                put_file(dst, op["content"])
+                applied.append(f"wrote {dst}")
         elif kind == "repair_symlink":
             link = op["link"]
             link.parent.mkdir(parents=True, exist_ok=True)
@@ -501,11 +639,18 @@ def _active_preset_summary(yw_models):
     return None
 
 
-def plan_agents(conf, state, bots_list=None):
+def plan_agents(conf, state, bots_list=None, profile="dev-loop", preset_name=None):
     """Scope 3 (agents): verify start scripts and automations against yw_models when present."""
     plan = {"scope": "agents", "units": [], "ops": [], "state_updates": {}}
     yw_models = _load_yw_models()
-    preset = _active_preset_summary(yw_models)
+    preset = None
+    if preset_name and yw_models is not None and hasattr(yw_models, "load_catalog") and hasattr(yw_models, "resolve"):
+        try:
+            preset = yw_models.resolve(yw_models.load_catalog(), {"preset": preset_name})
+        except Exception:
+            preset = None
+    if preset is None:
+        preset = _active_preset_summary(yw_models)
     if yw_models is None:
         plan["units"].append(make_unit(
             "agents", "yw-models", "in_sync",
