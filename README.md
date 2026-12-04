@@ -186,12 +186,12 @@ plugin path only. The full rules, the CI gate and the config are in
 
 | | | |
 |---|---|---|
-| **git-safety-guard.sh** | PreToolUse, `git *` | Blocks commits straight to `main` and tree moves that collide with another agent. |
+| **git-safety-guard.sh** | PreToolUse, `git *` | Blocks commits straight to `main`, hook bypasses, and force-pushes to trunk, and warns on tree moves in a dirty working tree. |
 | **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` when a PR changes 25+ lines of code files (e.g. `.py`, `.sh`, `.yml`) and has no review. Override: `export SKIP_REVIEW_GATE=1;` in front of the command. |
 | **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs and the triage skill's AI disclaimer out of anything people read, commit messages included. Also blocks a co-author trailer at an anthropic.com address. A co-author trailer that names a person passes. It also reads the message file of a git or gh command. The file must be named after its own flag (`-F path`, `--file`, `--body-file`, `--notes-file`, or `flag=path`). The hook must also find it. It reads the file as it is before the command runs, even when the same command writes or changes it. This is a best-effort check. CI also scans some published text: see [CI gate](docs/HOOKS.md#ci-gate) in `docs/HOOKS.md`. |
 | **zsh-trap-guard.py** | PreToolUse | Blocks two zsh traps in Bash commands, e.g. `$s:refs` (write `${s}:refs`). |
 | **slack-language.py** | PreToolUse | Off by default. When on, blocks an `orca slack post` with text in a disallowed script, e.g. Chinese. |
-| **model-rule.py** | PreToolUse, `Bash` and `Agent` | Holds the model and surface of each agent role, e.g. workers on Sonnet in a terminal, plan and grill sessions on Opus. Set the roles in `[model_rule]` of `~/.handrail.toml`. |
+| **model-rule.py** | PreToolUse, `Bash` and `Agent` | Holds the agent, model, effort and surface of each role from the active preset in `~/.yw-models.json` (switched with `yw-models`). |
 | **claude-md-guard.py** | UserPromptSubmit, Stop | Blocks em-dashes, negation-then-correction, and prose questions where checkboxes are required. |
 | **handoff-freshness.py** | SessionStart (`startup`, `clear`), Stop | At session start, tells the session to fix a `docs/HANDOFF.md` with an old Start here block before any other work. On a branch that changes real files, reminds it to write the PR body's `## Handoff notes`, and warns if the branch changes `docs/HANDOFF.md`. On trunk or a `docs/handoff-*` branch, warns when work piles up against an untouched `docs/HANDOFF.md`. Override: `SKIP_HANDOFF_CHECK=1`. |
 | **context-handoff.py** | PostToolBatch, UserPromptSubmit, Stop | Winds a session down past 30% of its model's context window (300k tokens on 1M, 60k on 200k), and has it write the handoff. |
@@ -202,6 +202,28 @@ plugin path only. The full rules, the CI gate and the config are in
 
 Wire them in one place only. Wiring a hook here and in
 `~/.claude/settings.json` fires it twice.
+
+## Model presets
+
+One config file ([`tools/models.json`](tools/models.json)) maps each role (`bot`,
+`plan`, `grill`, `worker`, `reviewer`, `subagent`, `automation`) to its `agent`,
+`model`, `effort` and `surface`, under named presets (`claude` and `agy-week`).
+User state lives in `~/.yw-models.json`.
+
+Use `tools/yw-models` (symlink it to `~/.local/bin/yw-models` to put it on
+`PATH`):
+
+```bash
+yw-models show
+yw-models use agy-week --until 2026-12-07
+yw-models use claude
+yw-models set worker claude sonnet - terminal
+```
+
+`yw-models use` writes `~/.yw-models.json`, updates Orca bot automations that run
+in a new chat, and prints the bot settings steps Orca has no CLI for.
+`hooks/model-rule.py` and the loop start scripts (`orca/loop/start.sh`,
+`orca/loop/start-grill.sh`) read the same module (`tools/yw_models.py`).
 
 ## Checks
 
@@ -257,6 +279,7 @@ permission notice in full, which is what MIT actually requires.
 - `hooks/` the guards, their self-tests, and `hooks.json`.
 - `.github/actions/guards/` the composite action that runs the guards in CI.
 - `tools/check-repo.py` what the self-tests do not cover.
+- `tools/yw-models`, `tools/yw_models.py`, `tools/yw_models_cli.py`, `tools/models.json` model presets and the CLI that switches them.
 - `docs/HOOKS.md` each hook's full rules, the CI gate, and the config.
 - `docs/HANDOFF.md` where the work stands now, and what comes next.
 - `docs/adr/` one file per decision, and why it went that way.
