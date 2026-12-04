@@ -336,4 +336,53 @@ e.write(planner_line(60_000, model="gemini-2.5-pro"))
 check(".handrail.toml gemini-flash keeps gemini-2.5-pro on 1M: 60k silent",
       silent(e.run()), True)
 
+# --- issue #421: non-dict context_handoff config and invalid UTF-8 bytes -----
+_saved_421 = {k: os.environ.get(k) for k in (
+    "YW_MODELS_CATALOG", "YW_AGY_HARNESS_CONFIG", "YW_AGY_DEFAULT_WINDOW")}
+try:
+    e = Env()
+    bad_harness = e.tmp / "bad-harness.json"
+    bad_cat = e.tmp / "models.json"
+    bad_cat.write_text(json.dumps({"context_windows": {"custom-1m": 1_000_000}}))
+    os.environ["YW_MODELS_CATALOG"] = str(bad_cat)
+    os.environ["YW_AGY_HARNESS_CONFIG"] = str(bad_harness)
+    os.environ.pop("YW_AGY_DEFAULT_WINDOW", None)
+
+    for bad_val in ("bad", ["bad"], 123, True):
+        bad_harness.write_text(json.dumps({"context_handoff": bad_val}))
+        check("non-dict context_handoff=%r: _agy_default_window returns None" % (bad_val,),
+              _hook._agy_default_window(), None)
+        _, _bad_cfg = _hook.settings()
+        check("non-dict context_handoff=%r: models.json window survives" % (bad_val,),
+              _hook.window(_bad_cfg, "custom-1m"), 1_000_000)
+
+    bad_harness.write_text(json.dumps({"context_handoff": "bad"}))
+    e.write(planner_line(299_999, model="custom-1m"))
+    check("non-dict context_handoff end-to-end: custom-1m 299,999 is silent",
+          silent(e.run()), True)
+    e.write(planner_line(300_000, model="custom-1m"))
+    r = e.run()
+    check("non-dict context_handoff end-to-end: custom-1m 300k winds down",
+          warned(r) and "~300k" in context(r[1]), True)
+finally:
+    for _k, _v in _saved_421.items():
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+
+e = Env()
+e.transcript.write_bytes(b"\xff\xfe{not json\n")
+check("invalid UTF-8 only transcript: exit 0, silent", silent(e.run()), True)
+
+e = Env()
+e.transcript.write_bytes(
+    usage_line(310_000).encode("utf-8") + b"\n"
+    + b"\xff{not json\n"
+    + b'{"type": "PLANNER_RESPONSE", "model": "gemini-4-hydrogen", "input_tokens": 1000, "cache_read_tokens": 299000, "content": "bad\xffbyte"}\n'
+)
+r = e.run()
+check("invalid UTF-8 alongside valid usage line still winds down",
+      warned(r) and "~300k" in context(r[1]), True)
+
 finish("input")
