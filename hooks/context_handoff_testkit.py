@@ -64,6 +64,23 @@ def user_line():
     return json.dumps({"type": "user", "message": {"role": "user", "content": "x"}})
 
 
+def planner_line(tokens, model="gemini-flash-worker-agy", sidechain=False, nested=False):
+    """One Antigravity PLANNER_RESPONSE transcript line summing to tokens."""
+    in_tok = 1000 if tokens >= 1000 else tokens
+    read_tok = tokens - in_tok
+    if nested:
+        row = {"type": "PLANNER_RESPONSE", "isSidechain": sidechain, "usage": {
+            "model": model, "input_tokens": in_tok,
+            "cache_read_input_tokens": read_tok, "cache_creation_input_tokens": 0}}
+    else:
+        row = {"type": "PLANNER_RESPONSE", "isSidechain": sidechain,
+               "input_tokens": in_tok, "cache_read_tokens": read_tok,
+               "cache_creation_tokens": None}
+        if model is not None:
+            row["model"] = model
+    return json.dumps(row)
+
+
 class Env:
     def __init__(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
