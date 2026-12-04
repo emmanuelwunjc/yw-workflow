@@ -32,7 +32,7 @@ Sweep:
 - [`loop/start-guard.sh`](loop/start-guard.sh): one sweep at a time starts workers.
 - [`loop/start.sh`](loop/start.sh): starts one worker or reviewer, behind a lock per ticket or PR.
 - [`loop/close_done.py`](loop/close_done.py): closes the terminal of a finished worker, soon after its `worker_done`.
-- [`loop/start-grill.sh`](loop/start-grill.sh): opens a grill on a ticket as a claude CLI terminal, one per ticket.
+- [`loop/start-grill.sh`](loop/start-grill.sh): opens a grill on a ticket as a CLI terminal using the active preset from `tools/yw_models.py`, one per ticket.
 - [`loop/stall.sh`](loop/stall.sh): alarms when two sweeps in a row had free work and started nothing.
 - [`loop/pr_wait.sh`](loop/pr_wait.sh): one line per open PR that waits on nobody.
 - [`loop/retired_rules.sh`](loop/retired_rules.sh): one line per item or worker mail that names a phrase of a rule the owner replaced.
@@ -53,4 +53,4 @@ Cleanup:
 Tests:
 
 - [`loop/selftest.sh`](loop/selftest.sh): runs every test below.
-- [`loop/test-cleanup.sh`](loop/test-cleanup.sh), [`loop/test-close.sh`](loop/test-close.sh), [`loop/test-free.sh`](loop/test-free.sh), [`loop/test-merge.sh`](loop/test-merge.sh), [`loop/test-model.sh`](loop/test-model.sh), [`loop/test-pr-wait.sh`](loop/test-pr-wait.sh), [`loop/test-projects.sh`](loop/test-projects.sh), [`loop/test-retired-rules.sh`](loop/test-retired-rules.sh), [`loop/test-review-spec.sh`](loop/test-review-spec.sh), [`loop/test-run-lock.sh`](loop/test-run-lock.sh), [`loop/test-stall.sh`](loop/test-stall.sh), [`loop/test-start-guard.sh`](loop/test-start-guard.sh), [`loop/test-start.sh`](loop/test-start.sh), [`loop/test-start-grill.sh`](loop/test-start-grill.sh), [`loop/test-status.sh`](loop/test-status.sh): the tests of the scripts, on fake projects, with no network. `test-model.sh` fails for an agent start with no `--model sonnet`.
+- [`loop/test-cleanup.sh`](loop/test-cleanup.sh), [`loop/test-close.sh`](loop/test-close.sh), [`loop/test-free.sh`](loop/test-free.sh), [`loop/test-merge.sh`](loop/test-merge.sh), [`loop/test-model.sh`](loop/test-model.sh), [`loop/test-pr-wait.sh`](loop/test-pr-wait.sh), [`loop/test-projects.sh`](loop/test-projects.sh), [`loop/test-retired-rules.sh`](loop/test-retired-rules.sh), [`loop/test-review-spec.sh`](loop/test-review-spec.sh), [`loop/test-run-lock.sh`](loop/test-run-lock.sh), [`loop/test-stall.sh`](loop/test-stall.sh), [`loop/test-start-guard.sh`](loop/test-start-guard.sh), [`loop/test-start.sh`](loop/test-start.sh), [`loop/test-start-grill.sh`](loop/test-start-grill.sh), [`loop/test-status.sh`](loop/test-status.sh): the tests of the scripts, on fake projects, with no network. `test-model.sh` fails when a loop script hardcodes a model or skips `tools/yw_models.py`.

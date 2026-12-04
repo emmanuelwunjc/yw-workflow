@@ -6,9 +6,9 @@ To read a ticket: `gh issue view <n>`.
 
 ## Ticket format
 
-Write every ticket in the format of step 1 of the yw-workflow plugin's ship-loop skill (`/yw-workflow:ship-loop`). It has six parts, each a heading: ELI5, Problem, Reproduction, Acceptance criteria, Verification, Mutation check. ELI5 is always first: two or three plain sentences a five-year-old could follow, saying what the ticket is and why it matters. A ticket from `to-tickets` puts `## ELI5` above its own sections.
+Write every ticket in the format of step 1 of the yw-workflow plugin's ship-loop skill (`/yw-workflow:ship-loop`). It has five parts, each a heading: ELI5, Problem, Reproduction, Acceptance criteria, Verification. ELI5 is always first: two or three plain sentences a five-year-old could follow, saying what the ticket is and why it matters. A ticket from `to-tickets` puts `## ELI5` above its own sections.
 
-The plugin keeps the same six headings in its own issue template, `.github/ISSUE_TEMPLATE/ticket.md` in the yw-workflow repo. The plugin's check, `tools/check-repo.py` in that repo, fails when the template and step 1 differ. Other repos hold no copy of the template, so put the six headings in the body yourself. `gh issue create --body` applies no template in any repo. Run each command in the ticket in the terminal where the work will run, and paste its output.
+The plugin keeps the same five headings in its own issue template, `.github/ISSUE_TEMPLATE/ticket.md` in the yw-workflow repo. The plugin's check, `tools/check-repo.py` in that repo, fails when the template and step 1 differ. Other repos hold no copy of the template, so put the five headings in the body yourself. `gh issue create --body` applies no template in any repo. Run each command in the ticket in the terminal where the work will run, and paste its output.
 
 ## Conventions
 

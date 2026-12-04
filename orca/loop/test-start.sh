@@ -21,7 +21,8 @@ esac
 ORCA
 chmod +x "$T/bin/"*
 echo "fix #652" > "$T/spec"
-export T PATH="$T/bin:$PATH" SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=1  # a watcher that start.sh leaves ends with $T
+export T PATH="$T/bin:$PATH" HOME="$T/user-home" SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=1  # a watcher that start.sh leaves ends with $T
+mkdir -p "$HOME"
 # A fake bot home and two fake projects. alpha has its own worker rules (a path under BOT_HOME).
 export BOT_HOME=$T/home; mkdir -p "$BOT_HOME"; echo "Alpha rule: read ALPHA.md first." > "$BOT_HOME/rules-alpha.txt"
 cat > "$T/projects.json" <<J
@@ -168,6 +169,13 @@ check "no rendered screen: says so" "$(grep -c 'still unknown in term_t' "$T/out
 echo screen > "$T/source"
 printf 'Do you want to proceed?\n❯ 1. Yes\n  2. No\n' > "$T/screen"
 check "menu is not an unsent brief: no Enter" "$(submit 99)" "0 3"
+# Antigravity screen uses ">" as the input prompt mark.
+printf '  welcome\n───\n> Task: fix #652\n───\n' > "$T/screen"
+printf '  working\n───\n>\n───\n' > "$T/sent"
+check "agy brief sent at once: no Enter" "$(submit 0)" "0 0"
+check "agy brief sent after one more Enter" "$(submit 1)" "1 0"
+printf 'Choose:\n> 1. Yes\n  2. No\n' > "$T/screen"
+check "agy menu is not an unsent brief: no Enter" "$(submit 99)" "0 3"
 
 # Projects (#243): the worker starts in the named project's Orca repo, with the loop rules and the
 # project's own rules in its brief. Two projects and no --project starts nothing.
@@ -210,6 +218,17 @@ check "terminal: worker-start uses that terminal" "$(grep -A1 -x -- --terminal "
 check "terminal: worker-start opens no chat (no --agent)" "$(grep -c -x -- --agent "$T/start-args")" 0
 check "terminal: the item link stays" "$(grep -A1 -x -- --item "$T/start-args" | tail -1)" 7
 check "terminal: prints dispatchId and workspace" "$(grep -c -e '^dispatchId=d$' -e '^workspace=/w/y$' "$T/out")" 2
+# Active preset agy-week switches worker flags to Antigravity without editing start.sh.
+python3 "$HERE/../../tools/yw_models.py" use agy-week --no-automations >/dev/null
+rm -f "$T/create-args"; bash "$HERE/start.sh" --project alpha 7 "$T/spec" >/dev/null 2>>"$T/err"
+check "agy-week preset: create asks for antigravity gemini-4-neon high terminal" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-neon --effort high --surface terminal')" 1
+# Reviewer starts (pr-<n>) use the reviewer role, separate from the worker role.
+python3 "$HERE/../../tools/yw_models.py" set reviewer claude opus - terminal >/dev/null
+rm -rf "$T/create-args" "$T/locks"; START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-701 >/dev/null 2>>"$T/err"
+check "pr-<n> start uses reviewer role flags" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal')" 1
+rm -f "$HOME/.yw-models.json"
 # A chat came back instead of a terminal: no worker, and the ticket lock is dropped.
 echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"structured","handle":"structworker_x"}}}}' > "$T/create-out"; rm -f "$T/rm-args"
 rm -rf "$T/start-args" "$T/locks"; START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 652 652 >/dev/null 2>&1

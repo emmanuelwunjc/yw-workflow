@@ -132,16 +132,6 @@ VALUE_DEFAULTS = {
                     [0xF900, 0xFAFF], [0xFF00, 0xFFEF], [0x20000, 0x2FFFF]],
         },
     },
-    # The model and surface each agent role starts with: the owner's rule of
-    # 2026-12-03. model-rule.py reads this from the user config only, so a repo
-    # cannot change it.
-    "model_rule": {
-        "bot": {"model": "opus", "surface": "chat"},
-        "plan": {"model": "opus", "surface": "terminal"},
-        "grill": {"model": "opus", "surface": "terminal"},
-        "worker": {"model": "sonnet", "surface": "terminal"},
-        "subagent": {"model": "sonnet", "surface": "terminal"},
-    },
     "require_review": {
         "trivial_lines": 25,
         "code_suffixes": [".py", ".yml", ".yaml", ".toml", ".cfg", ".sh", ".ts", ".js"],
