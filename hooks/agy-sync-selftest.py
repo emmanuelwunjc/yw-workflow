@@ -1021,6 +1021,71 @@ def main():
         parsed_rules = sync_global._parse_handrail_rules(complex_toml, cb_handrail)
         assert parsed_rules == {"negation": False}, parsed_rules
 
+    # ------------------------------------------------------------------
+    # 8. --skills validation: reject empty, '.', '..', or path separators (exit 3, zero writes).
+    # ------------------------------------------------------------------
+    with tempfile.TemporaryDirectory() as sk_str:
+        sk_home = Path(sk_str)
+        sk_env = dict(os.environ, HOME=str(sk_home))
+        for k in ("ORCA_BOTS_JSON", "ORCA_REPOS_JSON", "ORCA_AUTOMATIONS_JSON"):
+            sk_env.pop(k, None)
+        sk_bot = sk_home / "bot"
+        sk_bot.mkdir(parents=True)
+        sk_conf = json.loads((ROOT / "agy" / "harness.json").read_text(encoding="utf-8"))
+        sk_conf["skills"]["plugin_skill_includes"] = {}
+        sk_conf_path = sk_home / "harness.json"
+        sk_conf_path.write_text(json.dumps(sk_conf), encoding="utf-8")
+
+        def _tree_snapshot(root):
+            # Exclude macOS /usr/bin/python3 stdlib bytecode cache under ~/Library/Caches/com.apple.python.
+            return sorted(
+                (str(p.relative_to(root)), p.is_dir(), p.stat().st_mtime_ns)
+                for p in root.rglob("*")
+                if p.relative_to(root).parts[0] != "Library"
+            )
+
+        snap_before = _tree_snapshot(sk_home)
+        for bad_skills in ("../escape", "a/b", "a\\b", ".", "..", "", "orca-bot,"):
+            for mode_flag in ("--check", "--apply"):
+                r_bad_sk = run_sync(
+                    [
+                        mode_flag, "--profile", "core-bot",
+                        "--bot-home", str(sk_bot),
+                        "--skills", bad_skills,
+                        "--config", str(sk_conf_path),
+                    ],
+                    sk_env, check_code=3,
+                )
+                assert "invalid skill name" in r_bad_sk.stderr, (
+                    f"expected invalid skill name error for {bad_skills!r}, got: {r_bad_sk.stderr!r}"
+                )
+        r_bad_json = run_sync(
+            [
+                "--check", "--profile", "core-bot",
+                "--skills", "../escape",
+                "--config", str(sk_conf_path),
+                "--json",
+            ],
+            sk_env, check_code=3,
+        )
+        assert json.loads(r_bad_json.stdout)["exit_code"] == 3
+        assert _tree_snapshot(sk_home) == snap_before, "invalid --skills must make zero filesystem writes"
+
+        import sync_state
+        for bad_item in ("../escape", "a/b", "a\\b", ".", "..", ""):
+            for fn_name, fn in (
+                ("plan_bots", lambda s=bad_item: sync_scopes.plan_bots(sk_conf, {}, selected_skills=[s])),
+                ("_discover_managed_skills", lambda s=bad_item: sync_global._discover_managed_skills(
+                    sk_conf, None, None, selected_skills=[s]
+                )),
+            ):
+                raised = False
+                try:
+                    fn()
+                except sync_state.ValidationError:
+                    raised = True
+                assert raised, f"{fn_name} did not raise ValidationError for {bad_item!r}"
+
     print("agy sync self-test passed")
 
 
