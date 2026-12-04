@@ -21,15 +21,23 @@ sys.path.insert(0, str(ROOT / "tools"))
 import yw_models
 
 BOTS = {"ok": True, "result": {"bots": [
-    {"id": "b-matteo", "name": "Matteo Wu", "agent": "claude"},
-    {"id": "b-twenty", "name": "Twenty", "agent": "claude"},
-    {"id": "b-yw", "name": "yw-workflow", "agent": "claude"},
+    {"id": "b-alpha", "name": "Bot A", "agent": "claude"},
+    {"id": "b-beta", "name": "Bot B", "agent": "claude"},
+    {"id": "b-gamma", "name": "Bot C", "agent": "claude"},
 ]}}
 AUTOMATIONS = {"ok": True, "result": {"automations": [
-    {"id": "a-matteo-new", "name": "Space cleanup", "bot": {"botId": "b-matteo", "runsIn": "new"}},
-    {"id": "a-matteo-chat", "name": "Reminder", "bot": {"botId": "b-matteo", "runsIn": "chat"}},
-    {"id": "a-twenty-new", "name": "Gap check", "bot": {"botId": "b-twenty", "runsIn": "new"}},
-    {"id": "a-twenty-chat", "name": "Recheck", "bot": {"botId": "b-twenty", "runsIn": "chat"}},
+    {"id": "a-alpha-new", "name": "Space cleanup", "bot": {"botId": "b-alpha", "runsIn": "new"}},
+    {"id": "a-alpha-chat", "name": "Reminder", "bot": {"botId": "b-alpha", "runsIn": "chat"}},
+    {
+        "id": "a-beta-new",
+        "name": "Gap check",
+        "bot": {
+            "botId": "b-beta",
+            "runsIn": "new",
+            "agentSetup": {"agent": "antigravity", "launch": {"model": "gemini-4-neon", "options": {"effort": "high"}}},
+        },
+    },
+    {"id": "a-beta-chat", "name": "Recheck", "bot": {"botId": "b-beta", "runsIn": "chat"}},
     {"id": "a-proj", "name": "Project job"},
 ]}}
 
@@ -57,7 +65,12 @@ def main():
             "case \"$1 $2\" in\n"
             "  'bot list') echo '%s' ;;\n"
             "  'automations list') echo '%s' ;;\n"
-            "  'automations edit') echo \"$*\" >> '%s' ;;\n"
+            "  'automations edit')\n"
+            "    if [ \"$3\" = \"a-alpha-new\" ] && echo \"$*\" | grep -q -- '--agent bot'; then\n"
+            "      echo 'The bot this automation runs as is gone.' >&2\n"
+            "      exit 1\n"
+            "    fi\n"
+            "    echo \"$*\" >> '%s' ;;\n"
             "  *) echo \"unexpected: $*\" >&2; exit 1 ;;\n"
             "esac\n" % (json.dumps(BOTS), json.dumps(AUTOMATIONS), log)
         )
@@ -101,22 +114,34 @@ def main():
         ru = run("use", "agy-week", "--until", "2099-01-01")
         check("use agy-week exits 0", ru.returncode == 0, ru.stderr)
         edits = log.read_text().splitlines() if log.exists() else []
-        check("agy-week edits exactly the two runsIn=new bot automations", len(edits) == 2, edits)
-        check("agy-week keeps Matteo Wu automation on --agent bot",
-              "automations edit a-matteo-new --agent bot" in edits, edits)
-        check("agy-week switches Twenty automation to antigravity gemini-4-neon high",
-              "automations edit a-twenty-new --agent antigravity --model gemini-4-neon --effort high" in edits, edits)
+        check("agy-week edits only the runsIn=new automation with agentSetup",
+              edits == ["automations edit a-beta-new --agent bot"], edits)
+        check("agy-week skips automation without agentSetup (no 'bot is gone' error)",
+              "already follows bot default" in ru.stdout, ru.stdout)
         check("agy-week skips chat automations and project automations",
               all("chat" not in e and "a-proj" not in e for e in edits), edits)
-        check("use prints manual bot settings for Matteo Wu and Twenty",
-              "Matteo Wu: claude / opus" in ru.stdout and "Twenty: antigravity / gemini-4-neon / effort high" in ru.stdout,
+        check("use prints manual bot settings for Bot A and Bot B",
+              "Bot A: antigravity / gemini-pro-orchestrator-neon" in ru.stdout
+              and "Bot B: antigravity / gemini-pro-orchestrator-neon" in ru.stdout,
               ru.stdout)
         check("use prints until reminder", "2099-01-01" in ru.stdout, ru.stdout)
 
         rf_agy = run("flags", "worker")
         check("flags worker in agy-week",
-              rf_agy.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-neon", "--effort", "high", "--surface", "terminal"],
+              rf_agy.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal"],
               rf_agy.stdout)
+        rf_rev = run("flags", "reviewer")
+        check("flags reviewer in agy-week",
+              rf_rev.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal"],
+              rf_rev.stdout)
+        rf_bot = run("flags", "bot")
+        check("flags bot in agy-week",
+              rf_bot.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-pro-orchestrator-neon", "--surface", "chat"],
+              rf_bot.stdout)
+        rf_auto = run("flags", "automation")
+        check("flags automation in agy-week",
+              rf_auto.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-pro-orchestrator-neon", "--surface", "chat"],
+              rf_auto.stdout)
         show_agy = json.loads(run("show", "--json").stdout)
         check("agy-week keeps subagent on claude sonnet",
               show_agy["roles"]["subagent"]["agent"] == "claude" and show_agy["roles"]["subagent"]["model"] == "sonnet",
@@ -133,18 +158,15 @@ def main():
               and saved_repeat.get("previous_preset") == "claude"
               and saved_repeat.get("until") == "2099-02-01",
               saved_repeat)
-        # 4. use claude restores all runsIn=new bot automations with --agent bot
+        # 4. use claude edits only automations with agentSetup and skips ones already on bot default
         log.unlink()
         rc = run("use", "claude")
         check("use claude exits 0", rc.returncode == 0, rc.stderr)
         edits_c = log.read_text().splitlines() if log.exists() else []
-        check("claude restores both runsIn=new bot automations",
-              set(edits_c) == {
-                  "automations edit a-matteo-new --agent bot",
-                  "automations edit a-twenty-new --agent bot",
-              }, edits_c)
+        check("claude clears agentSetup only on a-beta-new and skips a-alpha-new",
+              edits_c == ["automations edit a-beta-new --agent bot"], edits_c)
         check("use claude prints bot settings for claude opus",
-              "Twenty: claude / opus" in rc.stdout, rc.stdout)
+              "Bot B: claude / opus" in rc.stdout, rc.stdout)
 
         # 5. Expiration fallback on or after until date
         state_path = Path(tmp, ".yw-models.json")
@@ -215,20 +237,45 @@ def main():
         check("set bad surface fails", run("set", "worker", "claude", "sonnet", "-", "web").returncode != 0)
         check("set unknown short flag fails", run("set", "worker", "claude", "sonnet", "-x").returncode != 0)
 
-        # 7b. set bot overrides preset bot exceptions and prints manual bot settings
+        # 7b. set bot overrides preset bot exceptions (tested with synthetic catalog) and prints manual bot settings
         run("use", "agy-week", "--no-automations")
         rb = run("set", "bot", "antigravity", "gemini-4-neon", "high")
         eff_bot = yw_models.load_effective(tmp)
         check("set bot exits 0 and prints manual bot settings",
               rb.returncode == 0
               and "Orca bot settings (manual UI step; `orca bot` has no edit CLI):" in rb.stdout
-              and "Matteo Wu: antigravity / gemini-4-neon / effort high" in rb.stdout,
+              and "Bot A: antigravity / gemini-4-neon / effort high" in rb.stdout,
               rb.stdout + rb.stderr)
-        check("bot_spec follows bot override instead of preset exception",
-              yw_models.bot_spec(eff_bot, "Matteo Wu") == {
+        check("bot_spec follows bot override",
+              yw_models.bot_spec(eff_bot, "Bot A") == {
                   "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "chat"
               },
-              yw_models.bot_spec(eff_bot, "Matteo Wu"))
+              yw_models.bot_spec(eff_bot, "Bot A"))
+
+        # 7c. Per-bot exceptions in catalog remain supported when bots is populated
+        base_catalog = yw_models.load_catalog()
+        syn_catalog = json.loads(json.dumps(base_catalog))
+        syn_catalog["presets"]["alt"] = json.loads(json.dumps(base_catalog["presets"]["agy-week"]))
+        syn_catalog["presets"]["alt"]["automations_follow_bot"] = False
+        syn_catalog["presets"]["alt"]["bots"] = {
+            "Boss Bot": {"agent": "claude", "model": "opus", "effort": "", "surface": "chat"}
+        }
+        eff_ex = yw_models.resolve(syn_catalog, {"preset": "alt"})
+        check("synthetic bot exception overrides Boss Bot only",
+              yw_models.bot_spec(eff_ex, "Boss Bot")["model"] == "opus"
+              and yw_models.bot_spec(eff_ex, "Bot B")["model"] == "gemini-pro-orchestrator-neon"
+              and yw_models.automation_uses_bot_default(eff_ex, "Boss Bot") is True
+              and yw_models.automation_uses_bot_default(eff_ex, "Bot B") is False,
+              eff_ex["bots"])
+        eff_ex_override = yw_models.resolve(syn_catalog, {
+            "preset": "alt",
+            "overrides": {"bot": {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "chat"}},
+        })
+        check("bot role override supersedes synthetic preset bot exception",
+              yw_models.bot_spec(eff_ex_override, "Boss Bot") == {
+                  "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "chat"
+              },
+              yw_models.bot_spec(eff_ex_override, "Boss Bot"))
 
         # 8. Missing orca on PATH does not prevent saving preset
         no_orca_env = dict(os.environ, HOME=tmp, PATH="/usr/bin:/bin")
@@ -321,7 +368,7 @@ def main():
         r_tier_clear = run("tier", "worker", "-")
         check("tier worker - clears effort",
               r_tier_clear.returncode == 0 and run("flags", "worker").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-neon", "--surface", "terminal"])
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--surface", "terminal"])
 
         # set cli --dry-run does not mutate state, ~/.claude/settings.json, or agy settings
         claude_cfg.parent.mkdir(parents=True, exist_ok=True)
@@ -353,7 +400,17 @@ def main():
               and json.loads(claude_bak.read_text()) == pre_claude,
               r_set_cli_claude.stdout + r_set_cli_claude.stderr)
 
-        # set cli (non-dry-run) updates agy settings and preserves daily backup
+        # set cli (non-dry-run) maps display_models and preserves daily backup
+        r_set_cli_hydro = run("set", "cli", "antigravity", "gemini-4-hydrogen", "medium")
+        check("set cli maps gemini-4-hydrogen display name",
+              r_set_cli_hydro.returncode == 0
+              and json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Hydrogen (Medium)",
+              r_set_cli_hydro.stdout + r_set_cli_hydro.stderr)
+        r_set_cli_orch = run("set", "cli", "antigravity", "gemini-pro-orchestrator-neon", "-")
+        check("set cli maps gemini-pro-orchestrator-neon display name",
+              r_set_cli_orch.returncode == 0
+              and json.loads(agy_cfg.read_text()).get("model") == "Gemini Pro Orchestrator Neon",
+              r_set_cli_orch.stdout + r_set_cli_orch.stderr)
         r_set_cli_agy = run("set", "cli", "antigravity", "gemini-4-neon", "medium")
         check("set cli updates agy settings and keeps daily backup",
               r_set_cli_agy.returncode == 0

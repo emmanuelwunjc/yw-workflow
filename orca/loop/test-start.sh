@@ -221,8 +221,8 @@ check "terminal: prints dispatchId and workspace" "$(grep -c -e '^dispatchId=d$'
 # Active preset agy-week switches worker flags to Antigravity without editing start.sh.
 python3 "$HERE/../../tools/yw_models.py" use agy-week --no-automations >/dev/null
 rm -f "$T/create-args"; bash "$HERE/start.sh" --project alpha 7 "$T/spec" >/dev/null 2>>"$T/err"
-check "agy-week preset: create asks for antigravity gemini-4-neon high terminal" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-neon --effort high --surface terminal')" 1
+check "agy-week preset: create asks for antigravity gemini-4-hydrogen high terminal" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal')" 1
 # Reviewer starts (pr-<n>) use the reviewer role, separate from the worker role.
 python3 "$HERE/../../tools/yw_models.py" set reviewer claude opus - terminal >/dev/null
 rm -rf "$T/create-args" "$T/locks"; START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-701 >/dev/null 2>>"$T/err"
