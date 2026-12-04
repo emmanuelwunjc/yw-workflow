@@ -694,4 +694,86 @@ run_sa --standalone --project alpha > /dev/null 2>&1 && { echo "FAIL --standalon
 run_sa --standalone --all-projects > /dev/null 2>&1 && { echo "FAIL --standalone --all-projects exited 0"; fail=1; }
 run_sa --standalone --root "$sa_work/does-not-exist" > /dev/null 2>&1 && { echo "FAIL bad --root exited 0"; fail=1; }
 [ $fail = 0 ] && echo "ok standalone cleanup cases pass"
+
+# Regression tests: workspace folder names and --root paths containing spaces.
+sp_work="$work/space cases"
+sp_root="$sp_work/my root"
+sp_home="$work/home-spaces"
+sp_fix="$work/fix-spaces"
+mkdir -p "$sp_root/my folder ws" "$sp_root/my" "$sp_home" "$sp_fix"
+g init -q "$sp_work/repo"
+g -C "$sp_work/repo" commit -q --allow-empty -m init
+g -C "$sp_work/repo" worktree add -q --detach "$sp_root/my git ws" HEAD
+sp_sha=$(g -C "$sp_root/my git ws" rev-parse --short HEAD)
+
+jq -n --arg r "$sp_root" '{result: {truncated: false, worktrees: [
+  {path: "\($r)/my folder ws", botHome: false, isMainWorktree: false, workspaceStatus: "completed", liveTerminalCount: 1,
+   agents: [{address: "term_sp_folder", state: "done", children: []}]},
+  {path: "\($r)/my", botHome: false, isMainWorktree: false, workspaceStatus: "in-progress", liveTerminalCount: 1,
+   agents: [{address: "term_sp_my", state: "working", children: []}]},
+  {path: "\($r)/my git ws", botHome: false, isMainWorktree: false, workspaceStatus: "completed", liveTerminalCount: 1,
+   agents: [{address: "term_sp_git", state: "done", children: []}]}
+]}}' > "$sp_fix/ps.json"
+jq -n --arg r "$sp_root" '{result: {truncated: false, worktrees: [
+  {path: "\($r)/my folder ws", botHome: false, isMainWorktree: false, workspaceStatus: "completed", liveTerminalCount: 1,
+   agents: [{address: "term_sp_folder", state: "done", children: []}]},
+  {path: "\($r)/my", botHome: false, isMainWorktree: false, workspaceStatus: "in-progress", liveTerminalCount: 1,
+   agents: [{address: "term_sp_my", state: "working", children: []}]}
+]}}' > "$sp_fix/ps-noroot.json"
+echo '{"result": {"scope": {"source": "all"}, "page": {"hasMore": false, "nextCursor": null}, "workers": []}}' > "$sp_fix/wl1.json"
+jq -n '{result: {messages: [
+  {type: "worker_done", from_handle: "term_sp_folder", subject: "done", body: "done", payload: null},
+  {type: "worker_done", from_handle: "term_sp_git", subject: "done", body: "done", payload: null}
+]}}' > "$sp_fix/inbox.json"
+
+run_sp() {
+  env -u PROJECTS_JSON PATH="$sa_bin:$PATH" FIX="$sp_fix" BOT_HOME="$sp_home" \
+    CLEANUP_LEDGER="$sp_home/ledger.tsv" bash "$dir/cleanup.sh" "$@"
+}
+
+# 1) Plain folder and git worktree with spaces under --root with spaces; sibling "my" stays untouched.
+rm -f "$CLOSE_LOG" "$RM_LOG" "$sp_home/ledger.tsv"
+sp_dry=$(run_sp --standalone --root "$sp_root" 2>&1) || { echo "FAIL spaces dry run exited $?: $sp_dry"; fail=1; }
+for want_line in \
+  "CLOSE my folder ws (folder)" \
+  "KEEP my (agent working)" \
+  "CLOSE my git ws (detached)" \
+  "RETIRE my git ws (detached)" \
+  "REASON 1 agent working"; do
+  grep -qxF "$want_line" <<<"$sp_dry" || { echo "FAIL spaces dry run missing line: $want_line"; echo "$sp_dry"; fail=1; }
+done
+rm -f "$CLOSE_LOG" "$RM_LOG" "$sp_home/ledger.tsv"
+sp_apply=$(run_sp --standalone --root "$sp_root" --apply 2>&1) || { echo "FAIL spaces --apply exited $?: $sp_apply"; fail=1; }
+want_sp_close=$(printf 'path:%s\n' "$sp_root/my folder ws" "$sp_root/my git ws" | sort)
+[ "$(sort "$CLOSE_LOG" 2>/dev/null)" = "$want_sp_close" ] || { echo "FAIL spaces --apply closed wrong set:"; cat "$CLOSE_LOG" 2>/dev/null; fail=1; }
+grep -qxF "path:$sp_root/my" "$CLOSE_LOG" 2>/dev/null && { echo "FAIL spaces --apply touched sibling my"; fail=1; }
+grep -qxF "closed my folder ws" <<<"$sp_apply" || { echo "FAIL spaces --apply stdout missing closed my folder ws"; fail=1; }
+grep -qxF "retired my git ws" <<<"$sp_apply" || { echo "FAIL spaces --apply stdout missing retired my git ws"; fail=1; }
+grep -q $'\tmy folder ws\tclose-terminal\t\t-\tok\tstandalone\t-\t-$' "$sp_home/ledger.tsv" || { echo "FAIL ledger missing full name my folder ws close-terminal"; cat "$sp_home/ledger.tsv"; fail=1; }
+grep -q $'\tmy git ws\tretire\tdetached\t'"$sp_sha"$'\tok\tstandalone\tdone\tretired$' "$sp_home/ledger.tsv" || { echo "FAIL ledger missing full name my git ws retire"; cat "$sp_home/ledger.tsv"; fail=1; }
+grep -q $'\tmy\tclose-terminal\t' "$sp_home/ledger.tsv" && { echo "FAIL ledger recorded truncated close-terminal for my"; fail=1; }
+
+# 2) Standalone without --root closes a workspace name with spaces using the exact path.
+rm -f "$CLOSE_LOG" "$sp_home/ledger.tsv"
+sp_noroot=$(PS=ps-noroot.json run_sp --standalone --apply 2>&1) || { echo "FAIL spaces without --root exited $?: $sp_noroot"; fail=1; }
+[ "$(cat "$CLOSE_LOG" 2>/dev/null)" = "path:$sp_root/my folder ws" ] || { echo "FAIL spaces without --root closed wrong path:"; cat "$CLOSE_LOG" 2>/dev/null; fail=1; }
+grep -qxF "closed my folder ws" <<<"$sp_noroot" || { echo "FAIL spaces without --root stdout missing closed my folder ws"; fail=1; }
+
+# 3) --apply --remove on a git worktree with spaces in its name without word-splitting.
+rm -f "$CLOSE_LOG" "$RM_LOG" "$sp_home/ledger.tsv"
+lg 8 "my git ws" retire ok standalone done retired > "$sp_home/ledger.tsv"
+sp_rm=$(RM_MOVE=1 run_sp --standalone --root "$sp_root" --apply --remove 2>&1) || { echo "FAIL spaces --apply --remove exited $?: $sp_rm"; fail=1; }
+[ "$(sort -u "$CLOSE_LOG" 2>/dev/null)" = "$want_sp_close" ] || { echo "FAIL spaces --remove closed wrong set:"; cat "$CLOSE_LOG" 2>/dev/null; fail=1; }
+[ "$(cat "$RM_LOG" 2>/dev/null)" = "path:$sp_root/my git ws" ] || { echo "FAIL spaces --remove removed wrong path:"; cat "$RM_LOG" 2>/dev/null; fail=1; }
+grep -qxF "removed my git ws" <<<"$sp_rm" || { echo "FAIL spaces --remove stdout missing removed my git ws"; fail=1; }
+grep -q $'\tmy git ws\tremove\tdetached, held 8d\t'"$sp_sha"$'\tok\tstandalone\tretired\tremoved$' "$sp_home/ledger.tsv" || { echo "FAIL ledger missing full name my git ws remove"; cat "$sp_home/ledger.tsv"; fail=1; }
+
+# Failed terminal close on a workspace with spaces must not retire it.
+mv "$sp_root/my git ws.rm" "$sp_root/my git ws"
+rm -f "$CLOSE_LOG" "$RM_LOG" "$sp_home/ledger.tsv"
+CLOSE_FAIL=1 run_sp --standalone --root "$sp_root" --apply > /dev/null 2>&1 && { echo "FAIL CLOSE_FAIL spaces exited 0"; fail=1; }
+grep -q $'\tmy git ws\tretire\t' "$sp_home/ledger.tsv" && { echo "FAIL CLOSE_FAIL retired my git ws"; fail=1; }
+grep -q $'\tmy git ws\tclose-terminal\t\t'"$sp_sha"$'\tfailed\tstandalone\t-\t-$' "$sp_home/ledger.tsv" || { echo "FAIL CLOSE_FAIL ledger missing failed close for my git ws"; cat "$sp_home/ledger.tsv"; fail=1; }
+
+[ $fail = 0 ] && echo "ok standalone workspace names with spaces pass"
 exit $fail

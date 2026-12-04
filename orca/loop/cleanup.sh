@@ -338,7 +338,7 @@ decide() { # dir -> prints "CLOSE|KEEP <reason>"
   nodone=; if [ "$scoped" = true ]; then
     nodone=$(awk -F'\t' '$3 == "no worker_done"' <<<"$waits"); waits=$(awk -F'\t' '$3 != "no worker_done"' <<<"$waits")
   fi
-  [ -n "$waits" ] && { echo "KEEP waits: $(head -1 <<<"$waits" | cut -f3)"; awk -F'\t' -v n="$name" '{print ($5 == "" ? "WAITING " n " " $2 " " $4 : "NUDGE: " n " " $2 " PR " $5 " merged")}' <<<"$waits"; return; }
+  [ -n "$waits" ] && { echo "KEEP waits: $(head -1 <<<"$waits" | cut -f3)"; awk -F'\t' -v n="$name" -v p="$dir" '{print ($5 == "" ? "WAITING\t" n "\t" p "\t" $2 " " $4 : "NUDGE:\t" n "\t" p "\t" $2 " PR " $5 " merged")}' <<<"$waits"; return; }
   if [ "$standalone" = 1 ]; then
     item=$(awk -F'\t' -v p="$dir" '$1 == p {print $2; exit}' <<<"$held_rows")
     [ -n "$item" ] && { echo "KEEP $item, no retire"; return; }
@@ -416,12 +416,12 @@ decide() { # dir -> prints "CLOSE|KEEP <reason>"
   echo "KEEP PR ${states% } only"
 }
 
-report() { # the verdict line, any WAITING lines as they are, then one RETIRE, HOLD, REMOVE or BACK line
+report() { # tab-delimited <verdict>\t<name>\t<path>\t<reason> lines
   local v first r row name st age item; v=$(decide "$1"); first=${v%%$'\n'*}; name=$(ws_name "$1")
-  echo "${first%% *} $name (${first#* })"
-  [ "$v" = "$first" ] || echo "${v#*$'\n'}"
+  printf '%s\t%s\t%s\t%s\n' "${first%% *}" "$name" "$1" "${first#* }"
+  [ "$v" = "$first" ] || printf '%s\n' "${v#*$'\n'}"
   read -r st age <<<"$(awk -F'\t' -v n="$name" '$1 == n {print $2, $3}' <<<"$life_rows")"
-  case "$first" in "KEEP agent working" | "KEEP waits: open dispatch" | "KEEP waits: state "*) [ "$st" = retired ] && echo "BACK $name (${first#KEEP })"; return 0 ;; esac
+  case "$first" in "KEEP agent working" | "KEEP waits: open dispatch" | "KEEP waits: state "*) [ "$st" = retired ] && printf 'BACK\t%s\t%s\t%s\n' "$name" "$1" "${first#KEEP }"; return 0 ;; esac
   [ "$scoped" = true ] && return 0
   case "$first" in "KEEP no live terminal" | CLOSE*) r=$(skip_live=1 decide "$1" | head -1) ;; *) return 0 ;; esac
   row=$(awk -F'\t' -v p="$1" '$1 == p' <<<"$ps_rows")
@@ -429,19 +429,24 @@ report() { # the verdict line, any WAITING lines as they are, then one RETIRE, H
   [ "$(cut -f6 <<<"$row")" = completed ] || grep -qxF -- "$1" <<<"$canceled_paths" || return 0
   case "$r" in CLOSE*) ;; *) return 0 ;; esac
   item=$(awk -F'\t' -v p="$1" '$1 == p {print $2; exit}' <<<"$held_rows")
-  [ -n "$item" ] && { echo "KEEP $name ($item, no retire)"; return 0; }
-  if [ "$st" != retired ]; then echo "RETIRE $name (${r#* })"
-  elif [ "$age" -lt "$hold" ]; then echo "HOLD $name (retired ${age}d ago, hold ${hold}d)"
-  else echo "REMOVE $name (${r#* }, held ${age}d)"; fi
+  [ -n "$item" ] && { printf 'KEEP\t%s\t%s\t%s\n' "$name" "$1" "$item, no retire"; return 0; }
+  if [ "$st" != retired ]; then printf 'RETIRE\t%s\t%s\t%s\n' "$name" "$1" "${r#* }"
+  elif [ "$age" -lt "$hold" ]; then printf 'HOLD\t%s\t%s\t%s\n' "$name" "$1" "retired ${age}d ago, hold ${hold}d"
+  else printf 'REMOVE\t%s\t%s\t%s\n' "$name" "$1" "${r#* }, held ${age}d"; fi
 }
 export -f decide report setup_link ws_name
 export ps_rows pr_rows setup_target live_heads wait_rows scoped repo kind_rows life_rows hold canceled_paths held_rows standalone WS_MAP
 [ "$scoped" = true ] && echo "NOTE worker-list is scoped to one Run (--run-scoped): the waits guard was not checked for dispatches outside it. CLOSE needs every agent done and a MERGED PR or a detached HEAD."
 # Each workspace costs several git calls, so 8 run at a time.
 lines=$(python3 -I -c 'import sys; sys.stdout.write("\0".join(l.rstrip("\n").split("\t", 1)[1] for l in open(sys.argv[1]) if "\t" in l))' "$WS_MAP" \
-  | xargs -0 -P 8 -I{} bash -c 'report "$1"' _ {} | sort -k2)
-grep -Ev '^(WAITING|NUDGE:|RETIRE|HOLD|REMOVE|BACK) ' <<<"$lines"
-for l in WAITING NUDGE: RETIRE HOLD REMOVE BACK; do grep "^$l " <<<"$lines" || true; done
+  | xargs -0 -P 8 -I{} bash -c 'report "$1"' _ {} | sort -t$'\t' -k2,2)
+awk -F'\t' '$1 == "CLOSE" || $1 == "KEEP" {print $1 " " $2 " (" $4 ")"}' <<<"$lines"
+for l in WAITING NUDGE: RETIRE HOLD REMOVE BACK; do
+  case "$l" in
+    WAITING | NUDGE:) awk -F'\t' -v v="$l" '$1 == v {print $1 " " $2 " " $4}' <<<"$lines" ;;
+    *) awk -F'\t' -v v="$l" '$1 == v {print $1 " " $2 " (" $4 ")"}' <<<"$lines" ;;
+  esac
+done
 log() { # workspace action reason result sha from to -> one ledger line. Append only.
   local ws_path sha=-
   ws_path=$(ws_path_for "$1")
@@ -452,8 +457,8 @@ log() { # workspace action reason result sha from to -> one ledger line. Append 
     "${5:-$sha}" "$4" "$project" "${6:--}" "${7:--}" >> "$ledger"
 }
 # Each KEEP, and in a dry run each planned close, move and remove.
-while read -r v name reason; do
-  reason=${reason#(}; reason=${reason%)}
+while IFS=$'\t' read -r v name ws_path reason; do
+  [ -n "$name" ] || continue
   case "$v" in
     KEEP) log "$name" keep "$reason" - ;;
     CLOSE) [ "$apply" = 1 ] || log "$name" close-terminal "$reason" dry-run ;;
@@ -461,56 +466,61 @@ while read -r v name reason; do
     BACK) [ "$apply" = 1 ] || log "$name" back "$reason" dry-run "" retired in-progress ;;
     REMOVE) [ "$remove" = 1 ] || log "$name" remove "$reason" dry-run "" retired removed ;;
   esac
-done < <(grep -E '^(KEEP|CLOSE|RETIRE|BACK|REMOVE) ' <<<"$lines")
-closed=0 failed=0 removed=0 retired=0 closed_names= failed_names=
+done < <(awk -F'\t' '$1 ~ /^(KEEP|CLOSE|RETIRE|BACK|REMOVE)$/' <<<"$lines")
+closed=0 failed=0 removed=0 retired=0 failed_paths=
+closed_arr=() back_arr=()
 if [ "$apply" = 1 ]; then
   # About 3 seconds per close, so a long list runs in the background.
-  while IFS= read -r name; do
+  while IFS=$'\t' read -r v name ws_path reason; do
     [ -n "$name" ] || continue
-    ws_path=$(ws_path_for "$name")
     if orca terminal close --worktree "path:$ws_path" --all >/dev/null; then
-      echo "closed $name"; closed=$((closed + 1)); closed_names+=" $name"; log "$name" close-terminal "" ok
+      echo "closed $name"; closed=$((closed + 1)); closed_arr+=("$name"); log "$name" close-terminal "" ok
     else
-      echo "FAILED $name"; failed=$((failed + 1)); failed_names+=" $name"; log "$name" close-terminal "" failed
+      echo "FAILED $name"; failed=$((failed + 1)); failed_paths+="$ws_path"$'\n'; log "$name" close-terminal "" failed
     fi
-  done < <(awk '$1 == "CLOSE" {print $2}' <<<"$lines")
-  back_names=$(awk '$1 == "BACK" {printf " %s", $2}' <<<"$lines")
+  done < <(awk -F'\t' '$1 == "CLOSE"' <<<"$lines")
+  while IFS=$'\t' read -r v name ws_path reason; do
+    [ -n "$name" ] || continue
+    back_arr+=("$name")
+  done < <(awk -F'\t' '$1 == "BACK"' <<<"$lines")
+  sync_arr=(${closed_arr[@]+"${closed_arr[@]}"} ${back_arr[@]+"${back_arr[@]}"})
   # The sidebar label of each closed and each BACK workspace, by the status-sync.sh rule.
   # With no name, status-sync.sh would set every workspace, so none skips it.
-  if [ "$standalone" = 0 ] && [ -n "$closed_names$back_names" ]; then
+  if [ "$standalone" = 0 ] && [ "${#sync_arr[@]}" -gt 0 ]; then
     # Exit 3: another status-sync.sh run holds its lock. That is no failure: it sets the labels by the same rule.
-    res=ok rc=0; bash "$LOOP/status-sync.sh" --project "$PROJECT" --apply $closed_names $back_names || rc=$?
+    res=ok rc=0; bash "$LOOP/status-sync.sh" --project "$PROJECT" --apply "${sync_arr[@]}" || rc=$?
     case $rc in 0) ;; 3) res=busy ;; *) failed=$((failed + 1)); res=failed ;; esac
-    for name in $closed_names $back_names; do log "$name" set-status "" "$res"; done
+    for name in "${sync_arr[@]}"; do log "$name" set-status "" "$res"; done
   fi
   # Done -> Retired. A workspace whose close failed keeps its terminal: no retire.
-  while read -r name reason; do
-    case "$failed_names " in *" $name "*) continue ;; esac
-    echo "retired $name"; retired=$((retired + 1)); log "$name" retire "${reason:1:${#reason}-2}" ok "" done retired
-  done < <(awk '$1 == "RETIRE" {$1 = ""; print substr($0, 2)}' <<<"$lines")
-  while read -r name reason; do
-    [ -n "$name" ] && log "$name" back "${reason:1:${#reason}-2}" ok "" retired in-progress
-  done < <(awk '$1 == "BACK" {$1 = ""; print substr($0, 2)}' <<<"$lines")
+  while IFS=$'\t' read -r v name ws_path reason; do
+    [ -n "$name" ] || continue
+    if [ -n "$failed_paths" ] && grep -qxF -- "$ws_path" <<<"$failed_paths"; then continue; fi
+    echo "retired $name"; retired=$((retired + 1)); log "$name" retire "$reason" ok "" done retired
+  done < <(awk -F'\t' '$1 == "RETIRE"' <<<"$lines")
+  while IFS=$'\t' read -r v name ws_path reason; do
+    [ -n "$name" ] || continue
+    log "$name" back "$reason" ok "" retired in-progress
+  done < <(awk -F'\t' '$1 == "BACK"' <<<"$lines")
 fi
 if [ "$remove" = 1 ]; then
   # Retired -> removed. The terminals close first: a failed close stops the rm.
   # No --force: git refuses a worktree with changes. No --delete-branch.
-  while read -r name reason; do
+  while IFS=$'\t' read -r v name ws_path reason; do
     [ -n "$name" ] || continue
-    ws_path=$(ws_path_for "$name")
     sha=$([ -d "$ws_path" ] && git -C "$ws_path" rev-parse --short HEAD 2>/dev/null | grep . || echo -) # read before the rm
-    orca terminal close --worktree "path:$ws_path" --all >/dev/null || { echo "FAILED remove $name (terminal close)"; failed=$((failed + 1)); log "$name" remove "${reason:1:${#reason}-2}" failed "$sha" retired removed; continue; }
+    orca terminal close --worktree "path:$ws_path" --all >/dev/null || { echo "FAILED remove $name (terminal close)"; failed=$((failed + 1)); log "$name" remove "$reason" failed "$sha" retired removed; continue; }
     # No time limit (command orca): a remove cut halfway leaves a half-deleted workspace.
     if command orca worktree rm --worktree "path:$ws_path" >/dev/null; then
-      echo "removed $name"; removed=$((removed + 1)); log "$name" remove "${reason:1:${#reason}-2}" ok "$sha" retired removed
+      echo "removed $name"; removed=$((removed + 1)); log "$name" remove "$reason" ok "$sha" retired removed
     else
-      echo "FAILED remove $name"; failed=$((failed + 1)); log "$name" remove "${reason:1:${#reason}-2}" failed "$sha" retired removed
+      echo "FAILED remove $name"; failed=$((failed + 1)); log "$name" remove "$reason" failed "$sha" retired removed
     fi
-  done < <(awk '$1 == "REMOVE" {$1 = ""; print substr($0, 2)}' <<<"$lines")
+  done < <(awk -F'\t' '$1 == "REMOVE"' <<<"$lines")
 fi
-echo "TOTAL $(grep -c '^CLOSE' <<<"$lines") CLOSE, $(grep -c '^KEEP' <<<"$lines") KEEP$([ "$apply" = 1 ] && echo ", closed" || echo ", dry run")$([ "$scoped" = true ] && echo ", run-scoped" || true)"
+echo "TOTAL $(grep -c $'^CLOSE\t' <<<"$lines" || true) CLOSE, $(grep -c $'^KEEP\t' <<<"$lines" || true) KEEP$([ "$apply" = 1 ] && echo ", closed" || echo ", dry run")$([ "$scoped" = true ] && echo ", run-scoped" || true)"
 # KEEP lines by reason, the leading count dropped, e.g. `REASON 21 unpushed commits`.
-sed -n 's/^KEEP [^ ]* (\(.*\))$/\1/p' <<<"$lines" | sed -E 's/^[0-9]+ //' | sort | uniq -c | sort -rn \
+awk -F'\t' '$1 == "KEEP" {print $4}' <<<"$lines" | sed -E 's/^[0-9]+ //' | sort | uniq -c | sort -rn \
   | awk '{n = $1; sub(/^ *[0-9]+ /, ""); print "REASON " n " " $0}'
 # All of `orca worktree ps`, every root, to compare with Orca's own counts.
 jq -r '.result.worktrees | "LIVE \(map(.liveTerminalCount // 0) | add // 0) live terminals in \(map(select((.liveTerminalCount // 0) > 0)) | length) workspaces (all of orca worktree ps)"' <<<"$ps_json"
