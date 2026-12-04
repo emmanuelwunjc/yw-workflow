@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Wraps `orca bot item set`. On --status needs-you it refuses (exit 1) when
+# --comment, --comment-file, or --ask names a manual owner step, unless
+# --agent-cannot "<reason>" explains why no agent and no bot can do that step.
+# Other statuses pass through unchanged.
+#
+# Usage: ask.sh <item> [orca bot item set args...] [--agent-cannot "<reason>"]
+#        ask.sh --selftest
+# Compatible with /bin/bash 3.2+ and Linux bash.
+set -euo pipefail
+
+# ponytail: word list heuristic. It misses steps worded otherwise and flags "open" in "PR 12 is open".
+WORDS='\b(run|open|terminal|secpol|command|admin|powershell|pid)\b'
+
+usage() {
+  cat >&2 <<'EOF'
+usage: ask.sh <item> [orca bot item set args...] [--agent-cannot "<reason>"]
+       ask.sh --selftest
+EOF
+}
+
+selftest() {
+  local work fail=0
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' RETURN
+  mkdir "$work/bin"
+  cat > "$work/bin/orca" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$ORCA_FAKE_LOG"
+EOF
+  chmod +x "$work/bin/orca"
+  export ORCA_FAKE_LOG="$work/log"
+
+  t() {
+    local name=$1 want=$2 got=0
+    shift 2
+    rm -f "$work/log"
+    PATH="$work/bin:$PATH" bash "$0" "$@" >/dev/null 2>&1 && got=0 || got=$?
+    if [ "$got" = "$want" ]; then
+      echo "ok   $name"
+    else
+      echo "FAIL $name: exit $got, want $want"
+      fail=1
+    fi
+  }
+
+  t "owner step refused" 1 7 --status needs-you --comment "Run apply-config.sh as admin in a terminal."
+  [ ! -e "$work/log" ] || { echo "FAIL orca ran on a refusal"; fail=1; }
+  t "owner step in --ask refused" 1 7 --status needs-you --ask "Can you open settings?" --option Yes
+  t "owner step with reason passes" 0 7 --status needs-you --comment "Run the hardware reset." --agent-cannot "needs a physical key"
+  [ "$(tr '\n' '|' < "$work/log")" = "bot|item|set|7|--status|needs-you|--comment|Run the hardware reset.|" ] || {
+    echo "FAIL args not passed through: $(cat "$work/log")"
+    fail=1
+  }
+  t "plain decision passes" 0 7 --status needs-you --comment "Two designs." --ask "Keep design A?" --option A --option B
+  t "other status passes" 0 7 --status waiting --note "CI; run a wait"
+  printf 'Open a terminal.\n' > "$work/c.txt"
+  t "--comment-file checked" 1 7 --status needs-you --comment-file "$work/c.txt"
+  t "--comment= form checked" 1 7 --status=needs-you "--comment=run it"
+  return "$fail"
+}
+
+if [ "${1:-}" = "--selftest" ]; then
+  selftest
+  exit $?
+fi
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  usage
+  exit 0
+fi
+if [ $# -eq 0 ]; then
+  usage
+  exit 2
+fi
+
+tmps=()
+cleanup() {
+  for t in ${tmps[@]+"${tmps[@]}"}; do
+    rm -f "$t"
+  done
+}
+trap cleanup EXIT
+
+args=()
+reason=""
+needs=0
+text=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --agent-cannot)
+      [ $# -ge 2 ] || { echo "needs-you: --agent-cannot needs a reason" >&2; exit 2; }
+      reason=$2
+      shift 2
+      continue
+      ;;
+    --agent-cannot=*)
+      reason=${1#*=}
+      shift
+      continue
+      ;;
+    --status=needs-you)
+      needs=1
+      ;;
+    --status=*)
+      needs=0
+      ;;
+    --status)
+      [ $# -ge 2 ] || { echo "needs-you: --status needs a value" >&2; exit 2; }
+      if [ "$2" = "needs-you" ]; then
+        needs=1
+      else
+        needs=0
+      fi
+      args+=("$1" "$2")
+      shift 2
+      continue
+      ;;
+    --comment|--ask)
+      [ $# -ge 2 ] || { echo "needs-you: $1 needs text" >&2; exit 2; }
+      text+=" $2"
+      args+=("$1" "$2")
+      shift 2
+      continue
+      ;;
+    --comment=*|--ask=*)
+      text+=" ${1#*=}"
+      ;;
+    --comment-file)
+      [ $# -ge 2 ] || { echo "needs-you: --comment-file needs a path" >&2; exit 2; }
+      f=$2
+      if [ "$f" = "-" ]; then
+        tmp=$(mktemp)
+        tmps+=("$tmp")
+        cat > "$tmp"
+        f=$tmp
+      else
+        [ -r "$f" ] || { echo "needs-you: cannot read --comment-file: $f" >&2; exit 1; }
+      fi
+      text+=" $(cat "$f")"
+      args+=("$1" "$f")
+      shift 2
+      continue
+      ;;
+    --comment-file=*)
+      f=${1#*=}
+      if [ "$f" = "-" ]; then
+        tmp=$(mktemp)
+        tmps+=("$tmp")
+        cat > "$tmp"
+        f=$tmp
+      else
+        [ -r "$f" ] || { echo "needs-you: cannot read --comment-file: $f" >&2; exit 1; }
+      fi
+      text+=" $(cat "$f")"
+      args+=("--comment-file=$f")
+      shift
+      continue
+      ;;
+  esac
+  args+=("$1")
+  shift
+done
+
+if [ "$needs" = 1 ]; then
+  echo "needs-you check: can an agent or this bot do this step, so the owner only clicks a prompt or picks an option?" >&2
+  trimmed_reason=${reason//[[:space:]]/}
+  if printf '%s' "$text" | grep -qiE "$WORDS" && [ -z "$trimmed_reason" ]; then
+    matched=$(printf '%s' "$text" | grep -oiE "$WORDS" | sort -u | tr '\n' ' ')
+    echo "needs-you: refused. The text names a manual owner step ($matched). Give the step to an agent, or pass --agent-cannot \"<reason>\"." >&2
+    exit 1
+  fi
+  [ -z "$trimmed_reason" ] || echo "needs-you: agent cannot: $reason" >&2
+fi
+
+if [ ${#tmps[@]} -eq 0 ]; then
+  exec orca bot item set ${args[@]+"${args[@]}"}
+fi
+orca bot item set ${args[@]+"${args[@]}"}
