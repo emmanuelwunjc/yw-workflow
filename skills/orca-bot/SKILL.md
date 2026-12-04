@@ -183,6 +183,19 @@ setup is a separate step.
   item on itself. The boss bot's item list holds only cross-project or global
   work, owner-only to-dos, and external-channel actions that the boss bot owns
   directly. Source: owner, 2026-12-03.
+- **One owner-question item per `needs-owner` ticket.** An Orca bot that asks
+  the owner questions keeps one bot item per open ticket carrying
+  `needs-owner`. The item names the ticket in plain words and asks its one
+  question, e.g. `"#12 (retry backoff cap): cap retries at 5 or 10?"`. No
+  owner-question item exists for a ticket without `needs-owner`. Any open
+  question on an old grouped item (for example, one item per lane) moves to
+  its ticket's own item, preserving any owner answer, and the old grouped item
+  closes with a last comment pointing to the new items. When the owner answers,
+  the bot removes `needs-owner` from the ticket and closes the item in the same
+  turn. Verify by comparing the count of open `needs-owner` tickets
+  (`gh issue list --label needs-owner --state open --json number --jq length`)
+  against the bot's open items (`orca bot item list --bot "<bot name>" --json`).
+  Source: owner decision, 2026-11-23 (issue #287).
 
 ### 6. Handover near the context limit
 
