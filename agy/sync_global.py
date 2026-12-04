@@ -1236,9 +1236,11 @@ def plan_global(
         cur_h = sha256_json(existing_settings[k]) if has_cur else None
         bk = base_keys.get(k) or {}
         if not has_cur:
-            if want_val is False and cur_settings is not None:
+            if cur_settings is not None and (
+                want_val is False or (isinstance(want_val, bool) and bk.get("agy_hash") is not None)
+            ):
                 # agy omits default-false boolean keys when saving settings.json.
-                cur_h = want_h
+                cur_h = sha256_json(False)
             else:
                 new_settings[k] = want_val
                 settings_changed = True
