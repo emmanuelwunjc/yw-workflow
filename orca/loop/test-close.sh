@@ -195,4 +195,15 @@ base; rm -r "$T/home"
 CLOSE_POLL_SECS=0.1 env -u BOT_HOME -u PROJECTS_JSON PATH="$T/bin-sa:$PATH" python3 -I "$HERE/close_done.py" --bot-home "$T/home" start ctx_1 term_w
 for _ in $(seq 100); do [ -e "$T/closed" ] && break; sleep 0.1; done
 check "standalone --bot-home start: watcher closes without BOT_HOME env" "$(closed)" "term_w "
+
+# Corrupt JSON records in $BOT_HOME/closing/ are dropped with KEEP without aborting remaining records.
+base
+printf '{not valid json' > "$T/home/closing/ctx_0_corrupt"
+printf '[]' > "$T/home/closing/ctx_0_array"
+run; rc=$?
+check "corrupt closing JSON: pass exits 0" "$rc" 0
+check "corrupt closing JSON: remaining valid record closes" "$(closed)" "term_w "
+check "corrupt closing JSON: invalid JSON gets KEEP" "$(grep -c 'KEEP ctx_0_corrupt corrupt closing record' <<<"$out")" 1
+check "corrupt closing JSON: non-object JSON gets KEEP" "$(grep -c 'KEEP ctx_0_array corrupt closing record' <<<"$out")" 1
+check "corrupt closing JSON: corrupt records removed" "$([ ! -e "$T/home/closing/ctx_0_corrupt" ] && [ ! -e "$T/home/closing/ctx_0_array" ] && echo dropped || echo kept)" dropped
 exit $fail
