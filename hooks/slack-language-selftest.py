@@ -32,7 +32,7 @@ def run(command, home, cwd):
                           "tool_input": {"command": command}})
     env = dict(os.environ, HOME=home, PATH=path_without_orca())
     return subprocess.run([sys.executable, HOOK], input=payload, env=env,
-                          cwd=cwd, capture_output=True, text=True)
+                          cwd=cwd, capture_output=True, text=True, timeout=5)
 
 
 def main():
@@ -53,6 +53,15 @@ def main():
         Path(on_home, ".handrail.toml").write_text(ON)
         Path(work, "cjk.md").write_text("hello " + HAN + "\n", encoding="utf-8")
         Path(work, "en.md").write_text("hello team\n", encoding="utf-8")
+        Path(work, "flip.md").write_text(HAN + "\n", encoding="utf-8")
+        Path(work, "huge_en.md").write_text("a" * 45000 + HAN + "\n",
+                                            encoding="utf-8")
+        Path(work, "huge_cjk.md").write_text("a" * 10000 + HAN + "a" * 35000,
+                                             encoding="utf-8")
+        sub = Path(work, "sub")
+        sub.mkdir()
+        Path(sub, "sub_cjk.md").write_text(HAN + "\n", encoding="utf-8")
+        Path(sub, "flip.md").write_text("hello from sub\n", encoding="utf-8")
 
         cases = [
             # (name, expected exit, command, text the block message must hold)
@@ -69,10 +78,59 @@ def main():
             ("text file read from stdin", BLOCK,
              "orca slack post '#general' --text-file - <<'EOF'\nhi\nEOF",
              "stdin"),
+            ("text file /dev/stdin", BLOCK,
+             "orca slack post '#general' --text-file /dev/stdin", "stdin"),
+            ("text file /dev/stdin, = form", BLOCK,
+             "orca slack post '#general' --text-file=/dev/stdin", "stdin"),
+            ("text file /dev/fd/0", BLOCK,
+             "orca slack post '#general' --text-file /dev/fd/0", "stdin"),
+            ("text file /dev/fd/0, = form", BLOCK,
+             "orca slack post '#general' --text-file=/dev/fd/0", "stdin"),
             ("full path to orca", BLOCK,
              '/usr/local/bin/orca slack post "#g" "' + HAN + '"', "cjk"),
             ("post after another command", BLOCK,
              'cd . && orca slack post "#g" "' + HAN + '"', "cjk"),
+            ("cd sub reads relative --text-file from sub", BLOCK,
+             "cd sub && orca slack post '#g' --text-file sub_cjk.md",
+             "sub_cjk.md"),
+            ("cd sub ignores work's same-named CJK file", ALLOW,
+             "cd sub && orca slack post '#g' --text-file flip.md", ""),
+            ("subshell cd does not stick for later post", BLOCK,
+             "(cd sub && echo ok) && orca slack post '#g' --text-file flip.md",
+             "flip.md"),
+            ("pushd and popd track cwd", BLOCK,
+             "pushd sub && popd && orca slack post '#g' --text-file flip.md",
+             "flip.md"),
+            ("dynamic cd skips relative --text-file", ALLOW,
+             'cd "$DYNAMIC" && orca slack post \'#g\' --text-file flip.md', ""),
+            ("/dev/zero does not hang and passes", ALLOW,
+             "orca slack post '#g' --text-file /dev/zero", ""),
+            ("huge file past 40k cap passes", ALLOW,
+             "orca slack post '#g' --text-file huge_en.md", ""),
+            ("huge file with CJK inside 40k cap blocks", BLOCK,
+             "orca slack post '#g' --text-file huge_cjk.md", "huge_cjk.md"),
+            ("non-shell quoted heredoc mention passes", ALLOW,
+             "cat <<'EOF'\norca slack post '#g' " + HAN + "\nEOF", ""),
+            ("non-shell unquoted heredoc mention passes", ALLOW,
+             "cat <<EOF\norca slack post '#g' " + HAN + "\nEOF", ""),
+            ("non-shell heredoc with tab strip passes", ALLOW,
+             "cat <<-EOF\n\torca slack post '#g' " + HAN + "\n\tEOF", ""),
+            ("post after non-shell heredoc still blocks", BLOCK,
+             "cat <<'EOF'\nhi\nEOF\norca slack post '#g' '" + HAN + "'", "cjk"),
+            ("shell heredoc running post still blocks", BLOCK,
+             "sh <<'EOF'\norca slack post '#g' '" + HAN + "'\nEOF", "cjk"),
+            ("double-quoted <<EOF in post arg still blocks", BLOCK,
+             'orca slack post \'#g\' "hello <<EOF\n' + HAN + '\nEOF\n"', "cjk"),
+            ("unquoted mention after echo passes", ALLOW,
+             "echo orca slack post '#g' '" + HAN + "'", ""),
+            ("shell comment mentioning post passes", ALLOW,
+             "# orca slack post '#g' '" + HAN + "'\necho ok", ""),
+            ("env assignment before post still blocks", BLOCK,
+             "FOO=1 orca slack post '#g' '" + HAN + "'", "cjk"),
+            ("env wrapper before post still blocks", BLOCK,
+             "env FOO=1 orca slack post '#g' '" + HAN + "'", "cjk"),
+            ("line continuation in post still blocks", BLOCK,
+             "orca \\\n  slack post '#g' '" + HAN + "'", "cjk"),
             ("English passes", ALLOW,
              'orca slack post "#general" "hello team"', ""),
             ("English text file passes", ALLOW,
@@ -92,8 +150,17 @@ def main():
 
         # A bad repo value must keep the user's switch and the default
         # ranges, and no config shape may crash the hook.
-        for n, shape in enumerate(("disallowed = 5", "disallowed = { cjk = [['1', '99999']] }",
-                      "disallowed = { cjk = [[1]] }", "disallowed = { cjk = 5 }")):
+        bad_shapes = (
+            "disallowed = 5",
+            "disallowed = { cjk = [['1', '99999']] }",
+            "disallowed = { cjk = [[1]] }",
+            "disallowed = { cjk = 5 }",
+            "disallowed = {}",
+            "disallowed = { cjk = [] }",
+            "disallowed = { cjk = [[0x9FFF, 0x4E00]] }",
+            "disallowed = { cjk = [[-10, -1]] }",
+        )
+        for n, shape in enumerate(bad_shapes):
             repo = Path(work, "repo-%d" % n)
             repo.mkdir()
             Path(repo, ".handrail.toml").write_text(
@@ -103,6 +170,36 @@ def main():
                    "cjk")
             expect("bad repo value %r passes English" % shape, ALLOW,
                    'orca slack post "#g" "hi"', on_home, str(repo))
+
+        # A custom non-empty range still replaces the default.
+        custom_repo = Path(work, "repo-custom")
+        custom_repo.mkdir()
+        Path(custom_repo, ".handrail.toml").write_text(
+            "[slack_language]\ndisallowed = { latin_ext = [[0x0100, 0x017F]] }\n")
+        expect("custom disallowed blocks matching script", BLOCK,
+               'orca slack post "#g" "' + chr(0x0100) + '"', on_home,
+               str(custom_repo), "latin_ext")
+        expect("custom disallowed allows CJK", ALLOW,
+               'orca slack post "#g" "' + HAN + '"', on_home, str(custom_repo))
+
+        # A broken repo config must not switch off a user-enabled opt-in rule.
+        for bname, fname, bad_cfg in (
+            ("malformed toml", ".handrail.toml", "[rules\nnot toml\n"),
+            ("malformed json", ".handrail.json", "{broken"),
+            ("non-dict json root", ".handrail.json", "[]"),
+            ("non-table rules", ".handrail.toml", "rules = 5\n"),
+        ):
+            brepo = Path(work, "broken-" + bname.replace(" ", "-"))
+            brepo.mkdir()
+            Path(brepo, fname).write_text(bad_cfg)
+            expect("broken repo (%s) keeps user slack_language on" % bname,
+                   BLOCK, 'orca slack post "#g" "' + HAN + '"', on_home,
+                   str(brepo), "cjk")
+            expect("broken repo (%s) passes English" % bname, ALLOW,
+                   'orca slack post "#g" "hi"', on_home, str(brepo))
+            expect("broken repo (%s) keeps rule off when user did not enable"
+                   % bname, ALLOW, 'orca slack post "#g" "' + HAN + '"',
+                   off_home, str(brepo))
 
         expect("rule off (the default) passes", ALLOW,
                'orca slack post "#general" "' + HAN + '"', off_home, work)
