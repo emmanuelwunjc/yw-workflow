@@ -414,6 +414,18 @@ for md in sorted((ROOT / "skills").glob("*/SKILL.md")):
                   'model: "sonnet"' in flat)
 check("found subagent starts with no role file", loose > 0)
 
+# 4e. orca-bot memory hygiene CLI tests (#459)
+print("orca-bot memory hygiene tests")
+hygiene_test = ROOT / "skills" / "orca-bot" / "test_memory_hygiene.py"
+hygiene_res = subprocess.run(
+    [sys.executable, str(hygiene_test)],
+    cwd=ROOT, capture_output=True, text=True,
+)
+hygiene_tail = (hygiene_res.stderr or hygiene_res.stdout or "").strip().splitlines()
+check("skills/orca-bot/test_memory_hygiene.py passes",
+      hygiene_res.returncode == 0,
+      hygiene_tail[-1] if hygiene_tail else "")
+
 # 5. A version that never moves is a plugin that never updates: `claude plugin
 # update` keys off it, so an edited repo whose version is unchanged installs as
 # the old one.
