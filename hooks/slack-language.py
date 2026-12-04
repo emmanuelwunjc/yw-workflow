@@ -51,7 +51,7 @@ except Exception:  # without the config the rule stays at its default, off
     handrail_config = None
 
 PUNCT = set(";&|()<>\n")
-REDIR_OP = re.compile(r"^([;&|()\n]*?)(&>>?|<<|<|>)")
+REDIR_OP = re.compile(r"^([;&|()\n]*?)(&>>?|<<|<|>)(?!\()")
 TEXT_FILE = "--text-file"
 STDIN_PATHS = frozenset({"-", "/dev/stdin", "/dev/fd/0"})
 MAX_FILE_CHARS = 40000
