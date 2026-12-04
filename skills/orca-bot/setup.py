@@ -13,9 +13,9 @@ It never writes AGENTS.md, CLAUDE.md, bot.json or MEMORY.md: Orca owns the
 first three and replaces edits to them, and MEMORY.md changes only through
 `orca bot memory`. A second run changes nothing.
 
-It stops with one line, and writes nothing, when `orca` is not on PATH, the
-bot home has no SOUL.md, or its `memory` is a symlink or a plain file. A memory
-file name that is a symlink, also a dangling one, counts as present.
+It stops with one line, and writes nothing, when `orca` is not on PATH,
+SOUL.md is missing or a symlink, or `memory` is a symlink or a plain file. A
+memory file name that is a symlink, also a dangling one, counts as present.
 
 Self-test: test_setup.py beside this file.
 """
@@ -42,6 +42,8 @@ def main(argv):
         stop("no `orca` on PATH, so there is no Orca bot home to set up")
     home = Path.home() / ".orca" / "bots" / name
     soul = home / "SOUL.md"
+    if soul.is_symlink():
+        stop("%s is a symlink. Setup needs a real file there: move it, then run setup again" % soul)
     if not soul.is_file():
         stop("%s is missing: create the bot with `orca bot create` first" % soul)
     memory = home / "memory"
