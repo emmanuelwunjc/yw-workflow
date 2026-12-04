@@ -20,6 +20,7 @@ from sync_state import (
     make_unit,
     put_file,
     sha256_text,
+    validate_safe_name,
 )
 
 LEGACY_BOT_HOOK_FUNCS = {
@@ -193,8 +194,7 @@ def _discover_bots(conf, bot_name=None, bot_home=None):
             })
 
     if bot_name is not None:
-        if not bot_name or bot_name in (".", "..") or "/" in bot_name or "\\" in bot_name:
-            raise ValidationError(f"invalid bot name: {bot_name!r}")
+        validate_safe_name(bot_name, kind="bot")
         matched = [
             b for b in discovered
             if b["id"] == bot_name or b["name"] == bot_name or b["path"].name == bot_name
@@ -256,6 +256,9 @@ def plan_bots(
     bot_home=None,
 ):
     """Scope 2 (bots): agy-notes.md, starter skills, symlink parity, legacy bot_hook retirement, ref audit."""
+    if selected_skills is not None:
+        for sname in selected_skills:
+            validate_safe_name(sname, kind="skill")
     bots, source_note = _discover_bots(conf, bot_name=bot_name, bot_home=bot_home)
     bots_cfg = conf.get("bots") or {}
     notes_rel = bots_cfg.get("notes_rel") or ".agents/rules/agy-notes.md"

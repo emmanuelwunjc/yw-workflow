@@ -20,6 +20,20 @@ class ValidationError(Exception):
     """Raised before any write when config, target JSON, or required paths fail validation."""
 
 
+def validate_safe_name(name, kind="name"):
+    """Reject empty, '.', '..', path-separator, or NUL-byte names with ValidationError."""
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in (".", "..")
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+    ):
+        raise ValidationError(f"invalid {kind} name: {name!r}")
+    return name
+
+
 def expand_path(raw):
     """Expand ${REPO_ROOT} and ~ in a configured path string."""
     text = str(raw).replace("${REPO_ROOT}", str(REPO_ROOT))
