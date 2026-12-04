@@ -63,6 +63,7 @@ step_percent / grace_minutes / windows / default_window, in .handrail.toml
 (see handrail_config.py). A `windows` table in config adds to the default one.
 """
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -134,16 +135,103 @@ UNSEEN_FOLDER = (" This check sees only %s in a git repo, and this folder is "
                  "say where and stop again." % HANDOFF)
 
 
+def _is_pos_int(val):
+    return isinstance(val, int) and not isinstance(val, bool) and val > 0
+
+
+def _read_json_quiet(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _agy_default_window():
+    env_win = os.environ.get("YW_AGY_DEFAULT_WINDOW")
+    if env_win:
+        try:
+            parsed = int(env_win)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    root = Path(__file__).resolve().parent.parent
+    harness_path = os.environ.get("YW_AGY_HARNESS_CONFIG") or (root / "agy" / "harness.json")
+    doc = _read_json_quiet(harness_path)
+    win = (doc.get("context_handoff") or {}).get("antigravity_default_window")
+    return win if _is_pos_int(win) else None
+
+
+def _load_agy_catalog_info():
+    """Return (windows_map, display_to_id) from tools/models.json and agy config."""
+    root = Path(__file__).resolve().parent.parent
+    catalog_path = os.environ.get("YW_MODELS_CATALOG") or (root / "tools" / "models.json")
+    catalog = _read_json_quiet(catalog_path)
+    if not catalog:
+        return {}, {}
+    windows = {}
+    display_to_id = {}
+    explicit = catalog.get("context_windows")
+    if isinstance(explicit, dict):
+        for k, v in explicit.items():
+            if isinstance(k, str) and k and _is_pos_int(v):
+                windows[k] = v
+
+    agy_models = set()
+    targets = catalog.get("cli_targets")
+    agy_target = targets.get("antigravity") if isinstance(targets, dict) else None
+    disp_models = agy_target.get("display_models") if isinstance(agy_target, dict) else None
+    if isinstance(disp_models, dict):
+        for mid, labels in disp_models.items():
+            if not isinstance(mid, str) or not mid:
+                continue
+            agy_models.add(mid)
+            if isinstance(labels, dict):
+                for label in labels.values():
+                    if isinstance(label, str) and label:
+                        display_to_id[label] = mid
+
+    presets = catalog.get("presets")
+    if isinstance(presets, dict):
+        for preset in presets.values():
+            if not isinstance(preset, dict):
+                continue
+            for group in ("roles", "bots", "subagent_types"):
+                mapping = preset.get(group)
+                if not isinstance(mapping, dict):
+                    continue
+                for role_cfg in mapping.values():
+                    if isinstance(role_cfg, dict) and role_cfg.get("agent") == "antigravity":
+                        mid = role_cfg.get("model")
+                        if isinstance(mid, str) and mid:
+                            agy_models.add(mid)
+                            if _is_pos_int(role_cfg.get("context_window")):
+                                windows.setdefault(mid, role_cfg["context_window"])
+
+    agy_default = _agy_default_window()
+    if agy_default is not None:
+        for mid in agy_models:
+            windows.setdefault(mid, agy_default)
+    return windows, display_to_id
+
+
 def settings():
     """(enabled, values). A config that cannot be read means defaults."""
+    agy_windows, _ = _load_agy_catalog_info()
     try:
         cfg = handrail_config.load()
         enabled = cfg.enabled(RULE)
         values = {key: cfg.value(RULE, key) for key in DEFAULTS}
     except Exception:
-        return True, dict(DEFAULTS)
-    ok = lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0
+        out = dict(DEFAULTS)
+        windows = dict(DEFAULTS["windows"])
+        windows.update(agy_windows)
+        out["windows"] = windows
+        return True, out
+    ok = _is_pos_int
     windows = dict(DEFAULTS["windows"])
+    windows.update(agy_windows)
     if isinstance(values["windows"], dict):
         windows.update((k, v) for k, v in values["windows"].items() if ok(v))
     out = {key: val if ok(val) else DEFAULTS[key]
@@ -157,9 +245,51 @@ def settings():
 
 def window(cfg, model):
     """The context window of this model: the longest matching prefix."""
+    if isinstance(model, str):
+        _, display_to_id = _load_agy_catalog_info()
+        model = display_to_id.get(model, model)
     keys = [k for k in cfg["windows"] if isinstance(model, str)
             and model.startswith(k)]
     return cfg["windows"][max(keys, key=len)] if keys else cfg["default_window"]
+
+
+def _entry_usage(entry):
+    """Return (tokens, model) for one Claude Code or agy transcript line, or None."""
+    if not isinstance(entry, dict) or entry.get("isSidechain"):
+        return None
+    etype = entry.get("type")
+    if etype == "assistant":
+        msg = entry.get("message")
+        if not isinstance(msg, dict):
+            return None
+        usage = msg.get("usage")
+        if not isinstance(usage, dict):
+            return None
+        values = [usage.get(k, 0) for k in USAGE_FIELDS]
+        if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in values):
+            return None
+        # Claude Code writes synthetic assistant lines (API errors, usage-limit
+        # notices, "No response requested.") with every field 0. Read as a size,
+        # one looks like a /compact and the same step warns twice.
+        total = sum(values)
+        return (total, msg.get("model")) if total else None
+    if etype == "PLANNER_RESPONSE":
+        usage = entry.get("usage") if isinstance(entry.get("usage"), dict) else entry
+        raw_in = usage.get("input_tokens")
+        raw_read = usage["cache_read_tokens"] if "cache_read_tokens" in usage else usage.get("cache_read_input_tokens")
+        raw_create = usage["cache_creation_tokens"] if "cache_creation_tokens" in usage else usage.get("cache_creation_input_tokens")
+        values = []
+        for val in (raw_in, raw_read, raw_create):
+            if val is None:
+                values.append(0)
+            elif isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                values.append(val)
+            else:
+                return None
+        total = sum(values)
+        model = entry.get("model") or usage.get("model")
+        return (total, model) if total else None
+    return None
 
 
 def context_tokens(path):
@@ -171,22 +301,18 @@ def context_tokens(path):
     for raw in reversed(lines):
         try:
             entry = json.loads(raw)
-            if entry.get("type") != "assistant" or entry.get("isSidechain"):
-                continue
-            values = [entry["message"]["usage"].get(k, 0) for k in USAGE_FIELDS]
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except ValueError:
             continue
-        if not all(isinstance(v, int) and not isinstance(v, bool) for v in values):
-            continue
-        # Claude Code writes synthetic assistant lines (API errors, usage-limit
-        # notices, "No response requested.") with every field 0. Read as a size,
-        # one looks like a /compact and the same step warns twice.
-        if sum(values):
-            return sum(values), entry["message"].get("model")
+        found = _entry_usage(entry)
+        if found is not None:
+            return found
     return None
 
 
 def state_dir():
+    override = os.environ.get("YW_HARNESS_STATE_DIR")
+    if override:
+        return Path(override) / "context-handoff"
     return Path.home() / ".claude" / "state" / "context-handoff"
 
 
@@ -238,10 +364,15 @@ def respond(data, now):
     enabled, cfg = settings()
     if not enabled:
         return None
-    found = context_tokens(data["transcript_path"])
+    transcript_path = data.get("transcript_path")
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return None
+    found = context_tokens(transcript_path)
     if found is None:
         return None
     tokens, model = found
+    if not model and isinstance(data.get("model_name"), str) and data["model_name"] != "auto":
+        model = data["model_name"]
     # the session id comes from Claude Code, but it names a file, so keep it one
     name = "".join(c for c in str(session) if c.isalnum() or c in "-_")
     if not name:
