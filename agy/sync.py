@@ -40,6 +40,7 @@ from sync_state import (  # noqa: E402
     load_state,
     make_unit,
     save_state,
+    validate_safe_name,
 )
 
 
@@ -129,7 +130,7 @@ def _format_human(report):
 
 def _parse_skills_csv(raw_csv, profile):
     if raw_csv is not None:
-        return [s.strip() for s in raw_csv.split(",") if s.strip()]
+        return [validate_safe_name(s.strip(), kind="skill") for s in raw_csv.split(",")]
     if profile == "core-bot":
         return list(DEFAULT_CORE_BOT_SKILLS)
     return None
@@ -139,9 +140,9 @@ def run(argv=None):
     args = parse_args(argv)
     mode = "apply" if args.apply else ("dry-run" if args.dry_run else "check")
     resolve = "abort" if args.fast_forward_only else args.resolve
-    selected_skills = _parse_skills_csv(args.skills, args.profile)
 
     try:
+        selected_skills = _parse_skills_csv(args.skills, args.profile)
         config_path = args.config.expanduser()
         if not config_path.is_file():
             raise ValidationError(f"config file does not exist: {config_path}")

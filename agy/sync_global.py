@@ -27,6 +27,7 @@ from sync_state import (
     sha256_json,
     sha256_text,
     stat_record,
+    validate_safe_name,
 )
 
 _PY = shlex.quote(sys.executable)
@@ -177,6 +178,9 @@ def _discover_managed_skills(
     selected_skills=None,
 ):
     """Build desired managed skill entries list (absolute paths, validated) and warnings."""
+    if selected_skills is not None:
+        for sname in selected_skills:
+            validate_safe_name(sname, kind="skill")
     skills_cfg = conf.get("skills") or {}
     entries_by_path = {}
     warnings = []
