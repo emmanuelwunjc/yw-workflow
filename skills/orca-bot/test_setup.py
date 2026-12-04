@@ -181,5 +181,14 @@ for sec in sections:
         check("%s: %s names a date" % (title, bullet.split("**")[1]),
               bool(DATE.search(bullet)))
 
+print("SKILL.md uses yw-models flags and includes #409 rules")
+check("SKILL.md references yw-models flags worker", "yw-models flags worker" in skill)
+check("SKILL.md has no hardcoded --agent claude", "--agent claude" not in skill)
+check("SKILL.md includes PM-boundary rule", "Never bypass a project's PM bot." in skill)
+check("SKILL.md includes single-source-of-truth rule", "Single-source-of-truth items across bots." in skill)
+delegate_tmpl = (HERE / "templates" / "memory" / "feedback-delegate-fixes.md").read_text()
+check("delegate template uses yw-models flags worker", "yw-models flags worker" in delegate_tmpl)
+check("delegate template has no hardcoded Sonnet", "Sonnet" not in delegate_tmpl)
+
 print("RESULT: " + ("FAIL: " + ", ".join(failures) if failures else "orca-bot setup checks pass"))
 sys.exit(1 if failures else 0)
