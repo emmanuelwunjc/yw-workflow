@@ -22,6 +22,7 @@ Time is passed in, never slept through. A case that needs a clock calls the
 hook's main(stdin_text, now) through DRIVER. A case without one runs the
 script itself, which is what Claude Code runs.
 """
+import importlib.util
 import json
 import os
 import pathlib
@@ -187,6 +188,14 @@ def blocked(result):
 def silent(result):
     code, out, err = result
     return code == 0 and out == "" and err == ""
+
+
+def load_hook():
+    """Import hooks/context-handoff.py as a module for direct unit checks."""
+    spec = importlib.util.spec_from_file_location("hook", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def finish(topic):

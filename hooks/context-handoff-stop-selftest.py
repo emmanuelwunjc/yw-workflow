@@ -23,7 +23,9 @@ for label, helper in (("missing", None), ("raises", "raise RuntimeError('broken'
     copy = e.tmp / "plugin"
     copy.mkdir()
     shutil.copy(HOOK, copy / "context-handoff.py")
-    shutil.copy(pathlib.Path(HOOK).with_name("handrail_config.py"), copy)
+    for helper_name in ("handrail_config.py", "context_handoff_windows.py",
+                        "context_handoff_session.py"):
+        shutil.copy(pathlib.Path(HOOK).with_name(helper_name), copy)
     if helper:
         (copy / "handoff_touch.py").write_text(helper)
     hook = str(copy / "context-handoff.py")
