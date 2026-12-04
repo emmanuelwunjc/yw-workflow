@@ -306,6 +306,28 @@ with tempfile.TemporaryDirectory() as tmp_str:
                          "terminationReason": "NO_TOOL_CALL",
                          "transcriptPath": str(compact)})["decision"] == "continue"
 
+    # Non-collection truncated_fields values (int, bool, str) never crash stop() or switch to full.
+    tdir_bad = tmp / "tr_bad_tf"
+    tdir_bad.mkdir()
+    bad_compact = tdir_bad / "transcript.jsonl"
+    (tdir_bad / "transcript_full.jsonl").write_text(
+        json.dumps({"type": "USER_INPUT", "content": "q"}) + "\n"
+        + json.dumps({"type": "PLANNER_RESPONSE", "content": "clean."}) + "\n",
+        encoding="utf-8",
+    )
+    for idx, bad_tf in enumerate((123, True, "content")):
+        bad_compact.write_text(
+            json.dumps({"type": "USER_INPUT", "content": "q"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "content": f"one {dash} two", "truncated_fields": bad_tf}) + "\n",
+            encoding="utf-8",
+        )
+        res = hook("stop", {"conversationId": f"s_bad_tf_{idx}", "cwd": str(repo),
+                            "terminationReason": "NO_TOOL_CALL",
+                            "transcriptPath": str(bad_compact)})
+        assert res["decision"] == "continue", (
+            f"expected Stop guard to fire for truncated_fields={bad_tf!r}, got {res!r}"
+        )
+
     # Mid-turn SYSTEM_MESSAGE after tool_calls must NOT hide earlier PLANNER_RESPONSE (kills `final and` mutant).
     transcript.write_text("".join(json.dumps(s) + "\n" for s in (
         {"type": "USER_INPUT", "content": "q"},

@@ -11,8 +11,8 @@ import os
 import time
 
 from context_handoff_testkit import (
-    MIN, T0, Env, check, context, deadline, finish, silent, usage_line,
-    user_line, warned)
+    MIN, T0, Env, check, context, deadline, finish, planner_line, silent,
+    usage_line, user_line, warned)
 
 # --- which usage counts --------------------------------------------------
 e = Env()
@@ -211,22 +211,6 @@ e = Env()
 check("unreadable config: defaults still wind down at 300k", warned(e.at(300_000)), True)
 
 # --- PLANNER_RESPONSE and Antigravity / Gemini 1M windows (#423) -------------
-def planner_line(tokens, model="gemini-flash-worker-agy", sidechain=False, nested=False):
-    in_tok = 1000 if tokens >= 1000 else tokens
-    read_tok = tokens - in_tok
-    if nested:
-        row = {"type": "PLANNER_RESPONSE", "isSidechain": sidechain, "usage": {
-            "model": model, "input_tokens": in_tok,
-            "cache_read_input_tokens": read_tok, "cache_creation_input_tokens": 0}}
-    else:
-        row = {"type": "PLANNER_RESPONSE", "isSidechain": sidechain,
-               "input_tokens": in_tok, "cache_read_tokens": read_tok,
-               "cache_creation_tokens": None}
-        if model is not None:
-            row["model"] = model
-    return json.dumps(row)
-
-
 e = Env()
 e.write(planner_line(299_999))
 check("PLANNER_RESPONSE gemini-flash-worker-agy: 299,999 is silent",
@@ -291,6 +275,13 @@ try:
     check("models.json context_windows overrides gemini- prefix",
           _hook.window(_cat_cfg, "gemini-flash-worker-agy"), 800_000)
 
+    custom_cat.write_text(json.dumps({"context_windows": {"GEMINI-": 800_000}}))
+    _, _cat_cfg = _hook.settings()
+    check("models.json uppercase GEMINI- overrides lowercase AGY prefix",
+          _hook.window(_cat_cfg, "Gemini-Flash"), 800_000)
+    check("models.json uppercase GEMINI- matches lowercase model id",
+          _hook.window(_cat_cfg, "gemini-flash-worker"), 800_000)
+
     os.environ["YW_MODELS_CATALOG"] = str(e.tmp / "missing-models.json")
     _, _no_cat_cfg = _hook.settings()
     check("missing models.json still resolves gemini-flash-worker-agy via harness.json",
@@ -335,6 +326,50 @@ e = Env()
 e.write(planner_line(60_000, model="gemini-2.5-pro"))
 check(".handrail.toml gemini-flash keeps gemini-2.5-pro on 1M: 60k silent",
       silent(e.run()), True)
+
+# --- issue #429: case-insensitive prefix precedence --------------------------
+e = Env()
+(e.home / ".handrail.toml").write_text(
+    '[context_handoff]\nwindows = { "Gemini-Flash" = 200000 }\n')
+e.write(planner_line(59_999, model="gemini-flash-worker"))
+check(".handrail.toml mixed-case Gemini-Flash beats lowercase gemini-: 59,999 silent",
+      silent(e.run()), True)
+e.write(planner_line(60_000, model="gemini-flash-worker"))
+r = e.run()
+check(".handrail.toml mixed-case Gemini-Flash beats lowercase gemini-: 60k winds down",
+      warned(r) and "~60k" in context(r[1]), True)
+
+e = Env()
+(e.home / ".handrail.toml").write_text(
+    '[context_handoff]\nwindows = { "GEMINI-" = 200000 }\n')
+e.write(planner_line(59_999, model="Gemini-Flash"))
+check(".handrail.toml uppercase GEMINI- beats AGY gemini- for Gemini-Flash: 59,999 silent",
+      silent(e.run()), True)
+e.write(planner_line(60_000, model="Gemini-Flash"))
+r = e.run()
+check(".handrail.toml uppercase GEMINI- beats AGY gemini- for Gemini-Flash: 60k winds down",
+      warned(r) and "~60k" in context(r[1]), True)
+
+e = Env()
+(e.home / ".handrail.toml").write_text(
+    '[context_handoff]\nwindows = { "GEMINI-" = 200000 }\n')
+e.write(planner_line(59_999, model="gemini-flash-worker"))
+check(".handrail.toml uppercase GEMINI- beats AGY gemini- for lowercase model: 59,999 silent",
+      silent(e.run()), True)
+e.write(planner_line(60_000, model="gemini-flash-worker"))
+r = e.run()
+check(".handrail.toml uppercase GEMINI- beats AGY gemini- for lowercase model: 60k winds down",
+      warned(r) and "~60k" in context(r[1]), True)
+
+check("window() direct call: mixed-case Gemini-Flash beats lowercase AGY prefix",
+      _hook.window({"windows": {"Gemini-Flash": 200_000}, "default_window": 200_000},
+                   "gemini-flash-worker"), 200_000)
+check("window() direct call: uppercase GEMINI- beats lowercase AGY prefix",
+      _hook.window({"windows": {"GEMINI-": 200_000}, "default_window": 200_000},
+                   "Gemini-Flash"), 200_000)
+check("window() direct call: mixed-case Claude-Opus matches lowercase model",
+      _hook.window({"windows": {"Claude-Opus": 200_000}, "default_window": 200_000},
+                   "claude-opus-4-5"), 200_000)
 
 # --- issue #421: non-dict context_handoff config and invalid UTF-8 bytes -----
 _saved_421 = {k: os.environ.get(k) for k in (
