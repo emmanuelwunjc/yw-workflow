@@ -1,9 +1,10 @@
 # yw-workflow
 
 Seventeen skills and fourteen hooks for Claude Code that make an engineering workflow
-mechanical instead of remembered. Everything works in plain Claude Code. Inside
-Orca, `pm` runs its agents as Orca workers, `orca-bot` sets up new Orca bots,
-and `orca-loop` runs a bot's work loop.
+mechanical instead of remembered. Everything except `orca-bot`, `orca-loop`, and
+`needs-you` works in plain Claude Code. Inside Orca, `pm` runs its agents as
+Orca workers, `orca-bot` sets up new Orca bots, `orca-loop` runs a bot's work
+loop, and `needs-you` guards bot escalations.
 
 ## Install
 
@@ -32,25 +33,31 @@ with the rules in it.
 
 yw-workflow is made for Claude Code, and it works inside Orca too.
 
-**Claude Code alone.** Every skill and hook works. Skills that start agents,
-such as `pm` and `fresh-eye`, use Claude Code subagents in their own git
-worktrees.
+**Claude Code alone.** Every hook and every skill except `orca-bot`, `orca-loop`,
+and `needs-you` works. Skills that start agents, such as `pm` and `fresh-eye`,
+use Claude Code subagents in their own git worktrees.
 
-**With Orca.** When the `orca` command is installed and the chat runs in an
-Orca terminal at the repo's primary checkout, `pm` starts builders and
-reviewers as Orca workers instead. Each worker is a full Claude Code session,
-so it gets your hooks too.
+**With Orca.** When the `orca` command is installed, the Orca runtime is
+reachable (`runtimeReachable: true` in `orca status`), the `orchestration`
+skill is installed (`orca skills list`), and the chat runs in an Orca terminal
+at the repo's primary checkout (see [`skills/pm/SKILL.md`](skills/pm/SKILL.md),
+"1. Pick the path, and say it"), `pm` starts builders and reviewers as Orca
+workers instead. Each worker is a full Claude Code session, so it gets your
+hooks too.
 
-**Orca bots.** Run `/yw-workflow:orca-bot setup <bot name>` once after
-`orca bot create`. It adds the general bot rules to the bot's home: which
-language goes where, and how to hand work to workers. Orca still writes the
-bot's `AGENTS.md`, `CLAUDE.md` and `bot.json`, and the setup step does not
-touch them. The hook `slack-language.py` checks the language of an
-`orca slack post`. It is off until you turn it on (see
+**Orca bots.** Run `/yw-workflow:orca-bot setup <bot name>` (with the plugin
+install) once after `orca bot create`. With `npx skills add`, the skill is
+`/orca-bot`, and the Slack hook is not installed. Setup appends a pointer block
+to the bot's `SOUL.md` and adds two memory files, so the bot loads the general
+rules (which language goes where, and how to hand work to workers). Orca still
+writes the bot's `AGENTS.md`, `CLAUDE.md` and `bot.json`, and the setup step
+does not touch them. With the plugin install, `slack-language.py` checks the
+language of an `orca slack post`. It is off until you turn it on (see
 [`docs/HOOKS.md`](docs/HOOKS.md)).
 
-Nothing here needs Orca. Without it, `pm` uses subagents, the Slack hook never
-matches, and the `orca-bot` setup step stops with one line.
+Without Orca, `pm` uses subagents, the Slack hook has no `orca slack post` to
+check, the `orca-bot` setup step stops with one line, and `orca-loop` and
+`needs-you` have no Orca bots or items to drive.
 
 
 ## Workflow
