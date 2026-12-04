@@ -24,7 +24,7 @@ REVIEW_PR_RE = re.compile(r"\b(?:review(?: of)?|fix round of) pr #?(\d+)\b", re.
 REVIEW_ROLE_RE = re.compile(r"^(review of pr|fix round)|adversarial review|\breviewer\b", re.I)
 PR_TEXT_RE = re.compile(r"\bPR\s*#?(\d+)\b", re.I)
 GH_URL_RE = re.compile(r"github\.com/([^/]+/[^/]+)/(issues|pull)/(\d+)")
-PR_REF_RE = re.compile(r"(?:pr:([^#\s]+))?#?(\d+)$")
+PR_REF_RE = re.compile(r"(?:pr:)?(?:([^#\s:]+)#|#?)(\d+)$")
 
 
 class PrecheckError(Exception):
@@ -110,7 +110,7 @@ def _rev_prs(agent, disp):
 
 def index_worktrees(worktrees):
     """Build working and idle-reviewer lookup indices from orca worktree ps rows."""
-    idx = {"working_branches": set(), "working_items": set(), "working_issues": set(),
+    idx = {"working_branches": set(), "working_dispatches": set(), "working_issues": set(),
            "working_prs": set(), "reviewing_prs": set(), "working_texts": [],
            "idle_reviewers_by_pr": {}, "live_non_review": []}
     for w in worktrees:
@@ -123,8 +123,9 @@ def index_worktrees(worktrees):
         if working:
             if branch:
                 idx["working_branches"].add(branch)
-            idx["working_items"].update(li["number"] for li in (w.get("linkedItems") or [])
-                                       if isinstance(li, dict) and li.get("number") is not None)
+            for li in w.get("linkedItems") or []:
+                if isinstance(li, dict) and li.get("number") is not None and li.get("provider") in (None, "github") and li.get("type") in ("pr", "issue"):
+                    idx[f"working_{li['type']}s"].add(li["number"])
             if isinstance(w.get("linkedIssue"), int):
                 idx["working_issues"].add(w["linkedIssue"])
             if linked_pr is not None:
@@ -132,8 +133,10 @@ def index_worktrees(worktrees):
                 if is_rev_ws:
                     idx["reviewing_prs"].add(linked_pr)
             for a in working:
+                if a.get("dispatchId"):
+                    idx["working_dispatches"].add(a["dispatchId"])
                 txt = a.get("taskTitle") or a.get("prompt") or ""
-                idx["working_texts"].append(f"{disp}\n{txt}")
+                idx["working_texts"].append(f"{disp}\n{a.get('taskTitle') or ''}\n{a.get('prompt') or ''}")
                 idx["working_issues"].update(int(m) for m in re.findall(r"(?<!\w)#(\d+)\b", txt))
                 idx["working_prs"].update(int(m) for m in PR_TEXT_RE.findall(txt))
                 rps = _rev_prs(a, disp)
@@ -163,16 +166,18 @@ def item_targets(item, default_repo="", project_name=""):
         kind = lk.get("kind")
         if kind == "pr":
             pr_obj = lk.get("pr") if isinstance(lk.get("pr"), dict) else {}
-            num, ref = pr_obj.get("number"), lk.get("ref") or pr_obj.get("url") or ""
-            m_url, m_ref = GH_URL_RE.search(ref), PR_REF_RE.match(ref.strip())
-            repo = m_url.group(1) if m_url else (m_ref.group(1) if m_ref and m_ref.group(1) else default_repo)
-            num = num if num is not None else (int(m_url.group(3)) if m_url and m_url.group(2) == "pull" else (int(m_ref.group(2)) if m_ref else None))
+            ref_s, url_s = (lk.get("ref") or "").strip(), (pr_obj.get("url") or lk.get("url") or "").strip()
+            m_ref, m_url = PR_REF_RE.match(ref_s), GH_URL_RE.search(url_s) or GH_URL_RE.search(ref_s)
+            repo = (m_ref.group(1) if m_ref and m_ref.group(1) else None) or (m_url.group(1) if m_url else default_repo)
+            num = pr_obj.get("number")
+            num = num if num is not None else (int(m_ref.group(2)) if m_ref else (int(m_url.group(3)) if m_url and m_url.group(2) == "pull" else None))
             if num is not None:
                 prs.append((repo, int(num), pr_obj))
         elif kind == "dispatch" and lk.get("pr") is not None:
             pr_val = lk.get("pr")
             if isinstance(pr_val, dict) and pr_val.get("number") is not None:
-                prs.append((default_repo, int(pr_val["number"]), pr_val))
+                m = GH_URL_RE.search(pr_val.get("url") or "")
+                prs.append((m.group(1) if m else default_repo, int(pr_val["number"]), pr_val))
             elif isinstance(pr_val, int):
                 prs.append((default_repo, pr_val, {}))
         elif kind == "url":
@@ -192,15 +197,15 @@ def item_targets(item, default_repo="", project_name=""):
 
 
 def item_has_working_agent(item, idx, default_repo="", project_name=""):
-    if item.get("number") in idx["working_items"]:
-        return True
     issues, prs, ambig = item_targets(item, default_repo, project_name)
-    if (any(n in idx["working_issues"] for _, n, _ in issues) or any(n in idx["working_prs"] for _, n, _ in prs)
+    if (any(n in idx["working_issues"] for tr, n, _ in issues if not default_repo or tr == default_repo)
+            or any(n in idx["working_prs"] for tr, n, _ in prs if not default_repo or tr == default_repo)
             or any(n in idx["working_issues"] or n in idx["working_prs"] for _, n in ambig)):
         return True
-    return any(lk.get("kind") == "dispatch" and lk.get("state") == "in_progress" and (lk.get("title") or "").strip()
-               and any((lk.get("title") or "").strip() in txt for txt in idx["working_texts"])
-               for lk in (item.get("links") or []))
+    return any(lk.get("kind") == "dispatch" and lk.get("state") == "working" and (
+        lk.get("ref") in idx["working_dispatches"] or lk.get("latest") in idx["working_dispatches"]
+        or ((lk.get("title") or "").strip() and any((lk.get("title") or "").strip() in t for t in idx["working_texts"]))
+    ) for lk in (item.get("links") or []))
 
 
 def item_has_hold_marker(item, skip_labels):
@@ -240,15 +245,12 @@ def run_core_bot(args, items, idx, now_ts):
 
 def parse_args(argv):
     p = argparse.ArgumentParser(description="Read-only patrol precheck for Orca bots.")
-    p.add_argument("--project", default="")
+    for opt in ("--project", "--bot", "--bot-home", "--projects-json", "--now"):
+        p.add_argument(opt, default="")
     p.add_argument("--no-github", action="store_true")
-    p.add_argument("--bot", default="")
-    p.add_argument("--bot-home", default="")
-    p.add_argument("--projects-json", default="")
     p.add_argument("--exclude-pr", type=int, action="append", default=[])
     p.add_argument("--review-stall-mins", type=int, default=None)
     p.add_argument("--worker-cap", type=int, default=None)
-    p.add_argument("--now", default="")
     return p.parse_args(argv)
 
 
@@ -273,10 +275,9 @@ def main(argv):
             print(f"PRECHECK ERROR: invalid arguments (exit {exc.code})")
         return 0
     try:
-        if args.bot_home:
-            os.environ["BOT_HOME"] = args.bot_home
-        if args.projects_json:
-            os.environ["PROJECTS_JSON"] = args.projects_json
+        for attr, env in (("bot_home", "BOT_HOME"), ("projects_json", "PROJECTS_JSON")):
+            if getattr(args, attr):
+                os.environ[env] = getattr(args, attr)
         now_ts = parse_ts(args.now or os.environ.get("PATROL_NOW")) or time.time()
         timeout_secs = int(os.environ.get("PATROL_CALL_SECS") or os.environ.get("LOOP_CALL_SECS") or "20")
         idx = index_worktrees(read_worktrees(timeout_secs))

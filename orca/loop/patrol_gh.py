@@ -157,7 +157,7 @@ def _check_items(items, idx, prs_by_num, issues_by_num, repo, proj_name, exclude
             continue
         issues, prs, ambig = h["item_targets"](it, repo, proj_name)
         if st in ("waiting", "in_progress"):
-            open_pr_refs = [prs_by_num[pn] for _, pn, _ in prs if pn in prs_by_num and pn not in excluded]
+            open_pr_refs = [prs_by_num[pn] for tr, pn, _ in prs if tr == repo and pn in prs_by_num and pn not in excluded]
             wait_txt = ((it.get("wait") or {}).get("text") or "") if isinstance(it.get("wait"), dict) else ""
             rev_dispatch = any(lk.get("kind") == "dispatch" and h["REVIEW_ROLE_RE"].search(lk.get("title") or "")
                                for lk in (it.get("links") or []))
@@ -183,14 +183,14 @@ def _check_items(items, idx, prs_by_num, issues_by_num, repo, proj_name, exclude
                         break
 
         if st == "in_progress" and num not in stalled_items:
-            targets_open_pr = (any(pn in prs_by_num for _, pn, _ in prs)
-                               or any(n in prs_by_num and n not in issues_by_num for _, n in ambig))
+            targets_open_pr = (any(tr == repo and pn in prs_by_num for tr, pn, _ in prs)
+                               or any(tr == repo and n in prs_by_num and n not in issues_by_num for tr, n in ambig))
             if not targets_open_pr and not h["item_has_working_agent"](it, idx, repo, proj_name):
                 findings.append(f"DEAD_WORKER item #{num}: {it.get('title') or 'untitled'} (zero working agents)")
-                dead_issues.update(n for _, n, _ in issues)
+                dead_issues.update(n for tr, n, _ in issues if tr == repo)
 
         if st == "waiting":
-            targets = ([("pr", tr, pn, pobj, ("merged", "closed")) for tr, pn, pobj in prs if pn not in excluded]
+            targets = ([("pr", tr, pn, pobj, ("merged", "closed")) for tr, pn, pobj in prs if tr != repo or pn not in excluded]
                        + [("issue", tr, inum, iobj, ("closed",)) for tr, inum, iobj in issues]
                        + [("unknown", tr, anum, {}, ()) for tr, anum in ambig if anum not in excluded])
             for kind, tr, tnum, obj, closed_states in targets:
@@ -242,13 +242,14 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
         items, idx, prs_by_num, issues_by_num, repo, proj_name, excluded, stall_mins, now_ts, timeout_secs, h)
     findings.extend(item_findings)
 
-    taken_held, free_tickets = 0, []
+    taken_held, taken_branches, free_tickets = 0, set(), []
     for iss in sorted(open_issues, key=lambda x: x["number"]):
         inum = iss["number"]
         ilabels = {l["name"] for l in (iss.get("labels") or {}).get("nodes") or []}
         is_skipped = bool(ilabels & skip_labels or {x.lower() for x in ilabels} & h["DEFAULT_HOLD_LABELS"])
         branches = [b["ref"]["name"] for b in (iss.get("linkedBranches") or {}).get("nodes") or [] if b.get("ref")]
         for b in [br for br in branches if br not in prs_by_branch]:
+            taken_branches.add(b)
             if b in idx["working_branches"] or inum in idx["working_issues"]:
                 taken_held += 1
             elif not is_skipped and inum not in dead_issues:
@@ -262,7 +263,8 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
         free_tickets.append(inum)
 
     ws_root = (proj.get("ws_root") or "").rstrip("/")
-    live = sum(1 for w, _ in idx["live_non_review"] if not ws_root or (w.get("path") or "").startswith(ws_root + "/"))
+    live = sum(1 for w, b in idx["live_non_review"]
+               if b not in taken_branches and (not ws_root or (w.get("path") or "").startswith(ws_root + "/")))
     slots = int(proj.get("worker_cap", 8)) - taken_held - live
     open_non_draft = sum(1 for p in open_prs if not p.get("isDraft"))
     pr_cap = int(proj.get("pr_cap", 6))

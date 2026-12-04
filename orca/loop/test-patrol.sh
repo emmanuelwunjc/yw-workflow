@@ -87,8 +87,8 @@ reset_healthy() {
   cat > "$T/ps.json" <<JSON
 {"result": {"truncated": false, "worktrees": [
   {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
-   "linkedItems": [{"number": 1}],
-   "agents": [{"state": "idle", "children": [{"state": "working", "prompt": "work #10"}]}]},
+   "linkedItems": [{"provider": "github", "type": "issue", "number": 10}],
+   "agents": [{"state": "idle", "children": [{"state": "working", "taskTitle": "active item", "prompt": "work #10"}]}]},
   {"path": "$T/ws/rev2", "branch": "", "displayName": "Review pr 2",
    "agents": [{"state": "working", "prompt": "Review of PR 2."}]},
   {"path": "$T/ws/fix4", "branch": "refs/heads/feat/b4", "displayName": "Fix 4",
@@ -97,7 +97,8 @@ reset_healthy() {
 JSON
   cat > "$T/items.json" <<'JSON'
 {"result": {"items": [
-  {"number": 1, "status": "in_progress", "title": "active item", "links": []},
+  {"number": 1, "status": "in_progress", "title": "active item",
+   "links": [{"kind": "dispatch", "state": "working", "title": "active item"}]},
   {"number": 2, "status": "needs_you", "title": "owner choice", "links": []},
   {"number": 3, "status": "in_progress", "title": "snoozed work", "snoozedUntil": "2026-12-01T14:00:00Z", "links": []},
   {"number": 4, "status": "waiting", "title": "wait open pr", "wait": {"text": "CI running", "at": 1796126000000},
@@ -221,6 +222,35 @@ reset_healthy
 jq '.result.items += [{"number": 44, "status": "in_progress", "title": "expired snooze", "snoozedUntil": "2026-12-01T10:00:00Z", "links": []}]' "$T/items.json" > "$T/tmp" && mv "$T/tmp" "$T/items.json"
 out_exp=$(run_precheck --project alpha); rc_exp=$?
 check "expired snooze triggers DEAD_WORKER" "$rc_exp:$(grep -c '^DEAD_WORKER item #44:' <<<"$out_exp")" "0:1"
+# Unhydrated PR link without pr: prefix (o/alpha#99, pr: null) -> STALE_WAIT
+reset_healthy
+jq '.result.items += [{"number": 45, "status": "waiting", "title": "wait unhydrated", "links": [{"kind": "pr", "ref": "o/alpha#99", "pr": null}]}]' "$T/items.json" > "$T/tmp" && mv "$T/tmp" "$T/items.json"
+out_uh=$(run_precheck --project alpha); rc_uh=$?
+check "unhydrated PR ref o/alpha#99 triggers STALE_WAIT" "$rc_uh:$(grep -c '^STALE_WAIT item #45: PR #99 closed' <<<"$out_uh")" "0:1"
+# Cross-repo merged PR o/beta#2 with open o/alpha#2 -> gh pr view -R o/beta + STALE_WAIT
+reset_healthy
+jq '.result.items += [{"number": 46, "status": "waiting", "title": "wait cross-repo", "links": [{"kind": "pr", "ref": "o/beta#2", "pr": {"number": 2, "state": "open", "url": "https://github.com/o/beta/pull/2"}}]}, {"number": 47, "status": "waiting", "title": "wait url repo", "links": [{"kind": "pr", "ref": "#2", "pr": {"number": 2, "state": "open", "url": "https://github.com/o/beta/pull/2"}}]}]' "$T/items.json" > "$T/tmp" && mv "$T/tmp" "$T/items.json"
+out_xr=$(run_precheck --project alpha); rc_xr=$?
+check "cross-repo o/beta#2 and pr.url fallback trigger STALE_WAIT" "$rc_xr:$(grep -c '^STALE_WAIT item #4[67]: PR #2 closed' <<<"$out_xr"):$(grep -c '^pr view 2 -R o/beta ' "$T/gh.log")" "0:2:2"
+# Worker slot counting does not double-count active ticket worker without open PR
+reset_healthy
+jq '.projects.alpha.worker_cap = 2 | .projects.alpha.pr_cap = 4' "$T/projects.json" > "$T/projects-cap2.json"
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$T/ws/t10", "branch": "refs/heads/ticket-10", "displayName": "Ticket 10",
+   "agents": [{"state": "working", "prompt": "work #10"}]}
+]}}
+JSON
+echo '{"result": {"items": []}}' > "$T/items.json"
+echo '[]' > "$T/prs.json"
+cat > "$T/gql.json" <<'JSON'
+[{"data": {"repository": {"issues": {"nodes": [
+  {"number": 10, "labels": {"nodes": [{"name": "slice:a"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": [{"ref": {"name": "ticket-10"}}]}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 50, "labels": {"nodes": [{"name": "slice:b"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}}
+]}}}}]
+JSON
+out_slot=$(run_precheck --project alpha --projects-json "$T/projects-cap2.json"); rc_slot=$?
+check "no double-count of linked ticket worker fires IDLE_QUEUE" "$rc_slot:$(grep -c '^IDLE_QUEUE free tickets #50 (slots=1, open_prs=0/4)$' <<<"$out_slot")" "0:1"
 
 # 8. --no-github Core Bot Kit mode (pagination, zero gh calls, no projects.json)
 reset_healthy
@@ -229,13 +259,14 @@ unset PROJECTS_JSON
 mv "$T/projects.json" "$T/projects.json.off"
 cat > "$T/ps.json" <<JSON
 {"result": {"worktrees": [
-  {"path": "$T/ws/core1", "displayName": "Core 1", "linkedItems": [{"number": 100}],
-   "agents": [{"state": "working", "prompt": "working on item 100"}]}
+  {"path": "$T/ws/core1", "displayName": "Core 1", "linkedItems": [],
+   "agents": [{"state": "working", "taskTitle": "active core item", "prompt": "working on item 100"}]}
 ]}}
 JSON
 cat > "$T/items.json" <<'JSON'
 {"result": {"items": [
-  {"number": 100, "status": "in_progress", "title": "active core item", "links": []},
+  {"number": 100, "status": "in_progress", "title": "active core item",
+   "links": [{"kind": "dispatch", "state": "working", "title": "active core item"}]},
   {"number": 101, "status": "needs_you", "title": "owner ask", "links": []},
   {"number": 102, "status": "planned", "title": "snoozed plan", "snoozedUntil": "2026-12-01T15:00:00Z", "links": []},
   {"number": 103, "status": "waiting", "title": "active wait", "links": [{"kind": "automation", "active": true}]}
@@ -263,6 +294,35 @@ check "--no-github IDLE_QUEUE planned item" "$(grep -c '^IDLE_QUEUE planned item
 jq '.result.items = [{"number": 107, "status": "planned", "title": "queued", "links": []}]' "$T/items2.json" > "$T/tmp" && mv "$T/tmp" "$T/items2.json"
 out_wcap=$(run_precheck --no-github --worker-cap 1); rc_wcap=$?
 check "--no-github --worker-cap 1 suppresses IDLE_QUEUE" "$rc_wcap:$out_wcap" "1:HEALTHY"
+# Dispatch state == "working" matches working agent taskTitle -> HEALTHY
+cat > "$T/ps.json" <<JSON
+{"result": {"worktrees": [
+  {"path": "$T/ws/w10", "displayName": "W10", "linkedItems": [],
+   "agents": [{"state": "working", "taskTitle": "Build widget"}]}
+]}}
+JSON
+cat > "$T/items.json" <<'JSON'
+{"result": {"items": [
+  {"number": 10, "status": "in_progress", "title": "widget item",
+   "links": [{"kind": "dispatch", "state": "working", "title": "Build widget"}]}
+]}}
+JSON
+echo '{"result": {"items": []}}' > "$T/items2.json"
+out_dw=$(run_precheck --no-github); rc_dw=$?
+check "--no-github dispatch state=working is HEALTHY" "$rc_dw:$out_dw" "1:HEALTHY"
+# External GitHub linkedItems number=10 does NOT suppress DEAD_WORKER on bot item #10
+cat > "$T/ps.json" <<JSON
+{"result": {"worktrees": [
+  {"path": "$T/ws/other", "displayName": "Other",
+   "linkedItems": [{"provider": "github", "type": "pr", "number": 10}],
+   "agents": [{"state": "working", "taskTitle": "Unrelated PR"}]}
+]}}
+JSON
+cat > "$T/items.json" <<'JSON'
+{"result": {"items": [{"number": 10, "status": "in_progress", "title": "stalled item", "links": []}]}}
+JSON
+out_li=$(run_precheck --no-github); rc_li=$?
+check "--no-github external linkedItems does not hide DEAD_WORKER" "$rc_li:$(grep -c '^DEAD_WORKER item #10:' <<<"$out_li")" "0:1"
 mv "$T/projects.json.off" "$T/projects.json"
 export PROJECTS_JSON="$T/projects.json"
 
@@ -292,10 +352,16 @@ check "fail-open on unknown project" "$rc:$(grep -c '^PRECHECK ERROR:' <<<"$out"
 out=$(run_precheck --no-such-flag); rc=$?
 check "fail-open on invalid CLI arg" "$rc:$(grep -c '^PRECHECK ERROR:' <<<"$out")" "0:1"
 
-# Missing binary check
-rm -f "$T/bin/gh"
-out=$(run_precheck --project alpha); rc=$?
-check "fail-open on missing gh binary" "$rc:$(grep -c '^PRECHECK ERROR:' <<<"$out")" "0:1"
+# Missing binary check with isolated PATH containing no gh binary
+reset_healthy
+mkdir -p "$T/nogh"
+ln -sf "$T/bin/orca" "$T/nogh/orca"
+for cmd in bash dirname cat tail python3; do
+  p=$(command -v "$cmd" 2>/dev/null || true)
+  [ -n "$p" ] && ln -sf "$p" "$T/nogh/$cmd"
+done
+out=$(PATH="$T/nogh" /bin/bash "$HERE/patrol_precheck.sh" --project alpha); rc=$?
+check "fail-open on missing gh binary" "$rc:$(grep -c '^PRECHECK ERROR: missing binary gh:' <<<"$out"):$([ -s "$T/gh.log" ] && echo 1 || echo 0)" "0:1:0"
 
 # 10. Stock macOS /usr/bin/python3 compatibility check (when present)
 if [ -x /usr/bin/python3 ]; then
