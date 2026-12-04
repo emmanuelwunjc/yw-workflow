@@ -27,6 +27,12 @@ PLUGIN_HOOK_SPEC = {
     "SessionStart": [
         {"type": "command", "command": f"{_PY} ./hook.py session-start", "timeout": 15}
     ],
+    "PreInvocation": [
+        {"type": "command", "command": f"{_PY} ./hook.py pre-invocation", "timeout": 30}
+    ],
+    "PostInvocation": [
+        {"type": "command", "command": f"{_PY} ./hook.py post-invocation", "timeout": 30}
+    ],
     "PreToolUse": [
         {
             "matcher": "*",
@@ -67,10 +73,10 @@ PORTABLE_CLAUDE_HOOKS = {
     "unpushed-branches.py",
     "ste-guard.py",
     "agy-repo-bridge.py",
-}
-CLAUDE_ONLY_HOOKS = {
     "context-handoff.py",
     "bot-handover.py",
+}
+CLAUDE_ONLY_HOOKS = {
     "usage-wind-down.py",
     "plugin-lag.py",
     "session-end.sh",
@@ -696,6 +702,7 @@ def plan_global(conf, state, resolve="abort", config_path=None):
     # --- Unit 3: global:plugin (~/.gemini/config/plugins/yw-harness/) ---
     stop_cfg = conf.get("stop") or {}
     fresh_cfg = conf.get("freshness") or {}
+    ctx_cfg = conf.get("context_handoff") or {}
     desired_paths_json = {
         "hooks": str(p["hooks"].resolve()),
         "claude_hooks_dir": str(p["claude_hooks_dir"]),
@@ -706,6 +713,9 @@ def plan_global(conf, state, resolve="abort", config_path=None):
         "enable_ste_guard": bool(stop_cfg.get("enable_ste_guard", True)),
         "auto_sync_fast_forward": bool(fresh_cfg.get("auto_sync_fast_forward", False)),
     }
+    agy_win = ctx_cfg.get("antigravity_default_window")
+    if isinstance(agy_win, int) and not isinstance(agy_win, bool) and agy_win > 0:
+        desired_paths_json["antigravity_default_window"] = agy_win
     if p.get("config_path"):
         desired_paths_json["config_path"] = str(p["config_path"])
 

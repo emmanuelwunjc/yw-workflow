@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Run Claude Code guard hooks and repo bridging on Antigravity CLI (agy) events.
 
-Usage: hook.py {session-start|pre|post|stop}, with the agy hook JSON payload on
-stdin. Single-source guard scripts stay in their own files; this adapter
-translates payloads and dynamically dispatches repo .claude/settings.json hooks.
+Usage: hook.py {session-start|pre|post|pre-invocation|post-invocation|stop}, with the
+agy hook JSON payload on stdin. Single-source guard scripts stay in their own
+files; this adapter translates payloads and dynamically dispatches repo
+.claude/settings.json hooks.
 """
 import hashlib
 import importlib.util
@@ -35,6 +36,14 @@ def load_config():
         env_val = os.environ.get("AGY_" + k.upper())
         if isinstance(v, bool):
             out[k] = v if env_val is None else env_val.lower() in ("1", "true", "yes")
+        elif isinstance(v, int):
+            if env_val is None:
+                out[k] = v
+            else:
+                try:
+                    out[k] = int(env_val)
+                except ValueError:
+                    out[k] = v
         elif v is None:
             out[k] = Path(env_val).expanduser() if env_val else None
         else:
@@ -531,8 +540,143 @@ def _run_stop_script(script, args, payload, cwd, env_extra=None):
     return None, None
 
 
+def _context_env(p):
+    """Build env overrides for context-handoff.py and bot-handover.py."""
+    env = {}
+    if p.get("state"):
+        env["YW_HARNESS_STATE_DIR"] = str(p["state"])
+    agy_win = p.get("antigravity_default_window")
+    if isinstance(agy_win, int) and not isinstance(agy_win, bool) and agy_win > 0:
+        env["YW_AGY_DEFAULT_WINDOW"] = str(agy_win)
+    cfg_path = p.get("config_path")
+    if cfg_path:
+        env["YW_AGY_HARNESS_CONFIG"] = str(cfg_path)
+    return env
+
+
+def _run_context_hook(script, payload, cwd, env_extra=None):
+    """Run context-handoff.py or bot-handover.py; return additionalContext or None."""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    if env_extra:
+        env.update(env_extra)
+    done = subprocess.run(
+        [sys.executable, str(script)],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        cwd=cwd if cwd and os.path.isdir(cwd) else None,
+        timeout=15,
+        env=env,
+    )
+    out = done.stdout.strip()
+    if not out:
+        return None
+    try:
+        parsed = json.loads(out)
+    except ValueError:
+        return None
+    ctx = (parsed.get("hookSpecificOutput") or {}).get("additionalContext")
+    return str(ctx) if ctx else None
+
+
+def _is_turn_start(data):
+    """True when PreInvocation starts a user turn before any model step."""
+    inv_num = data.get("invocationNum")
+    transcript = data.get("transcriptPath")
+    if isinstance(transcript, str) and transcript and os.path.isfile(transcript):
+        try:
+            steps = _read_jsonl(transcript)
+        except OSError:
+            steps = []
+        last_user = -1
+        last_planner = -1
+        for i, step in enumerate(steps):
+            if not isinstance(step, dict):
+                continue
+            stype = step.get("type")
+            if stype == "USER_INPUT":
+                last_user = i
+            elif stype == "PLANNER_RESPONSE":
+                last_planner = i
+        if last_user > last_planner:
+            return True
+        if last_planner >= 0 and isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num >= 1:
+            return False
+    return inv_num is None or inv_num == 0
+
+
+def _run_invocation(data, claude_event):
+    """Run context-handoff.py and bot-handover.py; return agy injectSteps payload."""
+    if not isinstance(data, dict):
+        return {}
+    session_id = data.get("conversationId")
+    transcript = data.get("transcriptPath")
+    if not session_id or not isinstance(transcript, str) or not transcript or not os.path.isfile(transcript):
+        return {}
+    p = load_config()
+    hooks_dir = p.get("hooks")
+    if not hooks_dir or not hooks_dir.is_dir():
+        return {}
+    cwd = data.get("cwd") or ""
+    payload = {
+        "session_id": session_id,
+        "transcript_path": transcript,
+        "hook_event_name": claude_event,
+        "cwd": cwd,
+    }
+    if isinstance(data.get("modelName"), str) and data["modelName"] and data["modelName"] != "auto":
+        payload["model_name"] = data["modelName"]
+    agent_id = data.get("agent_id") or data.get("agentId")
+    if agent_id:
+        payload["agent_id"] = agent_id
+
+    env_extra = _context_env(p)
+    messages = []
+    for name in ("context-handoff.py", "bot-handover.py"):
+        script = hooks_dir / name
+        if not script.is_file():
+            continue
+        try:
+            msg = _run_context_hook(script, payload, cwd, env_extra=env_extra)
+            if msg:
+                messages.append(msg)
+        except Exception as err:
+            print(f"agy invocation {name} failed: {err}", file=sys.stderr)
+    if not messages:
+        return {}
+    return {
+        "injectSteps": [{"systemMessage": {"systemMessage": m}} for m in messages],
+        "terminationBehavior": "",
+    }
+
+
+def pre_invocation(data):
+    """Fail-open PreInvocation check for 30% context wind-down and bot handover."""
+    try:
+        if not isinstance(data, dict):
+            return {}
+        claude_event = "UserPromptSubmit" if _is_turn_start(data) else "PostToolBatch"
+        return _run_invocation(data, claude_event)
+    except Exception as err:
+        print(f"agy pre-invocation failed: {err}", file=sys.stderr)
+        return {}
+
+
+def post_invocation(data):
+    """Fail-open PostInvocation check for 30% context wind-down and bot handover."""
+    try:
+        if not isinstance(data, dict):
+            return {}
+        return _run_invocation(data, "PostToolBatch")
+    except Exception as err:
+        print(f"agy post-invocation failed: {err}", file=sys.stderr)
+        return {}
+
+
 def stop(data):
-    """Run writing, language, issue-first, STE, and repo Stop hooks on turn end."""
+    """Run writing, language, issue-first, STE, context, and repo Stop hooks on turn end."""
+    if not isinstance(data, dict):
+        return None
     reason_code = data.get("terminationReason") or ""
     if reason_code not in ("", "NO_TOOL_CALL"):
         return None
@@ -543,7 +687,12 @@ def stop(data):
     p = load_config()
     cwd = data.get("cwd") or ""
     session_id = data.get("conversationId", "unknown")
-    entries = turn_entries(data["transcriptPath"], cwd=cwd)
+    transcript_path = data.get("transcriptPath")
+    entries = (
+        turn_entries(transcript_path, cwd=cwd)
+        if isinstance(transcript_path, str) and transcript_path and os.path.isfile(transcript_path)
+        else []
+    )
     assistant_texts = [
         b["text"]
         for e in entries
@@ -613,16 +762,35 @@ def stop(data):
                     except Exception as err:
                         print(f"agy stop ste-guard failed: {err}", file=sys.stderr)
 
-            hf = p["hooks"] / "handoff-freshness.py"
-            if hf.is_file():
-                try:
-                    blk, advisory = _run_stop_script(hf, [], stop_payload, cwd)
-                    if advisory:
-                        print(f"[handoff-freshness] {advisory.strip()}", file=sys.stderr)
-                    if blk:
-                        return {"decision": "continue", "reason": blk}
-                except Exception as err:
-                    print(f"agy stop handoff-freshness failed: {err}", file=sys.stderr)
+            hooks_dir = p.get("hooks")
+            if hooks_dir:
+                hf = hooks_dir / "handoff-freshness.py"
+                if hf.is_file():
+                    try:
+                        blk, advisory = _run_stop_script(hf, [], stop_payload, cwd)
+                        if advisory:
+                            print(f"[handoff-freshness] {advisory.strip()}", file=sys.stderr)
+                        if blk:
+                            return {"decision": "continue", "reason": blk}
+                    except Exception as err:
+                        print(f"agy stop handoff-freshness failed: {err}", file=sys.stderr)
+
+                ch = hooks_dir / "context-handoff.py"
+                if ch.is_file() and isinstance(transcript_path, str) and transcript_path and os.path.isfile(transcript_path):
+                    ch_payload = dict(stop_payload, transcript_path=transcript_path)
+                    if isinstance(data.get("modelName"), str) and data["modelName"] and data["modelName"] != "auto":
+                        ch_payload["model_name"] = data["modelName"]
+                    agent_id = data.get("agent_id") or data.get("agentId")
+                    if agent_id:
+                        ch_payload["agent_id"] = agent_id
+                    if "background_tasks" in data:
+                        ch_payload["background_tasks"] = data["background_tasks"]
+                    try:
+                        blk, _ = _run_stop_script(ch, [], ch_payload, cwd, env_extra=_context_env(p))
+                        if blk:
+                            return {"decision": "continue", "reason": blk}
+                    except Exception as err:
+                        print(f"agy stop context-handoff failed: {err}", file=sys.stderr)
 
             root = workspace_root(cwd)
             for group in _repo_settings_hooks(root, "Stop"):
@@ -850,6 +1018,22 @@ def main():
         print(json.dumps(post(data or {})))
     elif mode == "session-start":
         print(json.dumps(session_start(data or {})))
+    elif mode == "pre-invocation":
+        result = {}
+        try:
+            if isinstance(data, dict):
+                result = pre_invocation(data)
+        except Exception as err:  # fail open: context check errors must not block a turn
+            print(f"agy pre-invocation guard failed: {err}", file=sys.stderr)
+        print(json.dumps(result or {}))
+    elif mode == "post-invocation":
+        result = {}
+        try:
+            if isinstance(data, dict):
+                result = post_invocation(data)
+        except Exception as err:  # fail open: context check errors must not block a turn
+            print(f"agy post-invocation guard failed: {err}", file=sys.stderr)
+        print(json.dumps(result or {}))
     elif mode == "stop":
         result = None
         try:
@@ -859,7 +1043,7 @@ def main():
             print(f"agy stop guard failed: {err}", file=sys.stderr)
         print(json.dumps(result or {"decision": ""}))
     else:
-        sys.exit("usage: hook.py {session-start|pre|post|stop}")
+        sys.exit("usage: hook.py {session-start|pre|post|pre-invocation|post-invocation|stop}")
 
 
 if __name__ == "__main__":
