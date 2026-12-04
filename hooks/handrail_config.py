@@ -63,6 +63,7 @@ DEFAULTS = {
     "handoff_freshness": True,
     "ai_attribution": True,
     "require_review": True,
+    "pii_env_guard": True,
     "git_safety": True,
     "context_handoff": True,
     "bot_handover": True,
@@ -73,13 +74,13 @@ DEFAULTS = {
     "model_rule": True,
 }
 
-# What the CI action enforces no matter what a repo's config says. Seven rules are
+# What the CI action enforces no matter what a repo's config says. Eight rules are
 # absent because they cannot run server-side rather than by choice:
 # ask_user_question needs a live turn to inspect, git_safety blocks a git
 # command as it is typed, which branch protection covers in CI,
 # context_handoff and bot_handover read a live session's transcript, which CI
-# has none of, and zsh_traps, slack_language and model_rule block a tool call as
-# it is made.
+# has none of, and pii_env_guard, zsh_traps, slack_language and model_rule block
+# a tool call as it is made.
 CI_FLOOR = ("em_dash", "ai_attribution", "require_review", "handoff_freshness")
 
 # Rules a repo may add to the CI floor. Enabling is one-way: CI ignores a later
@@ -135,6 +136,9 @@ VALUE_DEFAULTS = {
         "trivial_lines": 25,
         "code_suffixes": [".py", ".yml", ".yaml", ".toml", ".cfg", ".sh", ".ts", ".js"],
         "verdict_markers": [],
+    },
+    "pii_env_guard": {
+        "allow_patterns": [],
     },
 }
 
