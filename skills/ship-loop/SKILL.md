@@ -299,8 +299,8 @@ testing, risk and how to back it out.
 
 Each branch writes what the next session needs in a `## Handoff notes` section
 of its PR body, and never edits `docs/HANDOFF.md`. The session that merges the
-PRs runs the handoff pass before it stops: one `docs/handoff-*` branch that
-copies those notes into the log. `/yw-workflow:handoff` has the steps.
+PRs runs the handoff pass before it stops: one `docs/handoff-*` branch
+where each note goes to its home. `/yw-workflow:handoff` has the steps.
 
 If `mattpocock-skills:pr` shapes the PR body, keep its sections and add
 `## ELI5` above them, and `## Handoff notes` and the `Rounds:` line, which its
