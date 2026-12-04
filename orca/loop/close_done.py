@@ -5,9 +5,9 @@ Orca closes a finished worker's terminal by itself only when worker-start made t
 worker is a claude CLI terminal made first and passed with --terminal, so Orca marks it
 external_terminal and keeps it (2026-12-02: 34 of 45 live terminals held a worker record).
 
-usage: close_done.py start <dispatch> <terminal>   record it, and watch it in the background
-       close_done.py watch <dispatch>              look every CLOSE_POLL_SECS until the record goes
-       close_done.py pass                          look once at every record (after a restart)
+usage: close_done.py [--bot-home <path>] start <dispatch> <terminal>   record it, and watch it in the background
+       close_done.py [--bot-home <path>] watch <dispatch>              look every CLOSE_POLL_SECS until the record goes
+       close_done.py [--bot-home <path>] pass                          look once at every record (after a restart)
 
 Only a record proves that the start path made the terminal, so pass only a terminal you created for
 that dispatch. A record is $BOT_HOME/closing/<dispatch>. Each look prints one line:
@@ -58,7 +58,9 @@ def orca(*args):
 
 
 def epoch(iso):
-    t = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00").replace(" ", "T"))
+    s = iso.strip().replace("Z", "+00:00").replace(" ", "T")
+    s = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], s, count=1)
+    t = datetime.datetime.fromisoformat(s)
     return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
 
 
@@ -110,7 +112,14 @@ def check(dispatch, rec):
         raise Keep("the terminal runs another process than the one of this dispatch")
     done_at = epoch(d["completedAt"])
 
-    agents = [a for w in orca("worktree", "ps", "--limit", "100000")["worktrees"] for a in w.get("agents") or []]
+    worktrees = orca("worktree", "ps", "--limit", "100000")["worktrees"]
+    agents = []
+    mine_path = ""
+    for w in worktrees:
+        for a in w.get("agents") or []:
+            agents.append(a)
+            if a.get("address") == term:
+                mine_path = str(w.get("path") or "")
     mine = next((a for a in agents if a.get("address") == term), None)
     if not mine:
         raise Wait("no agent row for the terminal")
@@ -160,8 +169,16 @@ def check(dispatch, rec):
     if newer:
         raise Keep(f"the newer dispatch {newer} uses its terminal")
     kind = re.match(r"kind: (pr|report|review)\b", done.get("body") or "")
-    workspace = str((show.get("worker") or {}).get("worktreeId") or "")
-    return workspace.partition("::")[2], kind.group(1) if kind else ""
+    ws_id = str(
+        (show.get("worker") or {}).get("worktreeId")
+        or (d.get("resource") or {}).get("worktreeId")
+        or ((d.get("projection") or {}).get("workspace") or {}).get("id")
+        or ""
+    )
+    workspace = ws_id.partition("::")[2] if "::" in ws_id else ws_id
+    if not workspace:
+        workspace = mine_path
+    return workspace, kind.group(1) if kind else ""
 
 
 def home():
@@ -219,6 +236,25 @@ def watch(path):
 
 
 def main(argv):
+    bot_home = None
+    rest = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--bot-home" and i + 1 < len(argv):
+            bot_home = argv[i + 1]
+            i += 2
+        elif argv[i].startswith("--bot-home="):
+            bot_home = argv[i].split("=", 1)[1]
+            i += 1
+        else:
+            rest.append(argv[i])
+            i += 1
+    if bot_home is not None:
+        if not bot_home:
+            sys.exit("--bot-home needs a folder path")
+        os.environ["BOT_HOME"] = bot_home
+        ENV["BOT_HOME"] = bot_home
+    argv = rest
     records = home() / "closing"
     if argv[:1] == ["start"] and len(argv) == 3 and argv[2].startswith("term_"):
         records.mkdir(parents=True, exist_ok=True)

@@ -154,4 +154,45 @@ for _ in $(seq 100); do [ -e "$T/closed" ] && break; sleep 0.1; done
 check "start: the watcher outlives its caller's process group" "$(closed)" "term_w "
 python3 -I "$HERE/close_done.py" start ctx_2 structworker_1 >/dev/null 2>&1
 check "start: a chat handle is refused" "$?:$([ -e "$T/home/closing/ctx_2" ] && echo recorded || echo none)" "1:none"
+
+# Standalone Core Bot Kit workspaces: no projects.json, no gh/git on PATH, plain folder or local-only git,
+# optional missing worktreeId / no :: prefix, non-kind worker_done body, and --bot-home flag.
+mkdir -p "$T/bin-sa"
+ln -sf "$T/bin/orca" "$T/bin-sa/orca"
+printf '#!/bin/bash\nexit 127\n' > "$T/bin-sa/gh"
+printf '#!/bin/bash\nexit 127\n' > "$T/bin-sa/git"
+chmod +x "$T/bin-sa/gh" "$T/bin-sa/git"
+
+# Plain folder workspace (folder:: prefix) and non-kind worker_done body.
+base
+edit show ".result.worker.worktreeId = \"folder::/w/plain\" | .result.dispatch.completedAt = \"$(iso 600 | sed 's/Z/.12Z/')\""
+edit ps '.result.worktrees[0].path = "/w/plain"'
+edit inbox '.result.messages[0].body = "finished organizing notes"'
+PATH="$T/bin-sa:$PATH" PROJECTS_JSON= run
+check "standalone plain folder: closes without projects.json or gh" "$(closed)" "term_w "
+check "standalone plain folder: closed.tsv records folder path and empty kind" "$(cat "$T/home/logs/closed.tsv")" "$(printf '/w/plain\t')"
+
+# Plain folder workspace with omitted worktreeId falls back to worktree ps path.
+base
+edit show '.result.worker.worktreeId = null'
+edit ps '.result.worktrees[0].path = "/w/plain-nopath"'
+edit inbox '.result.messages[0].body = "done"'
+PATH="$T/bin-sa:$PATH" PROJECTS_JSON= run
+check "standalone omitted worktreeId: closes" "$(closed)" "term_w "
+check "standalone omitted worktreeId: closed.tsv uses ps path" "$(cat "$T/home/logs/closed.tsv")" "$(printf '/w/plain-nopath\t')"
+
+# Local-only git workspace with plain path worktreeId (no :: prefix) and --bot-home flag without BOT_HOME env.
+base
+edit show '.result.worker.worktreeId = "/w/local-git"'
+edit ps '.result.worktrees[0].path = "/w/local-git"'
+edit inbox '.result.messages[0].body = "kind: report. local commit checked."'
+out=$(env -u BOT_HOME -u PROJECTS_JSON PATH="$T/bin-sa:$PATH" python3 -I "$HERE/close_done.py" --bot-home "$T/home" pass 2>&1)
+check "standalone --bot-home pass: closes without BOT_HOME env" "$(closed)" "term_w "
+check "standalone --bot-home pass: closed.tsv records path and kind" "$(cat "$T/home/logs/closed.tsv")" "$(printf '/w/local-git\treport')"
+
+# --bot-home works with start background watcher when BOT_HOME env is unset.
+base; rm -r "$T/home"
+CLOSE_POLL_SECS=0.1 env -u BOT_HOME -u PROJECTS_JSON PATH="$T/bin-sa:$PATH" python3 -I "$HERE/close_done.py" --bot-home "$T/home" start ctx_1 term_w
+for _ in $(seq 100); do [ -e "$T/closed" ] && break; sleep 0.1; done
+check "standalone --bot-home start: watcher closes without BOT_HOME env" "$(closed)" "term_w "
 exit $fail
