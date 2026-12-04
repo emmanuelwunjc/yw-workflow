@@ -17,9 +17,10 @@ Checks, each one because something actually broke:
   3b. Every file in hooks/ with "selftest" in its name matches the glob CI
      runs, read from ci.yml. A self-test outside it never runs in CI.
   4. Every command in hooks.json resolves to a file that exists.
-  5. The plugin version differs from the last tag's, if there is one, because
-     `claude plugin update` keys off the version and a stale one is
-     uninstallable in place.
+  5. On a branch, the plugin version is ahead of `main`'s version. On trunk
+     (or with no trunk to compare), it is at or ahead of the last tag, if
+     there is one. `claude plugin update` keys off the version, so a stale
+     one is uninstallable in place.
 
 This file is past the module size limit, and it stays this size on purpose.
 Every check traces to a defect that shipped, and a reviewer judged that worth
