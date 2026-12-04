@@ -107,8 +107,12 @@ CORE_BOT_HANDRAIL_RULES = {
     "model_rule": True,
     "context_handoff": True,
     "bot_handover": True,
+    "em_dash": False,
+    "negation": False,
+    "git_safety": False,
     "require_review": False,
-    "require_code_review": False,
+    "ai_attribution": False,
+    "zsh_traps": False,
     "issue_first_guard": False,
     "handoff_freshness": False,
     "ste_guard": False,
@@ -453,6 +457,15 @@ def _load_tools_models():
     return yw_models, yw_models_sync, yw_models_cli
 
 
+def _load_handrail_config():
+    """Import hooks/handrail_config.py so TOML fallback is shared with hooks."""
+    hooks_dir = REPO_ROOT / "hooks"
+    if str(hooks_dir) not in sys.path:
+        sys.path.insert(0, str(hooks_dir))
+    import handrail_config
+    return handrail_config
+
+
 def _split_toml_code_comment(line, depth=0, triple=None):
     """Split a TOML line into (code, comment, next_depth, next_triple) outside quotes."""
     i = 0
@@ -463,8 +476,12 @@ def _split_toml_code_comment(line, depth=0, triple=None):
         ch = line[i]
         if in_quote in ('"""', "'''"):
             if line.startswith(in_quote, i) and not escaped:
+                qch = in_quote[0]
+                run = 3
+                while i + run < n and line[i + run] == qch and run < 5:
+                    run += 1
                 in_quote = None
-                i += 3
+                i += run
                 continue
             escaped = (ch == "\\" and in_quote == '"""' and not escaped)
             i += 1
@@ -505,73 +522,22 @@ def _split_toml_code_comment(line, depth=0, triple=None):
     return line, "", depth, next_triple
 
 
-def _parse_toml_scalar(raw, path):
-    """Parse a scalar TOML value for Python 3.9 fallback when tomllib is absent."""
-    text = raw.strip()
-    if not text:
-        raise ValidationError(f"malformed TOML in {path}: ValueError")
-    if text == "true":
-        return True
-    if text == "false":
-        return False
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
-        return text[1:-1]
-    if re.fullmatch(r"[+-]?\d+", text):
-        return int(text)
-    if text.startswith("[") or text.startswith("{"):
-        return text
-    return text
-
-
 def _parse_handrail_rules(text, path):
-    """Parse [rules] dict from TOML text using tomllib or Python 3.9 stdlib fallback."""
-    if tomllib is not None:
-        try:
-            parsed = tomllib.loads(text)
-        except Exception as err:
-            raise ValidationError(f"malformed TOML in {path}: {type(err).__name__}") from err
-        if not isinstance(parsed, dict):
-            raise ValidationError(f"expected TOML table in {path}")
-        rules = parsed.get("rules") or {}
-        if not isinstance(rules, dict):
-            raise ValidationError(f"expected [rules] table in {path}")
-        return dict(rules)
-
-    rules = {}
-    section = None
-    depth = 0
-    triple = None
-    for raw_line in text.splitlines():
-        try:
-            code, _, depth, triple = _split_toml_code_comment(raw_line, depth, triple)
-        except ValidationError as err:
-            raise ValidationError(f"malformed TOML in {path}: ValueError") from err
-        trimmed = code.strip()
-        if depth > 0 or triple is not None or not trimmed:
-            continue
-        if trimmed.startswith("["):
-            if trimmed.startswith("[["):
-                sec_m = re.fullmatch(r"\[\[([^\[\]]+)\]\]", trimmed)
-                if not sec_m:
-                    raise ValidationError(f"malformed TOML in {path}: ValueError")
-                section = sec_m.group(1).strip().strip("\"'")
-                continue
-            sec_m = re.fullmatch(r"\[([^\[\]]+)\]", trimmed)
-            if not sec_m:
-                raise ValidationError(f"malformed TOML in {path}: ValueError")
-            section = sec_m.group(1).strip().strip("\"'")
-            continue
-        if "=" not in trimmed:
-            raise ValidationError(f"malformed TOML in {path}: ValueError")
-        if section == "rules":
-            k_raw, _, v_raw = code.partition("=")
-            key = k_raw.strip().strip("\"'")
-            if not key:
-                raise ValidationError(f"malformed TOML in {path}: ValueError")
-            rules[key] = _parse_toml_scalar(v_raw, path)
-    if depth != 0 or triple is not None:
-        raise ValidationError(f"malformed TOML in {path}: ValueError")
-    return rules
+    """Parse [rules] dict from TOML text using shared handrail_config parser."""
+    hc = _load_handrail_config()
+    try:
+        parsed = hc.parse_toml(
+            text,
+            use_tomllib=(tomllib is not None and hc.tomllib is not None),
+        )
+    except Exception as err:
+        raise ValidationError(f"malformed TOML in {path}: {type(err).__name__}") from err
+    if not isinstance(parsed, dict):
+        raise ValidationError(f"expected TOML table in {path}")
+    rules = parsed.get("rules") or {}
+    if not isinstance(rules, dict):
+        raise ValidationError(f"expected [rules] table in {path}")
+    return dict(rules)
 
 
 def _merge_handrail_toml(existing_text, desired_rules):
@@ -605,11 +571,15 @@ def _merge_handrail_toml(existing_text, desired_rules):
     for raw_line in orig_lines:
         ending = "\n" if raw_line.endswith("\n") else ""
         stripped = raw_line.rstrip("\r\n")
+        prev_depth, prev_triple = depth, triple
         code, comment, depth, triple = _split_toml_code_comment(stripped, depth, triple)
         trimmed = code.strip()
-        if depth == 0 and triple is None and trimmed.startswith("[") and not trimmed.startswith("[["):
-            sec_match = re.fullmatch(r"\[([^\[\]]+)\]", trimmed)
-            sec_name = sec_match.group(1).strip().strip("\"'") if sec_match else None
+        if prev_depth == 0 and prev_triple is None and depth == 0 and triple is None and trimmed.startswith("["):
+            if trimmed.startswith("[["):
+                sec_name = None
+            else:
+                sec_match = re.fullmatch(r"\[([^\[\]]+)\]", trimmed)
+                sec_name = sec_match.group(1).strip().strip("\"'") if sec_match else None
             if in_rules and sec_name != "rules":
                 _flush_missing()
             in_rules = (sec_name == "rules")
@@ -618,7 +588,7 @@ def _merge_handrail_toml(existing_text, desired_rules):
                 out.append(raw_line if ending else raw_line + "\n")
                 insert_at = len(out)
                 continue
-        if in_rules and depth == 0 and triple is None and "=" in trimmed:
+        if in_rules and prev_depth == 0 and prev_triple is None and depth == 0 and triple is None and "=" in trimmed:
             k_raw, _, _ = code.partition("=")
             key = k_raw.strip().strip("\"'")
             if key in desired_rules:
@@ -1049,7 +1019,7 @@ def plan_global(
         "english_only": str(p["english_only"].resolve()) if p["english_only"] else None,
         "state": str(p["state"]),
         "sync_script": str(p["sync_script"].resolve()),
-        "default_negation": bool(stop_cfg.get("default_negation", True)),
+        "default_negation": False if profile == "core-bot" else bool(stop_cfg.get("default_negation", True)),
         "enable_ste_guard": False if profile == "core-bot" else bool(stop_cfg.get("enable_ste_guard", True)),
         "auto_sync_fast_forward": bool(fresh_cfg.get("auto_sync_fast_forward", False)),
     }

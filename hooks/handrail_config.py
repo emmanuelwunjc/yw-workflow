@@ -38,10 +38,11 @@ CI_FLOOR as the intended contract rather than the shipped one.
 
 FORMAT
 
-TOML, falling back to JSON where tomllib is missing (Python before 3.11). With
-both files present the effective policy is ambiguous, so a session warns and
-reads the TOML while CI fails the job. That mirrors the split the guards already
-use: a crash fails open in a session and closed in CI.
+TOML (via tomllib on Python 3.11+ or the stdlib fallback on earlier Python),
+with .handrail.json supported too. With both files present the effective policy
+is ambiguous, so a session warns and reads the TOML while CI fails the job. That
+mirrors the split the guards already use: a crash fails open in a session and
+closed in CI.
 """
 import json
 import os
@@ -72,6 +73,10 @@ DEFAULTS = {
     # more than one language would otherwise be blocked on every post.
     "slack_language": False,
     "model_rule": True,
+    "no_email_send": True,
+    "issue_first_guard": True,
+    "ste_guard": True,
+    "english_only": True,
 }
 
 # What the CI action enforces no matter what a repo's config says. Eight rules are
@@ -186,9 +191,7 @@ def safe_error(exc):
 
     This module's own exceptions are different. Their text is written here and
     any path in it has already been through safe_path, and they are the only
-    explanation a user gets for a config that silently does nothing: on Python
-    3.10 a .handrail.toml cannot be read at all, and "RuntimeError" alone never
-    tells anyone that.
+    explanation a user gets when two config files conflict.
     """
     message = getattr(exc, "safe_message", None)
     if message:
@@ -210,20 +213,418 @@ class AmbiguousConfig(Exception):
         )
 
 
+def _check_toml_digits(raw, allowed):
+    if not raw or raw[0] == "_" or raw[-1] == "_" or "__" in raw:
+        raise ValueError("invalid TOML")
+    if any(ch not in allowed and ch != "_" for ch in raw):
+        raise ValueError("invalid TOML")
+    return raw.replace("_", "")
+
+
+class _TomlParser:
+    """Minimal stdlib-only TOML 1.0 parser for Python < 3.11 fallback."""
+
+    _ESCAPES = {
+        "b": "\b",
+        "t": "\t",
+        "n": "\n",
+        "f": "\f",
+        "r": "\r",
+        '"': '"',
+        "\\": "\\",
+    }
+
+    def __init__(self, text):
+        self.s = text.replace("\r\n", "\n")
+        self.n = len(self.s)
+        self.i = 0
+        self.root = {}
+        self.explicit_tables = set()
+        self.dotted_tables = set()
+        self.inline_tables = set()
+        self.aot_lists = set()
+
+    def _skip_hws(self):
+        while self.i < self.n and self.s[self.i] in (" ", "\t"):
+            self.i += 1
+
+    def _skip_ws_comments(self):
+        while self.i < self.n:
+            ch = self.s[self.i]
+            if ch in (" ", "\t", "\n"):
+                self.i += 1
+            elif ch == "#":
+                while self.i < self.n and self.s[self.i] != "\n":
+                    if self.s[self.i] == "\r" or (ord(self.s[self.i]) < 0x20 and self.s[self.i] != "\t") or ord(self.s[self.i]) == 0x7F:
+                        raise ValueError("invalid TOML")
+                    self.i += 1
+            else:
+                break
+
+    def _consume_line_end(self):
+        self._skip_hws()
+        if self.i < self.n and self.s[self.i] == "#":
+            while self.i < self.n and self.s[self.i] != "\n":
+                ch = self.s[self.i]
+                if ch == "\r" or (ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F:
+                    raise ValueError("invalid TOML")
+                self.i += 1
+        if self.i < self.n:
+            if self.s[self.i] != "\n":
+                raise ValueError("invalid TOML")
+            self.i += 1
+
+    def _parse_escape(self):
+        if self.i >= self.n:
+            raise ValueError("invalid TOML")
+        esc = self.s[self.i]
+        self.i += 1
+        if esc in self._ESCAPES:
+            return self._ESCAPES[esc]
+        if esc in ("u", "U"):
+            width = 4 if esc == "u" else 8
+            hex_part = self.s[self.i:self.i + width]
+            if len(hex_part) != width or any(c not in "0123456789abcdefABCDEF" for c in hex_part):
+                raise ValueError("invalid TOML")
+            self.i += width
+            cp = int(hex_part, 16)
+            if cp > 0x10FFFF or (0xD800 <= cp <= 0xDFFF):
+                raise ValueError("invalid TOML")
+            return chr(cp)
+        raise ValueError("invalid TOML")
+
+    def _parse_basic_string(self):
+        self.i += 1  # opening "
+        out = []
+        while self.i < self.n:
+            ch = self.s[self.i]
+            if ch == '"':
+                self.i += 1
+                return "".join(out)
+            if ch == "\\":
+                self.i += 1
+                out.append(self._parse_escape())
+                continue
+            if ch == "\n" or ch == "\r" or (ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F:
+                raise ValueError("invalid TOML")
+            out.append(ch)
+            self.i += 1
+        raise ValueError("invalid TOML")
+
+    def _parse_literal_string(self):
+        self.i += 1  # opening '
+        out = []
+        while self.i < self.n:
+            ch = self.s[self.i]
+            if ch == "'":
+                self.i += 1
+                return "".join(out)
+            if ch == "\n" or ch == "\r" or (ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F:
+                raise ValueError("invalid TOML")
+            out.append(ch)
+            self.i += 1
+        raise ValueError("invalid TOML")
+
+    def _parse_multiline_basic(self):
+        self.i += 3  # opening """
+        if self.i < self.n and self.s[self.i] == "\n":
+            self.i += 1
+        out = []
+        while self.i < self.n:
+            if self.s.startswith('"""', self.i):
+                run = 3
+                while self.i + run < self.n and self.s[self.i + run] == '"':
+                    run += 1
+                if run >= 6:
+                    raise ValueError("invalid TOML")
+                out.append('"' * (run - 3))
+                self.i += run
+                return "".join(out)
+            ch = self.s[self.i]
+            if ch == "\\":
+                self.i += 1
+                j = self.i
+                while j < self.n and self.s[j] in (" ", "\t"):
+                    j += 1
+                if j < self.n and self.s[j] == "\n":
+                    self.i = j + 1
+                    while self.i < self.n and self.s[self.i] in (" ", "\t", "\n"):
+                        self.i += 1
+                    continue
+                out.append(self._parse_escape())
+                continue
+            if ch == "\r" or (ord(ch) < 0x20 and ch not in ("\t", "\n")) or ord(ch) == 0x7F:
+                raise ValueError("invalid TOML")
+            out.append(ch)
+            self.i += 1
+        raise ValueError("invalid TOML")
+
+    def _parse_multiline_literal(self):
+        self.i += 3  # opening '''
+        if self.i < self.n and self.s[self.i] == "\n":
+            self.i += 1
+        out = []
+        while self.i < self.n:
+            if self.s.startswith("'''", self.i):
+                run = 3
+                while self.i + run < self.n and self.s[self.i + run] == "'":
+                    run += 1
+                if run >= 6:
+                    raise ValueError("invalid TOML")
+                out.append("'" * (run - 3))
+                self.i += run
+                return "".join(out)
+            ch = self.s[self.i]
+            if ch == "\r" or (ord(ch) < 0x20 and ch not in ("\t", "\n")) or ord(ch) == 0x7F:
+                raise ValueError("invalid TOML")
+            out.append(ch)
+            self.i += 1
+        raise ValueError("invalid TOML")
+
+    def _parse_key_part(self):
+        if self.i >= self.n:
+            raise ValueError("invalid TOML")
+        ch = self.s[self.i]
+        if ch == '"':
+            if self.s.startswith('"""', self.i):
+                raise ValueError("invalid TOML")
+            return self._parse_basic_string()
+        if ch == "'":
+            if self.s.startswith("'''", self.i):
+                raise ValueError("invalid TOML")
+            return self._parse_literal_string()
+        start = self.i
+        while self.i < self.n and (self.s[self.i].isalnum() or self.s[self.i] in ("_", "-")):
+            self.i += 1
+        if self.i == start:
+            raise ValueError("invalid TOML")
+        return self.s[start:self.i]
+
+    def _parse_dotted_key(self):
+        parts = [self._parse_key_part()]
+        while True:
+            self._skip_hws()
+            if self.i < self.n and self.s[self.i] == ".":
+                self.i += 1
+                self._skip_hws()
+                parts.append(self._parse_key_part())
+            else:
+                break
+        return parts
+
+    def _parse_array(self):
+        self.i += 1  # opening [
+        items = []
+        while True:
+            self._skip_ws_comments()
+            if self.i >= self.n:
+                raise ValueError("invalid TOML")
+            if self.s[self.i] == "]":
+                self.i += 1
+                return items
+            items.append(self._parse_value())
+            self._skip_ws_comments()
+            if self.i >= self.n:
+                raise ValueError("invalid TOML")
+            if self.s[self.i] == ",":
+                self.i += 1
+                continue
+            if self.s[self.i] == "]":
+                self.i += 1
+                return items
+            raise ValueError("invalid TOML")
+
+    def _set_dotted_key(self, target, parts, value):
+        cur = target
+        for part in parts[:-1]:
+            if part not in cur:
+                nxt = {}
+                cur[part] = nxt
+                self.dotted_tables.add(id(nxt))
+            else:
+                nxt = cur[part]
+                if not isinstance(nxt, dict) or id(nxt) in self.explicit_tables or id(nxt) in self.inline_tables:
+                    raise ValueError("invalid TOML")
+            cur = nxt
+        leaf = parts[-1]
+        if leaf in cur:
+            raise ValueError("invalid TOML")
+        cur[leaf] = value
+
+    def _parse_inline_table(self):
+        self.i += 1  # opening {
+        tbl = {}
+        self.inline_tables.add(id(tbl))
+        self._skip_hws()
+        if self.i < self.n and self.s[self.i] == "}":
+            self.i += 1
+            return tbl
+        while True:
+            self._skip_hws()
+            parts = self._parse_dotted_key()
+            self._skip_hws()
+            if self.i >= self.n or self.s[self.i] != "=":
+                raise ValueError("invalid TOML")
+            self.i += 1
+            self._skip_hws()
+            val = self._parse_value()
+            self._set_dotted_key(tbl, parts, val)
+            self._skip_hws()
+            if self.i >= self.n:
+                raise ValueError("invalid TOML")
+            if self.s[self.i] == ",":
+                self.i += 1
+                continue
+            if self.s[self.i] == "}":
+                self.i += 1
+                return tbl
+            raise ValueError("invalid TOML")
+
+    def _parse_scalar(self):
+        start = self.i
+        while self.i < self.n and self.s[self.i] not in (" ", "\t", "\n", "#", ",", "]", "}"):
+            ch = self.s[self.i]
+            if ch == "\r" or ord(ch) < 0x20 or ord(ch) == 0x7F:
+                raise ValueError("invalid TOML")
+            self.i += 1
+        tok = self.s[start:self.i]
+        if not tok:
+            raise ValueError("invalid TOML")
+        if tok == "true":
+            return True
+        if tok == "false":
+            return False
+        if tok in ("inf", "+inf"):
+            return float("inf")
+        if tok == "-inf":
+            return float("-inf")
+        if tok in ("nan", "+nan", "-nan"):
+            return float("nan")
+        if tok.startswith(("0x", "0o", "0b")):
+            base_map = {"0x": (16, "0123456789abcdefABCDEF"), "0o": (8, "01234567"), "0b": (2, "01")}
+            base, allowed = base_map[tok[:2]]
+            return int(_check_toml_digits(tok[2:], allowed), base)
+        m_int = re.fullmatch(r"([+-]?)(0|[1-9][0-9_]*)", tok)
+        if m_int:
+            sign, body = m_int.group(1), m_int.group(2)
+            return int(sign + _check_toml_digits(body, "0123456789"))
+        m_flt = re.fullmatch(
+            r"([+-]?)(0|[1-9][0-9_]*)(?:\.([0-9_]+))?(?:([eE][+-]?)([0-9_]+))?",
+            tok,
+        )
+        if m_flt and (m_flt.group(3) is not None or m_flt.group(5) is not None):
+            sign = m_flt.group(1)
+            int_part = _check_toml_digits(m_flt.group(2), "0123456789")
+            frac_part = "." + _check_toml_digits(m_flt.group(3), "0123456789") if m_flt.group(3) is not None else ""
+            exp_part = (
+                m_flt.group(4) + _check_toml_digits(m_flt.group(5), "0123456789")
+                if m_flt.group(5) is not None
+                else ""
+            )
+            return float(sign + int_part + frac_part + exp_part)
+        raise ValueError("invalid TOML")
+
+    def _parse_value(self):
+        if self.i >= self.n:
+            raise ValueError("invalid TOML")
+        if self.s.startswith('"""', self.i):
+            return self._parse_multiline_basic()
+        if self.s.startswith("'''", self.i):
+            return self._parse_multiline_literal()
+        ch = self.s[self.i]
+        if ch == '"':
+            return self._parse_basic_string()
+        if ch == "'":
+            return self._parse_literal_string()
+        if ch == "[":
+            return self._parse_array()
+        if ch == "{":
+            return self._parse_inline_table()
+        return self._parse_scalar()
+
+    def _open_table(self, parts, is_array):
+        cur = self.root
+        for part in parts[:-1]:
+            if part not in cur:
+                nxt = {}
+                cur[part] = nxt
+                cur = nxt
+            elif isinstance(cur[part], list) and id(cur[part]) in self.aot_lists:
+                cur = cur[part][-1]
+            elif isinstance(cur[part], dict) and id(cur[part]) not in self.inline_tables:
+                cur = cur[part]
+            else:
+                raise ValueError("invalid TOML")
+        leaf = parts[-1]
+        if is_array:
+            if leaf not in cur:
+                lst = []
+                cur[leaf] = lst
+                self.aot_lists.add(id(lst))
+            elif not isinstance(cur[leaf], list) or id(cur[leaf]) not in self.aot_lists:
+                raise ValueError("invalid TOML")
+            new_tbl = {}
+            cur[leaf].append(new_tbl)
+            self.explicit_tables.add(id(new_tbl))
+            return new_tbl
+        if leaf in cur:
+            tbl = cur[leaf]
+            if (
+                not isinstance(tbl, dict)
+                or id(tbl) in self.explicit_tables
+                or id(tbl) in self.dotted_tables
+                or id(tbl) in self.inline_tables
+            ):
+                raise ValueError("invalid TOML")
+        else:
+            tbl = {}
+            cur[leaf] = tbl
+        self.explicit_tables.add(id(tbl))
+        return tbl
+
+    def parse(self):
+        current = self.root
+        while True:
+            self._skip_ws_comments()
+            if self.i >= self.n:
+                break
+            if self.s[self.i] == "[":
+                is_array = self.s.startswith("[[", self.i)
+                self.i += 2 if is_array else 1
+                self._skip_hws()
+                parts = self._parse_dotted_key()
+                self._skip_hws()
+                closer = "]]" if is_array else "]"
+                if not self.s.startswith(closer, self.i):
+                    raise ValueError("invalid TOML")
+                self.i += len(closer)
+                self._consume_line_end()
+                current = self._open_table(parts, is_array)
+                continue
+            parts = self._parse_dotted_key()
+            self._skip_hws()
+            if self.i >= self.n or self.s[self.i] != "=":
+                raise ValueError("invalid TOML")
+            self.i += 1
+            self._skip_hws()
+            val = self._parse_value()
+            self._consume_line_end()
+            self._set_dotted_key(current, parts, val)
+        return self.root
+
+
+def parse_toml(text, use_tomllib=True):
+    """Parse TOML text via tomllib (3.11+) or the shared stdlib fallback (3.9+)."""
+    if use_tomllib and tomllib is not None:
+        return tomllib.loads(text)
+    return _TomlParser(text).parse()
+
+
 def _parse(path):
     text = path.read_text(encoding="utf-8")
     if path.suffix == ".json":
         return json.loads(text)
-    if tomllib is None:
-        error = RuntimeError(
-            "%s needs tomllib (Python 3.11+). Rename it to .handrail.json, "
-            "or run the guards on a newer Python." % safe_path(path)
-        )
-        error.safe_message = (
-            "%s needs tomllib (Python 3.11+); rename it to .handrail.json"
-            % safe_path(path))
-        raise error
-    return tomllib.loads(text)
+    return parse_toml(text)
 
 
 def _read_dir(directory, strict):

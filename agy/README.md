@@ -6,9 +6,9 @@ and active local repos.
 
 ## Commands
 
-Requires Python 3.9+ stdlib only (`agy/sync.py` includes a TOML fallback when
-`tomllib` is absent on Python 3.9 and 3.10; hooks reading `~/.handrail.toml`
-use Python 3.11+ or `.handrail.json`).
+Requires Python 3.9+ stdlib only (`hooks/handrail_config.py` includes a shared
+stdlib TOML fallback when `tomllib` is absent on Python 3.9 and 3.10, used by
+both `agy/sync.py` and runtime hooks).
 Installing the plugin records the active interpreter path (`sys.executable`) in
 `hooks.json` so hooks run with the same Python binary on macOS.
 
@@ -98,7 +98,8 @@ Self-tests:
   `MEMORY.md`, user `skills.json` entries, `useG1Credits`, and Vertex AI / GCP
   auth keys. Enables core guards (`no_email_send`, `pii_env_guard`,
   `model_rule`, `context_handoff`, `bot_handover`) in `~/.handrail.toml` while
-  disabling coding and language hooks (`require_review`, `require_code_review`,
+  disabling coding, PR-review, handoff, and prose hooks (`em_dash`,
+  `negation`, `git_safety`, `require_review`, `ai_attribution`, `zsh_traps`,
   `issue_first_guard`, `handoff_freshness`, `ste_guard`, `english_only`,
   `slack_language`). Defaults `--preset` to `agy-3tier` and `--skills` to
   `orca-bot,needs-you,eli5,need-me,handoff,grill`, skipping any skill absent
