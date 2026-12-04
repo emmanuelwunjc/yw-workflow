@@ -187,12 +187,12 @@ QUOTED_ENV_RE = re.compile(
     re.MULTILINE,
 )
 UNQUOTED_SHELL_ENV_RE = re.compile(
-    r"""(?:^|[\s;&|"'])"""
+    r"""(?:^|[\s;(&|"'])"""
     r"""(?:export\s+)?"""
     r"""(?P<key>""" + SENSITIVE_KEY_PART + r""")"""
     r"""=(?!=)"""
     r"""(?P<val>[^\s"'`$#;()&|<>\[\]{}\\,]+)"""
-    r"""(?=$|[\s;#&|"'])""",
+    r"""(?=$|[\s;#&|"')])""",
     re.MULTILINE,
 )
 UNQUOTED_YAML_ENV_RE = re.compile(
@@ -207,7 +207,6 @@ UNQUOTED_YAML_ENV_RE = re.compile(
 LOCAL_ENV_RE = re.compile(r"^\.env(?:\.local|\.[A-Za-z0-9_-]+\.local)?$")
 
 SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
-PIPELINE_SPLIT = re.compile(r"&&|\|\||[;\n]")
 PREFIX_WORDS = {"env", "command", "time", "sudo", "nohup", "exec"}
 ASSIGNMENT = re.compile(r"^\w+=")
 GIT_WRITES = {"commit", "tag", "notes", "merge", "revert"}
@@ -219,12 +218,18 @@ MESSAGE_FLAGS = {"-F", "--file", "-t", "--template", "--body-file", "--notes-fil
 FIELD_FILE = re.compile(r"=@(.+)$")
 CAT_FILE = re.compile(r"\$\(\s*(?:cat\s+(?:--\s+)?|<\s*)(?:\"([^\"]+)\"|'([^']+)'|([^\s)]+))")
 STDIN_FILE = re.compile(r"(?<![<\d])<\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s)<>|;&]+))")
-CD_TARGET = re.compile(r"""\bcd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^'"\s;&|()]+))""")
-HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*[\\'\"]?(\w+)['\"]?")
+CD_TARGET = re.compile(
+    r"""(?:(?:^|[;&|\n({])[ \t]*|\b(?:if|then|elif|else|do|builtin|command)[ \t]+)"""
+    r"""cd"""
+    r"""(?:[ \t]+(?:-[LP]+[ \t]+)*"""
+    r"""(?:--[ \t]+(?:"([^"]+)"|'([^']+)'|([^'"\s;&|(){}<>]+))"""
+    r"""|(?!(?:-[LP]+|--)(?=$|[ \t;&|(){}<>#]))(?:"([^"]+)"|'([^']+)'|([^'"\s;&|(){}<>]+)))"""
+    r"""|(?:[ \t]+-[LP]+)*(?:[ \t]+--)?(?=$|[ \t]*(?:[;&|\n(){}<>#])))"""
+)
 FD_DUP_TARGET_RE = re.compile(r"^(?:\d+-?|-)$")
 FD_DUP_EXEMPT_RE = re.compile(r"^&(?:\d+-?|-)$")
-REDIRECT_OP_RE = re.compile(r"^(?:\d*>>?|\d*>\|?|&>>?|<)")
-REDIRECT_ONLY_RE = re.compile(r"^(?:\d*>>?|\d*>\|?|&>>?|>&|<)$")
+REDIRECT_OP_RE = re.compile(r"^(?:\d*>>?[|!]?|&>>?[|!]?|<)")
+REDIRECT_ONLY_RE = re.compile(r"^(?:\d*>>?[|!]?|&>>?[|!]?|>&|<)$")
 
 
 def _is_scratch_path(path):
@@ -365,7 +370,9 @@ def _allowed_by_config(text, allow_regexes):
 def _is_code_kwarg(text, pos):
     """True when pos sits unquoted inside a call's (...) argument list."""
     stack = []
+    inner_stack = []
     in_quote = None
+    inner_quote = None
     triple = False
     i = 0
     while i < pos:
@@ -374,16 +381,52 @@ def _is_code_kwarg(text, pos):
             if triple:
                 if text[i:i + 3] == in_quote * 3:
                     in_quote = None
+                    inner_quote = None
+                    inner_stack.clear()
                     triple = False
                     i += 3
                     continue
-                i += 1
-                continue
-            if ch == "\\" and i + 1 < pos:
-                i += 2
-                continue
-            if ch == in_quote or ch == "\n":
-                in_quote = None
+                if ch == "\\" and i + 1 < pos:
+                    if text[i + 1] == in_quote:
+                        if inner_quote == in_quote:
+                            inner_quote = None
+                        elif inner_quote is None:
+                            inner_quote = in_quote
+                    i += 2
+                    continue
+            else:
+                if ch == "\\" and i + 1 < pos:
+                    if text[i + 1] == in_quote:
+                        if inner_quote == in_quote:
+                            inner_quote = None
+                        elif inner_quote is None:
+                            inner_quote = in_quote
+                    i += 2
+                    continue
+                if ch == in_quote or ch == "\n":
+                    in_quote = None
+                    inner_quote = None
+                    inner_stack.clear()
+                    i += 1
+                    continue
+            if inner_quote:
+                if ch == inner_quote or ch == "\n":
+                    inner_quote = None
+            elif ch in ("'", '"') and ch != in_quote:
+                prev = text[i - 1] if i > 0 else ""
+                is_apostrophe = (
+                    ch == "'"
+                    and prev.isalnum()
+                    and not (prev in "rRbBuUfF" and (i < 2 or not text[i - 2].isalnum()))
+                )
+                if not is_apostrophe:
+                    inner_quote = ch
+            elif ch == "(":
+                prev = text[i - 1] if i > 0 else ""
+                inner_stack.append(bool(prev and (prev.isalnum() or prev in "_])")))
+            elif ch == ")":
+                if inner_stack:
+                    inner_stack.pop()
             i += 1
             continue
         if ch == "#":
@@ -409,7 +452,9 @@ def _is_code_kwarg(text, pos):
             if stack:
                 stack.pop()
         i += 1
-    return in_quote is None and any(stack)
+    if in_quote is not None:
+        return inner_quote is None and any(inner_stack)
+    return any(stack)
 
 
 def find_matches(text, allow_regexes=()):
@@ -609,6 +654,7 @@ def _find_unquoted_heredocs(line):
     found = []
     in_single = False
     in_double = False
+    arith_depth = 0
     i = 0
     n = len(line)
     while i < n:
@@ -639,15 +685,33 @@ def _find_unquoted_heredocs(line):
             continue
         if ch == "#" and (i == 0 or line[i - 1] in " \t;|&("):
             break
-        if ch == "<" and i + 1 < n and line[i + 1] == "<":
+        if line[i:i + 2] == "((":
+            arith_depth += 1
+            i += 2
+            continue
+        if arith_depth > 0 and line[i:i + 2] == "))":
+            arith_depth -= 1
+            i += 2
+            continue
+        if arith_depth == 0 and ch == "<" and i + 1 < n and line[i + 1] == "<":
             if i + 2 < n and line[i + 2] == "<":
                 i += 3
                 continue
-            m = HEREDOC_RE.match(line, i)
-            if m:
-                found.append((m.group(1), m.group(0).startswith("<<-")))
-                i = m.end()
-                continue
+            j = i + 2
+            strip_tabs = False
+            if j < n and line[j] == "-":
+                strip_tabs = True
+                j += 1
+            while j < n and line[j] in " \t":
+                j += 1
+            if j < n and line[j] != "#":
+                delim, next_i = _read_shell_word(line, j)
+                if delim or next_i > j:
+                    found.append((delim, strip_tabs))
+                    i = next_i
+                    continue
+            i = j
+            continue
         i += 1
     return found
 
@@ -702,7 +766,7 @@ def _read_shell_word(text, i):
         elif ch == '"':
             i += 1
             while i < n and text[i] != '"':
-                if text[i] == "\\" and i + 1 < n:
+                if text[i] == "\\" and i + 1 < n and text[i + 1] in '$`"\\':
                     i += 1
                 chars.append(text[i])
                 i += 1
@@ -715,6 +779,78 @@ def _read_shell_word(text, i):
             chars.append(ch)
             i += 1
     return "".join(chars), i
+
+
+def _split_pipelines(shell_text):
+    """Split shell_text on unquoted ;, &&, ||, and newlines."""
+    pipes = []
+    buf = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(shell_text)
+    while i < n:
+        ch = shell_text[i]
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                buf.append(shell_text[i:i + 2])
+                i += 2
+                continue
+            buf.append(ch)
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(shell_text[i:i + 2])
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or shell_text[i - 1] in " \t\n;|&("):
+            nl = shell_text.find("\n", i)
+            if nl == -1:
+                break
+            i = nl
+            continue
+        if shell_text[i:i + 2] in ("&&", "||"):
+            pipes.append("".join(buf))
+            buf = []
+            i += 2
+            continue
+        if (
+            ch == "&"
+            and not (i + 1 < n and shell_text[i + 1] == ">")
+            and not (i > 0 and shell_text[i - 1] in (">", "<"))
+        ):
+            pipes.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        if ch in (";", "\n"):
+            pipes.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        pipes.append("".join(buf))
+    return pipes
 
 
 def _redirect_targets(shell_text):
@@ -758,7 +894,9 @@ def _redirect_targets(shell_text):
             continue
         if ch == "&" and i + 1 < n and shell_text[i + 1] == ">":
             j = i + 2
-            if j < n and shell_text[j] in (">", "|"):
+            if j < n and shell_text[j] == ">":
+                j += 1
+            if j < n and shell_text[j] in ("|", "!"):
                 j += 1
             word, i = _read_shell_word(shell_text, j)
             if word:
@@ -776,7 +914,11 @@ def _redirect_targets(shell_text):
                 fd = shell_text[k + 1:i]
             j = i + 1
             is_dup = False
-            if j < n and shell_text[j] in (">", "|"):
+            if j < n and shell_text[j] == ">":
+                j += 1
+                if j < n and shell_text[j] in ("|", "!"):
+                    j += 1
+            elif j < n and shell_text[j] in ("|", "!"):
                 j += 1
             elif j < n and shell_text[j] == "&":
                 is_dup = True
@@ -828,10 +970,10 @@ def _check_bash(command, cwd, allow_regexes=()):
     bases = [base]
     cur = base
     for m in CD_TARGET.finditer(shell_text):
-        d = next(g for g in m.groups() if g)
+        d = next((g for g in m.groups() if g), None)
         if d == "-":
             continue
-        p = Path(d).expanduser()
+        p = Path.home() if d is None else Path(d).expanduser()
         cur = cur / p
         if cur not in bases:
             bases.append(cur)
@@ -884,7 +1026,7 @@ def _check_bash(command, cwd, allow_regexes=()):
     has_non_exempt = any(not _target_is_exempt(t, bases) for _, t in targets)
     has_unexempt_heredoc = False
     if has_heredoc:
-        for pipe in PIPELINE_SPLIT.split(shell_text):
+        for pipe in _split_pipelines(shell_text):
             if not _find_unquoted_heredocs(pipe):
                 continue
             pipe_targets = _redirect_targets(pipe)
