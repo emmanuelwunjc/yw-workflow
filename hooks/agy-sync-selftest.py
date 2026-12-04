@@ -1072,8 +1072,9 @@ def main():
         assert _tree_snapshot(sk_home) == snap_before, "invalid --skills must make zero filesystem writes"
 
         import sync_state
-        for bad_item in ("../escape", "a/b", "a\\b", ".", "..", ""):
+        for bad_item in ("../escape", "a/b", "a\\b", ".", "..", "", "a\x00b"):
             for fn_name, fn in (
+                ("validate_safe_name", lambda s=bad_item: sync_state.validate_safe_name(s, kind="skill")),
                 ("plan_bots", lambda s=bad_item: sync_scopes.plan_bots(sk_conf, {}, selected_skills=[s])),
                 ("_discover_managed_skills", lambda s=bad_item: sync_global._discover_managed_skills(
                     sk_conf, None, None, selected_skills=[s]
@@ -1085,6 +1086,32 @@ def main():
                 except sync_state.ValidationError:
                     raised = True
                 assert raised, f"{fn_name} did not raise ValidationError for {bad_item!r}"
+
+        # POSIX execve forbids NUL bytes in argv; verify sync.run rejects embedded NUL directly.
+        for mode_flag in ("--check", "--apply"):
+            r_nul = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import sys; sys.path.insert(0, sys.argv[1]); import sync; "
+                        "sys.exit(sync.run([sys.argv[2], '--profile', 'core-bot', "
+                        "'--bot-home', sys.argv[3], '--skills', 'a\\x00b', '--config', sys.argv[4]]))"
+                    ),
+                    str(ROOT / "agy"),
+                    mode_flag,
+                    str(sk_bot),
+                    str(sk_conf_path),
+                ],
+                capture_output=True, text=True, env=sk_env,
+            )
+            assert r_nul.returncode == 3, (
+                f"sync.run {mode_flag} expected exit 3 for NUL skill name, got {r_nul.returncode}: {r_nul.stderr!r}"
+            )
+            assert "invalid skill name" in r_nul.stderr, (
+                f"expected invalid skill name error for NUL skill name, got: {r_nul.stderr!r}"
+            )
+        assert _tree_snapshot(sk_home) == snap_before, "direct invalid --skills checks must make zero filesystem writes"
 
     print("agy sync self-test passed")
 

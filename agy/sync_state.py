@@ -21,8 +21,15 @@ class ValidationError(Exception):
 
 
 def validate_safe_name(name, kind="name"):
-    """Reject empty, '.', '..', or path-separator names with ValidationError."""
-    if not isinstance(name, str) or not name or name in (".", "..") or "/" in name or "\\" in name:
+    """Reject empty, '.', '..', path-separator, or NUL-byte names with ValidationError."""
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in (".", "..")
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+    ):
         raise ValidationError(f"invalid {kind} name: {name!r}")
     return name
 
