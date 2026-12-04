@@ -225,6 +225,12 @@ e_explicit = Env(LIMIT + 50000, chat_age_hours=5, prompt="Please run orca bot ne
 e_explicit.handoff()
 check("pre: explicit new-chat prompt passes immediately",
       e_explicit.run_pre("orca bot new-chat")[0] is None)
+for chained in ("echo hi && orca bot new-chat", "false || orca bot new-chat"):
+    e_ch = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+    e_ch.handoff()
+    dec_c, rsn_c = e_ch.run_pre(chained)
+    check("pre: chained %r blocks once with reply-first guard" % chained,
+          dec_c == "deny" and "Reply-first guard:" in rsn_c, repr((dec_c, rsn_c)))
 e.set_chat("side")
 check("pre: side chat is not blocked", e.run_pre("orca bot new-chat")[0] is None)
 

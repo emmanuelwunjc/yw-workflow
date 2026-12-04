@@ -171,7 +171,7 @@ def invokes_bot_new_chat(command):
     orca_names = {"orca", Path(orca_cmd).name}
     seg = []
     for tok in tokens:
-        if tok in OPERATORS:
+        if tok and all(ch in OPERATORS for ch in tok):
             if _segment_invokes_new_chat(seg, orca_names):
                 return True
             seg = []

@@ -611,6 +611,12 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
         "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}},
     }, env_extra=orca_env) is None
+    for idx_c, chained in enumerate(("echo hi && orca bot new-chat", "false || orca bot new-chat")):
+        pre_ch = hook("pre", {
+            "conversationId": f"b2_ch_{idx_c}", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": chained}},
+        }, env_extra=orca_env)
+        assert pre_ch["decision"] == "deny" and "Reply-first guard:" in pre_ch["reason"], repr(pre_ch)
 
     # SessionStart auto-injection in agy: normal, missing, empty, symlink rejected, oversized truncated, non-Home-Chat skipped, timeout fail-open.
     ss_norm = injected_text(hook("session-start", {"conversationId": "ss1", "cwd": str(bot_home)}, env_extra=orca_env))
