@@ -169,6 +169,14 @@ def _agy_default_window():
 AGY_MODEL_PREFIXES = ("gemini-", "gemini ", "antigravity")
 
 
+def _merge_windows(target, raw):
+    if isinstance(raw, dict):
+        target.update(
+            (k.lower(), v) for k, v in raw.items()
+            if isinstance(k, str) and k and _is_pos_int(v)
+        )
+
+
 def _load_agy_catalog_info():
     """Return (windows_map, display_to_id) from tools/models.json and agy config."""
     root = Path(__file__).resolve().parent.parent
@@ -176,11 +184,7 @@ def _load_agy_catalog_info():
     catalog = _read_json_quiet(catalog_path)
     windows = {}
     display_to_id = {}
-    explicit = catalog.get("context_windows")
-    if isinstance(explicit, dict):
-        for k, v in explicit.items():
-            if isinstance(k, str) and k and _is_pos_int(v):
-                windows[k.lower()] = v
+    _merge_windows(windows, catalog.get("context_windows"))
 
     agy_models = set()
     targets = catalog.get("cli_targets")
@@ -236,11 +240,7 @@ def settings():
         out["windows"] = windows
         return True, out
     ok = _is_pos_int
-    if isinstance(values["windows"], dict):
-        windows.update(
-            (k.lower(), v) for k, v in values["windows"].items()
-            if isinstance(k, str) and k and ok(v)
-        )
+    _merge_windows(windows, values["windows"])
     out = {key: val if ok(val) else DEFAULTS[key]
            for key, val in values.items() if key != "windows"}
     for key in ("first_percent", "step_percent"):
@@ -253,19 +253,18 @@ def settings():
 def window(cfg, model):
     """The context window of this model: the longest matching prefix."""
     agy_windows, display_to_id = _load_agy_catalog_info()
+    raw_default = cfg.get("default_window") if isinstance(cfg, dict) else None
+    default = raw_default if _is_pos_int(raw_default) else DEFAULTS["default_window"]
     if isinstance(model, str):
         model = display_to_id.get(model, model)
     if not isinstance(model, str):
-        return cfg["default_window"]
+        return default
     windows = dict(agy_windows)
-    windows.update(
-        (k.lower(), v) for k, v in cfg["windows"].items()
-        if isinstance(k, str) and k
-    )
+    _merge_windows(windows, cfg.get("windows") if isinstance(cfg, dict) else None)
     lower = model.lower()
     keys = [k for k in windows if lower.startswith(k)]
     if not keys:
-        return cfg["default_window"]
+        return default
     return windows[max(keys, key=len)]
 
 
