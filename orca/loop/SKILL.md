@@ -73,14 +73,14 @@ Bots running outside `projects.json` (plain folder workspaces or local-only git 
 
 - **Full Dev Loop mode** (default, reads `projects.json`, `gh`, `orca bot item list`, and `orca worktree ps`): detects `DEAD_WORKER`, `PR_READY_TO_MERGE`, `PR_NEEDS_REVIEW`, `PR_FIX_REVIEW`, `PR_STALLED_BLOCK`, `PR_CI_FAILED`, `PR_CONFLICT`, `REVIEWER_STALLED` (threshold via `--review-stall-mins`, default `30`), `STALE_WAIT`, and `IDLE_QUEUE` (inside `worker_cap` and `pr_cap`).
 - **Core Bot Kit mode** (`--no-github`): inspects Orca items and `orca worktree ps` (`DEAD_WORKER`, `STALE_WAIT`, `IDLE_QUEUE` inside `--worker-cap`, default `4`) with zero `gh` calls and zero `projects.json`.
-- **Exclusions and fail-open contract**: skips snoozed items, `Needs you` items, parked PRs (`parked_prs` in `projects.json` and repeatable `--exclude-pr <number>`), and issues carrying configured `skip`, `owner_wait`, `on-hold`, or `deferred` labels. Any subprocess failure, timeout, missing binary, truncated output, or JSON parse failure prints `PRECHECK ERROR: <reason>` and exits `0` so broken checks wake the run loudly.
+- **Exclusions and fail-open contract**: skips snoozed items, `Needs you` items, parked PRs (`parked_prs` in `projects.json` and repeatable `--exclude-pr <number>`), and issues carrying configured `skip`, `owner_wait`, `on-hold`, or `deferred` labels. Any subprocess failure, timeout, missing binary, truncated output, or JSON parse failure prints `PRECHECK ERROR: <reason>` and exits `0` so broken checks wake the run loudly. Pass `--bot-home <path>` when `BOT_HOME` is unset in the automation environment so `patrol_precheck.sh` locates `$BOT_HOME/projects.json` and `$BOT_HOME/bot.json` (or pass `--projects-json <path>` directly).
 
 Wire `--precheck` on a scheduled automation:
 
 ```bash
 # Full Dev Loop mode
 orca automations create --name "Hourly patrol" --trigger hourly --bot <bot-name> \
-  --precheck "bash <loop>/patrol_precheck.sh --project <project>" \
+  --precheck "bash <loop>/patrol_precheck.sh --project <project> --bot <bot-name>" \
   --prompt "Inspect the precheck findings and act on each anomaly."
 
 # Core Bot Kit mode (--no-github)
