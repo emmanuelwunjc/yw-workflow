@@ -186,6 +186,45 @@ check_bad_memory("stops with one line when memory is a plain file", make_plain_f
 check_bad_memory("stops with one line when memory is a dangling symlink", make_dangling_symlink)
 check_bad_memory("stops with one line when memory is a symlink to another folder", make_dir_symlink)
 
+
+def check_symlink_soul(label, prepare):
+    """Verify setup stops with one stderr line and writes nothing when SOUL.md is a symlink."""
+    with tempfile.TemporaryDirectory() as d:
+        print(label)
+        tmp = pathlib.Path(d)
+        home, bot, bindir = make_world(tmp, with_soul=False)
+        (bot / "memory").rmdir()
+        extra_check = prepare(tmp, bot)
+        before = snapshot(home / ".orca")
+        r = run(home, bindir, "demo")
+        err = r.stderr.strip()
+        check("exit is not 0", r.returncode != 0)
+        check("one stderr line", r.stdout == "" and bool(err) and "\n" not in err, repr(r.stdout + r.stderr))
+        check("names SOUL.md and symlink", "SOUL.md" in err and "symlink" in err, repr(err))
+        check("nothing changed in .orca", snapshot(home / ".orca") == before)
+        check("no memory/ directory created",
+              not (bot / "memory").exists() and not (bot / "memory").is_symlink())
+        extra_check()
+
+
+def make_dangling_soul(tmp, bot):
+    target = tmp / "missing-soul.md"
+    (bot / "SOUL.md").symlink_to(target)
+    return lambda: check("did not create symlink target",
+                         (bot / "SOUL.md").is_symlink() and not target.exists())
+
+
+def make_file_soul(tmp, bot):
+    outside = tmp / "outside.md"
+    outside.write_text("# Outside\n")
+    (bot / "SOUL.md").symlink_to(outside)
+    return lambda: check("outside target file unchanged",
+                         (bot / "SOUL.md").is_symlink() and outside.read_text() == "# Outside\n")
+
+
+check_symlink_soul("stops with one stderr line when SOUL.md is a dangling symlink", make_dangling_soul)
+check_symlink_soul("stops with one stderr line when SOUL.md is a symlink to an outside file", make_file_soul)
+
 with tempfile.TemporaryDirectory() as d:
     print("keeps a dangling symlink at a memory file name")
     home, bot, bindir = make_world(pathlib.Path(d))
