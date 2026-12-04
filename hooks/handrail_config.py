@@ -744,44 +744,76 @@ class Config:
 def load(cwd=None, ci=False):
     """Effective config for this run.
 
-    Raises on a malformed file, an unreadable one, or a config whose shape is
-    wrong. Callers are what make that safe: every guard treats a failure to load
-    as "enforce the defaults, cite nothing", so a broken config keeps the guards
-    armed rather than disarming them.
+    Raises on a malformed user config, or on a broken repo config when ci=True.
+    In a live session (ci=False), a broken or unreadable repo config warns and
+    is ignored so it neither disarms defaults nor switches off a user-enabled
+    rule.
     """
     cwd = Path(cwd or os.getcwd())
     user = _read_dir(Path.home(), strict=ci) or {}
+    if not isinstance(user, dict):
+        raise ValueError("user config root must be a table")
     root = _repo_root(cwd)
-    repo = (_read_dir(root, strict=ci) or {}) if root else {}
+    repo = {}
+    if root:
+        try:
+            loaded = _read_dir(root, strict=ci)
+            if loaded is not None:
+                if not isinstance(loaded, dict):
+                    raise ValueError("config root must be a table")
+                repo = loaded
+        except Exception as exc:
+            if ci:
+                raise
+            sys.stderr.write("handrail: repo config unreadable (%s), ignoring "
+                             "it\n" % safe_error(exc))
 
+    user_rules = user.get("rules") or {}
+    if not isinstance(user_rules, dict):
+        raise ValueError("user [rules] must be a table")
     rules = dict(DEFAULTS)
-    rules.update({k: bool(v) for k, v in (user.get("rules") or {}).items()
-                  if k in DEFAULTS})
-    for name, on in (repo.get("rules") or {}).items():
-        # The ratchet: a repo may enable, never disable.
-        if name in DEFAULTS and on:
-            rules[name] = True
+    rules.update({k: bool(v) for k, v in user_rules.items() if k in DEFAULTS})
+    repo_rules = repo.get("rules") or {}
+    if isinstance(repo_rules, dict):
+        for name, on in repo_rules.items():
+            # The ratchet: a repo may enable, never disable.
+            if name in DEFAULTS and on:
+                rules[name] = True
+    elif ci:
+        raise ValueError("repo [rules] must be a table")
+    else:
+        sys.stderr.write("handrail: repo [rules] is not a table, ignoring it\n")
 
     if ci:
-        repo_rules = repo.get("rules") or {}
         rules = {name: (name in CI_FLOOR
                         or (name in CI_OPT_IN and bool(repo_rules.get(name))))
                  for name in DEFAULTS}
 
     values = {section: dict(defaults)
               for section, defaults in VALUE_DEFAULTS.items()}
-    for source in (user, repo):
+    for source_name, source in (("user", user), ("repo", repo)):
         for section, defaults in VALUE_DEFAULTS.items():
-            for key, val in (source.get(section) or {}).items():
+            sec = source.get(section)
+            if sec is None:
+                continue
+            if not isinstance(sec, dict):
+                if source_name == "user" or ci:
+                    raise ValueError("[%s] must be a table" % section)
+                sys.stderr.write("handrail: repo [%s] is not a table, ignoring "
+                                 "it\n" % section)
+                continue
+            for key, val in sec.items():
                 if key in defaults:
                     values[section][key] = val
 
-    doc, base = repo.get("policy_doc"), root
+    raw_doc = repo.get("policy_doc")
+    doc, base = (raw_doc if isinstance(raw_doc, str) else None), root
     if not doc:
         # A user-level policy doc is a file on that user's machine, so it
         # resolves against home. Resolving it against the current repo would
         # cite it only in repos that happen to carry the same filename.
-        doc, base = user.get("policy_doc"), Path.home()
+        user_doc = user.get("policy_doc")
+        doc, base = (user_doc if isinstance(user_doc, str) else None), Path.home()
     # policy_doc is repo-controlled and its text is pasted into a block message,
     # which the model reads as the directive for its next turn. A filename can
     # be a paragraph, newlines included, and git clones one without complaint,

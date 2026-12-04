@@ -642,9 +642,23 @@ with tempfile.TemporaryDirectory() as tmp:
         failures.append("FAIL injection: the attribution finding line printed "
                         "a path raw, got: " + got.stderr.strip()[:140])
 
-    # A config that cannot be parsed must leave the guard armed. Failing to
-    # read the policy is a reason to keep guarding, and a guard that disarms on
-    # a syntax error is one broken keystroke away from enforcing nothing.
+    # A config that cannot be parsed must leave the guard armed, and must not
+    # switch off a user-enabled opt-in rule or drop user settings.
+    write(home, ".handrail.toml", "[rules]\nslack_language = true\nem_dash = false\n")
+    write(repo, ".handrail.toml", "[rules\nthis is not toml\n")
+    c = load(home, repo)
+    check("broken repo: user-enabled opt-in rule stays on",
+          c.enabled("slack_language"), True)
+    check("broken repo: user-disabled rule stays off",
+          c.enabled("em_dash"), False)
+    cases += 1
+    try:
+        load(home, repo, ci=True)
+        failures.append("FAIL broken repo: CI accepted malformed TOML")
+    except Exception:
+        pass
+    (home / ".handrail.toml").unlink()
+
     (repo / ".handrail.toml").write_text("[rules\nthis is not toml\n")
     check("wiring: a malformed config leaves the guard armed",
           guard("no-ai-attribution.py", publish, home, repo).returncode, BLOCK)
