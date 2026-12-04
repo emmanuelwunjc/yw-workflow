@@ -62,6 +62,8 @@ def _policy():
 
 BANNED = [
     (re.compile(r"Generated with \[?Claude Code", re.I), 'the "Generated with Claude Code" footer'),
+    (re.compile(r"Generated with \[?(?:Antigravity|Gemini)", re.I),
+     'the "Generated with Antigravity/Gemini" footer'),
     (re.compile(r"🤖\s*Generated with"), 'the robot-emoji generation footer'),
     (re.compile(r"https://claude\.ai/code/session_", re.I), "a claude.ai session URL"),
     # The triage skill opens every comment with this disclaimer (#37).
@@ -76,6 +78,10 @@ BANNED = [
     (re.compile(r"Co-Authored-By\s*[:=](?:[^\n]|\n[ \t])*@anthropic\.com\b",
                 re.I),
      "a Claude co-author trailer"),
+    (re.compile(
+        r"Co-Authored-By\s*[:=](?:[^\n]|\n[ \t])*(?:(?:Gemini|Antigravity)[^\n]*@(?:google|deepmind)\.com\b|noreply@google\.com\b)",
+        re.I),
+     "an Antigravity/Gemini co-author trailer"),
 ]
 
 

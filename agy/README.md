@@ -1,0 +1,141 @@
+# agy harness and bidirectional sync
+
+This folder keeps Claude Code and Antigravity CLI (`agy`) aligned in both
+directions across global config, local Orca bots, agent scripts and automations,
+and active local repos.
+
+## Commands
+
+Requires Python 3.11+ (used for `tomllib` when reading `~/.handrail.toml`).
+Installing the plugin records the active interpreter path (`sys.executable`) in
+`hooks.json` so hooks run with the same Python 3.11+ binary on macOS.
+
+Check drift or conflicts across all four scopes without writing anything:
+
+```bash
+python3 agy/sync.py --check --scope all
+```
+
+Preview planned changes:
+
+```bash
+python3 agy/sync.py --dry-run --scope all
+```
+
+Apply safe one-sided fast-forward changes (`cc -> agy` or `agy -> cc`):
+
+```bash
+python3 agy/sync.py --apply --scope all
+```
+
+Resolve a two-sided conflict explicitly (backs up the overwritten file once per
+day to `<file>.bak-YYYY-MM-DD`):
+
+```bash
+python3 agy/sync.py --apply --scope global --resolve prefer-cc
+python3 agy/sync.py --apply --scope global --resolve prefer-agy
+```
+
+Flags:
+
+| Flag | Values | Meaning |
+|---|---|---|
+| `--check` | (default) | Read-only check. Exits `0` in sync, `1` on drift, `2` on conflict, `3` on validation error. |
+| `--dry-run` | | Print planned actions without writing files. |
+| `--apply` | | Apply safe changes and update `~/.gemini/yw-harness-state/sync-state.json`. |
+| `--scope` | `global`, `bots`, `agents`, `repos`, `all` | Choose one scope or all four (default `all`). |
+| `--resolve` | `abort`, `prefer-cc`, `prefer-agy` | Conflict policy (default `abort`, refuses silent overwrites with exit `2`). |
+| `--fast-forward-only` | | With `--apply`, apply safe one-sided changes and skip conflicts (exits `2` if any remain). |
+| `--config PATH` | default `agy/harness.json` | Override the declarative config file. |
+| `--json` | | Emit machine-readable JSON (never prints secret values). |
+
+Compatibility wrappers:
+
+- `python3 agy/install.py` runs `python3 agy/sync.py --apply --scope global`.
+- `python3 agy/rules.py` regenerates `~/.gemini/config/rules/yw-owner-*.md` alone.
+
+Remove: delete `~/.gemini/config/plugins/yw-harness`,
+`~/.gemini/config/rules/yw-owner-*.md`, and
+`~/.gemini/yw-harness-state/sync-state.json`, then restore
+`~/.gemini/config/skills.json` and `~/.gemini/antigravity-cli/settings.json`
+from their `.bak-<date>` copies.
+
+## What each file does
+
+| File | Does |
+|---|---|
+| `harness.json` | Declarative paths, skill discovery rules, hook defaults, and safe settings |
+| `preamble.md` | Header added above synced rules explaining `agy` tool mapping and active guards |
+| `rules.py` | Fence-aware rule splitter, idempotent writer, and `agy -> cc` reassembler |
+| `hook.py` | Global `agy` lifecycle adapter (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) plus dynamic repo `.claude/settings.json` dispatch |
+| `sync.py` | Unified bidirectional CLI entrypoint |
+| `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
+| `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
+| `sync_scopes.py` | Scopes 2, 3, and 4 (`bots`, `agents`, `repos`) |
+| `install.py` | Thin compatibility wrapper calling `sync.py --apply --scope global` |
+
+Self-tests:
+
+```bash
+./hooks/agy-harness-selftest.py
+./hooks/agy-sync-selftest.py
+```
+
+## Four scopes
+
+1. **Global**: bidirectional owner rules (`~/CLAUDE.md`, `~/.claude/CLAUDE.md`
+   and `~/.gemini/config/rules/yw-owner-*.md`) plus custom rules, dynamic skill
+   discovery (preserving user `skills.json` entries and `inherits`, honoring
+   `skillOverrides: "off"`, and linking new `agy` skills back to
+   `~/.claude/skills/`), plugin install into `~/.gemini/config/plugins/yw-harness/`
+   (leaving Orca's `~/.gemini/config/hooks.json` untouched), per-server MCP sync
+   with SHA-256 hashing and zero secret storage, and safe settings merge
+   preserving billing keys (`useG1Credits`).
+2. **Bots**: discovers local Orca bots via `orca bot list --json` (or
+   `~/.orca/bots/*/bot.json` fallback), manages `.agents/rules/agy-notes.md`,
+   audits and repairs skill symlink parity, retires uncustomized legacy copies
+   of `.agents/bot_hook.py` once `yw-harness` is active while preserving
+   customized copies, and reports Claude-only references without editing
+   `SOUL.md` or `MEMORY.md`.
+3. **Agents**: loads `tools/yw_models.py` when present, checks start scripts
+   for hardcoded `--agent claude` or model flags, and audits Orca automations.
+4. **Repos**: discovers repos via `orca repo list --json`, separates active
+   repos from `_archive` and `_vendor`, confirms global `SessionStart` and
+   dynamic `.claude/settings.json` hook dispatch cover repo `CLAUDE.md` and
+   hooks with clean `git status`, reports unbridged `.claude/skills/` and
+   broken symlinks, and tracks `CLAUDE.md` and `AGENTS.md` divergence.
+
+## Freshness triggers
+
+- `agy/hook.py session-start` checks watched global files against
+  `sync-state.json` on every `agy` startup. By default it warns once when drift
+  appears. Setting `"auto_sync_fast_forward": true` in `harness.json` enables
+  automatic fast-forward sync while still stopping on conflicts.
+- `hooks/agy-repo-bridge.py` runs on Claude Code `SessionStart` (`startup|clear`)
+  to inject repo `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, and unmirrored
+  `.agents/skills/` and run the same fast drift check.
+
+## Limits (checked on agy 1.5.23)
+
+- `--dangerously-skip-permissions` removes the sandbox and ignores `ask` rules.
+  `deny` rules and hooks still apply.
+- `english-only` skips files under `/tmp` and `~/obsidian`, the same as in
+  Claude Code.
+- The Claude-only `claude-mem` Memory rule is omitted from generated `agy`
+  rules on purpose and restored automatically on `agy -> cc` sync.
+
+## Where agy reads (checked on agy 1.5.23)
+
+Sources: <https://antigravity.google/docs/rules.md>, `/skills.md`, `/hooks.md`,
+`/permissions.md`, `/sandbox.md`, `/cli/reference.md`, and the bundled guides
+under `~/.gemini/antigravity-cli/builtin/skills/agy-customizations/docs/`.
+
+| What | Path |
+|---|---|
+| Global rules | `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.gemini/config/AGENTS.md`, `~/.gemini/config/GEMINI.md`, `~/.gemini/config/rules/*.md` |
+| Repo rules | `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, from the start folder up to the repo root |
+| Settings | `~/.gemini/antigravity-cli/settings.json` |
+| Skills | `.agents/skills/`, `~/.gemini/config/skills/`, `~/.gemini/config/skills.json` |
+| MCP | `~/.gemini/config/mcp_config.json`, or a plugin's `mcp_config.json` |
+| Hooks | `.agents/hooks.json`, `~/.gemini/config/hooks.json`, a plugin's `hooks.json` |
+| Plugins | `~/.gemini/config/plugins/<name>/` |

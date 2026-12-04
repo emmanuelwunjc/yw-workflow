@@ -1,6 +1,6 @@
 # yw-workflow
 
-Sixteen skills and twelve hooks for Claude Code that make an engineering workflow
+Sixteen skills and thirteen hooks for Claude Code that make an engineering workflow
 mechanical instead of remembered. Everything works in plain Claude Code. Inside
 Orca, `pm` runs its agents as Orca workers, `orca-bot` sets up new Orca bots,
 and `orca-loop` runs a bot's work loop.
@@ -14,7 +14,7 @@ duplicates that drift apart.
 # skills only
 npx skills add emmanuelwunjc/yw-workflow -g --skill '*' -y
 
-# skills and the twelve hooks. Use this on your own machine.
+# skills and the thirteen hooks. Use this on your own machine.
 claude plugin marketplace add emmanuelwunjc/yw-workflow
 claude plugin install yw-workflow@yw-workflow
 ```
@@ -198,6 +198,7 @@ plugin path only. The full rules, the CI gate and the config are in
 | **bot-handover.py** | UserPromptSubmit, PostToolBatch | In an Orca bot Home Chat only (asked of `orca bot chats`): near the context limit, tells the bot to write its handoff file, then run `orca bot new-chat` itself. At the limit, the once-every-4-hours guard does not apply. |
 | **unpushed-branches.py** | SessionStart (`startup`, `clear`) | Lists local branches with commits that no remote and no open or merged PR has. |
 | **plugin-lag.py** | SessionStart (`startup`, `clear`) | Prints one line with the update command when the installed plugin is older than its marketplace. Silent when current. |
+| **agy-repo-bridge.py** | SessionStart (`startup`, `clear`) | Injects repo `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, and unmirrored `.agents/skills/` into Claude Code when `CLAUDE.md` does not already mirror them, and warns when global Claude Code and `agy` files drift apart. |
 
 Wire them in one place only. Wiring a hook here and in
 `~/.claude/settings.json` fires it twice.
@@ -273,6 +274,7 @@ permission notice in full, which is what MIT actually requires.
 ## Layout
 
 - `agents/` one file per role agent.
+- `agy/` bidirectional Claude Code and Antigravity CLI (`agy`) sync (`python3 agy/sync.py --check --scope all`, `--dry-run`, `--apply`, `--scope global|bots|agents|repos|all`, `--resolve prefer-cc|prefer-agy`). See [`agy/README.md`](agy/README.md).
 - `skills/` one directory per skill, one `SKILL.md` each.
 - `hooks/` the guards, their self-tests, and `hooks.json`.
 - `.github/actions/guards/` the composite action that runs the guards in CI.
