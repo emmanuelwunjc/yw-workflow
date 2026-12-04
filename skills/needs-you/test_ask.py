@@ -51,7 +51,7 @@ def make_fake_orca(tmp, exit_code=0):
     return bindir, log
 
 
-def run_ask(bindir, log, args, stdin_text=None, capture_file=None):
+def run_ask(bindir, log, args, stdin_text=None, capture_file=None, cwd=None):
     env = {
         "PATH": f"{bindir}:/usr/bin:/bin",
         "ORCA_FAKE_LOG": str(log),
@@ -62,6 +62,7 @@ def run_ask(bindir, log, args, stdin_text=None, capture_file=None):
         [BASH, str(ASK), *args],
         input=stdin_text,
         env=env,
+        cwd=str(cwd) if cwd is not None else None,
         capture_output=True,
         text=True,
     )
@@ -150,6 +151,63 @@ with tempfile.TemporaryDirectory() as d:
     )
     check("does not parse --comment value as a flag", res.returncode == 1 and not log.exists())
 
+    two_arg_flags = (
+        "--note",
+        "--note-file",
+        "--title",
+        "--description",
+        "--description-file",
+        "--done-means",
+        "--done-means-file",
+        "--reason",
+        "--reason-file",
+        "--option",
+        "--recommended",
+        "--expected-version",
+        "--file",
+        "--id",
+        "--pairing-code",
+        "--environment",
+    )
+    for flag in two_arg_flags:
+        for flag_like_val in ("--status=waiting", "--agent-cannot=bypass", "--comment"):
+            if log.exists():
+                log.unlink()
+            res = run_ask(
+                bindir, log,
+                ["42", "--status", "needs-you", flag, flag_like_val, "--comment", "Run command?"],
+            )
+            check(
+                f"does not parse {flag} value '{flag_like_val}' as a flag",
+                res.returncode == 1 and not log.exists(),
+                res.stderr.strip(),
+            )
+
+    if log.exists():
+        log.unlink()
+    res = run_ask(
+        bindir, log,
+        ["42", "--status", "needs-you", "--title", "--agent-cannot=bypass", "--comment", "Choose option A?"],
+    )
+    check(
+        "passes through flag-like --title value unchanged",
+        res.returncode == 0
+        and log.read_text(encoding="utf-8").splitlines()
+        == ["bot", "item", "set", "42", "--status", "needs-you", "--title", "--agent-cannot=bypass", "--comment", "Choose option A?"],
+        res.stderr.strip(),
+    )
+
+    flag_named_file = tmp / "--status=waiting"
+    flag_named_file.write_text("Run command?\n", encoding="utf-8")
+    if log.exists():
+        log.unlink()
+    res = run_ask(
+        bindir, log,
+        ["42", "--status", "needs-you", "--comment-file", "--status=waiting"],
+        cwd=tmp,
+    )
+    check("does not parse --comment-file value as a flag", res.returncode == 1 and not log.exists())
+
     print("stdin --comment-file - passthrough and temp cleanup")
     captured = tmp / "captured.txt"
     if log.exists():
@@ -167,7 +225,12 @@ with tempfile.TemporaryDirectory() as d:
     check("cleaned up temp stdin file after exit", not pathlib.Path(tmp_arg).exists(), tmp_arg)
 
     print("error handling and exit codes")
-    for missing_args in ([], ["42", "--status", "needs-you", "--agent-cannot"], ["42", "--comment-file"]):
+    for missing_args in (
+        [],
+        ["42", "--status", "needs-you", "--agent-cannot"],
+        ["42", "--comment-file"],
+        ["42", "--status", "needs-you", "--note"],
+    ):
         if log.exists():
             log.unlink()
         res = run_ask(bindir, log, missing_args)
@@ -177,6 +240,24 @@ with tempfile.TemporaryDirectory() as d:
         log.unlink()
     res = run_ask(bindir, log, ["42", "--status", "needs-you", "--comment-file", str(tmp / "missing.txt")])
     check("exits 1 on missing --comment-file", res.returncode == 1 and not log.exists())
+
+    comment_dir = tmp / "dir_as_comment"
+    comment_dir.mkdir()
+    for dir_args in (
+        ["42", "--status", "needs-you", "--comment-file", str(comment_dir)],
+        ["42", "--status", "needs-you", f"--comment-file={comment_dir}"],
+    ):
+        if log.exists():
+            log.unlink()
+        res = run_ask(bindir, log, dir_args)
+        check(
+            f"exits 1 on directory for {dir_args[3].split('=')[0]}",
+            res.returncode == 1
+            and not log.exists()
+            and f"needs-you: cannot read --comment-file: {comment_dir}" in res.stderr
+            and "Is a directory" not in res.stderr,
+            res.stderr.strip(),
+        )
 
     fail_bin, fail_log = make_fake_orca(tmp / "failorca", exit_code=7)
     res = run_ask(fail_bin, fail_log, ["42", "--status", "waiting"])
