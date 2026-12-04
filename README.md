@@ -1,13 +1,13 @@
 # yw-workflow
 
-Sixteen skills and fourteen hooks for Claude Code that make an engineering workflow
+Seventeen skills and fourteen hooks for Claude Code that make an engineering workflow
 mechanical instead of remembered. Everything works in plain Claude Code. Inside
 Orca, `pm` runs its agents as Orca workers, `orca-bot` sets up new Orca bots,
 and `orca-loop` runs a bot's work loop.
 
 ## Install
 
-Pick one. Both serve the same sixteen skills, and installing both leaves
+Pick one. Both serve the same seventeen skills, and installing both leaves
 duplicates that drift apart.
 
 ```bash
@@ -166,6 +166,7 @@ Each one carries a one-line summary at the top.
 | **ship-loop** | Runs work as a loop that closes: ticket, branch, test first, review, fix, repeat. |
 | **fresh-eye** | Sends someone who did not write the code to try to break it. |
 | **need-me** | Shows only what is waiting on you, answerable in one word. |
+| **needs-you** | Guards `orca bot item set --status needs-you` so the owner only clicks prompts or picks options, and spend asks read live budget limits first. |
 | **harden** | Gives a repo the CI and branch protection that make its review gate real. |
 | **handoff** | Keeps `docs/HANDOFF.md` in the shape that lets a fresh session start from it and the open tickets alone. |
 | **goal-tracker** | One pinned issue says in plain words what the goal is and when it is due, and a script keeps the tickets under it in order. |
