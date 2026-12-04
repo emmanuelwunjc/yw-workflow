@@ -3,7 +3,7 @@ name: handoff
 description: Keep a repo's docs/HANDOFF.md in the one shape that lets a fresh session start from the file and the repo's open tickets alone, with a Start here block on top that runs the repo's free work check and takes free tickets, and a `## Now` and `## Next` that each handoff pass rewrites in place after merges, adding no dated section. The pass sends each line of the Handoff notes each PR carries to the one place it belongs. Use when asked for "a handoff", "/handoff", "write the handoff", "update the handoff", at the close of a session, or when the handoff-freshness hook warns HANDOFF STALE or HANDOFF SHAPE. A progress tracker with progress bars is skill goal-tracker.
 origin: authored
 tags: [handoff, docs, session, continuity]
-version: 3.0.0
+version: 3.0.1
 ---
 
 # Handoff
@@ -150,7 +150,7 @@ within hours. Derive them with `gh issue list` and the scripts in the repo.
 - **`## Next` is the briefing of a repo with no free work check.** It
   names, in this order:
   1. The tasks to work, each marked `parallel` or `after <item>`, e.g.
-     `#186 (the mutation list is data), parallel` and
+     `#186 (the rule list is data), parallel` and
      `#187 (the writer reads the list), after #186`. An item with no mark
      is `parallel` unless it names another item it depends on. Where the
      tasks are tickets, set the order as a "blocked by" link too, so a
@@ -231,7 +231,7 @@ that merges the PRs runs it before it stops.
    question for the owner: the label `needs-owner` on the ticket it holds
    back. Notes with no next step, or `(no handoff notes)`, change no
    ticket: list them in the pass's PR body for the owner. A new ticket
-   starts with `## ELI5`, in the six parts of `ship-loop` step 1.
+   starts with `## ELI5`, in the five parts of `ship-loop` step 1.
 6. Open the PR. Its body starts with `## ELI5`, as every PR body does
    (`ship-loop` step 6), e.g. "The notes from today's merged work went
    where the next helper will look. Now a fresh session knows what is

@@ -24,7 +24,3 @@ The literal commands, and the wrong output they give today.
 ## Verification
 
 The commands that prove the work is done, literally, to paste.
-
-## Mutation check
-
-Expected or not expected. If expected: which revert or edit must make which command fail.

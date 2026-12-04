@@ -22,7 +22,7 @@ spec = importlib.util.spec_from_file_location(
 tp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tp)
 
-PARTS = ["Reproduction", "Acceptance criteria", "Verification", "Mutation check"]
+PARTS = ["ELI5", "Problem", "Reproduction", "Acceptance criteria", "Verification"]
 
 
 def template(parts):
@@ -39,21 +39,21 @@ def ship_loop(parts):
 CASES = [
     # name, template text, ship-loop text, problem text it must contain
     ("valid", template(PARTS), ship_loop(PARTS), None),
-    ("part dropped from the template", template(PARTS[:3]), ship_loop(PARTS),
-     "template lacks: Mutation check"),
+    ("part dropped from the template", template(PARTS[:-1]), ship_loop(PARTS),
+     "template lacks: Verification"),
     ("part dropped from step 1", template(PARTS), ship_loop(PARTS[1:]),
-     "ship-loop step 1 lacks: Reproduction"),
+     "ship-loop step 1 lacks: ELI5"),
     ("template heading differs only in case",
-     template(PARTS[:3] + ["Mutation Check"]), ship_loop(PARTS),
-     "template lacks: Mutation check"),
+     template(PARTS[:-1] + ["verification"]), ship_loop(PARTS),
+     "template lacks: Verification"),
     ("template part is a ### heading",
-     template(PARTS[:3]) + "### Mutation check\n\ntext\n", ship_loop(PARTS),
-     "template lacks: Mutation check"),
+     template(PARTS[:-1]) + "### Verification\n\ntext\n", ship_loop(PARTS),
+     "template lacks: Verification"),
     ("template names a part twice", template(PARTS + PARTS[:1]),
-     ship_loop(PARTS), "template names twice: Reproduction"),
+     ship_loop(PARTS), "template names twice: ELI5"),
     ("step 1 names a part twice", template(PARTS),
      ship_loop(PARTS + PARTS[1:2]),
-     "ship-loop step 1 names twice: Acceptance criteria"),
+     "ship-loop step 1 names twice: Problem"),
     ("template has no headings", "no headings here", ship_loop(PARTS),
      "found no parts in the template"),
     ("ship-loop has no step 1", template(PARTS), "# Ship loop\n",
@@ -114,7 +114,7 @@ WIRED = [
     ("check-repo passes on an unchanged copy", None, None, 0,
      "RESULT: repo checks pass"),
     ("check-repo fails when a template heading is dropped",
-     "## Mutation check\n", None, 1, "template lacks: Mutation check"),
+     "## Verification\n", None, 1, "template lacks: Verification"),
     # orca/README.md must link every file under orca/ (issue #238).
     ("check-repo fails when orca/README.md drops a link",
      "(loop/stall.sh)", "orca/README.md", 1,

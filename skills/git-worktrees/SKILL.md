@@ -3,7 +3,7 @@ name: git-worktrees
 description: Run concurrent agents in isolated git worktrees without them colliding. Use before starting multi-file work in a repo where another agent may be active, when asked to "run these in parallel", "use worktrees", when dispatching a reviewer, or when about to git checkout/pull/stash in a repo you did not just create. Also covers where built deliverables live and how their branches merge back to trunk.
 origin: authored
 tags: [git, worktree, concurrency, multi-agent, merge]
-version: 2.0.0
+version: 2.0.1
 ---
 
 # Git worktrees
@@ -23,11 +23,6 @@ different mechanisms.
 Run `git status --short` and `git branch --show-current` first. Uncommitted
 changes, or a branch you did not create, mean someone else is in there. Make a
 worktree instead of switching.
-
-A running mutation-testing harness makes this worse: it mutates tracked files
-transiently, so a concurrent `checkout` can abort and a concurrent `git add -A`
-can commit a mutation as if it were real work. Both have happened.
-this plugin's `hooks/git-safety-guard.sh` blocks those commands while one runs.
 
 ## Worktrees live inside the repo, in one gitignored `.worktrees/`, numbered
 
@@ -170,8 +165,8 @@ A loose preview copy at the repo root gets swept into an unrelated worktree's
 When a rule here gets broken, the fix is a mechanism. Prefer, in order: a hook
 that blocks it, CI that fails on it, a config setting that forbids it, then
 prose. The concurrency rule above was prose for months and broke the first time
-it mattered. It is now this plugin's `hooks/git-safety-guard.sh`, which denies the
-command.
+it mattered. It is now this plugin's `hooks/git-safety-guard.sh`, which guards
+against those commands.
 
 For a repo meant to last: CI runs the repo's own documented checks on every push
 and PR, and branch protection on trunk requires that CI to pass and blocks

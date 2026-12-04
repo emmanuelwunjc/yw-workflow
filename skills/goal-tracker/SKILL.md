@@ -3,7 +3,7 @@ name: goal-tracker
 description: Set up a pinned goal tracker issue that holds an ELI5 and the goal with its due date, backed by layer sub-issues, one slice label per work issue, and a sync script that keeps the tickets in order. Use when the owner asks for a "north star tracker", a "pinned tracker", a "goal tracker", to "track a project to done", to "make this issue a tracker", or to follow the "tracker style", or when a backlog serves one goal with a target date and more than one part.
 origin: authored
 tags: [github-issues, tracker, sub-issues, progress, planning]
-version: 1.4.0
+version: 1.4.1
 ---
 
 # Goal tracker
@@ -222,7 +222,7 @@ once, in the same `gh issue create` call:
 
     gh issue create --title "<title>" --body "<body>" --label slice:<part>
 
-The body has the six parts of `ship-loop` step 1, with `## ELI5` first.
+The body has the five parts of `ship-loop` step 1, with `## ELI5` first.
 
 An issue with no `slice:` label is in no layer, so no count has it, and the
 goal reads closer to done than it is. Step 9 finds such issues.

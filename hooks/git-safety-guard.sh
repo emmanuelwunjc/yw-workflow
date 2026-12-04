@@ -161,127 +161,16 @@ if printf '%s' "$cmd" | grep -Eq 'git +reset +--hard\b|git +clean +-[a-zA-Z]*f|g
   fi
 fi
 
-# Shared by rules 5 and 5b: prints the pid of a mutation harness actually
-# running in <dir>'s working tree, or nothing. Both rules need the identical
-# question answered, so it lives in one place rather than being copy-pasted
-# and drifting.
-#
-# Two filters, both load-bearing:
-#  - cwd must equal THIS working tree. A harness in a sibling worktree cannot
-#    touch our files, and a guard that cries wolf gets ignored.
-#  - the process must really be a python interpreter running the script.
-#    `pgrep -f` matches full command lines, so it also matches shells that
-#    merely NAME the harness. On 2026-08-03 there were live poll loops with
-#    `until ! pgrep -f "tools/mutation_check.py"; do sleep 10; done` as their
-#    command line, and no harness running at all. Keying off pgrep alone would
-#    have blocked every commit, in every repo, until the stray shell was hunted
-#    down: a worse bug than the one this guards against. `ps -o comm=` reports
-#    the executable (a Python binary vs `bash`), which separates the two.
-#
-# Fails OPEN by design. No pgrep, no lsof, not a git repo, anything unexpected:
-# print nothing and let the command run. A hook that denied on its own internal
-# error would brick every commit the user makes.
-harness_pid_in_tree() {
-  local dir="$1" here p comm hcwd
-  # macOS keeps lsof in /usr/sbin, which a minimal PATH leaves out. Without
-  # it this check fails open and the harness rules stop guarding (#263).
-  local PATH="$PATH:/usr/sbin:/sbin"
-  command -v pgrep >/dev/null 2>&1 || return 0
-  command -v lsof  >/dev/null 2>&1 || return 0
-  here="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)"
-  [ -n "$here" ] || return 0
-  for p in $(pgrep -f 'mutation_check\.py' 2>/dev/null); do
-    comm="$(ps -o comm= -p "$p" 2>/dev/null)"
-    printf '%s' "$comm" | grep -Eqi 'python' || continue
-    hcwd="$(lsof -a -d cwd -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
-    if [ -n "$hcwd" ] && [ "$hcwd" = "$here" ]; then
-      printf '%s' "$p"
-      return 0
-    fi
-  done
-  return 0
-}
-
 # 5. Never move the working tree while another session is active there.
 #    (CLAUDE.md: "Concurrent and multi-agent work" -- never share one working
 #    directory.) File ownership does not prevent this: checkout/pull/stash
 #    move the WHOLE tree regardless of who owns which file. Added 2026-08-02
 #    after two agents and the maintainer interleaved work in one checkout.
 if printf '%s' "$cmd" | grep -Eq 'git +(checkout|switch)\b|git +pull\b|git +stash\b'; then
-  # A running mutation harness has tracked files transiently mutated, so a
-  # checkout can abort mid-run.
-  hp="$(harness_pid_in_tree "$resolved_dir")"
-  if [ -n "$hp" ]; then
-    deny "A mutation harness (mutation_check.py, pid $hp) is RUNNING in THIS working tree ($resolved_dir). It mutates tracked files transiently, so switching or moving the tree now can abort the run and leave a reverted snippet behind. Wait for it, or work in a separate 'git worktree add'."
-  fi
   # Uncommitted work you did not create means someone else is in this tree.
   dirty="$(git status --porcelain 2>/dev/null | head -1)"
   if [ -n "$dirty" ] && [ ! -f "$marker" ]; then
     note "CLAUDE.md: this working tree has uncommitted changes. If they are not yours, another session is active here -- do not move the tree. Use 'git worktree add <path> -b <branch>' instead. Run 'git status' to confirm before proceeding."
-  fi
-fi
-
-# 5b. Never stage or commit while a mutation harness is running in this tree.
-#     Added 2026-08-03. Rule 5's deny message already told the user that
-#     "committing now can capture a reverted snippet as if it were real code",
-#     but rule 5's regex only ever matched checkout/switch/pull/stash. The
-#     commit half of the stated danger was documented and never enforced.
-#     Nearly hit for real: a subagent had `bad = []` (a live injected mutation
-#     inside _as_numbers) sitting in its tracked files while preparing to
-#     commit. One `git add -A` would have shipped a silently broken function
-#     inside a PR labelled as a dtype fix.
-#     Matched against norm_cmd so `git -C <dir> add` is judged too, and the
-#     tree checked is the command's real target dir, not blindly $PWD.
-if printf '%s' "$norm_cmd" | grep -Eq 'git +(add|commit)\b'; then
-  hp="$(harness_pid_in_tree "$resolved_dir")"
-  if [ -n "$hp" ]; then
-    deny "A mutation harness (mutation_check.py, pid $hp) is RUNNING in THIS working tree ($resolved_dir). It reverts and restores tracked files in place, so 'git add -A' right now can stage a transiently mutated snippet and commit it as if it were real code. Wait for the run to finish, or work in a separate 'git worktree add'."
-  fi
-fi
-
-# 6. Never run the mutation harness in a shared checkout. It rewrites tracked
-#    files in place; an interrupted run leaves a reverted snippet behind, and
-#    that snippet has already been committed once as if it were real work.
-#    Matched on EXECUTION, not mention. `pgrep -f 'mutation_check.py'` and
-#    `until ! pgrep ...; do sleep 10; done` name the script without running
-#    it, and those are exactly how you wait for or supervise a run. A rule
-#    that blocked them would make the harness unsupervisable: rule 6b did
-#    precisely that to its own author's poll loop minutes after it shipped.
-#    This is the same mention-vs-execution distinction harness_pid_in_tree
-#    already draws between a python process and a shell that merely names the
-#    script, one layer up at the command text.
-#    Two forms count as running it: an interpreter invoked on the script, and
-#    the script invoked directly at a command boundary (start, or after ; & |).
-#    Wrappers are spelled out rather than allowing any prefix: `[^;&|]*` here
-#    would drift straight back to matching mentions (an `echo` about the
-#    harness would deny), which is the bug this regex exists to avoid.
-_wrap='((nohup|exec|env|time|sudo|caffeinate)( +-[^ ]+)* +)*'
-_runs_harness="(^|[;&|] *)${_wrap}([A-Za-z0-9_/.-]*python[0-9.]* +([^;&|]* )?)?(\./|[A-Za-z0-9_./-]*/)?mutation_check\.py"
-if printf '%s' "$cmd" | grep -Eq "$_runs_harness"; then
-  # 6b. Never start a SECOND harness in a tree that already has one running.
-  #     Added 2026-08-03, the day it happened: two harnesses ran concurrently
-  #     in one worktree for ~20 minutes. Rule 6 below only ever *noted* that
-  #     the primary checkout is a poor place to run it, and rule 5b blocks
-  #     add/commit during a run, so the one thing nobody blocked was starting
-  #     the run itself.
-  #     Two harnesses in one tree interleave on the same files: one restores a
-  #     snippet while the other still has it mutated. That corrupts the result
-  #     in BOTH directions (CAUGHT because the sibling's mutation broke the
-  #     suite, MISSED because a restore landed mid-run), so the run is not
-  #     merely slower, it is untrustworthy, and the tree can be left holding a
-  #     live mutation. Denying is right even though the command is read-only
-  #     looking: the damage is to the answer, not just the files.
-  hp="$(harness_pid_in_tree "$resolved_dir")"
-  if [ -n "$hp" ]; then
-    deny "A mutation harness (mutation_check.py, pid $hp) is ALREADY RUNNING in this working tree ($resolved_dir). Two of them interleave on the same tracked files, so both runs report meaningless results and the tree can be left holding a live mutation. Wait for pid $hp to finish, or run yours in a separate 'git worktree add'."
-  fi
-
-  wt_count="$(git worktree list 2>/dev/null | wc -l | tr -d ' ')"
-  toplevel="$(git rev-parse --show-toplevel 2>/dev/null)"
-  common="$(git rev-parse --git-common-dir 2>/dev/null)"
-  # In the PRIMARY checkout (not a linked worktree) while worktrees exist.
-  if [ "$wt_count" -gt 1 ] && [ "$common" = "$toplevel/.git" ]; then
-    note "CLAUDE.md: mutation_check.py mutates tracked files in place, and $((wt_count-1)) other worktree(s) share this repo. Prefer running it inside your own worktree so an interrupted run cannot leave a reverted snippet in a tree someone else commits from."
   fi
 fi
 
