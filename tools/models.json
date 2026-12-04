@@ -224,6 +224,75 @@
         }
       },
       "bots": {}
+    },
+    "agy-3tier": {
+      "description": "3-tier Antigravity preset: orchestrator-neon chat for bots/automations, neon high terminal for plan/grill/orchestrator, hydrogen high terminal for worker/reviewer/cli/subagent.",
+      "automations_follow_bot": true,
+      "roles": {
+        "cli": {
+          "agent": "antigravity",
+          "model": "gemini-4-hydrogen",
+          "effort": "high",
+          "surface": "terminal"
+        },
+        "orchestrator": {
+          "agent": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "surface": "terminal"
+        },
+        "bot": {
+          "agent": "antigravity",
+          "model": "gemini-pro-orchestrator-neon",
+          "effort": "",
+          "surface": "chat"
+        },
+        "plan": {
+          "agent": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "surface": "terminal"
+        },
+        "grill": {
+          "agent": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "surface": "terminal"
+        },
+        "worker": {
+          "agent": "antigravity",
+          "model": "gemini-4-hydrogen",
+          "effort": "high",
+          "surface": "terminal"
+        },
+        "reviewer": {
+          "agent": "antigravity",
+          "model": "gemini-4-hydrogen",
+          "effort": "high",
+          "surface": "terminal"
+        },
+        "subagent": {
+          "agent": "antigravity",
+          "model": "gemini-4-hydrogen",
+          "effort": "high",
+          "surface": "terminal"
+        },
+        "automation": {
+          "agent": "antigravity",
+          "model": "gemini-pro-orchestrator-neon",
+          "effort": "",
+          "surface": "chat"
+        }
+      },
+      "subagent_types": {
+        "Plan": {
+          "agent": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "surface": "terminal"
+        }
+      },
+      "bots": {}
     }
   }
 }
