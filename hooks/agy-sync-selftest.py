@@ -733,6 +733,238 @@ def main():
         ).stdout
         assert ".agents" not in git_st
 
+    # ------------------------------------------------------------------
+    # 7. core-bot profile: zero ~/.claude/ & ~/CLAUDE.md, --bot-home, --skills,
+    #    --preset, ~/.handrail.toml, preservation, idempotency, Python 3.9 no tomllib.
+    # ------------------------------------------------------------------
+    with tempfile.TemporaryDirectory() as cb_str:
+        cb_home = Path(cb_str)
+        cb_env = dict(os.environ, HOME=str(cb_home))
+        for k in ("ORCA_BOTS_JSON", "ORCA_REPOS_JSON", "ORCA_AUTOMATIONS_JSON"):
+            cb_env.pop(k, None)
+
+        # Pre-existing ~/.gemini/antigravity-cli/settings.json with billing + Vertex AI keys.
+        cb_settings = cb_home / ".gemini" / "antigravity-cli" / "settings.json"
+        cb_settings.parent.mkdir(parents=True)
+        cb_settings_orig = {
+            "useG1Credits": True,
+            "vertexAi": {"project": "sample-proj", "location": "us-central1"},
+            "gcpAuth": {"account": "bot@example.test"},
+            "model": "Gemini 4 Neon (High)",
+        }
+        cb_settings.write_text(json.dumps(cb_settings_orig, indent=2) + "\n", encoding="utf-8")
+
+        # Pre-existing ~/.gemini/config/skills.json with user entry and inherits.
+        cb_user_skills = cb_home / "custom-skills"
+        (cb_user_skills / "my-tool").mkdir(parents=True)
+        (cb_user_skills / "my-tool" / "SKILL.md").write_text(
+            "---\nname: my-tool\ndescription: Custom user skill\n---\nBody.\n", encoding="utf-8"
+        )
+        cb_skills_json = cb_home / ".gemini" / "config" / "skills.json"
+        cb_skills_json.parent.mkdir(parents=True, exist_ok=True)
+        cb_skills_json.write_text(json.dumps({
+            "inherits": [{"path": "/shared/team/skills.json"}],
+            "entries": [{"path": str(cb_user_skills)}],
+        }, indent=2) + "\n", encoding="utf-8")
+
+        # Pre-existing ~/.handrail.toml with user section, comment, and coding hook enabled.
+        cb_handrail = cb_home / ".handrail.toml"
+        cb_handrail_orig = (
+            "# Owner policy\n"
+            'policy_doc = "POLICY.md"\n\n'
+            "[rules]\n"
+            "negation = false\n"
+            "require_review = true # old setting\n\n"
+            "[context_handoff]\n"
+            "first_percent = 25\n"
+        )
+        cb_handrail.write_text(cb_handrail_orig, encoding="utf-8")
+
+        # Isolated bot home outside ~/.orca/bots/ with SOUL.md, MEMORY.md, custom memory, and docs.
+        bot_home = cb_home / "workspaces" / "demo-bot"
+        (bot_home / "memory").mkdir(parents=True)
+        (bot_home / "docs").mkdir(parents=True)
+        soul_orig = "# Demo Bot\nKeep this soul intact.\n"
+        mem_orig = "# Memory\nKeep this memory intact.\n"
+        custom_mem_orig = "User memory note.\n"
+        doc_orig = "Workspace document content.\n"
+        (bot_home / "SOUL.md").write_text(soul_orig, encoding="utf-8")
+        (bot_home / "MEMORY.md").write_text(mem_orig, encoding="utf-8")
+        (bot_home / "memory" / "custom-note.md").write_text(custom_mem_orig, encoding="utf-8")
+        (bot_home / "docs" / "notes.md").write_text(doc_orig, encoding="utf-8")
+
+        cb_conf = json.loads((ROOT / "agy" / "harness.json").read_text(encoding="utf-8"))
+        cb_conf["skills"]["plugin_skill_includes"] = {}
+        cb_conf_path = cb_home / "harness.json"
+        cb_conf_path.write_text(json.dumps(cb_conf), encoding="utf-8")
+
+        # Dry-run & check detect drift with zero writes and no ~/.claude/ created.
+        r_cb_dry = run_sync(
+            ["--dry-run", "--profile", "core-bot", "--bot-home", str(bot_home), "--config", str(cb_conf_path), "--json"],
+            cb_env, check_code=1,
+        )
+        assert json.loads(r_cb_dry.stdout)["applied"] == []
+        assert not (cb_home / ".claude").exists()
+        assert not (cb_home / ".yw-models.json").exists()
+        assert cb_handrail.read_text(encoding="utf-8") == cb_handrail_orig
+        assert json.loads(cb_settings.read_text(encoding="utf-8")) == cb_settings_orig
+
+        run_sync(
+            ["--check", "--profile", "core-bot", "--bot-home", str(bot_home), "--config", str(cb_conf_path)],
+            cb_env, check_code=1,
+        )
+
+        # Apply core-bot profile (zero ~/.claude/ and zero ~/CLAUDE.md).
+        r_cb_apply = run_sync(
+            ["--apply", "--profile", "core-bot", "--bot-home", str(bot_home), "--config", str(cb_conf_path), "--json"],
+            cb_env, check_code=0,
+        )
+        cb_rep = json.loads(r_cb_apply.stdout)
+        assert cb_rep["profile"] == "core-bot"
+        assert not (cb_home / ".claude").exists(), "core-bot must never create ~/.claude/"
+        assert not (cb_home / ".claude.json").exists(), "core-bot must never create ~/.claude.json"
+        assert not (cb_home / "CLAUDE.md").exists(), "core-bot must never create ~/CLAUDE.md"
+        assert not (bot_home / ".claude").exists(), "core-bot must never create <bot-home>/.claude/"
+
+        # Verify agy-3tier preset and settings.json sync + preservation + daily backups.
+        assert json.loads((cb_home / ".yw-models.json").read_text(encoding="utf-8"))["preset"] == "agy-3tier"
+        cb_st_after = json.loads(cb_settings.read_text(encoding="utf-8"))
+        assert cb_st_after["model"] == "Gemini 4 Hydrogen (High)"
+        assert cb_st_after["useG1Credits"] is True
+        assert cb_st_after["vertexAi"] == {"project": "sample-proj", "location": "us-central1"}
+        assert cb_st_after["gcpAuth"] == {"account": "bot@example.test"}
+        assert list(cb_settings.parent.glob("settings.json.bak-*")), "settings.json must be backed up"
+
+        # Verify skills.json starter selection and user entry preservation.
+        cb_sk_after = json.loads(cb_skills_json.read_text(encoding="utf-8"))
+        assert cb_sk_after["inherits"] == [{"path": "/shared/team/skills.json"}]
+        cb_by_path = {str(Path(e["path"]).resolve()): e for e in cb_sk_after["entries"]}
+        assert str(cb_user_skills.resolve()) in cb_by_path
+        repo_sk_entry = cb_by_path[str((ROOT / "skills").resolve())]
+        for expected_sk in ("orca-bot", "eli5", "need-me", "handoff", "grill"):
+            if (ROOT / "skills" / expected_sk / "SKILL.md").is_file():
+                assert expected_sk in repo_sk_entry["include_only"]
+                assert (bot_home / ".agents" / "skills" / expected_sk).resolve() == (ROOT / "skills" / expected_sk).resolve()
+
+        # Verify paths.json disables english_only and ste_guard.
+        cb_paths = json.loads(
+            (cb_home / ".gemini" / "config" / "plugins" / "yw-harness" / "paths.json").read_text(encoding="utf-8")
+        )
+        assert cb_paths["english_only"] is None
+        assert cb_paths["enable_ste_guard"] is False
+
+        # Verify ~/.handrail.toml core-bot switches + preserved sections + backup.
+        hr_after = cb_handrail.read_text(encoding="utf-8")
+        assert list(cb_home.glob(".handrail.toml.bak-*")), "~/.handrail.toml must be backed up"
+        assert 'policy_doc = "POLICY.md"' in hr_after
+        assert "negation = false" in hr_after
+        assert "[context_handoff]\nfirst_percent = 25" in hr_after
+        for active_key in ("no_email_send", "pii_env_guard", "model_rule", "context_handoff", "bot_handover"):
+            assert f"{active_key} = true" in hr_after, f"{active_key} must be enabled in ~/.handrail.toml"
+        for off_key in (
+            "require_review",
+            "require_code_review",
+            "issue_first_guard",
+            "handoff_freshness",
+            "ste_guard",
+            "english_only",
+            "slack_language",
+        ):
+            assert f"{off_key} = false" in hr_after, f"{off_key} must be disabled in ~/.handrail.toml"
+
+        # Verify SOUL.md, MEMORY.md, custom memory, and docs untouched; starter memory seeded.
+        assert (bot_home / "SOUL.md").read_text(encoding="utf-8") == soul_orig
+        assert (bot_home / "MEMORY.md").read_text(encoding="utf-8") == mem_orig
+        assert (bot_home / "memory" / "custom-note.md").read_text(encoding="utf-8") == custom_mem_orig
+        assert (bot_home / "docs" / "notes.md").read_text(encoding="utf-8") == doc_orig
+        assert (bot_home / ".agents" / "rules" / "agy-notes.md").is_file()
+        assert (bot_home / "memory" / "feedback-delegate-fixes.md").is_file()
+
+        # Clean re-check exits 0 and idempotent re-apply performs zero writes.
+        run_sync(
+            ["--check", "--profile", "core-bot", "--bot-home", str(bot_home), "--config", str(cb_conf_path)],
+            cb_env, check_code=0,
+        )
+        cb_watched = (cb_settings, cb_skills_json, cb_handrail, cb_home / ".yw-models.json", bot_home / ".agents" / "rules" / "agy-notes.md")
+        cb_mtimes = {p: p.stat().st_mtime_ns for p in cb_watched}
+        time.sleep(0.02)
+        run_sync(
+            ["--apply", "--profile", "core-bot", "--bot-home", str(bot_home), "--config", str(cb_conf_path)],
+            cb_env, check_code=0,
+        )
+        for p, old_mt in cb_mtimes.items():
+            assert p.stat().st_mtime_ns == old_mt, f"idempotent core-bot apply rewrote {p}"
+
+        # --skills override (including absent skill) and --preset override + --bot <name>.
+        named_bot = cb_home / ".orca" / "bots" / "demo-named-bot"
+        named_bot.mkdir(parents=True)
+        (named_bot / "SOUL.md").write_text("# Named Bot\n", encoding="utf-8")
+        run_sync(
+            [
+                "--apply", "--profile", "core-bot", "--preset", "agy-week",
+                "--skills", "orca-bot,missing-skill-xyz", "--bot", "demo-named-bot",
+                "--config", str(cb_conf_path),
+            ],
+            cb_env, check_code=0,
+        )
+        assert json.loads((cb_home / ".yw-models.json").read_text(encoding="utf-8"))["preset"] == "agy-week"
+        assert json.loads(cb_settings.read_text(encoding="utf-8"))["model"] == "Gemini 4 Neon (High)"
+        nb_skills = {p.name for p in (named_bot / ".agents" / "skills").iterdir()}
+        assert nb_skills == {"orca-bot"}, nb_skills
+        assert (named_bot / "SOUL.md").read_text(encoding="utf-8") == "# Named Bot\n"
+
+        # Python 3.9 compatibility simulation: run sync.py with tomllib blocked from import.
+        no_toml_script = (
+            "import builtins, runpy, sys\n"
+            "_orig_import = builtins.__import__\n"
+            "def _block_tomllib(name, *args, **kwargs):\n"
+            "    if name == 'tomllib':\n"
+            "        raise ImportError('simulated Python 3.9 without tomllib')\n"
+            "    return _orig_import(name, *args, **kwargs)\n"
+            "builtins.__import__ = _block_tomllib\n"
+            "sys.argv = [sys.argv[1]] + sys.argv[2:]\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        )
+        r_notoml_chk = subprocess.run(
+            [
+                sys.executable, "-c", no_toml_script, str(SYNC_PY),
+                "--check", "--profile", "core-bot", "--preset", "agy-week",
+                "--skills", "orca-bot,missing-skill-xyz", "--bot", "demo-named-bot",
+                "--config", str(cb_conf_path),
+            ],
+            capture_output=True, text=True, env=cb_env,
+        )
+        assert r_notoml_chk.returncode == 0, f"no-tomllib check failed: {r_notoml_chk.stdout}\n{r_notoml_chk.stderr}"
+
+        # Edit ~/.handrail.toml without a handrail baseline and test --apply without tomllib.
+        cb_state_file = cb_home / ".gemini" / "yw-harness-state" / "sync-state.json"
+        cb_state_doc = json.loads(cb_state_file.read_text(encoding="utf-8"))
+        cb_state_doc.get("units", {}).pop("global:handrail", None)
+        cb_state_file.write_text(json.dumps(cb_state_doc, indent=2) + "\n", encoding="utf-8")
+        cb_handrail.write_text("[rules]\nrequire_review = true\n", encoding="utf-8")
+        r_notoml_app = subprocess.run(
+            [
+                sys.executable, "-c", no_toml_script, str(SYNC_PY),
+                "--apply", "--profile", "core-bot", "--preset", "agy-3tier",
+                "--bot", "demo-named-bot",
+                "--config", str(cb_conf_path),
+            ],
+            capture_output=True, text=True, env=cb_env,
+        )
+        assert r_notoml_app.returncode == 0, f"no-tomllib apply failed: {r_notoml_app.stdout}\n{r_notoml_app.stderr}"
+        assert "require_review = false" in cb_handrail.read_text(encoding="utf-8")
+
+        # Malformed TOML without tomllib aborts in Phase 1 (exit 3) with zero writes.
+        cb_handrail.write_text("[rules\nbroken = \n", encoding="utf-8")
+        r_notoml_bad = subprocess.run(
+            [
+                sys.executable, "-c", no_toml_script, str(SYNC_PY),
+                "--apply", "--profile", "core-bot", "--config", str(cb_conf_path),
+            ],
+            capture_output=True, text=True, env=cb_env,
+        )
+        assert r_notoml_bad.returncode == 3, f"malformed TOML without tomllib must exit 3, got {r_notoml_bad.returncode}"
+
     print("agy sync self-test passed")
 
 

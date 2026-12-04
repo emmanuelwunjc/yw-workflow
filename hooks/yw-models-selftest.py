@@ -158,6 +158,62 @@ def main():
               and saved_repeat.get("previous_preset") == "claude"
               and saved_repeat.get("until") == "2099-02-01",
               saved_repeat)
+        # 3c. agy-3tier preset: Tier 1 orchestrator-neon chat, Tier 2 neon high terminal, Tier 3 hydrogen high terminal (including cli/subagent)
+        if log.exists():
+            log.unlink()
+        agy_cfg_early = Path(tmp, ".gemini", "antigravity-cli", "settings.json")
+        agy_cfg_early.parent.mkdir(parents=True, exist_ok=True)
+        agy_cfg_early.write_text(json.dumps({
+            "model": "Gemini 4 Neon (High)",
+            "useG1Credits": True,
+            "vertexAi": {"project": "sample-proj", "location": "us-central1"},
+        }, indent=2) + "\n", encoding="utf-8")
+        r3t = run("use", "agy-3tier")
+        check("use agy-3tier exits 0", r3t.returncode == 0, r3t.stderr)
+        check("agy-3tier prints manual bot settings",
+              "Orca bot settings (manual UI step; `orca bot` has no edit CLI):" in r3t.stdout
+              and "Bot A: antigravity / gemini-pro-orchestrator-neon" in r3t.stdout,
+              r3t.stdout)
+        check("agy-3tier edits runsIn=new automation with agentSetup to bot default",
+              (log.read_text().splitlines() if log.exists() else []) == ["automations edit a-beta-new --agent bot"],
+              log.read_text() if log.exists() else "")
+        got_3t_cfg = json.loads(agy_cfg_early.read_text())
+        check("agy-3tier syncs agy settings to Gemini 4 Hydrogen (High) and preserves keys",
+              got_3t_cfg.get("model") == "Gemini 4 Hydrogen (High)"
+              and got_3t_cfg.get("useG1Credits") is True
+              and got_3t_cfg.get("vertexAi") == {"project": "sample-proj", "location": "us-central1"},
+              got_3t_cfg)
+        show_3t = json.loads(run("show", "--json").stdout)
+        check("agy-3tier automations_follow_bot is true and bots is empty",
+              show_3t.get("automations_follow_bot") is True and show_3t.get("bots") == {},
+              show_3t)
+        for role_name in ("bot", "automation"):
+            check("agy-3tier Tier 1 " + role_name,
+                  show_3t["roles"][role_name] == {
+                      "agent": "antigravity", "model": "gemini-pro-orchestrator-neon", "effort": "", "surface": "chat"
+                  },
+                  show_3t["roles"][role_name])
+        for role_name in ("plan", "grill", "orchestrator"):
+            check("agy-3tier Tier 2 " + role_name,
+                  show_3t["roles"][role_name] == {
+                      "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"
+                  },
+                  show_3t["roles"][role_name])
+        for role_name in ("worker", "reviewer", "cli", "subagent"):
+            check("agy-3tier Tier 3 " + role_name,
+                  show_3t["roles"][role_name] == {
+                      "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal"
+                  },
+                  show_3t["roles"][role_name])
+        check("agy-3tier Plan subagent uses Tier 2 neon high terminal",
+              yw_models.subagent_spec(show_3t, "Plan") == {
+                  "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"
+              },
+              yw_models.subagent_spec(show_3t, "Plan"))
+        agy_cfg_early.unlink()
+        for bak_f in agy_cfg_early.parent.glob("settings.json.bak-*"):
+            bak_f.unlink()
+
         # 4. use claude edits only automations with agentSetup and skips ones already on bot default
         log.unlink()
         rc = run("use", "claude")

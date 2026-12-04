@@ -6,9 +6,11 @@ and active local repos.
 
 ## Commands
 
-Requires Python 3.11+ (used for `tomllib` when reading `~/.handrail.toml`).
+Requires Python 3.9+ stdlib only (`agy/sync.py` includes a TOML fallback when
+`tomllib` is absent on Python 3.9 and 3.10; hooks reading `~/.handrail.toml`
+use Python 3.11+ or `.handrail.json`).
 Installing the plugin records the active interpreter path (`sys.executable`) in
-`hooks.json` so hooks run with the same Python 3.11+ binary on macOS.
+`hooks.json` so hooks run with the same Python binary on macOS.
 
 Check drift or conflicts across all four scopes without writing anything:
 
@@ -43,6 +45,11 @@ Flags:
 | `--check` | (default) | Read-only check. Exits `0` in sync, `1` on drift, `2` on conflict, `3` on validation error. |
 | `--dry-run` | | Print planned actions without writing files. |
 | `--apply` | | Apply safe changes and update `~/.gemini/yw-harness-state/sync-state.json`. |
+| `--profile` | `core-bot`, `dev-loop` | Select the Core Bot Kit profile or full Dev Loop profile (default `dev-loop`). |
+| `--preset` | `claude`, `agy-week`, `agy-3tier` | Select a model preset from `tools/models.json` (defaults to `agy-3tier` under `core-bot`). |
+| `--skills` | comma-separated names | Override starter skill selection (defaults to `orca-bot,needs-you,eli5,need-me,handoff,grill` under `core-bot`). |
+| `--bot` | `<name>` | Target one local Orca bot under `~/.orca/bots/` by name or id. |
+| `--bot-home` | `<path>` | Wire one bot home directory non-destructively without touching `SOUL.md` or `MEMORY.md`. |
 | `--scope` | `global`, `bots`, `agents`, `repos`, `all` | Choose one scope or all four (default `all`). |
 | `--resolve` | `abort`, `prefer-cc`, `prefer-agy` | Conflict policy (default `abort`, refuses silent overwrites with exit `2`). |
 | `--fast-forward-only` | | With `--apply`, apply safe one-sided changes and skip conflicts (exits `2` if any remain). |
@@ -80,6 +87,22 @@ Self-tests:
 ./hooks/agy-harness-selftest.py
 ./hooks/agy-sync-selftest.py
 ```
+
+## Profiles
+
+- **`dev-loop`** (default): full bidirectional Claude Code and `agy` sync across
+  global rules, skills, plugin hooks, MCP, settings, bots, agents, and repos.
+- **`core-bot`**: non-coding Orca bot kit. Runs cleanly with no `~/.claude/`
+  directory and no `~/CLAUDE.md`. Manages only `~/.gemini/`, `~/.handrail.toml`,
+  `~/.yw-models.json`, and the target bot home. Preserves `SOUL.md`,
+  `MEMORY.md`, user `skills.json` entries, `useG1Credits`, and Vertex AI / GCP
+  auth keys. Enables core guards (`no_email_send`, `pii_env_guard`,
+  `model_rule`, `context_handoff`, `bot_handover`) in `~/.handrail.toml` while
+  disabling coding and language hooks (`require_review`, `require_code_review`,
+  `issue_first_guard`, `handoff_freshness`, `ste_guard`, `english_only`,
+  `slack_language`). Defaults `--preset` to `agy-3tier` and `--skills` to
+  `orca-bot,needs-you,eli5,need-me,handoff,grill`, skipping any skill absent
+  on disk.
 
 ## Four scopes
 
