@@ -58,6 +58,11 @@ def apply_automations(effective, dry_run=False):
                            % (name, bot_name or "bot", runs_in or "chat"))
             continue
         if yw_models.automation_uses_bot_default(effective, bot_name):
+            # Orca refuses `--agent bot` with "The bot this automation runs as is gone." when agentSetup is already absent.
+            if not bot.get("agentSetup"):
+                skipped.append("%s (%s): already follows bot default"
+                               % (name, bot_name or "bot"))
+                continue
             cmd = ["orca", "automations", "edit", ident, "--agent", "bot"]
             label = "bot default"
         else:
@@ -89,7 +94,7 @@ def _report_automations(effective, show_skipped=True, dry_run=False):
     for line in updated:
         print("  + " + line)
     if skipped:
-        print("Automations unchanged (chat-bound): %d" % len(skipped))
+        print("Automations unchanged: %d" % len(skipped))
         if show_skipped:
             for line in skipped:
                 print("  - " + line)

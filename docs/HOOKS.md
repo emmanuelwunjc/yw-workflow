@@ -26,9 +26,13 @@ and `surface`:
 - `claude`: bots on Opus chat, `cli`, `orchestrator`, `plan` and `grill` on
   Opus terminal, `worker`, `reviewer` and `subagent` on Sonnet terminal, and
   bot automations follow their bot (`--agent bot`).
-- `agy-week`: Claude Code subagents stay on Claude (Sonnet, and Opus for
-  `Plan`), per-bot exceptions configured in `tools/models.json` keep their own
-  spec, and every other role runs Antigravity `gemini-4-neon` at `high` effort.
+- `agy-week`: `bot` and `automation` run Antigravity
+  `gemini-pro-orchestrator-neon` in chat (bot automations follow their bot),
+  `worker` and `reviewer` run Antigravity `gemini-4-hydrogen` at `high` effort
+  in terminal, `cli`, `orchestrator`, `plan` and `grill` run Antigravity
+  `gemini-4-neon` at `high` effort in terminal, and Claude Code subagents stay
+  on Claude (`sonnet`, and `opus` for `Plan`). Per-bot exceptions can also be
+  configured under `bots` in `tools/models.json`.
 
 `yw-models` also syncs the `cli` role to `~/.claude/settings.json` or
 `~/.gemini/antigravity-cli/settings.json` (using display model mappings from

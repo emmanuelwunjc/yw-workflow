@@ -19,12 +19,12 @@ HOOK = str(Path(__file__).with_name("model-rule.py"))
 YW_MODELS = str(ROOT / "tools" / "yw_models.py")
 BLOCK, ALLOW = 2, 0
 BOTS = {"result": {"bots": [
-    {"id": "bot-matteo-id", "name": "Matteo Wu", "agent": "claude"},
-    {"id": "bot-twenty-id", "name": "Twenty", "agent": "claude"},
+    {"id": "bot-boss-id", "name": "Boss Bot", "agent": "claude"},
+    {"id": "bot-repo-id", "name": "Repo Bot", "agent": "claude"},
 ]}}
 LIST = {"result": {"automations": [
-    {"id": "bot-1", "bot": {"botId": "bot-twenty-id", "runsIn": "new"}},
-    {"id": "matteo-1", "bot": {"botId": "bot-matteo-id", "runsIn": "new"}},
+    {"id": "bot-1", "bot": {"botId": "bot-repo-id", "runsIn": "new"}},
+    {"id": "boss-1", "bot": {"botId": "bot-boss-id", "runsIn": "new"}},
     {"id": "proj-1"},
 ]}}
 CREATE = "orca worktree create --name %s --agent claude %s"
@@ -32,6 +32,8 @@ CREATE_AGY = "orca worktree create --name %s --agent antigravity %s"
 OK = "--model sonnet --surface terminal"
 PLAN = "--model opus --surface terminal"
 AGY = "--model gemini-4-neon --effort high --surface terminal"
+AGY_HYDRO = "--model gemini-4-hydrogen --effort high --surface terminal"
+AGY_ORCH = "--model gemini-pro-orchestrator-neon"
 
 BASH = [
     # (name, expected exit, command)
@@ -154,11 +156,12 @@ AGENT = [
 ]
 
 AGY_BASH = [
-    ("worker on agy", ALLOW, CREATE_AGY % ("w-1", AGY)),
-    ("worker missing effort", BLOCK, CREATE_AGY % ("w-1", "--model gemini-4-neon --surface terminal")),
-    ("worker wrong effort", BLOCK, CREATE_AGY % ("w-1", "--model gemini-4-neon --effort low --surface terminal")),
+    ("worker on hydrogen", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO)),
+    ("worker on neon blocked in agy-week", BLOCK, CREATE_AGY % ("w-1", AGY)),
+    ("worker missing effort", BLOCK, CREATE_AGY % ("w-1", "--model gemini-4-hydrogen --surface terminal")),
+    ("worker wrong effort", BLOCK, CREATE_AGY % ("w-1", "--model gemini-4-hydrogen --effort low --surface terminal")),
     ("worker on claude blocked in agy-week", BLOCK, CREATE % ("w-1", OK)),
-    ("wrong agent with matching agy flags", BLOCK, "orca worktree create --name w-1 --agent claude " + AGY),
+    ("wrong agent with matching agy flags", BLOCK, "orca worktree create --name w-1 --agent claude " + AGY_HYDRO),
     ("plan on agy", ALLOW, CREATE_AGY % ("plan-1", AGY)),
     ("plan on opus blocked in agy-week", BLOCK, CREATE % ("plan-1", PLAN)),
     ("orchestrator on agy", ALLOW, CREATE_AGY % ("orchestrator-1", AGY)),
@@ -168,61 +171,81 @@ AGY_BASH = [
     ("cli on agy", ALLOW, CREATE_AGY % ("cli-1", AGY)),
     ("cli on opus blocked in agy-week", BLOCK, CREATE % ("cli-1", PLAN)),
     ("grill on agy", ALLOW, CREATE_AGY % ("grill-1", AGY)),
-    ("review on agy", ALLOW, CREATE_AGY % ("review-1", AGY)),
-    ("loop on agy", ALLOW, CREATE_AGY % ("loop-1", AGY)),
-    ("launch on agy", ALLOW, "orca agent launch --agent antigravity " + AGY),
+    ("review on hydrogen", ALLOW, CREATE_AGY % ("review-1", AGY_HYDRO)),
+    ("review on neon blocked in agy-week", BLOCK, CREATE_AGY % ("review-1", AGY)),
+    ("loop on hydrogen", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO)),
+    ("loop on neon blocked in agy-week", BLOCK, CREATE_AGY % ("loop-1", AGY)),
+    ("launch worker on hydrogen", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO),
+    ("launch worker on neon blocked", BLOCK, "orca agent launch --agent antigravity " + AGY),
     ("worker-start without terminal blocked", BLOCK,
-     "orca orchestration worker-start --agent antigravity --model gemini-4-neon --spec x"),
-    ("twenty automation on agy", ALLOW,
+     "orca orchestration worker-start --agent antigravity --model gemini-4-hydrogen --spec x"),
+    ("repo automation on orchestrator-neon", ALLOW,
+     "orca automations edit bot-1 --agent antigravity " + AGY_ORCH),
+    ("repo automation on neon high blocked", BLOCK,
      "orca automations edit bot-1 --agent antigravity --model gemini-4-neon --effort high"),
-    ("twenty automation missing agent blocked", BLOCK,
-     "orca automations edit bot-1 --model gemini-4-neon --effort high"),
-    ("twenty automation missing effort blocked", BLOCK,
-     "orca automations edit bot-1 --agent antigravity --model gemini-4-neon"),
-    ("twenty automation on claude blocked", BLOCK,
+    ("repo automation on claude blocked", BLOCK,
      "orca automations edit bot-1 --agent claude --model opus"),
-    ("twenty automation --agent bot allowed", ALLOW,
+    ("repo automation --agent bot allowed", ALLOW,
      "orca automations edit bot-1 --agent bot"),
-    ("matteo automation on opus allowed", ALLOW,
-     "orca automations edit matteo-1 --model opus"),
-    ("matteo automation --agent bot allowed", ALLOW,
-     "orca automations edit matteo-1 --agent bot"),
-    ("matteo automation on agy blocked", BLOCK,
-     "orca automations edit matteo-1 --agent antigravity --model gemini-4-neon --effort high"),
-    ("matteo automation on agy after flags blocked", BLOCK,
-     "orca automations edit --agent antigravity --model gemini-4-neon --effort high matteo-1"),
-    ("matteo automation on opus after flags allowed", ALLOW,
-     "orca automations edit --model opus matteo-1"),
-    ("matteo automation on agy after = flags blocked", BLOCK,
-     "orca automations edit --agent=antigravity --model=gemini-4-neon --effort=high matteo-1"),
-    ("matteo automation on agy after boolean flag blocked", BLOCK,
-     "orca automations edit --disabled matteo-1 --agent antigravity --model gemini-4-neon --effort high"),
-    ("matteo automation on agy after flags and boolean flag blocked", BLOCK,
-     "orca automations edit --agent antigravity --model gemini-4-neon --effort high --disabled matteo-1"),
-    ("matteo automation on agy after -- separator blocked", BLOCK,
-     "orca automations edit --agent antigravity --model gemini-4-neon --effort high -- matteo-1"),
-    ("matteo automation on agy after -- prompt value blocked", BLOCK,
-     'orca automations edit --agent antigravity --model gemini-4-neon --effort high --prompt "---\nCheck" matteo-1'),
-    ("matteo automation on opus after -- prompt value allowed", ALLOW,
-     'orca automations edit --model opus --prompt "---\nCheck" matteo-1'),
-    ("matteo automation on agy after unknown boolean flag blocked", BLOCK,
-     "orca automations edit --agent antigravity --model gemini-4-neon --effort high --verbose matteo-1"),
-    ("matteo automation on agy with unmatched id blocked", BLOCK,
+    ("create repo automation on orchestrator-neon allowed", ALLOW,
+     'orca automations create --name n --bot "Repo Bot" --agent antigravity ' + AGY_ORCH),
+    ("create repo automation --agent bot allowed", ALLOW,
+     'orca automations create --name n --bot "Repo Bot" --agent bot'),
+    ("create repo automation on sonnet blocked", BLOCK,
+     'orca automations create --name n --bot "Repo Bot" --model sonnet'),
+]
+
+SYNTHETIC_BOT_EXCEPTION_BASH = [
+    ("repo automation on agy", ALLOW,
+     "orca automations edit bot-1 --agent antigravity --model gemini-4-neon --effort high"),
+    ("repo automation missing agent blocked", BLOCK,
+     "orca automations edit bot-1 --model gemini-4-neon --effort high"),
+    ("repo automation missing effort blocked", BLOCK,
+     "orca automations edit bot-1 --agent antigravity --model gemini-4-neon"),
+    ("repo automation on claude blocked", BLOCK,
+     "orca automations edit bot-1 --agent claude --model opus"),
+    ("repo automation --agent bot allowed", ALLOW,
+     "orca automations edit bot-1 --agent bot"),
+    ("boss automation on opus allowed", ALLOW,
+     "orca automations edit boss-1 --model opus"),
+    ("boss automation --agent bot allowed", ALLOW,
+     "orca automations edit boss-1 --agent bot"),
+    ("boss automation on agy blocked", BLOCK,
+     "orca automations edit boss-1 --agent antigravity --model gemini-4-neon --effort high"),
+    ("boss automation on agy after flags blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high boss-1"),
+    ("boss automation on opus after flags allowed", ALLOW,
+     "orca automations edit --model opus boss-1"),
+    ("boss automation on agy after = flags blocked", BLOCK,
+     "orca automations edit --agent=antigravity --model=gemini-4-neon --effort=high boss-1"),
+    ("boss automation on agy after boolean flag blocked", BLOCK,
+     "orca automations edit --disabled boss-1 --agent antigravity --model gemini-4-neon --effort high"),
+    ("boss automation on agy after flags and boolean flag blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high --disabled boss-1"),
+    ("boss automation on agy after -- separator blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high -- boss-1"),
+    ("boss automation on agy after -- prompt value blocked", BLOCK,
+     'orca automations edit --agent antigravity --model gemini-4-neon --effort high --prompt "---\nCheck" boss-1'),
+    ("boss automation on opus after -- prompt value allowed", ALLOW,
+     'orca automations edit --model opus --prompt "---\nCheck" boss-1'),
+    ("boss automation on agy after unknown boolean flag blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high --verbose boss-1"),
+    ("boss automation on agy with unmatched id blocked", BLOCK,
      "orca automations edit --agent antigravity --model gemini-4-neon --effort high nope"),
-    ("matteo automation on agy after empty flag value blocked", BLOCK,
-     'orca automations edit --agent antigravity --model gemini-4-neon --effort high --base-branch "" matteo-1'),
-    ("matteo automation --agent bot after unknown boolean flag allowed", ALLOW,
-     "orca automations edit --agent bot --verbose matteo-1"),
-    ("create matteo automation on opus allowed", ALLOW,
-     'orca automations create --name n --bot "Matteo Wu" --model opus --prompt p'),
-    ("create matteo automation by bot id on agy blocked", BLOCK,
-     "orca automations create --name n --bot bot-matteo-id --agent antigravity --model gemini-4-neon --effort high --prompt p"),
-    ("create matteo automation by bot id on opus allowed", ALLOW,
-     "orca automations create --name n --bot bot-matteo-id --model opus --prompt p"),
-    ("create twenty automation on agy allowed", ALLOW,
-     "orca automations create --name n --bot Twenty --agent antigravity --model gemini-4-neon --effort high"),
-    ("create twenty automation on sonnet blocked", BLOCK,
-     "orca automations create --name n --bot Twenty --model sonnet"),
+    ("boss automation on agy after empty flag value blocked", BLOCK,
+     'orca automations edit --agent antigravity --model gemini-4-neon --effort high --base-branch "" boss-1'),
+    ("boss automation --agent bot after unknown boolean flag allowed", ALLOW,
+     "orca automations edit --agent bot --verbose boss-1"),
+    ("create boss automation on opus allowed", ALLOW,
+     'orca automations create --name n --bot "Boss Bot" --model opus --prompt p'),
+    ("create boss automation by bot id on agy blocked", BLOCK,
+     "orca automations create --name n --bot bot-boss-id --agent antigravity --model gemini-4-neon --effort high --prompt p"),
+    ("create boss automation by bot id on opus allowed", ALLOW,
+     "orca automations create --name n --bot bot-boss-id --model opus --prompt p"),
+    ("create repo automation on agy allowed", ALLOW,
+     'orca automations create --name n --bot "Repo Bot" --agent antigravity --model gemini-4-neon --effort high'),
+    ("create repo automation on sonnet blocked", BLOCK,
+     'orca automations create --name n --bot "Repo Bot" --model sonnet'),
 ]
 
 CUSTOM_BASH = [
@@ -315,16 +338,44 @@ def main():
             if got.returncode != want or "Traceback" in got.stderr or (
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
                 failures.append("agy-week, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
-        for name, want, command in (
-            ("failed lookup blocks model edit", BLOCK,
-             "orca automations edit --agent antigravity --model gemini-4-neon --effort high matteo-1"),
-            ("failed lookup allows --agent bot", ALLOW,
-             "orca automations edit --agent bot matteo-1"),
-        ):
-            got = run("Bash", {"command": command}, extra_env={"FAKE_ORCA_FAIL": "1"})
+        # Synthetic catalog fixture keeps per-bot exception handling covered
+        iso_bots = Path(tmp, "bot_exception_repo")
+        (iso_bots / "hooks").mkdir(parents=True)
+        (iso_bots / "tools").mkdir(parents=True)
+        shutil.copy2(HOOK, iso_bots / "hooks" / "model-rule.py")
+        shutil.copy2(ROOT / "hooks" / "handrail_config.py", iso_bots / "hooks" / "handrail_config.py")
+        shutil.copy2(ROOT / "tools" / "yw_models.py", iso_bots / "tools" / "yw_models.py")
+        syn_cat = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))
+        syn_cat["presets"]["alt"] = json.loads(json.dumps(syn_cat["presets"]["agy-week"]))
+        syn_cat["presets"]["alt"]["automations_follow_bot"] = False
+        syn_cat["presets"]["alt"]["roles"]["automation"] = {
+            "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"
+        }
+        syn_cat["presets"]["alt"]["bots"] = {
+            "Boss Bot": {"agent": "claude", "model": "opus", "effort": "", "surface": "chat"}
+        }
+        (iso_bots / "tools" / "models.json").write_text(json.dumps(syn_cat), encoding="utf-8")
+        Path(tmp, ".yw-models.json").write_text(json.dumps({"preset": "alt"}), encoding="utf-8")
+        syn_hook = str(iso_bots / "hooks" / "model-rule.py")
+        for name, want, command in SYNTHETIC_BOT_EXCEPTION_BASH:
+            got = subprocess.run([sys.executable, syn_hook], env=env, capture_output=True, text=True, cwd=tmp,
+                                 input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": tmp}))
             if got.returncode != want or "Traceback" in got.stderr or (
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
-                failures.append("agy-week, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+                failures.append("bot-exception, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+        for name, want, command in (
+            ("failed lookup blocks model edit", BLOCK,
+             "orca automations edit --agent antigravity --model gemini-4-neon --effort high boss-1"),
+            ("failed lookup allows --agent bot", ALLOW,
+             "orca automations edit --agent bot boss-1"),
+        ):
+            got = subprocess.run([sys.executable, syn_hook], env=dict(env, FAKE_ORCA_FAIL="1"),
+                                 capture_output=True, text=True, cwd=tmp,
+                                 input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": tmp}))
+            if got.returncode != want or "Traceback" in got.stderr or (
+                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
+                failures.append("bot-exception, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+        ywm("use", "agy-week", "--no-automations")
         # Agent tool stays on Claude in agy-week (Plan -> opus, rest -> sonnet)
         for kind, model in (("Plan", "opus"), ("general-purpose", "sonnet")):
             got = run("Agent", {"prompt": "p", "subagent_type": kind})
@@ -338,7 +389,7 @@ def main():
         }))
         if run("Bash", {"command": CREATE % ("w-1", OK)}).returncode != ALLOW:
             failures.append("expired agy-week did not fall back to claude")
-        if run("Bash", {"command": CREATE_AGY % ("w-1", AGY)}).returncode != BLOCK:
+        if run("Bash", {"command": CREATE_AGY % ("w-1", AGY_HYDRO)}).returncode != BLOCK:
             failures.append("expired agy-week still allowed agy")
 
         # Custom per-role overrides via yw-models set
@@ -401,7 +452,7 @@ def main():
             ("agy run_command bad claude worker", BLOCK,
              {"toolCall": {"name": "run_command", "args": {"CommandLine": CREATE % ("w-1", OK), "Cwd": tmp}}}),
             ("agy run_command good agy worker", ALLOW,
-             {"toolCall": {"name": "run_command", "args": {"CommandLine": CREATE_AGY % ("w-1", AGY), "Cwd": tmp}}}),
+             {"toolCall": {"name": "run_command", "args": {"CommandLine": CREATE_AGY % ("w-1", AGY_HYDRO), "Cwd": tmp}}}),
             ("agy run_command orchestrator respects tier low", ALLOW,
              {"toolCall": {"name": "run_command", "args": {
                  "CommandLine": CREATE_AGY % ("orchestrator-1", "--model gemini-4-neon --effort low --surface terminal"),
@@ -455,20 +506,21 @@ def main():
                 failures.append("agy invoke_subagent %s: want %d got %d %s" % (
                     sub_name, sub_want, got_sub.returncode, got_sub.stderr.strip()))
 
-        # agy_subagent_models mapping for gemini-4-neon -> ["inherit", "pro"] and omitted Model -> "inherit"
-        ywm("set", "subagent", "antigravity", "gemini-4-neon")
-        for sub_name, sub_want, sub_args in (
-            ("gemini-4-neon allows pro", ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "pro"}),
-            ("gemini-4-neon allows inherit", ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "inherit"}),
-            ("gemini-4-neon allows omitted Model (defaults inherit)", ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p"}),
-            ("gemini-4-neon blocks flash", BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "flash"}),
-            ("gemini-4-neon blocks flash_lite", BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "flash_lite"}),
-        ):
-            extra_cases += 1
-            got_sub = run_raw({"toolCall": {"name": "invoke_subagent", "args": sub_args}})
-            if got_sub.returncode != sub_want or "Traceback" in got_sub.stderr:
-                failures.append("agy invoke_subagent %s: want %d got %d %s" % (
-                    sub_name, sub_want, got_sub.returncode, got_sub.stderr.strip()))
+        # agy_subagent_models mapping for neon, hydrogen, orchestrator-neon -> ["inherit", "pro"] and omitted Model -> "inherit"
+        for agy_sub_model in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-pro-orchestrator-neon"):
+            ywm("set", "subagent", "antigravity", agy_sub_model)
+            for sub_name, sub_want, sub_args in (
+                ("%s allows pro" % agy_sub_model, ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "pro"}),
+                ("%s allows inherit" % agy_sub_model, ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "inherit"}),
+                ("%s allows omitted Model (defaults inherit)" % agy_sub_model, ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p"}),
+                ("%s blocks flash" % agy_sub_model, BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "flash"}),
+                ("%s blocks flash_lite" % agy_sub_model, BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "flash_lite"}),
+            ):
+                extra_cases += 1
+                got_sub = run_raw({"toolCall": {"name": "invoke_subagent", "args": sub_args}})
+                if got_sub.returncode != sub_want or "Traceback" in got_sub.stderr:
+                    failures.append("agy invoke_subagent %s: want %d got %d %s" % (
+                        sub_name, sub_want, got_sub.returncode, got_sub.stderr.strip()))
 
         # Callable check_agy() entry point for agy/hook.py
         spec = importlib.util.spec_from_file_location("model_rule_mod", HOOK)
@@ -547,7 +599,7 @@ def main():
 
     for line in failures:
         print("FAIL " + line)
-    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 16 + len(agy_payload_cases) + 2 + extra_cases
+    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(SYNTHETIC_BOT_EXCEPTION_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 16 + len(agy_payload_cases) + 2 + extra_cases
     print("%d of %d cases pass" % (total - len(failures), total))
     sys.exit(1 if failures else 0)
 

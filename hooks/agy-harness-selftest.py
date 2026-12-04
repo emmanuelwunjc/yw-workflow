@@ -233,6 +233,8 @@ with tempfile.TemporaryDirectory() as tmp_str:
     assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --agent antigravity --model gemini-4-neon --effort low --surface terminal") is None
     assert call("run_command", CommandLine="orca worktree create --name cli-1 --agent claude --model opus --surface terminal")["decision"] == "deny"
     assert call("run_command", CommandLine="orca worktree create --name cli-1 --agent antigravity --model gemini-4-neon --effort high --surface terminal") is None
+    assert call("run_command", CommandLine="orca worktree create --name w-1 --agent antigravity --model gemini-4-neon --effort high --surface terminal")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name w-1 --agent antigravity --model gemini-4-hydrogen --effort high --surface terminal") is None
     assert call("manage_task", Action="send_input", TaskId="t1", Input="orca orchestration worker-start --spec x")["decision"] == "deny"
     assert call("send_command_input", Input="orca worktree create --name cli-1 --agent claude --model opus --surface terminal")["decision"] == "deny"
 
