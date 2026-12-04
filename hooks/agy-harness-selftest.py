@@ -631,7 +631,8 @@ with tempfile.TemporaryDirectory() as cb_str:
     assert cb_pre("mcp__gmail__send_email", to="user@example.com")["decision"] == "deny"
     assert cb_pre("run_command", CommandLine="gws gmail +send --to user@example.com")["decision"] == "deny"
     sample_email = "alice" + "@" + "fakecorp.com"
-    assert cb_pre("write_file", Path=str(cb_repo / "out.txt"), Content=f"contact: {sample_email}")["decision"] == "deny"
+    assert cb_pre("write_file", Path="/workspace/out.txt", Content=f"contact: {sample_email}")["decision"] == "deny"
+    assert cb_pre("run_command", CommandLine=f"git commit -m 'contact: {sample_email}'")["decision"] == "deny"
     assert cb_pre("run_command", CommandLine="orca worktree create --name w1 --agent claude --model sonnet --surface terminal")["decision"] == "deny"
 
     # Runtime ~/.handrail.toml override takes effect under both Python 3.9 and 3.11+.
