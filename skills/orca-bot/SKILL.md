@@ -36,10 +36,11 @@ It writes to `~/.orca/bots/<bot name>/` and nowhere else:
 - It never writes `AGENTS.md`, `CLAUDE.md`, `bot.json` or `MEMORY.md`.
 
 A second run changes nothing. It stops with one line, and writes nothing, when
-`orca` is not on PATH, the bot home has no `SOUL.md`, or its `memory` is a
-symlink or a plain file. A memory file name that is a symlink, also a dangling one, counts
-as present, so setup never writes through it. The texts it writes are
-in `templates/`. Its self-test is `test_setup.py`, which CI runs through
+`orca` is not on PATH, the bot home has no `SOUL.md`, `SOUL.md` is a symlink
+(dangling or pointing to a file), or its `memory` is a symlink or a plain file.
+A memory file name that is a symlink, also a dangling one, counts as present, so
+setup never writes through it. The texts it writes are in `templates/`. Its
+self-test is `test_setup.py`, which CI runs through
 `hooks/orca-bot-selftest.py`.
 
 The two memory files are not listed in `MEMORY.md`, because only
