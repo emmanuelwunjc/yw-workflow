@@ -9,6 +9,7 @@ Run: ./hooks/context-handoff-notices-selftest.py
 from context_handoff_testkit import (
     MIN, T0, Env, blocked, check, context, deadline, finish,
     output, silent, warned)
+import json
 
 # --- thresholds and steps ------------------------------------------------
 e = Env()
@@ -98,6 +99,49 @@ check("an unknown model falls back to a 200k window: 60k winds down",
 e = Env()
 check("no model on the line: the 200k fallback too",
       warned(e.at(60_000, model=None)), True)
+
+def planner_line(tokens, model="gemini-flash-worker-agy"):
+    in_tok = 1000 if tokens >= 1000 else tokens
+    return json.dumps({
+        "type": "PLANNER_RESPONSE",
+        "model": model,
+        "input_tokens": in_tok,
+        "cache_read_tokens": tokens - in_tok,
+        "cache_creation_tokens": 0,
+    })
+
+
+e = Env()
+e.write(planner_line(60_000))
+check("gemini-flash-worker-agy has a 1M window: 60k is silent",
+      silent(e.run(now=T0)), True)
+e.write(planner_line(299_999))
+check("gemini-flash-worker-agy has a 1M window: 299,999 is silent",
+      silent(e.run(now=T0 + 1)), True)
+e.write(planner_line(300_000))
+r = e.run(now=T0 + 2)
+check("gemini-flash-worker-agy has a 1M window: 300k winds down",
+      warned(r) and "~300k" in context(r[1]), True)
+
+e = Env()
+e.write(planner_line(299_999, model="antigravity-worker"))
+check("antigravity-worker has a 1M window: 299,999 is silent",
+      silent(e.run(now=T0)), True)
+e.write(planner_line(300_000, model="antigravity-worker"))
+r = e.run(now=T0 + 1)
+check("antigravity-worker has a 1M window: 300k winds down",
+      warned(r) and "~300k" in context(r[1]), True)
+
+e = Env()
+(e.home / ".handrail.toml").write_text(
+    '[context_handoff]\nwindows = { "gemini-flash" = 200000 }\n')
+e.write(planner_line(59_999))
+check("config override on gemini-flash: 59,999 is silent",
+      silent(e.run(now=T0)), True)
+e.write(planner_line(60_000))
+r = e.run(now=T0 + 1)
+check("config override on gemini-flash: 60k winds down with ~60k",
+      warned(r) and "~60k" in context(r[1]), True)
 
 e = Env()
 check("switching to a smaller window past its line winds down",

@@ -210,4 +210,130 @@ e = Env()
 (e.home / ".handrail.json").write_text("{broken")
 check("unreadable config: defaults still wind down at 300k", warned(e.at(300_000)), True)
 
+# --- PLANNER_RESPONSE and Antigravity / Gemini 1M windows (#423) -------------
+def planner_line(tokens, model="gemini-flash-worker-agy", sidechain=False, nested=False):
+    in_tok = 1000 if tokens >= 1000 else tokens
+    read_tok = tokens - in_tok
+    if nested:
+        row = {"type": "PLANNER_RESPONSE", "isSidechain": sidechain, "usage": {
+            "model": model, "input_tokens": in_tok,
+            "cache_read_input_tokens": read_tok, "cache_creation_input_tokens": 0}}
+    else:
+        row = {"type": "PLANNER_RESPONSE", "isSidechain": sidechain,
+               "input_tokens": in_tok, "cache_read_tokens": read_tok,
+               "cache_creation_tokens": None}
+        if model is not None:
+            row["model"] = model
+    return json.dumps(row)
+
+
+e = Env()
+e.write(planner_line(299_999))
+check("PLANNER_RESPONSE gemini-flash-worker-agy: 299,999 is silent",
+      silent(e.run()), True)
+e.write(planner_line(300_000))
+r = e.run()
+check("PLANNER_RESPONSE gemini-flash-worker-agy: 300k winds down with ~300k",
+      warned(r) and "~300k" in context(r[1]), True)
+
+e = Env()
+e.write(planner_line(300_000, nested=True))
+check("PLANNER_RESPONSE nested usage dict counts", warned(e.run()), True)
+
+e = Env()
+e.write(planner_line(310_000), planner_line(0))
+r = e.run()
+check("PLANNER_RESPONSE zero-sum line is skipped; previous size stands",
+      warned(r) and "310k" in context(r[1]), True)
+
+e = Env()
+e.write(planner_line(310_000), planner_line(900_000, sidechain=True))
+r = e.run()
+check("PLANNER_RESPONSE sidechain line is skipped",
+      warned(r) and "310k" in context(r[1]), True)
+
+e = Env()
+e.write(planner_line(60_000, model=None))
+check("PLANNER_RESPONSE without model falls back to payload model_name: 60k silent",
+      silent(e.run(extra={"model_name": "gemini-flash-worker-agy"})), True)
+e.write(planner_line(300_000, model=None))
+check("PLANNER_RESPONSE without model uses payload model_name: 300k winds down",
+      warned(e.run(extra={"model_name": "gemini-flash-worker-agy"})), True)
+
+# Direct window() and _load_agy_catalog_info() checks with env isolation.
+_, _cfg = _hook.settings()
+for agy_model in ("gemini-flash-worker-agy", "gemini-2.5-flash",
+                  "antigravity-worker", "Gemini 4 Flash (High)"):
+    check("window(settings, %r) resolves to 1M" % agy_model,
+          _hook.window(_cfg, agy_model), 1_000_000)
+check("window(DEFAULTS, 'gemini-flash-worker-agy') resolves to 1M",
+      _hook.window(_hook.DEFAULTS, "gemini-flash-worker-agy"), 1_000_000)
+for unk_model in ("unknown-agy-model", "gpt-x"):
+    check("window(settings, %r) stays at 200k" % unk_model,
+          _hook.window(_cfg, unk_model), 200_000)
+
+_saved_env = {k: os.environ.get(k) for k in (
+    "YW_MODELS_CATALOG", "YW_AGY_HARNESS_CONFIG", "YW_AGY_DEFAULT_WINDOW")}
+try:
+    e = Env()
+    custom_cat = e.tmp / "models.json"
+    custom_cat.write_text(json.dumps({
+        "context_windows": {"gemini-flash-worker-agy": 500_000}}))
+    os.environ["YW_MODELS_CATALOG"] = str(custom_cat)
+    _, _cat_cfg = _hook.settings()
+    check("models.json context_windows overrides specific model",
+          _hook.window(_cat_cfg, "gemini-flash-worker-agy"), 500_000)
+    check("models.json override leaves other gemini- models on 1M",
+          _hook.window(_cat_cfg, "gemini-2.5-flash"), 1_000_000)
+
+    custom_cat.write_text(json.dumps({"context_windows": {"gemini-": 800_000}}))
+    _, _cat_cfg = _hook.settings()
+    check("models.json context_windows overrides gemini- prefix",
+          _hook.window(_cat_cfg, "gemini-flash-worker-agy"), 800_000)
+
+    os.environ["YW_MODELS_CATALOG"] = str(e.tmp / "missing-models.json")
+    _, _no_cat_cfg = _hook.settings()
+    check("missing models.json still resolves gemini-flash-worker-agy via harness.json",
+          _hook.window(_no_cat_cfg, "gemini-flash-worker-agy"), 1_000_000)
+
+    custom_cat.write_text(json.dumps({"context_windows": {"gemini-": 1_000_000}}))
+    os.environ["YW_MODELS_CATALOG"] = str(custom_cat)
+    os.environ["YW_AGY_HARNESS_CONFIG"] = str(e.tmp / "missing-harness.json")
+    os.environ.pop("YW_AGY_DEFAULT_WINDOW", None)
+    _, _cat_only_cfg = _hook.settings()
+    check("models.json context_windows works without agy/harness.json",
+          _hook.window(_cat_only_cfg, "gemini-flash-worker-agy"), 1_000_000)
+finally:
+    for _k, _v in _saved_env.items():
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+
+e = Env()
+(e.home / ".handrail.toml").write_text(
+    '[context_handoff]\nwindows = { "gemini-" = 300000 }\n')
+e.write(planner_line(89_999))
+check(".handrail.toml gemini- override: 89,999 is silent", silent(e.run()), True)
+e.write(planner_line(90_000))
+r = e.run()
+check(".handrail.toml gemini- override: 90k (30% of 300k) winds down",
+      warned(r) and "~90k" in context(r[1]), True)
+
+e = Env()
+(e.home / ".handrail.toml").write_text(
+    '[context_handoff]\nwindows = { "gemini-flash" = 200000 }\n')
+e.write(planner_line(59_999, model="gemini-flash-worker-agy"))
+check(".handrail.toml longest-prefix gemini-flash: 59,999 is silent", silent(e.run()), True)
+e.write(planner_line(60_000, model="gemini-flash-worker-agy"))
+r = e.run()
+check(".handrail.toml longest-prefix gemini-flash: 60k winds down",
+      warned(r) and "~60k" in context(r[1]), True)
+e = Env()
+(e.home / ".handrail.toml").write_text(
+    '[context_handoff]\nwindows = { "gemini-flash" = 200000 }\n')
+e.write(planner_line(60_000, model="gemini-2.5-pro"))
+check(".handrail.toml gemini-flash keeps gemini-2.5-pro on 1M: 60k silent",
+      silent(e.run()), True)
+
 finish("input")

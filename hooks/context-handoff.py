@@ -163,13 +163,16 @@ def _agy_default_window():
     return win if _is_pos_int(win) else None
 
 
+# Unlisted Antigravity / Gemini execution model prefixes that inherit
+# antigravity_default_window when not overridden by catalog or config windows.
+AGY_MODEL_PREFIXES = ("gemini-", "gemini ", "antigravity")
+
+
 def _load_agy_catalog_info():
     """Return (windows_map, display_to_id) from tools/models.json and agy config."""
     root = Path(__file__).resolve().parent.parent
     catalog_path = os.environ.get("YW_MODELS_CATALOG") or (root / "tools" / "models.json")
     catalog = _read_json_quiet(catalog_path)
-    if not catalog:
-        return {}, {}
     windows = {}
     display_to_id = {}
     explicit = catalog.get("context_windows")
@@ -213,6 +216,8 @@ def _load_agy_catalog_info():
     if agy_default is not None:
         for mid in agy_models:
             windows.setdefault(mid, agy_default)
+        for prefix in AGY_MODEL_PREFIXES:
+            windows.setdefault(prefix, agy_default)
     return windows, display_to_id
 
 
@@ -245,12 +250,21 @@ def settings():
 
 def window(cfg, model):
     """The context window of this model: the longest matching prefix."""
+    agy_windows, display_to_id = _load_agy_catalog_info()
     if isinstance(model, str):
-        _, display_to_id = _load_agy_catalog_info()
         model = display_to_id.get(model, model)
-    keys = [k for k in cfg["windows"] if isinstance(model, str)
-            and model.startswith(k)]
-    return cfg["windows"][max(keys, key=len)] if keys else cfg["default_window"]
+    windows = dict(agy_windows)
+    windows.update(cfg["windows"])
+    if not isinstance(model, str):
+        return cfg["default_window"]
+    keys = [k for k in windows if model.startswith(k)]
+    if not keys:
+        lower = model.lower()
+        keys = [k for k in windows if lower.startswith(k.lower())]
+    if not keys:
+        return cfg["default_window"]
+    best = max(keys, key=lambda k: (len(k), k in cfg["windows"]))
+    return windows[best]
 
 
 def _entry_usage(entry):
