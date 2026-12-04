@@ -183,8 +183,10 @@ def _check_items(items, idx, prs_by_num, issues_by_num, repo, proj_name, exclude
                         break
 
         if st == "in_progress" and num not in stalled_items:
-            targets_open_pr = (any(tr == repo and pn in prs_by_num for tr, pn, _ in prs)
-                               or any(tr == repo and n in prs_by_num and n not in issues_by_num for tr, n in ambig))
+            targets_open_pr = (
+                any(tr == repo and pn in prs_by_num and not prs_by_num[pn].get("isDraft") for tr, pn, _ in prs)
+                or any(tr == repo and n in prs_by_num and not prs_by_num[n].get("isDraft") and n not in issues_by_num
+                       for tr, n in ambig))
             if not targets_open_pr and not h["item_has_working_agent"](it, idx, repo, proj_name):
                 findings.append(f"DEAD_WORKER item #{num}: {it.get('title') or 'untitled'} (zero working agents)")
                 dead_issues.update(n for tr, n, _ in issues if tr == repo)
@@ -269,13 +271,17 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
     open_non_draft = sum(1 for p in open_prs if not p.get("isDraft"))
     pr_cap = int(proj.get("pr_cap", 6))
 
+    free_set = set(free_tickets)
     planned = []
     for it in items:
         if ((it.get("status") or "").lower() != "planned" or h["is_snoozed"](it, now_ts)
                 or h["item_has_hold_marker"](it, skip_labels) or h["item_has_working_agent"](it, idx, repo, proj_name)):
             continue
-        issues, _, _ = h["item_targets"](it, repo, proj_name)
-        if any(inum not in issues_by_num or inum not in free_tickets for tr, inum, _ in issues if tr == repo):
+        issues, prs, ambig = h["item_targets"](it, repo, proj_name)
+        if (any(inum not in issues_by_num or inum not in free_set for tr, inum, _ in issues if tr == repo)
+                or any(pn in prs_by_num or pn in excluded for tr, pn, _ in prs if tr == repo)
+                or any(n in prs_by_num or n in excluded or n not in issues_by_num or n not in free_set
+                       for tr, n in ambig if tr == repo)):
             continue
         planned.append(it["number"])
 
