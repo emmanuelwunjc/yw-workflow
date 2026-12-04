@@ -820,7 +820,7 @@ BRANCH_WORK = [("commit", {"c.py": "3\n"}), ("commit", {"d.py": "4\n"})]
 PASS = ("commit", {"docs/HANDOFF.md": GOOD})
 TOUCH = ("commit", {"docs/HANDOFF.md": GOOD + "\nbranch edit\n"})
 OTHER_WORK = [("commit", {"e.py": "5\n"}), ("commit", {"f.py": "6\n"})]
-NOTES = ["HANDOFF NOTES", "## Handoff notes"]
+NOTES = ["HANDOFF NOTES", "## Handoff notes", "sends each note to its home"]
 EDITED = "Only a handoff branch edits"
 QUIET = ["HANDOFF NOTES", EDITED, "HANDOFF STALE"]
 NOTES_ASK = "section of this branch's PR body"
@@ -844,7 +844,8 @@ STALE = ["HANDOFF STALE", "handoff pass", BLOCKED_BY, NEEDS_OWNER]
 # (name, first branch, steps, stderr must carry, stderr must not carry)
 BRANCH_CASES = [
     ("branch with real work is told to use the PR body",
-     "main", [BASE, ("branch", "feat/x"), *WORK], NOTES, ["HANDOFF STALE"]),
+     "main", [BASE, ("branch", "feat/x"), *WORK], NOTES,
+     ["HANDOFF STALE", "copies it into"]),
     ("branch that edited the handoff is told only a handoff branch edits it",
      "main", [BASE, ("branch", "feat/x"), WORK[0], TOUCH],
      ["HANDOFF NOTES", EDITED,
