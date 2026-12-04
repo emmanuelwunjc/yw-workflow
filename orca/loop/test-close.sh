@@ -206,4 +206,13 @@ check "corrupt closing JSON: remaining valid record closes" "$(closed)" "term_w 
 check "corrupt closing JSON: invalid JSON gets KEEP" "$(grep -c 'KEEP ctx_0_corrupt corrupt closing record' <<<"$out")" 1
 check "corrupt closing JSON: non-object JSON gets KEEP" "$(grep -c 'KEEP ctx_0_array corrupt closing record' <<<"$out")" 1
 check "corrupt closing JSON: corrupt records removed" "$([ ! -e "$T/home/closing/ctx_0_corrupt" ] && [ ! -e "$T/home/closing/ctx_0_array" ] && echo dropped || echo kept)" dropped
+
+# Invalid UTF-8 bytes in $BOT_HOME/closing/ are dropped with KEEP without aborting remaining records.
+base
+printf '\377\376\375' > "$T/home/closing/ctx_0_badutf8"
+run; rc=$?
+check "corrupt closing UTF-8: pass exits 0" "$rc" 0
+check "corrupt closing UTF-8: remaining valid record closes" "$(closed)" "term_w "
+check "corrupt closing UTF-8: invalid bytes get KEEP" "$(grep -c 'KEEP ctx_0_badutf8 corrupt closing record' <<<"$out")" 1
+check "corrupt closing UTF-8: bad UTF-8 record removed" "$([ ! -e "$T/home/closing/ctx_0_badutf8" ] && echo dropped || echo kept)" dropped
 exit $fail

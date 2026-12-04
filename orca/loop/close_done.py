@@ -191,13 +191,13 @@ def home():
 def look(path):
     """One look at one record. Prints its line. Returns the line."""
     dispatch = path.name
-    try:
-        raw = path.read_text()
-    except FileNotFoundError:
-        return ""
     rec = None
     before = None
     try:
+        try:
+            raw = path.read_text()
+        except FileNotFoundError:
+            return ""
         rec = json.loads(raw)
         if not isinstance(rec, dict):
             raise Keep("corrupt closing record: expected JSON object")
