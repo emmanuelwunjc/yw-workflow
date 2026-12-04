@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Self-test for the Orca detection snippet in skills/pm/SKILL.md.
+
+Extracts the bash snippet under "### 1. Pick the path, and say it" and runs
+it in temporary git checkouts, verifying it prints "fallback" when no orca
+binary is on PATH and handles workspace and runtime checks as documented.
+
+Run: ./hooks/pm-fallback-selftest.py
+"""
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SKILL_MD = ROOT / "skills" / "pm" / "SKILL.md"
+HEADING = "### 1. Pick the path, and say it"
+
+
+def extract_snippet(text):
+    pattern = re.compile(
+        re.escape(HEADING) + r"\s+```bash\n(.*?)\n```", re.DOTALL
+    )
+    match = pattern.search(text)
+    if not match:
+        raise RuntimeError("Detection snippet not found under %r in %s" % (HEADING, SKILL_MD))
+    return match.group(1)
+
+
+def make_tool_bin(directory):
+    directory.mkdir()
+    for tool in ("git", "sed", "grep"):
+        resolved = shutil.which(tool)
+        if not resolved:
+            raise RuntimeError("Required tool %r not found on PATH" % tool)
+        os.symlink(resolved, directory / tool)
+
+
+def write_fake_orca(directory):
+    directory.mkdir()
+    script = directory / "orca"
+    script.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "status" ]; then\n'
+        '  echo "runtimeReachable: ${FAKE_ORCA_REACHABLE:-true}"\n'
+        'elif [ "$1" = "skills" ] && [ "$2" = "list" ]; then\n'
+        '  echo "orchestration: 1.0.0"\n'
+        "else\n"
+        "  exit 1\n"
+        "fi\n"
+    )
+    script.chmod(0o755)
+
+
+def run_snippet(bash_bin, snippet, cwd, env):
+    return subprocess.run(
+        [bash_bin, "-c", snippet],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def main():
+    bash_bin = shutil.which("bash")
+    if not bash_bin:
+        print("FAIL: bash not found on PATH")
+        return 1
+
+    snippet = extract_snippet(SKILL_MD.read_text())
+
+    with tempfile.TemporaryDirectory() as tmp_str:
+        tmp = pathlib.Path(tmp_str).resolve()
+        no_orca_bin = tmp / "no-orca-bin"
+        make_tool_bin(no_orca_bin)
+
+        if shutil.which("orca", path=str(no_orca_bin)) is not None:
+            print("FAIL: orca unexpectedly found on no_orca_bin PATH")
+            return 1
+
+        orca_bin = tmp / "orca-bin"
+        write_fake_orca(orca_bin)
+        with_orca_path = str(orca_bin) + os.pathsep + str(no_orca_bin)
+
+        primary = tmp / "primary"
+        linked = tmp / "linked"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(primary)], check=True)
+        for cfg in (["config", "user.email", "test@example.com"],
+                    ["config", "user.name", "test"],
+                    ["commit", "-q", "--allow-empty", "-m", "init"],
+                    ["worktree", "add", "-q", "-b", "feat", str(linked)]):
+            subprocess.run(["git", "-C", str(primary), "-c", "commit.gpgsign=false"] + cfg, check=True)
+
+        cases = [
+            ("no orca on PATH, matching workspace -> fallback",
+             primary, {"PATH": str(no_orca_bin), "ORCA_WORKSPACE_ID": "ws::" + str(primary)}, "fallback"),
+            ("no orca on PATH, unset ORCA_WORKSPACE_ID -> fallback",
+             primary, {"PATH": str(no_orca_bin)}, "fallback"),
+            ("fake orca on PATH, matching primary workspace -> orca",
+             primary, {"PATH": with_orca_path, "ORCA_WORKSPACE_ID": "ws::" + str(primary)}, "orca"),
+            ("fake orca unreachable -> fallback",
+             primary, {"PATH": with_orca_path, "ORCA_WORKSPACE_ID": "ws::" + str(primary),
+                       "FAKE_ORCA_REACHABLE": "false"}, "fallback"),
+            ("fake orca on PATH, linked worktree workspace -> fallback",
+             linked, {"PATH": with_orca_path, "ORCA_WORKSPACE_ID": "ws::" + str(linked)}, "fallback"),
+        ]
+
+        failures = 0
+        for name, cwd, env, want in cases:
+            res = run_snippet(bash_bin, snippet, cwd, env)
+            got = res.stdout.strip()
+            if res.returncode != 0 or got != want:
+                failures += 1
+                print("FAIL %s: rc=%d want=%r got=%r stderr=%r"
+                      % (name, res.returncode, want, got, res.stderr))
+
+    print("pm-fallback: all %d checks pass" % len(cases) if not failures
+          else "pm-fallback: %d FAILED" % failures)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
