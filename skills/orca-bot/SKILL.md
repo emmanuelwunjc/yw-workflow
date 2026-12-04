@@ -73,14 +73,16 @@ the wrong language on 2026-11-23.
   `skills/` folder. The bot does reads, status and digests itself. Its context
   is for coordinating. Source: owner, 2026-11-23.
 - **Start each worker and reviewer from the active model preset, in a CLI terminal.**
-  Read the role flags dynamically (`yw-models flags worker` or
-  `yw-models flags reviewer`). Make the terminal first: `orca worktree create`
-  or `orca agent launch` with `$(yw-models flags worker)` (or `reviewer`). Then
-  run `orca orchestration worker-start --terminal <term_ handle>`. Bots and
-  their automations follow the `bot` and `automation` roles in the active
-  preset. Close the terminal after the worker's `worker_done`. The hook
-  `model-rule.py` holds these role settings. Source: owner, 2026-12-02,
-  2026-12-03, and 2026-12-04.
+  Run `yw-models flags worker` (or `yw-models flags reviewer`) first as its own
+  step. Make the terminal next: pass the printed literal `--agent`, `--model`,
+  optional `--effort`, and `--surface` flags directly to `orca worktree create`
+  or `orca agent launch` (shell command substitution is checked before expansion
+  and fails `model-rule.py`). Then run
+  `orca orchestration worker-start --terminal <term_ handle>`. Bots and their
+  automations follow the `bot` and `automation` roles in the active preset.
+  Close the terminal after the worker's `worker_done`. The hook `model-rule.py`
+  holds these role settings. Source: owner, 2026-12-02, 2026-12-03, and
+  2026-12-04.
 - **Close a worker's terminal after its `worker_done`.** A finished worker
   still uses compute. Never close one that still waits for an answer.
   Source: owner, 2026-11-24.
