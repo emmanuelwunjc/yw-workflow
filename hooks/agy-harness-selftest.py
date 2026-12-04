@@ -417,7 +417,47 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(ctx_tr),
     }) == {"decision": ""}
 
-    # 5b. Unknown model falls back to 200k default window; display modelName resolves via models.json.
+    # 5b. Unlisted Gemini execution models use 1M window; unknown non-Gemini falls back to 200k; display modelName resolves via models.json.
+    flash_tr = tmp / "ctx_flash_agy.jsonl"
+    flash_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(60_000, model="gemini-flash-worker-agy") + "\n",
+        encoding="utf-8",
+    )
+    assert hook("post-invocation", {
+        "conversationId": "w_flash_agy", "cwd": str(repo), "transcriptPath": str(flash_tr),
+    }) == {}
+    flash_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(299_999, model="gemini-flash-worker-agy") + "\n",
+        encoding="utf-8",
+    )
+    assert hook("post-invocation", {
+        "conversationId": "w_flash_agy", "cwd": str(repo), "transcriptPath": str(flash_tr),
+    }) == {}
+    flash_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(300_000, model="gemini-flash-worker-agy") + "\n",
+        encoding="utf-8",
+    )
+    flash_txt = injected_text(hook("post-invocation", {
+        "conversationId": "w_flash_agy", "cwd": str(repo), "transcriptPath": str(flash_tr),
+    }))
+    assert "Wind down now" in flash_txt and "~300k" in flash_txt, f"expected ~300k wind-down, got {flash_txt!r}"
+
+    # Repo .handrail.toml windows override still wins by longest-prefix match.
+    (repo / ".handrail.toml").write_text('[context_handoff]\nwindows = { "gemini-flash" = 200000 }\n', encoding="utf-8")
+    flash_tr.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+        + agy_usage_line(60_000, model="gemini-flash-worker-agy") + "\n",
+        encoding="utf-8",
+    )
+    override_txt = injected_text(hook("post-invocation", {
+        "conversationId": "w_flash_ovr", "cwd": str(repo), "transcriptPath": str(flash_tr),
+    }))
+    assert "Wind down now" in override_txt and "~60k" in override_txt, f"expected ~60k override, got {override_txt!r}"
+    (repo / ".handrail.toml").unlink()
+
     unk_tr = tmp / "ctx_unk.jsonl"
     unk_tr.write_text(
         json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
