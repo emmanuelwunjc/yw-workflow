@@ -37,7 +37,7 @@ It writes to `~/.orca/bots/<bot name>/` and nowhere else:
 
 A second run changes nothing. It stops with one line, and writes nothing, when
 `orca` is not on PATH, the bot home has no `SOUL.md`, or its `memory` is a
-plain file. A memory file name that is a symlink, also a dangling one, counts
+symlink or a plain file. A memory file name that is a symlink, also a dangling one, counts
 as present, so setup never writes through it. The texts it writes are
 in `templates/`. Its self-test is `test_setup.py`, which CI runs through
 `hooks/orca-bot-selftest.py`.
@@ -140,17 +140,18 @@ setup is a separate step.
   [skills/needs-you/ask.sh](../needs-you/ask.sh), which checks manual
   owner-step keywords, and follow
   [skills/needs-you/SKILL.md](../needs-you/SKILL.md), which holds the live
-  spend-limit procedure. Waiting is only for a wait outside the bot, its workers and the owner,
-  e.g. a CI run or a reply from another team. A reminder adds a comment to the
-  item and never changes its status. Source: owner, 2026-11-24: a daily reminder
+  spend-limit procedure. Waiting is only for waits outside the bot, workers,
+  and owner, e.g. CI or another team. A reminder adds a comment to the item
+  and never changes its status. Source: owner, 2026-11-24: a daily reminder
   moved 5 owner-blocked items from Needs you to Waiting, and the owner had to
   ask where they were.
 - **Mark a finished item done in the same turn.** A PR merged or a ticket
   closed makes its item done at once. Never set it to Waiting to stop the
   "nothing is running" line. Source: owner, 2026-11-24.
-- **Ask the owner once.** In a live chat, ask in the chat. Put Needs you on an
-  item only for a question raised while the owner is away. Source: owner,
-  2026-11-24.
+- **Ask the owner once.** In a live chat, use the chat question. If the owner
+  leaves without an answer, move the item to Needs you so it stays on a list.
+  Put Needs you on an item right away only when the owner is away. Source:
+  owner, 2026-11-24.
 - **Single-source-of-truth items across bots.** A single-project task gets an
   item only on its owning PM bot. When a boss or status bot hands off
   single-project work to a PM bot, it creates no duplicate shadow `Waiting`

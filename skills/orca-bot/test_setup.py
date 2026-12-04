@@ -145,17 +145,46 @@ with tempfile.TemporaryDirectory() as d:
     check("wrote both memory files",
           all((bot / "memory" / n).exists() for n in MEMORY_FILES))
 
-with tempfile.TemporaryDirectory() as d:
-    print("stops with one line when memory is a plain file")
-    home, bot, bindir = make_world(pathlib.Path(d))
-    (bot / "memory").rmdir()
+def check_bad_memory(label, prepare):
+    """Verify setup stops with one line and writes nothing for non-folder memory."""
+    with tempfile.TemporaryDirectory() as d:
+        print(label)
+        tmp = pathlib.Path(d)
+        home, bot, bindir = make_world(tmp)
+        (bot / "memory").rmdir()
+        extra_check = prepare(tmp, bot)
+        before = snapshot(home / ".orca")
+        r = run(home, bindir, "demo")
+        check("exit is not 0", r.returncode != 0)
+        check("one line of output", one_line(r), repr(r.stdout + r.stderr))
+        check("names memory", "memory" in (r.stdout + r.stderr))
+        check("nothing changed, SOUL.md too", snapshot(home / ".orca") == before)
+        if extra_check:
+            extra_check()
+
+
+def make_plain_file(_tmp, bot):
     (bot / "memory").write_text("not a folder\n")
-    before = snapshot(home / ".orca")
-    r = run(home, bindir, "demo")
-    check("exit is not 0", r.returncode != 0)
-    check("one line of output", one_line(r), repr(r.stdout + r.stderr))
-    check("names memory", "memory" in (r.stdout + r.stderr))
-    check("nothing changed, SOUL.md too", snapshot(home / ".orca") == before)
+
+
+def make_dangling_symlink(tmp, bot):
+    target = tmp / "missing-memory"
+    (bot / "memory").symlink_to(target)
+    return lambda: check("did not create symlink target",
+                         (bot / "memory").is_symlink() and not target.exists())
+
+
+def make_dir_symlink(tmp, bot):
+    outside = tmp / "outside-memory"
+    outside.mkdir()
+    (bot / "memory").symlink_to(outside)
+    return lambda: check("wrote nothing through the symlink",
+                         (bot / "memory").is_symlink() and list(outside.iterdir()) == [])
+
+
+check_bad_memory("stops with one line when memory is a plain file", make_plain_file)
+check_bad_memory("stops with one line when memory is a dangling symlink", make_dangling_symlink)
+check_bad_memory("stops with one line when memory is a symlink to another folder", make_dir_symlink)
 
 with tempfile.TemporaryDirectory() as d:
     print("keeps a dangling symlink at a memory file name")
@@ -168,18 +197,48 @@ with tempfile.TemporaryDirectory() as d:
     check("did not write through the link", not target.exists())
     check("the link is still a link", link.is_symlink())
 
-print("SKILL.md names a source date for each rule")
 DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b")
+
+
+def check_rule_dates(skill_text):
+    """Return (sections, checks) where each check is (label, has_date)."""
+    rules = skill_text.split("\n## The rules\n", 1)[-1].split("\n## ", 1)[0]
+    sections = re.split(r"\n(?=### )", rules)[1:]
+    results = []
+    for sec in sections:
+        title = sec.splitlines()[0]
+        results.append(("%s names a date" % title, bool(DATE.search(sec))))
+        for bullet in re.findall(r"^- \*\*.*?(?=^- |^[ \t]*$|\Z)", sec, re.M | re.S):
+            results.append(("%s: %s names a date" % (title, bullet.split("**")[1]),
+                            bool(DATE.search(bullet))))
+    return sections, results
+
+
+print("SKILL.md names a source date for each rule")
 skill = (HERE / "SKILL.md").read_text()
-rules = skill.split("\n## The rules\n", 1)[-1]
-sections = re.split(r"\n(?=### )", rules)[1:]
+sections, date_results = check_rule_dates(skill)
 check("SKILL.md has rule sections", len(sections) >= 4, str(len(sections)))
-for sec in sections:
-    title = sec.splitlines()[0]
-    check("%s names a date" % title, bool(DATE.search(sec)))
-    for bullet in re.findall(r"^- \*\*.*?(?=^- |\Z)", sec, re.M | re.S):
-        check("%s: %s names a date" % (title, bullet.split("**")[1]),
-              bool(DATE.search(bullet)))
+for label, ok in date_results:
+    check(label, ok)
+
+print("date check stops bold bullets at blank lines and rules at ## headings")
+_, bullet_res = check_rule_dates(
+    "\n## The rules\n\n### 1. Example\n\n"
+    "- **Undated rule.** No date here.\n\n"
+    "Plain paragraph with a date 2026-11-24.\n"
+)
+check("undated bold bullet fails despite dated paragraph after blank line",
+      any(label.endswith("Undated rule. names a date") and not ok
+          for label, ok in bullet_res))
+
+_, heading_res = check_rule_dates(
+    "\n## The rules\n\n### 1. Last rule\n\n"
+    "No date inside this rule.\n\n"
+    "## Appendix\n\nDated 2026-11-24.\n"
+)
+check("undated last rule fails despite date under later ## heading",
+      any(label == "### 1. Last rule names a date" and not ok
+          for label, ok in heading_res))
 
 print("SKILL.md uses yw-models flags and includes #409 rules")
 check("SKILL.md references yw-models flags worker", "yw-models flags worker" in skill)
