@@ -176,3 +176,44 @@ def asks_file(text):
 
 def asks_new_chat(text, name=FILE):
     return text is not None and NEW_CHAT in text and "memory/" + name in text
+
+
+NEW_CHAT_MATCH_CASES = (
+    "orca bot new-chat",
+    "/usr/local/bin/orca bot new-chat",
+    "ORCA_FOO=1 orca bot new-chat",
+    '"${ORCA_CLI_COMMAND:-orca}" bot new-chat',
+    "orca bot new-chat --bot x",
+    "orca --bot x bot new-chat",
+    "orca --bot=x bot new-chat",
+    "echo hi && orca bot new-chat",
+    "false || orca bot new-chat",
+    "echo hi&&orca bot new-chat",
+    "false||orca bot new-chat",
+    "echo hi |& orca bot new-chat",
+    "case x in y) echo a ;; esac; orca bot new-chat",
+    "(echo hi && orca bot new-chat)",
+    "$(orca bot new-chat)",
+    "echo a || (echo b && orca bot new-chat)",
+    "echo hi 2>&1 && orca bot new-chat",
+    "echo foo#bar && orca bot new-chat",
+    "# comment && ignored\norca bot new-chat",
+)
+
+NEW_CHAT_NOMATCH_CASES = (
+    "# comment && orca bot new-chat",
+    "# comment || orca bot new-chat",
+    "# comment ; orca bot new-chat",
+    "# comment |& orca bot new-chat",
+    "echo hi # comment && orca bot new-chat",
+    'echo "&&" orca bot new-chat',
+    "echo '||' orca bot new-chat",
+    'echo ";" orca bot new-chat',
+    'echo "|" orca bot new-chat',
+    r"echo \&\& orca bot new-chat",
+    '"echo hi && orca bot new-chat"',
+    "echo hi && orca bot list",
+    "echo hi && orca bot new-chat --help",
+    "echo hi && echo orca bot new-chat",
+    'echo hi || grep "orca bot new-chat"',
+)

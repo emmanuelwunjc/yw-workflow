@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import stat
 from pathlib import Path
 
@@ -19,8 +18,9 @@ MAX_HANDOFF_BYTES = 16384
 SESSION_CHATS_TIMEOUT = 3
 TAIL_BYTES = 2 * 1024 * 1024
 OPERATORS = set(";&|()<>\n")
+_DELIMS = OPERATORS | set(" \t\r")
 VALUE_FLAGS = {"--bot", "--environment", "--pairing-code"}
-_ENV_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+_ENV_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 _NEW_CHAT_REQ = re.compile(r"\b(new-chat|handover|hand over)\b", re.IGNORECASE)
 
 NOTE_HEADER = (
@@ -100,18 +100,13 @@ def read_handoff_note(home, max_bytes=MAX_HANDOFF_BYTES):
 
 def session_start_response(data, is_home_chat_fn, bot_home_fn, settings_fn):
     """Build SessionStart additionalContext JSON for a Home Chat, or None."""
-    if data.get("agent_id"):
-        return None
-    source = data.get("source") or ""
-    if source not in ("", "startup", "clear"):
+    if data.get("agent_id") or (data.get("source") or "") not in ("", "startup", "clear"):
         return None
     home = bot_home_fn(data.get("cwd"))
     if home is None:
         return None
     soul = home / "SOUL.md"
-    if soul.is_symlink() or not soul.is_file():
-        return None
-    if not settings_fn()[0]:
+    if soul.is_symlink() or not soul.is_file() or not settings_fn()[0]:
         return None
     note = read_handoff_note(home)
     if not note:
@@ -119,14 +114,10 @@ def session_start_response(data, is_home_chat_fn, bot_home_fn, settings_fn):
     home_chat = is_home_chat_fn(timeout=SESSION_CHATS_TIMEOUT)
     if home_chat is False:
         return None
-    meta_note = (
-        " (chat metadata unavailable; verify this is the Home Chat)"
-        if home_chat is None else ""
-    )
-    context = (
-        "%s%s:\n\n--- BEGIN memory/HANDOFF.md ---\n%s\n"
-        "--- END memory/HANDOFF.md ---" % (NOTE_HEADER, meta_note, note)
-    )
+    meta_note = (" (chat metadata unavailable; verify this is the Home Chat)"
+                 if home_chat is None else "")
+    context = ("%s%s:\n\n--- BEGIN memory/HANDOFF.md ---\n%s\n"
+               "--- END memory/HANDOFF.md ---" % (NOTE_HEADER, meta_note, note))
     return {"hookSpecificOutput": {"hookEventName": "SessionStart",
                                    "additionalContext": context}}
 
@@ -156,28 +147,60 @@ def _segment_invokes_new_chat(segment, orca_names):
     return pos[:2] == ["bot", "new-chat"]
 
 
+def _split_shell_segments(command):
+    """Split a shell command into unquoted word lists per operator segment."""
+    segments, seg, cur = [], [], []
+    in_word, quote, i, n = False, None, 0, len(command)
+    while i < n:
+        ch = command[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            elif quote == '"' and ch == "\\" and i + 1 < n and command[i + 1] in ('"', "\\", "$", "`", "\n"):
+                if command[i + 1] != "\n":
+                    cur.append(command[i + 1])
+                i += 1
+            else:
+                cur.append(ch)
+        elif ch in _DELIMS:
+            if in_word:
+                seg.append("".join(cur))
+                cur, in_word = [], False
+            if ch in OPERATORS and seg:
+                segments.append(seg)
+                seg = []
+        elif ch == "#" and not in_word:
+            nl = command.find("\n", i + 1)
+            i = n if nl == -1 else nl - 1
+        elif ch == "\\":
+            if i + 1 >= n:
+                break
+            if command[i + 1] != "\n":
+                cur.append(command[i + 1])
+                in_word = True
+            i += 1
+        elif ch in ("'", '"'):
+            quote, in_word = ch, True
+        else:
+            cur.append(ch)
+            in_word = True
+        i += 1
+    if quote is not None:
+        return None
+    if in_word:
+        seg.append("".join(cur))
+    return segments + ([seg] if seg else [])
+
+
 def invokes_bot_new_chat(command):
     """True when a shell command segment invokes `orca bot new-chat`."""
     if not isinstance(command, str) or "new-chat" not in command:
         return False
-    lexer = shlex.shlex(command, posix=True, punctuation_chars="".join(OPERATORS))
-    lexer.whitespace = " \t\r"
-    lexer.commenters = ""
-    try:
-        tokens = list(lexer)
-    except ValueError:
+    segments = _split_shell_segments(command)
+    if segments is None:
         return False
-    orca_cmd = os.environ.get("ORCA_CLI_COMMAND") or "orca"
-    orca_names = {"orca", Path(orca_cmd).name}
-    seg = []
-    for tok in tokens:
-        if tok and all(ch in OPERATORS for ch in tok):
-            if _segment_invokes_new_chat(seg, orca_names):
-                return True
-            seg = []
-        else:
-            seg.append(tok)
-    return _segment_invokes_new_chat(seg, orca_names)
+    orca_names = {"orca", Path(os.environ.get("ORCA_CLI_COMMAND") or "orca").name}
+    return any(_segment_invokes_new_chat(seg, orca_names) for seg in segments)
 
 
 def current_turn_info(transcript_path):

@@ -9,7 +9,8 @@ Run: ./hooks/bot-handover-selftest.py
 """
 import time
 
-from bot_handover_testkit import (HOUR, LIMIT, NEAR, T0, Env, asks_file,
+from bot_handover_testkit import (HOUR, LIMIT, NEAR, NEW_CHAT_MATCH_CASES,
+                                  NEW_CHAT_NOMATCH_CASES, T0, Env, asks_file,
                                   asks_new_chat, check, finish, load_hook)
 
 # Box 1: near the limit, chat old enough: short-layout handoff notice.
@@ -225,12 +226,18 @@ e_explicit = Env(LIMIT + 50000, chat_age_hours=5, prompt="Please run orca bot ne
 e_explicit.handoff()
 check("pre: explicit new-chat prompt passes immediately",
       e_explicit.run_pre("orca bot new-chat")[0] is None)
-for chained in ("echo hi && orca bot new-chat", "false || orca bot new-chat"):
+for cmd in NEW_CHAT_MATCH_CASES:
     e_ch = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
     e_ch.handoff()
-    dec_c, rsn_c = e_ch.run_pre(chained)
-    check("pre: chained %r blocks once with reply-first guard" % chained,
+    dec_c, rsn_c = e_ch.run_pre(cmd)
+    check("pre: match %r blocks once with reply-first guard" % cmd,
           dec_c == "deny" and "Reply-first guard:" in rsn_c, repr((dec_c, rsn_c)))
+e_allow = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+e_allow.handoff()
+for cmd in NEW_CHAT_NOMATCH_CASES:
+    dec_a, rsn_a = e_allow.run_pre(cmd)
+    check("pre: non-match %r is allowed" % cmd,
+          dec_a is None, repr((dec_a, rsn_a)))
 e.set_chat("side")
 check("pre: side chat is not blocked", e.run_pre("orca bot new-chat")[0] is None)
 

@@ -11,8 +11,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "agy"))
+sys.path.insert(0, str(ROOT / "hooks"))
 import install  # noqa: E402
 import rules  # noqa: E402
+from bot_handover_testkit import NEW_CHAT_MATCH_CASES, NEW_CHAT_NOMATCH_CASES  # noqa: E402
 
 with tempfile.TemporaryDirectory() as tmp_str:
     tmp = Path(tmp_str)
@@ -611,12 +613,18 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
         "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}},
     }, env_extra=orca_env) is None
-    for idx_c, chained in enumerate(("echo hi && orca bot new-chat", "false || orca bot new-chat")):
+    for idx_c, cmd in enumerate(NEW_CHAT_MATCH_CASES):
         pre_ch = hook("pre", {
             "conversationId": f"b2_ch_{idx_c}", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
-            "toolCall": {"name": "run_command", "args": {"CommandLine": chained}},
+            "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
         }, env_extra=orca_env)
-        assert pre_ch["decision"] == "deny" and "Reply-first guard:" in pre_ch["reason"], repr(pre_ch)
+        assert pre_ch is not None and pre_ch["decision"] == "deny" and "Reply-first guard:" in pre_ch["reason"], repr((cmd, pre_ch))
+    for cmd in NEW_CHAT_NOMATCH_CASES:
+        pre_ok = hook("pre", {
+            "conversationId": "b2_nomatch", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+        }, env_extra=orca_env)
+        assert pre_ok is None, repr((cmd, pre_ok))
 
     # SessionStart auto-injection in agy: normal, missing, empty, symlink rejected, oversized truncated, non-Home-Chat skipped, timeout fail-open.
     ss_norm = injected_text(hook("session-start", {"conversationId": "ss1", "cwd": str(bot_home)}, env_extra=orca_env))
