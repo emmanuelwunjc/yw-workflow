@@ -178,6 +178,44 @@ The `contexts` value must exactly match the job name GitHub shows in the
 Checks tab (e.g. `test (3.11)` for a matrixed job named `test`), not the
 workflow name.
 
+Note what `"enforce_admins": false` leaves open: it lets a repository admin
+push past required checks (with the remote printing "Bypassed rule
+violations" even though the API shows branch protection as configured). Set
+`"enforce_admins": true` when you want the gate to bind admins too. Keep
+`false` only as a deliberate, visible exception.
+
+End this step with a probe push to the protected branch. Use your real git
+identity, because a throwaway address once resolved to a stranger's GitHub
+account and credited them with the commit.
+
+```bash
+PRE_PROBE=$(git rev-parse origin/main)
+git switch -c probe/branch-protection origin/main
+git commit --allow-empty -m "chore: probe branch protection"
+git push origin HEAD:main
+```
+
+Confirm the remote refuses the push. When refused, clean up the local
+throwaway branch and commit:
+
+```bash
+git switch - && git branch -D probe/branch-protection
+```
+
+If the push is unexpectedly accepted, fix the protection payload first (for
+example, set `"enforce_admins": true` and re-apply it), delete the accepted
+probe commit from `main` (temporarily setting `"allow_force_pushes": true`
+if GitHub blocks the reset, then restoring `false`), and remove the local
+probe branch:
+
+```bash
+git push --force-with-lease origin "$PRE_PROBE:main"
+git switch - && git branch -D probe/branch-protection
+```
+
+If rewriting `main` is off the table for a non-empty probe commit, run
+`git revert --no-edit <probe-sha>` on a new branch and merge it through a PR.
+
 ## Step 6: Scope discipline
 
 If the repo already has an open, unrelated PR in flight, put this hygiene
