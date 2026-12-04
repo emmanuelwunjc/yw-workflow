@@ -655,10 +655,59 @@ def main():
         assert (bot_b / ".agents" / "bot_hook.py").read_text(encoding="utf-8") == custom_bh, "customized bot_hook.py must stay untouched"
         assert (bot_a / "MEMORY.md").read_text(encoding="utf-8") == "Use AskUserQuestion here.\n", "MEMORY.md must never be auto-edited"
 
-        # Agents scope detects hardcoded --agent claude in bot-alpha start.sh.
+        # Agents scope detects hardcoded --agent claude in bot-alpha start.sh and audits
+        # automations against real tools/yw_models.py + tools/models.json.
         r_agents = run_sync(["--check", "--scope", "agents", "--config", str(conf_path), "--json"], env_scoped, check_code=1)
         agents_rep = json.loads(r_agents.stdout)
-        assert any(u["unit"] == "start-scripts" and u["status"] == "drift" for u in agents_rep["units"])
+        agents_by_name = {u["unit"]: u for u in agents_rep["units"]}
+        assert agents_by_name["yw-models"]["status"] == "in_sync"
+        assert "loaded tools/yw_models.py" in agents_by_name["yw-models"]["detail"]
+        assert agents_by_name["start-scripts"]["status"] == "drift"
+        # Default preset in tools/models.json is claude, so the antigravity automation drifts.
+        assert agents_by_name["automations"]["status"] == "drift"
+        assert "Daily (antigravity != claude)" in agents_by_name["automations"]["detail"]
+
+        # Switching temp HOME to the agy-week preset aligns the antigravity automation.
+        yw_state = home / ".yw-models.json"
+        yw_state.write_text(json.dumps({"preset": "agy-week"}), encoding="utf-8")
+        r_agents_agy = run_sync(["--check", "--scope", "agents", "--config", str(conf_path), "--json"], env_scoped, check_code=1)
+        agents_agy_by_name = {u["unit"]: u for u in json.loads(r_agents_agy.stdout)["units"]}
+        assert agents_agy_by_name["automations"]["status"] == "in_sync", agents_agy_by_name["automations"]
+        yw_state.unlink()
+
+        # Regression: raw tools/models.json fallback (top-level roles is a list) must resolve
+        # presets[default_preset] and plan_agents must never crash on a list-valued roles field.
+        agy_dir = str(ROOT / "agy")
+        if agy_dir not in sys.path:
+            sys.path.insert(0, agy_dir)
+        import sync_scopes
+        raw_catalog = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))
+        assert isinstance(raw_catalog["roles"], list), "tools/models.json top-level roles must stay covered as a list"
+        fallback_preset = sync_scopes._active_preset_summary(object())
+        assert isinstance(fallback_preset, dict) and isinstance(fallback_preset.get("roles"), dict)
+        assert isinstance(fallback_preset["roles"].get("bot"), dict)
+        # Also exercise plan_agents when _active_preset_summary returns a raw catalog dict directly.
+        orig_summary = sync_scopes._active_preset_summary
+        orig_auto = os.environ.get("ORCA_AUTOMATIONS_JSON")
+        orig_bots = os.environ.get("ORCA_BOTS_JSON")
+        try:
+            sync_scopes._active_preset_summary = lambda _m: raw_catalog
+            os.environ["ORCA_AUTOMATIONS_JSON"] = env_scoped["ORCA_AUTOMATIONS_JSON"]
+            os.environ["ORCA_BOTS_JSON"] = env_scoped["ORCA_BOTS_JSON"]
+            raw_plan = sync_scopes.plan_agents({}, {}, bots_list=[])
+            raw_units = {u["unit"]: u for u in raw_plan["units"]}
+            assert raw_units["automations"]["status"] == "drift"
+            assert "Daily (antigravity != claude)" in raw_units["automations"]["detail"]
+        finally:
+            sync_scopes._active_preset_summary = orig_summary
+            if orig_auto is None:
+                os.environ.pop("ORCA_AUTOMATIONS_JSON", None)
+            else:
+                os.environ["ORCA_AUTOMATIONS_JSON"] = orig_auto
+            if orig_bots is None:
+                os.environ.pop("ORCA_BOTS_JSON", None)
+            else:
+                os.environ["ORCA_BOTS_JSON"] = orig_bots
 
         # Repos scope records baseline hashes, flags unbridged skill & broken symlink, and catches divergence.
         run_sync(["--apply", "--scope", "repos", "--config", str(conf_path)], env_scoped, check_code=0)

@@ -473,7 +473,13 @@ def _active_preset_summary(yw_models):
     """Extract active preset metadata from yw_models defensively."""
     if yw_models is None:
         return None
-    for fn_name in ("active_preset", "get_active_preset", "load_active_preset", "current_preset"):
+    for fn_name in (
+        "load_effective",
+        "active_preset",
+        "get_active_preset",
+        "load_active_preset",
+        "current_preset",
+    ):
         fn = getattr(yw_models, fn_name, None)
         if callable(fn):
             try:
@@ -483,7 +489,13 @@ def _active_preset_summary(yw_models):
     models_json = REPO_ROOT / "tools" / "models.json"
     if models_json.is_file():
         try:
-            return json.loads(models_json.read_text(encoding="utf-8"))
+            raw = json.loads(models_json.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                presets_map = raw.get("presets")
+                default_name = raw.get("default_preset")
+                if isinstance(presets_map, dict) and isinstance(presets_map.get(default_name), dict):
+                    return presets_map[default_name]
+                return raw
         except (OSError, ValueError):
             pass
     return None
@@ -556,14 +568,21 @@ def plan_agents(conf, state, bots_list=None):
         summary = ", ".join(f"{k}={v}" for k, v in sorted(by_agent.items())) or "none"
         expected_bot_agent = None
         if isinstance(preset, dict):
-            # Support either direct role dict or presets map.
-            roles = preset.get("roles") or {}
-            if isinstance(roles.get("bot"), dict):
-                expected_bot_agent = roles["bot"].get("agent")
+            # Support either a resolved effective preset or a raw presets catalog.
+            roles = preset.get("roles")
+            if not isinstance(roles, dict):
+                presets_map = preset.get("presets")
+                default_name = preset.get("default_preset")
+                if isinstance(presets_map, dict) and isinstance(presets_map.get(default_name), dict):
+                    roles = presets_map[default_name].get("roles")
+            if isinstance(roles, dict):
+                role_cfg = roles.get("automation") if isinstance(roles.get("automation"), dict) else roles.get("bot")
+                if isinstance(role_cfg, dict):
+                    expected_bot_agent = role_cfg.get("agent")
         mismatched = []
         if expected_bot_agent:
             for item in autos:
-                if item.get("enabled", True) and item.get("bot"):
+                if isinstance(item, dict) and item.get("enabled", True) and item.get("bot"):
                     aid = str(item.get("agentId") or item.get("agent") or "")
                     if aid and aid != expected_bot_agent:
                         mismatched.append(f"{item.get('name') or item.get('id')} ({aid} != {expected_bot_agent})")
