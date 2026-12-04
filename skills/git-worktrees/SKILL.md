@@ -102,7 +102,7 @@ A squash-merge leaves the source branch unmarked as merged, so `git branch
 Every concurrent branch that appended to the handoff log hit a merge conflict in it, so the
 owner moved the notes on 2026-09-21. Any other branch writes what the next session needs
 in a `## Handoff notes` section of its PR body. After the merges, one handoff
-pass on a `docs/handoff-*` branch copies those notes into the log. The session
+pass on a `docs/handoff-*` branch sends each note to its home. The session
 that merges the PRs runs that pass before it stops. The steps and the command
 that collects the notes are in `/yw-workflow:handoff`.
 One exception: a change to the Start here block itself edits the file on

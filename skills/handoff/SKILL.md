@@ -161,10 +161,12 @@ within hours. Derive them with `gh issue list` and the scripts in the repo.
      command or link, per the owner-step rule in `/yw-workflow:need-me`.
   3. A recount command beside every number, e.g. `4 open (gh issue list
      --label handoff | wc -l)`. A bare number is a claim nobody can check.
-- **Judgment, never derivable state.** Why a decision went the way it did,
-  what was deliberately not done, which alternative lost and on what
-  grounds, which trap cost an hour. Counts, SHAs and issue tallies belong
-  to the commands that derive them.
+- **Judgment, never derivable state.** Decisions that pass the three tests
+  go to ADRs (`docs/adr/`). Traps go to `housekeeping` tickets or
+  `LESSONS.md`. `## Now` keeps what steers current work: what was
+  deliberately not done and why, current choices without an ADR, and
+  which command recounts what. Counts, SHAs and issue tallies belong to
+  the commands that derive them.
 - **`## Read next` is the way into the history.** It is the last part of
   the file, and it lists these three, as is:
 
@@ -214,7 +216,7 @@ that merges the PRs runs it before it stops.
 
    | The line is | It goes to |
    |---|---|
-   | a decision that is hard to reverse, surprising without context, and the result of a real trade-off (all three) | a new `docs/adr/NNNN-slug.md` |
+   | a decision that is hard to reverse, surprising without context, and the result of a real trade-off (all three) | a new `docs/adr/NNNN-slug.md`, in the format of `ADR-FORMAT.md` in `/mattpocock-skills:domain-modeling` (make `docs/adr/` only with its first ADR) |
    | a fact about now | the file that holds it: `## Now`, a skill, or `GLOSSARY.md` |
    | a trap that a mechanism can fix (a hook, a check, a config) | a `housekeeping` ticket |
    | a habit, a trap only a person can avoid | `LESSONS.md` |

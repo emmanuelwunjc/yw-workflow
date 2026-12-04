@@ -11,7 +11,7 @@ that only a handoff branch edits docs/HANDOFF.md, because every concurrent
 branch that appended to it hit a merge conflict there. Any other branch writes
 its notes in a
 "## Handoff notes" section of its PR body. After merges, one handoff pass on a
-docs/handoff-* branch copies those notes into the log.
+docs/handoff-* branch sends each note to its home.
 
 That rule was prose. On 2026-08-05 a session merged five PRs, filed sixteen
 issues and made a dozen judgment calls before anyone asked whether a handoff
@@ -172,7 +172,7 @@ def branch_notes(touched_handoff: bool, real: bool, ref: str, detached: bool) ->
         f"this branch's PR body, now, while you still remember why: decisions "
         f"and why, what was deliberately not done, which alternative lost, what "
         f"trap cost time. No test counts, no SHAs. After merge, a handoff pass "
-        f"on a {HANDOFF_BRANCH_PREFIX}* branch copies it into {HANDOFF}.\n"
+        f"on a {HANDOFF_BRANCH_PREFIX}* branch sends each note to its home.\n"
         f"Deliberate skip: SKIP_HANDOFF_CHECK=1\n"
     )
 
