@@ -206,10 +206,11 @@ Wire them in one place only. Wiring a hook here and in
 
 ## Model presets
 
-One config file ([`tools/models.json`](tools/models.json)) maps each role (`bot`,
-`plan`, `grill`, `worker`, `reviewer`, `subagent`, `automation`) to its `agent`,
-`model`, `effort` and `surface`, under named presets (`claude` and `agy-week`).
-User state lives in `~/.yw-models.json`.
+One config file ([`tools/models.json`](tools/models.json)) maps each role (`cli`,
+`orchestrator`, `bot`, `plan`, `grill`, `worker`, `reviewer`, `subagent`,
+`automation`) to its `agent`, `model`, `effort` and `surface`, under named
+presets (`claude` and `agy-week`), plus allowed effort tiers and interactive
+CLI target mappings. User state lives in `~/.yw-models.json`.
 
 Use `tools/yw-models` (symlink it to `~/.local/bin/yw-models` to put it on
 `PATH`):
@@ -217,14 +218,22 @@ Use `tools/yw-models` (symlink it to `~/.local/bin/yw-models` to put it on
 ```bash
 yw-models show
 yw-models use agy-week --until 2026-12-07
-yw-models use claude
+yw-models use claude --dry-run
 yw-models set worker claude sonnet - terminal
+yw-models tier orchestrator high
+yw-models reset worker
+yw-models reset
 ```
 
-`yw-models use` writes `~/.yw-models.json`, updates Orca bot automations that run
-in a new chat, and prints the bot settings steps Orca has no CLI for.
-`hooks/model-rule.py` and the loop start scripts (`orca/loop/start.sh`,
-`orca/loop/start-grill.sh`) read the same module (`tools/yw_models.py`).
+`yw-models use` writes `~/.yw-models.json`, syncs the `cli` role to
+`~/.claude/settings.json` or `~/.gemini/antigravity-cli/settings.json` (with
+JSON validation, at most one `.bak-YYYY-MM-DD` backup per day, and unrelated
+keys preserved), updates Orca bot automations that run in a new chat, and
+prints the manual Orca UI steps for bot settings (`orca bot` has no edit CLI).
+`use`, `set`, `tier` and `reset` all support `--dry-run`.
+`hooks/model-rule.py` (for both Claude Code and agy payloads) and the loop
+start scripts (`orca/loop/start.sh`, `orca/loop/start-grill.sh`) read the same
+module (`tools/yw_models.py`).
 
 ## Checks
 

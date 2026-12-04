@@ -12,25 +12,42 @@ them with `yw-models`:
 yw-models show
 yw-models use claude
 yw-models use agy-week --until 2026-12-07
+yw-models use agy-week --dry-run
 yw-models set worker claude sonnet - terminal
+yw-models tier orchestrator high
+yw-models reset worker
+yw-models reset
 ```
 
-Each preset maps seven roles (`bot`, `plan`, `grill`, `worker`, `reviewer`,
-`subagent`, `automation`) to `agent`, `model`, `effort` and `surface`:
+Each preset maps nine roles (`cli`, `orchestrator`, `bot`, `plan`, `grill`,
+`worker`, `reviewer`, `subagent`, `automation`) to `agent`, `model`, `effort`
+and `surface`:
 
-- `claude`: bots on Opus chat, `plan` and `grill` on Opus terminal, `worker`,
-  `reviewer` and `subagent` on Sonnet terminal, and bot automations follow their
-  bot (`--agent bot`).
-- `agy-week`: bot Matteo Wu stays on Claude Opus, Claude Code subagents stay on
-  Claude (Sonnet, and Opus for `Plan`), and every other role runs Antigravity
-  `gemini-4-neon` at `high` effort.
+- `claude`: bots on Opus chat, `cli`, `orchestrator`, `plan` and `grill` on
+  Opus terminal, `worker`, `reviewer` and `subagent` on Sonnet terminal, and
+  bot automations follow their bot (`--agent bot`).
+- `agy-week`: Claude Code subagents stay on Claude (Sonnet, and Opus for
+  `Plan`), per-bot exceptions configured in `tools/models.json` keep their own
+  spec, and every other role runs Antigravity `gemini-4-neon` at `high` effort.
 
-Workspace names map to roles: `plan-...` is `plan`, `grill-...` is `grill`,
-`review-...` is `reviewer`, `loop-...` accepts `worker` or `reviewer`, and every
-other workspace is `worker`. A model alias (e.g. `sonnet`) also accepts a full
-id of its family (`claude-sonnet-...`). When `--until YYYY-MM-DD` is set, the
-hook and start scripts fall back to the earlier preset on that date; run
-`yw-models use <preset>` then to update Orca automations and bot settings.
+`yw-models` also syncs the `cli` role to `~/.claude/settings.json` or
+`~/.gemini/antigravity-cli/settings.json` (using display model mappings from
+`tools/models.json`), validates target JSON before writing, creates at most one
+`<file>.bak-YYYY-MM-DD` backup per day, preserves unrelated keys (including
+billing flags), and skips unchanged writes. `use`, `set`, `tier` and `reset`
+all accept `--dry-run`.
+
+Workspace names map to roles: `orchestrator-...`, `orch-...`, `coordinator-...`
+and `coord-...` are `orchestrator`, `cli-...` is `cli`, `plan-...` is `plan`,
+`grill-...` is `grill`, `review-...` is `reviewer`, `loop-...` accepts `worker`
+or `reviewer`, and every other workspace is `worker`. A model alias (e.g.
+`sonnet`) also accepts a full id of its family (`claude-sonnet-...`). The hook
+accepts both Claude Code payloads (`Bash`, `Monitor`, `Agent`) and agy payloads
+(`run_command`, `manage_task` with `Action="send_input"`, `send_command_input`,
+`invoke_subagent`), supports `--agy` JSON output, and exports `evaluate()` and
+`check_agy()` for `agy/hook.py`. When `--until YYYY-MM-DD` is set, the hook and
+start scripts fall back to the earlier preset on that date; run `yw-models use
+<preset>` then to update CLI defaults, Orca automations and bot settings.
 Switch the hook off with `[rules] model_rule = false` in `~/.handrail.toml`.
 
 ## Hooks

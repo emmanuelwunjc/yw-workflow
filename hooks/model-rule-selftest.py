@@ -5,8 +5,10 @@ A fake `orca` on PATH answers `automations list` and `bot list`, and HOME is a
 temp folder, so the defaults apply unless a case writes ~/.yw-models.json or
 ~/.handrail.toml. Nothing real starts.
 """
+import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -94,6 +96,14 @@ BASH = [
     ("opus worker", BLOCK, CREATE % ("loop-1", PLAN)),
     ("opus grill", ALLOW, CREATE % ('"grill-$t-x"', PLAN)),
     ("opus plan", ALLOW, CREATE % ("plan-x", PLAN)),
+    ("opus orchestrator", ALLOW, CREATE % ("orchestrator-1", PLAN)),
+    ("opus orch prefix", ALLOW, CREATE % ("orch-release", PLAN)),
+    ("opus coordinator prefix", ALLOW, CREATE % ("coordinator-1", PLAN)),
+    ("opus coord prefix", ALLOW, CREATE % ("coord-1", PLAN)),
+    ("sonnet orchestrator blocked", BLOCK, CREATE % ("orchestrator-1", OK)),
+    ("sonnet coord prefix blocked", BLOCK, CREATE % ("coord-1", OK)),
+    ("opus cli", ALLOW, CREATE % ("cli-session", PLAN)),
+    ("sonnet cli blocked", BLOCK, CREATE % ("cli-session", OK)),
     ("sonnet review", ALLOW, CREATE % ("review-42", OK)),
     ("opus review", BLOCK, CREATE % ("review-42", PLAN)),
     ("sonnet grill", BLOCK, CREATE % ("grill-4", OK)),
@@ -151,6 +161,12 @@ AGY_BASH = [
     ("wrong agent with matching agy flags", BLOCK, "orca worktree create --name w-1 --agent claude " + AGY),
     ("plan on agy", ALLOW, CREATE_AGY % ("plan-1", AGY)),
     ("plan on opus blocked in agy-week", BLOCK, CREATE % ("plan-1", PLAN)),
+    ("orchestrator on agy", ALLOW, CREATE_AGY % ("orchestrator-1", AGY)),
+    ("orchestrator on opus blocked in agy-week", BLOCK, CREATE % ("orchestrator-1", PLAN)),
+    ("coord on agy", ALLOW, CREATE_AGY % ("coord-1", AGY)),
+    ("coord on opus blocked in agy-week", BLOCK, CREATE % ("coord-1", PLAN)),
+    ("cli on agy", ALLOW, CREATE_AGY % ("cli-1", AGY)),
+    ("cli on opus blocked in agy-week", BLOCK, CREATE % ("cli-1", PLAN)),
     ("grill on agy", ALLOW, CREATE_AGY % ("grill-1", AGY)),
     ("review on agy", ALLOW, CREATE_AGY % ("review-1", AGY)),
     ("loop on agy", ALLOW, CREATE_AGY % ("loop-1", AGY)),
@@ -348,7 +364,6 @@ def main():
             if got.returncode != want or "Traceback" in got.stderr or (
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
                 failures.append("chat-role, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
-
         # A repo config cannot change the roles or disable model_rule
         state_file.unlink()
         repo = Path(tmp, "repo")
@@ -372,9 +387,167 @@ def main():
             if got.returncode != BLOCK or "Traceback" in got.stderr:
                 failures.append("bad state %r: want %d got %d %s" % (bad_state, BLOCK, got.returncode, got.stderr))
 
+        # agy-shaped payloads (run_command, manage_task send_input, send_command_input, invoke_subagent)
+        # plus --agy JSON mode and direct Python check_agy() entry point
+        state_file.unlink()
+        ywm("use", "agy-week", "--no-automations")
+        ywm("tier", "orchestrator", "low")
+
+        def run_raw(payload, extra_args=(), cwd=tmp):
+            return subprocess.run([sys.executable, HOOK, *extra_args], env=env, capture_output=True, text=True,
+                                  cwd=cwd, input=json.dumps(payload))
+
+        agy_payload_cases = [
+            ("agy run_command bad claude worker", BLOCK,
+             {"toolCall": {"name": "run_command", "args": {"CommandLine": CREATE % ("w-1", OK), "Cwd": tmp}}}),
+            ("agy run_command good agy worker", ALLOW,
+             {"toolCall": {"name": "run_command", "args": {"CommandLine": CREATE_AGY % ("w-1", AGY), "Cwd": tmp}}}),
+            ("agy run_command orchestrator respects tier low", ALLOW,
+             {"toolCall": {"name": "run_command", "args": {
+                 "CommandLine": CREATE_AGY % ("orchestrator-1", "--model gemini-4-neon --effort low --surface terminal"),
+                 "Cwd": tmp}}}),
+            ("agy run_command orchestrator blocks high when tiered low", BLOCK,
+             {"toolCall": {"name": "run_command", "args": {"CommandLine": CREATE_AGY % ("orchestrator-1", AGY), "Cwd": tmp}}}),
+            ("agy run_command non-orca allowed", ALLOW,
+             {"toolCall": {"name": "run_command", "args": {"CommandLine": "git status", "Cwd": tmp}}}),
+            ("agy manage_task send_input blocks bad worker-start", BLOCK,
+             {"toolCall": {"name": "manage_task", "args": {
+                 "Action": "send_input", "TaskId": "t1",
+                 "Input": "orca orchestration worker-start --spec x"}}}),
+            ("agy manage_task list allowed", ALLOW,
+             {"toolCall": {"name": "manage_task", "args": {"Action": "list"}}}),
+            ("agy send_command_input blocks bad create", BLOCK,
+             {"toolCall": {"name": "send_command_input", "args": {"Input": CREATE % ("w-1", OK)}}}),
+            ("agy invoke_subagent blocks fork", BLOCK,
+             {"toolCall": {"name": "invoke_subagent", "args": {"TypeName": "fork", "Role": "R", "Prompt": "p"}}}),
+            ("agy invoke_subagent allows inherit under claude subagent role", ALLOW,
+             {"toolCall": {"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "inherit"}}}),
+        ]
+        for name, want, payload in agy_payload_cases:
+            got = run_raw(payload)
+            if got.returncode != want or "Traceback" in got.stderr:
+                failures.append("%s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+
+        # --agy mode prints JSON {"decision": "deny", "reason": ...} and exits 0
+        got_agy_mode = run_raw(agy_payload_cases[0][2], extra_args=("--agy",))
+        try:
+            parsed_agy = json.loads(got_agy_mode.stdout)
+        except ValueError:
+            parsed_agy = {}
+        if got_agy_mode.returncode != 0 or parsed_agy.get("decision") != "deny" or not parsed_agy.get("reason"):
+            failures.append("--agy deny output malformed: rc=%d out=%r err=%r" % (
+                got_agy_mode.returncode, got_agy_mode.stdout, got_agy_mode.stderr))
+        got_agy_ok = run_raw(agy_payload_cases[1][2], extra_args=("--agy",))
+        if got_agy_ok.returncode != 0 or got_agy_ok.stdout.strip():
+            failures.append("--agy allow output not empty: rc=%d out=%r" % (got_agy_ok.returncode, got_agy_ok.stdout))
+
+        # agy invoke_subagent enforces Model when subagent role uses antigravity
+        extra_cases = 0
+        ywm("set", "subagent", "antigravity", "flash")
+        for sub_name, sub_want, sub_args in (
+            ("flash blocks pro", BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "pro"}),
+            ("flash blocks omitted Model (defaults inherit)", BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p"}),
+            ("flash allows flash", ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "flash"}),
+        ):
+            extra_cases += 1
+            got_sub = run_raw({"toolCall": {"name": "invoke_subagent", "args": sub_args}})
+            if got_sub.returncode != sub_want or "Traceback" in got_sub.stderr:
+                failures.append("agy invoke_subagent %s: want %d got %d %s" % (
+                    sub_name, sub_want, got_sub.returncode, got_sub.stderr.strip()))
+
+        # agy_subagent_models mapping for gemini-4-neon -> ["inherit", "pro"] and omitted Model -> "inherit"
+        ywm("set", "subagent", "antigravity", "gemini-4-neon")
+        for sub_name, sub_want, sub_args in (
+            ("gemini-4-neon allows pro", ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "pro"}),
+            ("gemini-4-neon allows inherit", ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "inherit"}),
+            ("gemini-4-neon allows omitted Model (defaults inherit)", ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p"}),
+            ("gemini-4-neon blocks flash", BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "flash"}),
+            ("gemini-4-neon blocks flash_lite", BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "flash_lite"}),
+        ):
+            extra_cases += 1
+            got_sub = run_raw({"toolCall": {"name": "invoke_subagent", "args": sub_args}})
+            if got_sub.returncode != sub_want or "Traceback" in got_sub.stderr:
+                failures.append("agy invoke_subagent %s: want %d got %d %s" % (
+                    sub_name, sub_want, got_sub.returncode, got_sub.stderr.strip()))
+
+        # Callable check_agy() entry point for agy/hook.py
+        spec = importlib.util.spec_from_file_location("model_rule_mod", HOOK)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        extra_cases += 2
+        deny_res = mod.check_agy(agy_payload_cases[0][2], home=tmp)
+        allow_res = mod.check_agy(agy_payload_cases[1][2], home=tmp)
+        if not (isinstance(deny_res, dict) and deny_res.get("decision") == "deny"):
+            failures.append("check_agy deny failed: %r" % (deny_res,))
+        if allow_res is not None:
+            failures.append("check_agy allow failed: %r" % (allow_res,))
+
+        # --agy and check_agy() fail closed on invalid JSON, non-object JSON, and malformed toolCall/args
+        def run_text(raw_text, extra_args=("--agy",), hook_path=HOOK):
+            return subprocess.run([sys.executable, hook_path, *extra_args], env=env,
+                                  capture_output=True, text=True, cwd=tmp, input=raw_text)
+
+        def check_agy_deny(label, proc):
+            nonlocal extra_cases
+            extra_cases += 1
+            try:
+                parsed = json.loads(proc.stdout)
+            except ValueError:
+                parsed = {}
+            if (proc.returncode != 0 or "Traceback" in proc.stderr
+                    or parsed.get("decision") != "deny" or not parsed.get("reason")):
+                failures.append("--agy fail-closed %s: rc=%d out=%r err=%r" % (
+                    label, proc.returncode, proc.stdout, proc.stderr))
+
+        check_agy_deny("invalid JSON", run_text("{not valid json"))
+        malformed_payloads = [
+            ("null JSON", None),
+            ("list JSON", []),
+            ("string JSON", "hello"),
+            ("int JSON", 42),
+            ("missing toolCall", {}),
+            ("non-dict toolCall", {"toolCall": "run_command"}),
+            ("null toolCall", {"toolCall": None}),
+            ("missing toolCall.name", {"toolCall": {"args": {}}}),
+            ("non-dict toolCall.args string", {"toolCall": {"name": "run_command", "args": "bad"}}),
+            ("non-dict toolCall.args list", {"toolCall": {"name": "run_command", "args": []}}),
+        ]
+        for label, bad_payload in malformed_payloads:
+            check_agy_deny(label, run_text(json.dumps(bad_payload)))
+            extra_cases += 1
+            res = mod.check_agy(bad_payload, home=tmp)
+            if not (isinstance(res, dict) and res.get("decision") == "deny" and res.get("reason")):
+                failures.append("check_agy fail-closed %s: got %r" % (label, res))
+
+        # Corrupt and missing tools/models.json fail closed with deny JSON and no traceback
+        iso = Path(tmp, "corrupt_repo")
+        (iso / "hooks").mkdir(parents=True)
+        (iso / "tools").mkdir(parents=True)
+        shutil.copy2(HOOK, iso / "hooks" / "model-rule.py")
+        shutil.copy2(ROOT / "hooks" / "handrail_config.py", iso / "hooks" / "handrail_config.py")
+        shutil.copy2(ROOT / "tools" / "yw_models.py", iso / "tools" / "yw_models.py")
+        (iso / "tools" / "models.json").write_text("{corrupt catalog", encoding="utf-8")
+        check_agy_deny(
+            "corrupt models.json",
+            run_text(json.dumps(agy_payload_cases[1][2]), hook_path=str(iso / "hooks" / "model-rule.py")),
+        )
+        orig_data_file = mod.yw_models.DATA_FILE
+        try:
+            for label, bad_file in (
+                ("corrupt models.json", iso / "tools" / "models.json"),
+                ("missing models.json", iso / "tools" / "missing-models.json"),
+            ):
+                extra_cases += 1
+                mod.yw_models.DATA_FILE = bad_file
+                res = mod.check_agy(agy_payload_cases[1][2], home=tmp)
+                if not (isinstance(res, dict) and res.get("decision") == "deny" and res.get("reason")):
+                    failures.append("check_agy %s: got %r" % (label, res))
+        finally:
+            mod.yw_models.DATA_FILE = orig_data_file
+
     for line in failures:
         print("FAIL " + line)
-    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 16
+    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 16 + len(agy_payload_cases) + 2 + extra_cases
     print("%d of %d cases pass" % (total - len(failures), total))
     sys.exit(1 if failures else 0)
 

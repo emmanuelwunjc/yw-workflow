@@ -1,6 +1,8 @@
 {
   "default_preset": "claude",
   "roles": [
+    "cli",
+    "orchestrator",
     "bot",
     "plan",
     "grill",
@@ -9,11 +11,76 @@
     "subagent",
     "automation"
   ],
+  "efforts": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+  ],
+  "cli_targets": {
+    "claude": {
+      "path": "~/.claude/settings.json",
+      "model_key": "model",
+      "effort_key": "effortLevel",
+      "display_models": {},
+      "display_effort_labels": {}
+    },
+    "antigravity": {
+      "path": "~/.gemini/antigravity-cli/settings.json",
+      "model_key": "model",
+      "effort_key": "",
+      "display_models": {
+        "gemini-4-neon": {
+          "": "Gemini 4 Neon",
+          "low": "Gemini 4 Neon (Low)",
+          "medium": "Gemini 4 Neon (Medium)",
+          "high": "Gemini 4 Neon (High)",
+          "xhigh": "Gemini 4 Neon (Extra High)"
+        }
+      },
+      "display_effort_labels": {
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Extra High"
+      }
+    }
+  },
+  "agy_subagent_models": {
+    "gemini-4-neon": [
+      "inherit",
+      "pro"
+    ],
+    "pro": [
+      "pro"
+    ],
+    "flash": [
+      "flash"
+    ],
+    "flash_lite": [
+      "flash_lite"
+    ],
+    "inherit": [
+      "inherit"
+    ]
+  },
   "presets": {
     "claude": {
-      "description": "Bots Opus chat, plan and grill Opus terminal, rest Sonnet terminal.",
+      "description": "Bots Opus chat, cli/orchestrator/plan/grill Opus terminal, rest Sonnet terminal.",
       "automations_follow_bot": true,
       "roles": {
+        "cli": {
+          "agent": "claude",
+          "model": "opus",
+          "effort": "",
+          "surface": "terminal"
+        },
+        "orchestrator": {
+          "agent": "claude",
+          "model": "opus",
+          "effort": "",
+          "surface": "terminal"
+        },
         "bot": {
           "agent": "claude",
           "model": "opus",
@@ -71,6 +138,18 @@
       "description": "Matteo Wu on Claude Opus. Every other role on Antigravity gemini-4-neon high.",
       "automations_follow_bot": false,
       "roles": {
+        "cli": {
+          "agent": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "surface": "terminal"
+        },
+        "orchestrator": {
+          "agent": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "surface": "terminal"
+        },
         "bot": {
           "agent": "antigravity",
           "model": "gemini-4-neon",
