@@ -462,11 +462,14 @@ def post(data):
 
 def _read_jsonl(path):
     steps = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        try:
-            steps.append(json.loads(line))
-        except ValueError:
-            continue
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                steps.append(obj)
     return steps
 
 
@@ -649,7 +652,7 @@ def _is_turn_start(data):
     if isinstance(transcript, str) and transcript and os.path.isfile(transcript):
         try:
             steps = _read_jsonl(transcript)
-        except OSError:
+        except (OSError, ValueError):
             steps = []
         last_user = -1
         last_planner = -1

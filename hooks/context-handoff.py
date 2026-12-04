@@ -159,7 +159,8 @@ def _agy_default_window():
     root = Path(__file__).resolve().parent.parent
     harness_path = os.environ.get("YW_AGY_HARNESS_CONFIG") or (root / "agy" / "harness.json")
     doc = _read_json_quiet(harness_path)
-    win = (doc.get("context_handoff") or {}).get("antigravity_default_window")
+    cfg = doc.get("context_handoff")
+    win = cfg.get("antigravity_default_window") if isinstance(cfg, dict) else None
     return win if _is_pos_int(win) else None
 
 
@@ -314,7 +315,7 @@ def context_tokens(path):
         lines = fh.read().splitlines()
     for raw in reversed(lines):
         try:
-            entry = json.loads(raw)
+            entry = json.loads(raw.decode("utf-8", errors="replace"))
         except ValueError:
             continue
         found = _entry_usage(entry)
