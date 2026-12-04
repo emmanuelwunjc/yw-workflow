@@ -586,6 +586,67 @@ with tempfile.TemporaryDirectory() as tmp_str:
         assert hook(mode, {"conversationId": "f1", "cwd": str(repo), "transcriptPath": str(tmp / "nope.jsonl")}) == {}
         assert hook(mode, {"conversationId": "f1", "cwd": str(repo), "transcriptPath": str(bad_tr)}) == {}
 
+    # Issue #421: invalid UTF-8 bytes and malformed/non-dict JSONL lines do not drop notices or Stop checks.
+    utf8_tr = tmp / "utf8_ctx.jsonl"
+    utf8_tr.write_bytes(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}).encode("utf-8") + b"\n"
+        + b"\xff\xfe{not json\n"
+        + b"123\n"
+        + agy_usage_line(300_000).encode("utf-8") + b"\n"
+        + b'{"type": "USER_INPUT", "content": "hi\xff"}\n'
+    )
+    utf8_pre = hook("pre-invocation", {
+        "conversationId": "u1", "cwd": str(repo), "transcriptPath": str(utf8_tr), "invocationNum": 1,
+    })
+    assert "Wind down now" in injected_text(utf8_pre) and "300k" in injected_text(utf8_pre), f"expected wind-down with invalid UTF-8, got {utf8_pre!r}"
+
+    utf8_stop_tr = tmp / "utf8_stop.jsonl"
+    utf8_stop_tr.write_bytes(
+        json.dumps({"type": "USER_INPUT", "content": "q"}).encode("utf-8") + b"\n"
+        + b"\xff{bad\n"
+        + b"null\n"
+        + json.dumps({"type": "PLANNER_RESPONSE", "content": f"one {dash} two"}).encode("utf-8") + b"\n"
+    )
+    assert hook("stop", {
+        "conversationId": "u_stop_blk", "cwd": str(repo),
+        "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(utf8_stop_tr),
+    })["decision"] == "continue"
+
+    utf8_clean_tr = tmp / "utf8_stop_clean.jsonl"
+    utf8_clean_tr.write_bytes(
+        json.dumps({"type": "USER_INPUT", "content": "q"}).encode("utf-8") + b"\n"
+        + b"\xff{bad\n"
+        + json.dumps({"type": "PLANNER_RESPONSE", "content": "clean text."}).encode("utf-8") + b"\n"
+    )
+    assert hook("stop", {
+        "conversationId": "u_stop_ok", "cwd": str(repo),
+        "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(utf8_clean_tr),
+    }) == {"decision": ""}
+
+    # Issue #421: non-dict context_handoff in harness config does not break invocation notices via agy/hook.py.
+    paths_file = tmp / "plugin" / "paths.json"
+    saved_paths_text = paths_file.read_text(encoding="utf-8")
+    bad_harness = tmp / "bad_harness.json"
+    bad_harness.write_text(json.dumps({"context_handoff": "bad"}), encoding="utf-8")
+    bad_paths = json.loads(saved_paths_text)
+    bad_paths.pop("antigravity_default_window", None)
+    bad_paths["config_path"] = str(bad_harness)
+    paths_file.write_text(json.dumps(bad_paths), encoding="utf-8")
+    try:
+        claude_tr = tmp / "ctx_claude_421.jsonl"
+        claude_tr.write_text(
+            json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
+            + agy_usage_line(300_000, model="claude-opus-4-6") + "\n"
+            + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.1), "content": "next"}) + "\n",
+            encoding="utf-8",
+        )
+        bad_cfg_pre = hook("pre-invocation", {
+            "conversationId": "c421", "cwd": str(repo), "transcriptPath": str(claude_tr), "invocationNum": 1,
+        })
+        assert "Wind down now" in injected_text(bad_cfg_pre) and "300k" in injected_text(bad_cfg_pre), f"expected wind-down with non-dict context_handoff, got {bad_cfg_pre!r}"
+    finally:
+        paths_file.write_text(saved_paths_text, encoding="utf-8")
+
     # Stop fails open on invalid JSON stdin and on missing claude-md-guard.py.
     assert hook("stop", "{not json") == {"decision": ""}
     (tmp / "plugin" / "paths.json").write_text(json.dumps(
