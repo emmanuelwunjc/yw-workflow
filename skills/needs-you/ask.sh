@@ -85,6 +85,22 @@ args=()
 reason=""
 needs=0
 text=""
+comment_file_resolved=""
+
+read_comment_file() {
+  local f=$1
+  if [ "$f" = "-" ]; then
+    local tmp
+    tmp=$(mktemp)
+    tmps+=("$tmp")
+    cat > "$tmp"
+    f=$tmp
+  else
+    [ -f "$f" ] && [ -r "$f" ] || { echo "needs-you: cannot read --comment-file: $f" >&2; exit 1; }
+  fi
+  text+=" $(cat "$f")"
+  comment_file_resolved=$f
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -128,33 +144,21 @@ while [ $# -gt 0 ]; do
       ;;
     --comment-file)
       [ $# -ge 2 ] || { echo "needs-you: --comment-file needs a path" >&2; exit 2; }
-      f=$2
-      if [ "$f" = "-" ]; then
-        tmp=$(mktemp)
-        tmps+=("$tmp")
-        cat > "$tmp"
-        f=$tmp
-      else
-        [ -r "$f" ] || { echo "needs-you: cannot read --comment-file: $f" >&2; exit 1; }
-      fi
-      text+=" $(cat "$f")"
-      args+=("$1" "$f")
+      read_comment_file "$2"
+      args+=("$1" "$comment_file_resolved")
       shift 2
       continue
       ;;
     --comment-file=*)
-      f=${1#*=}
-      if [ "$f" = "-" ]; then
-        tmp=$(mktemp)
-        tmps+=("$tmp")
-        cat > "$tmp"
-        f=$tmp
-      else
-        [ -r "$f" ] || { echo "needs-you: cannot read --comment-file: $f" >&2; exit 1; }
-      fi
-      text+=" $(cat "$f")"
-      args+=("--comment-file=$f")
+      read_comment_file "${1#*=}"
+      args+=("--comment-file=$comment_file_resolved")
       shift
+      continue
+      ;;
+    --note|--note-file|--title|--description|--description-file|--done-means|--done-means-file|--reason|--reason-file|--option|--recommended|--expected-version|--file|--id|--pairing-code|--environment)
+      [ $# -ge 2 ] || { echo "needs-you: $1 needs a value" >&2; exit 2; }
+      args+=("$1" "$2")
+      shift 2
       continue
       ;;
   esac

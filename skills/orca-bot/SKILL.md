@@ -136,11 +136,15 @@ setup is a separate step.
 
 - **Needs you is for anything only the owner can do or decide.** That
   includes a physical act, e.g. running commands on the owner's machine or a
-  step in a web console. Waiting is only for a wait outside the bot, its
-  workers and the owner, e.g. a CI run or a reply from another team. A
-  reminder adds a comment to the item and never changes its status. Source:
-  owner, 2026-11-24: a daily reminder moved 5 owner-blocked items from Needs
-  you to Waiting, and the owner had to ask where they were.
+  step in a web console. Set `Needs you` through
+  [skills/needs-you/ask.sh](../needs-you/ask.sh), which checks manual
+  owner-step keywords, and follow
+  [skills/needs-you/SKILL.md](../needs-you/SKILL.md), which holds the live
+  spend-limit procedure. Waiting is only for a wait outside the bot, its workers and the owner,
+  e.g. a CI run or a reply from another team. A reminder adds a comment to the
+  item and never changes its status. Source: owner, 2026-11-24: a daily reminder
+  moved 5 owner-blocked items from Needs you to Waiting, and the owner had to
+  ask where they were.
 - **Mark a finished item done in the same turn.** A PR merged or a ticket
   closed makes its item done at once. Never set it to Waiting to stop the
   "nothing is running" line. Source: owner, 2026-11-24.
