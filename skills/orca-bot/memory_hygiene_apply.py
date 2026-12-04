@@ -6,6 +6,7 @@ All MEMORY.md deletions run strictly via `orca bot memory forget --bot <name>
 refuse symlinks, never overwrite existing files, and preserve timestamps.
 """
 import json
+import math
 import os
 import stat
 import subprocess
@@ -29,29 +30,38 @@ _COUNT_OR_LIST_KEYS = (
 )
 
 
+_FALSE_STRINGS = frozenset({
+    "", "false", "no", "none", "null", "n", "off", "fail", "failed", "nan",
+})
+
+
+def _value_reports_failure(val):
+    if val is None:
+        return True
+    if isinstance(val, bool):
+        return not val
+    if isinstance(val, (int, float)):
+        return not math.isfinite(val) or val <= 0
+    if isinstance(val, (list, tuple, dict, set)):
+        return len(val) == 0
+    if isinstance(val, str):
+        text = val.strip().lower()
+        if text in _FALSE_STRINGS:
+            return True
+        try:
+            num = float(text)
+        except ValueError:
+            return False
+        return not math.isfinite(num) or num <= 0
+    return False
+
+
 def _dict_reports_failure(obj):
     if obj.get("error"):
         return True
-    for key in _STATUS_BOOL_KEYS:
-        if key in obj:
-            val = obj[key]
-            if val is False:
-                return True
-            if isinstance(val, (int, float)) and not isinstance(val, bool) and val <= 0:
-                return True
-    for key in _COUNT_OR_LIST_KEYS:
-        if key in obj:
-            val = obj[key]
-            if val is None:
-                return True
-            if isinstance(val, bool):
-                if val is False:
-                    return True
-                continue
-            if isinstance(val, (int, float)) and val <= 0:
-                return True
-            if isinstance(val, list) and not val:
-                return True
+    for key in _STATUS_BOOL_KEYS + _COUNT_OR_LIST_KEYS:
+        if key in obj and _value_reports_failure(obj[key]):
+            return True
     return False
 
 
