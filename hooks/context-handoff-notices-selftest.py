@@ -8,8 +8,9 @@ Run: ./hooks/context-handoff-notices-selftest.py
 """
 from context_handoff_testkit import (
     MIN, T0, Env, blocked, check, context, deadline, finish,
-    output, silent, warned)
+    output, silent, usage_line, user_line, warned)
 import json
+import os
 
 # --- thresholds and steps ------------------------------------------------
 e = Env()
@@ -268,5 +269,34 @@ check("in a plain folder the deadline notice names the skill with its plugin pre
       "load the yw-workflow:handoff skill" in text, True)
 check("in a plain folder the deadline notice never mentions a PR body",
       "PR body" not in text and "docs/handoff-" not in text, True)
+
+# --- issue #421: resilient config and transcript UTF-8 notices ---------------
+_saved_421 = {k: os.environ.get(k) for k in (
+    "YW_AGY_HARNESS_CONFIG", "YW_AGY_DEFAULT_WINDOW")}
+try:
+    e = Env()
+    bad_harness = e.tmp / "bad-harness.json"
+    bad_harness.write_text(json.dumps({"context_handoff": "bad"}))
+    os.environ["YW_AGY_HARNESS_CONFIG"] = str(bad_harness)
+    os.environ.pop("YW_AGY_DEFAULT_WINDOW", None)
+    r = e.at(300_000, now=T0)
+    check("non-dict context_handoff config still emits 300k wind-down notice",
+          warned(r) and "~300k" in context(r[1]), True)
+finally:
+    for _k, _v in _saved_421.items():
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+
+e = Env()
+e.transcript.write_bytes(
+    user_line().encode("utf-8") + b"\n"
+    + usage_line(300_000).encode("utf-8") + b"\n"
+    + b"\xff\xfe{broken\n"
+)
+r = e.run(now=T0)
+check("transcript with invalid UTF-8 line still emits 300k wind-down notice",
+      warned(r) and "~300k" in context(r[1]), True)
 
 finish("notices")
