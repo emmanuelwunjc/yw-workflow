@@ -776,4 +776,107 @@ grep -q $'\tmy git ws\tretire\t' "$sp_home/ledger.tsv" && { echo "FAIL CLOSE_FAI
 grep -q $'\tmy git ws\tclose-terminal\t\t'"$sp_sha"$'\tfailed\tstandalone\t-\t-$' "$sp_home/ledger.tsv" || { echo "FAIL CLOSE_FAIL ledger missing failed close for my git ws"; cat "$sp_home/ledger.tsv"; fail=1; }
 
 [ $fail = 0 ] && echo "ok standalone workspace names with spaces pass"
+
+# Regression tests: standalone --root nested workspaces, symlinked --root, and local-only repo REMOVE guard.
+ns_work="$work/nested"
+ns_root="$ns_work/real-root"
+ns_sym="$ns_work/sym-root"
+ns_home="$work/home-nested"
+ns_fix="$work/fix-nested"
+mkdir -p "$ns_root/sub/nested-ws" "$ns_root/sub/deep/deeper-ws" "$ns_root/sym-target-ws" \
+  "$ns_work/real-root-sibling/outside-ws" "$ns_home" "$ns_fix"
+ln -s "$ns_root" "$ns_sym"
+ln -s "$ns_root/sym-target-ws" "$ns_work/sym-single"
+
+jq -n --arg r "$ns_root" --arg sr "$ns_sym" --arg sib "$ns_work/real-root-sibling/outside-ws" '{result: {truncated: false, worktrees: [
+  {path: "\($r)/sub/nested-ws", botHome: false, isMainWorktree: false, workspaceStatus: "completed", liveTerminalCount: 1,
+   agents: [{address: "term_ns1", state: "done", children: []}]},
+  {path: "\($r)/sub/deep/deeper-ws", botHome: false, isMainWorktree: false, workspaceStatus: "completed", liveTerminalCount: 1,
+   agents: [{address: "term_ns2", state: "done", children: []}]},
+  {path: "\($sr)/sym-target-ws", botHome: false, isMainWorktree: false, workspaceStatus: "completed", liveTerminalCount: 1,
+   agents: [{address: "term_ns3", state: "done", children: []}]},
+  {path: $sib, botHome: false, isMainWorktree: false, workspaceStatus: "completed", liveTerminalCount: 1,
+   agents: [{address: "term_sib", state: "done", children: []}]}
+]}}' > "$ns_fix/ps.json"
+echo '{"result": {"scope": {"source": "all"}, "page": {"hasMore": false, "nextCursor": null}, "workers": []}}' > "$ns_fix/wl1.json"
+jq -n '{result: {messages: [
+  {type: "worker_done", from_handle: "term_ns1", subject: "done", body: "done", payload: null},
+  {type: "worker_done", from_handle: "term_ns2", subject: "done", body: "done", payload: null},
+  {type: "worker_done", from_handle: "term_ns3", subject: "done", body: "done", payload: null},
+  {type: "worker_done", from_handle: "term_sib", subject: "done", body: "done", payload: null}
+]}}' > "$ns_fix/inbox.json"
+
+run_ns() {
+  env -u PROJECTS_JSON PATH="$sa_bin:$PATH" FIX="$ns_fix" BOT_HOME="$ns_home" \
+    CLEANUP_LEDGER="$ns_home/ledger.tsv" bash "$dir/cleanup.sh" "$@"
+}
+
+rm -f "$CLOSE_LOG" "$ns_home/ledger.tsv"
+ns_dry=$(run_ns --standalone --root "$ns_root" 2>&1) || { echo "FAIL nested --root exited $?: $ns_dry"; fail=1; }
+for want_line in \
+  "CLOSE nested-ws (folder)" \
+  "CLOSE deeper-ws (folder)" \
+  "CLOSE sym-target-ws (folder)" \
+  "TOTAL 3 CLOSE, 0 KEEP, dry run"; do
+  grep -qxF "$want_line" <<<"$ns_dry" || { echo "FAIL nested --root missing line: $want_line"; echo "$ns_dry"; fail=1; }
+done
+grep -qE 'outside-ws|\bsub\b' <<<"$ns_dry" && { echo "FAIL nested --root included outside or parent folder: $ns_dry"; fail=1; }
+
+rm -f "$CLOSE_LOG" "$ns_home/ledger.tsv"
+ns_sym_apply=$(run_ns --standalone --root "$ns_sym" --apply 2>&1) || { echo "FAIL symlinked --root exited $?: $ns_sym_apply"; fail=1; }
+want_ns_close=$(printf 'path:%s\n' "$ns_root/sub/nested-ws" "$ns_root/sub/deep/deeper-ws" "$ns_sym/sym-target-ws" | sort)
+[ "$(sort "$CLOSE_LOG" 2>/dev/null)" = "$want_ns_close" ] || { echo "FAIL symlinked --root closed wrong set:"; cat "$CLOSE_LOG" 2>/dev/null; fail=1; }
+
+rm -f "$CLOSE_LOG" "$ns_home/ledger.tsv"
+ns_single_sym=$(run_ns --standalone --root "$ns_work/sym-single" --apply 2>&1) || { echo "FAIL symlinked single --root exited $?: $ns_single_sym"; fail=1; }
+[ "$(cat "$CLOSE_LOG" 2>/dev/null)" = "path:$ns_sym/sym-target-ws" ] || { echo "FAIL symlinked single --root closed wrong path:"; cat "$CLOSE_LOG" 2>/dev/null; fail=1; }
+
+lg_work="$work/local-guard"
+lg_root="$lg_work/root"
+lg_home="$work/home-lg"
+lg_fix="$work/fix-lg"
+mkdir -p "$lg_root" "$lg_home" "$lg_fix"
+g init -q "$lg_root/local-init-repo"
+g -C "$lg_root/local-init-repo" commit -q --allow-empty -m init
+g init -q "$lg_work/originless-parent"
+g -C "$lg_work/originless-parent" commit -q --allow-empty -m init
+g -C "$lg_work/originless-parent" worktree add -q --detach "$lg_root/local-linked-wt" HEAD
+
+jq -n --arg r "$lg_root" '{result: {truncated: false, worktrees: [
+  {path: "\($r)/local-init-repo", botHome: false, isMainWorktree: false, workspaceStatus: "completed", liveTerminalCount: 1,
+   agents: [{address: "term_linit", state: "done", children: []}]},
+  {path: "\($r)/local-linked-wt", botHome: false, isMainWorktree: false, workspaceStatus: "completed", liveTerminalCount: 1,
+   agents: [{address: "term_llink", state: "done", children: []}]}
+]}}' > "$lg_fix/ps.json"
+echo '{"result": {"scope": {"source": "all"}, "page": {"hasMore": false, "nextCursor": null}, "workers": []}}' > "$lg_fix/wl1.json"
+jq -n '{result: {messages: [
+  {type: "worker_done", from_handle: "term_linit", subject: "done", body: "done", payload: null},
+  {type: "worker_done", from_handle: "term_llink", subject: "done", body: "done", payload: null}
+]}}' > "$lg_fix/inbox.json"
+
+run_lg() {
+  env -u PROJECTS_JSON PATH="$sa_bin:$PATH" FIX="$lg_fix" BOT_HOME="$lg_home" \
+    CLEANUP_LEDGER="$lg_home/ledger.tsv" bash "$dir/cleanup.sh" "$@"
+}
+
+rm -f "$CLOSE_LOG" "$RM_LOG" "$lg_home/ledger.tsv"
+lg_retire=$(run_lg --standalone --root "$lg_root" 2>&1) || { echo "FAIL local-guard initial dry run exited $?: $lg_retire"; fail=1; }
+grep -qx 'RETIRE local-init-repo (no PR)' <<<"$lg_retire" || { echo "FAIL local-init-repo did not retire initially: $lg_retire"; fail=1; }
+grep -qx 'RETIRE local-linked-wt (detached)' <<<"$lg_retire" || { echo "FAIL local-linked-wt did not retire initially: $lg_retire"; fail=1; }
+
+{ lg 8 local-init-repo retire ok standalone done retired
+  lg 8 local-linked-wt retire ok standalone done retired; } > "$lg_home/ledger.tsv"
+lg_aged=$(run_lg --standalone --root "$lg_root" 2>&1) || { echo "FAIL local-guard aged dry run exited $?: $lg_aged"; fail=1; }
+grep -qx 'HOLD local-init-repo (retired 8d ago, local-only repo, no remove)' <<<"$lg_aged" || { echo "FAIL local-init-repo missing HOLD line: $lg_aged"; fail=1; }
+grep -q '^REMOVE local-init-repo ' <<<"$lg_aged" && { echo "FAIL local-init-repo emitted REMOVE: $lg_aged"; fail=1; }
+grep -qx 'REMOVE local-linked-wt (detached, held 8d)' <<<"$lg_aged" || { echo "FAIL local-linked-wt missing REMOVE line: $lg_aged"; fail=1; }
+
+rm -f "$CLOSE_LOG" "$RM_LOG"
+lg_apply=$(RM_MOVE=1 run_lg --standalone --root "$lg_root" --apply --remove 2>&1) || { echo "FAIL local-guard --apply --remove exited $?: $lg_apply"; fail=1; }
+[ "$(cat "$RM_LOG" 2>/dev/null)" = "path:$lg_root/local-linked-wt" ] || { echo "FAIL local-guard removed wrong set:"; cat "$RM_LOG" 2>/dev/null; fail=1; }
+[ -d "$lg_root/local-init-repo/.git" ] || { echo "FAIL local-init-repo was removed from disk"; fail=1; }
+grep -q $'\tlocal-init-repo\tremove\t' "$lg_home/ledger.tsv" && { echo "FAIL ledger recorded remove for local-init-repo"; fail=1; }
+grep -q $'\tlocal-linked-wt\tremove\t.*\tok\tstandalone\tretired\tremoved$' "$lg_home/ledger.tsv" || { echo "FAIL ledger missing remove for local-linked-wt"; fail=1; }
+
+[ $fail = 0 ] && echo "ok standalone nested --root, symlinked --root, and local-only repo guard pass"
 exit $fail

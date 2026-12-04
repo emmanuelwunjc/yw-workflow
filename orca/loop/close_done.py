@@ -191,12 +191,17 @@ def home():
 def look(path):
     """One look at one record. Prints its line. Returns the line."""
     dispatch = path.name
+    rec = None
+    before = None
     try:
-        rec = json.loads(path.read_text())
-    except FileNotFoundError:
-        return ""
-    before = dict(rec)
-    try:
+        try:
+            raw = path.read_text()
+        except FileNotFoundError:
+            return ""
+        rec = json.loads(raw)
+        if not isinstance(rec, dict):
+            raise Keep("corrupt closing record: expected JSON object")
+        before = dict(rec)
         workspace, kind = check(dispatch, rec)
         orca("terminal", "close", "--terminal", rec["terminal"])
         log = home() / "logs" / "closed.tsv"
@@ -204,6 +209,8 @@ def look(path):
         with log.open("a") as f:
             f.write(f"{workspace}\t{kind}\n")
         line = f"CLOSED {dispatch} {rec['terminal']}"
+    except (json.JSONDecodeError, UnicodeDecodeError) as why:
+        line = f"KEEP {dispatch} corrupt closing record: {why}"
     except Keep as why:
         line = f"KEEP {dispatch} {why}"
     except (Wait, KeyError, TypeError, ValueError) as why:  # an unknown shape never closes anything

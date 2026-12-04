@@ -7,10 +7,11 @@
 # --standalone (or automatic fallback when --project/--all-projects, PROJECTS_JSON,
 # and $BOT_HOME/projects.json are all absent) runs without projects.json, gh, or
 # status-sync.sh. --root <dir> scopes standalone mode to <dir> (when it is in
-# orca worktree ps) or its subdirectories; without --root, standalone mode checks
-# every workspace in orca worktree ps. Plain folders (non-git) close finished
-# terminals and never retire or get removed; local-only git repos skip remote
-# and PR checks while still checking working-tree cleanliness and active items.
+# orca worktree ps) or workspaces nested under it via realpath; without --root,
+# standalone mode checks every workspace in orca worktree ps. Plain folders
+# (non-git) close finished terminals and never retire or get removed; standalone
+# local-only git repos (git-dir == git-common-dir and zero remotes) skip remote
+# and PR checks, may retire, and never get removed.
 # Default is a dry run: one line per workspace, CLOSE or KEEP with the reason.
 # --apply runs `orca terminal close --worktree path:<dir> --all` for each CLOSE.
 # Inputs come from one `orca worktree ps` call, one `gh pr list` call, the
@@ -278,7 +279,8 @@ import json, os, sys
 from collections import Counter
 
 standalone = sys.argv[1] == "1"
-root = sys.argv[2].rstrip("/")
+raw_root = sys.argv[2]
+root = raw_root.rstrip("/") or ("/" if raw_root else "")
 map_path = sys.argv[3]
 ps = json.load(sys.stdin)
 ps_paths = [w.get("path") for w in (ps.get("result") or {}).get("worktrees") or [] if w.get("path")]
@@ -287,13 +289,16 @@ if not standalone:
     paths = [os.path.join(root, d) for d in sorted(os.listdir(root))
              if not d.startswith(".") and os.path.isdir(os.path.join(root, d))] if os.path.isdir(root) else []
 elif root:
-    if root in {p.rstrip("/") for p in ps_paths}:
-        paths = [root]
-    elif os.path.isdir(root):
-        paths = [os.path.join(root, d) for d in sorted(os.listdir(root))
-                 if not d.startswith(".") and os.path.isdir(os.path.join(root, d))]
-    else:
-        paths = []
+    real_root = os.path.realpath(root)
+    prefix = "/" if real_root == "/" else real_root + "/"
+    paths = []
+    seen = set()
+    for raw_p in ps_paths:
+        p = raw_p.rstrip("/") or "/"
+        real_p = os.path.realpath(p)
+        if (real_p == real_root or real_p.startswith(prefix)) and p not in seen:
+            seen.add(p)
+            paths.append(p)
 else:
     paths = list(dict.fromkeys(p.rstrip("/") or "/" for p in ps_paths))
 
@@ -320,6 +325,18 @@ ws_path_for() { # display name -> workspace path
 }
 setup_link() { # link target -> exit 0 when it starts with one of the setup_links
   local t; while IFS= read -r t; do [ -n "$t" ] && [[ "$1" == "$t"* ]] && return 0; done <<<"$setup_target"; return 1
+}
+is_local_only_repo() { # dir -> exit 0 when standalone local-only repo (git-dir == git-common-dir and zero remotes)
+  local dir=$1 gd gcd gd_abs gcd_abs remotes
+  git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+  gd=$(git -C "$dir" rev-parse --git-dir 2>/dev/null || true)
+  gcd=$(git -C "$dir" rev-parse --git-common-dir 2>/dev/null || true)
+  [ -n "$gd" ] && [ -n "$gcd" ] || return 1
+  gd_abs=$(cd "$dir" && cd "$gd" 2>/dev/null && pwd -P || true)
+  gcd_abs=$(cd "$dir" && cd "$gcd" 2>/dev/null && pwd -P || true)
+  [ -n "$gd_abs" ] && [ "$gd_abs" = "$gcd_abs" ] || return 1
+  remotes=$(git -C "$dir" remote 2>/dev/null || true)
+  [ -z "$remotes" ]
 }
 decide() { # dir -> prints "CLOSE|KEEP <reason>"
   local dir=$1 name row waits branch up states own unpushed status line tracked=0 untracked=0 ignored=0 p kind n item remotes repo_heads
@@ -432,9 +449,10 @@ report() { # tab-delimited <verdict>\t<name>\t<path>\t<reason> lines
   [ -n "$item" ] && { printf 'KEEP\t%s\t%s\t%s\n' "$name" "$1" "$item, no retire"; return 0; }
   if [ "$st" != retired ]; then printf 'RETIRE\t%s\t%s\t%s\n' "$name" "$1" "${r#* }"
   elif [ "$age" -lt "$hold" ]; then printf 'HOLD\t%s\t%s\t%s\n' "$name" "$1" "retired ${age}d ago, hold ${hold}d"
+  elif [ "$standalone" = 1 ] && is_local_only_repo "$1"; then printf 'HOLD\t%s\t%s\t%s\n' "$name" "$1" "retired ${age}d ago, local-only repo, no remove"
   else printf 'REMOVE\t%s\t%s\t%s\n' "$name" "$1" "${r#* }, held ${age}d"; fi
 }
-export -f decide report setup_link ws_name
+export -f decide report setup_link ws_name is_local_only_repo
 export ps_rows pr_rows setup_target live_heads wait_rows scoped repo kind_rows life_rows hold canceled_paths held_rows standalone WS_MAP
 [ "$scoped" = true ] && echo "NOTE worker-list is scoped to one Run (--run-scoped): the waits guard was not checked for dispatches outside it. CLOSE needs every agent done and a MERGED PR or a detached HEAD."
 # Each workspace costs several git calls, so 8 run at a time.
