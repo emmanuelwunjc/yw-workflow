@@ -764,7 +764,8 @@ def check_merge(target: dict) -> None:
                 + "\n".join(bad)
                 + "\n\nA pending check is not a passing check: wait for it "
                 "rather than merging past it.\n"
-                f"  gh pr checks {pr} --watch\n\n" + OVERRIDE_HELP
+                f"Run `gh pr checks {pr} --watch` in its own Bash call, "
+                "then run the merge in the next call.\n\n" + OVERRIDE_HELP
             )
 
     # --- Gate 2: a code review must have run -------------------------------
