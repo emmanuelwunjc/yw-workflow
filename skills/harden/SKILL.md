@@ -187,6 +187,14 @@ single-purpose concern, one self-contained change per PR, and it needs to
 land on `main` before branch protection can reference a check that's ever
 actually run there.
 
+## Deploy checklist
+
+When a repo ships a deployed service (container image, cloud function, or server binary), pair a shipped-layout CI test with a deploy-script live smoke test:
+
+- **Shipped-layout CI test.** Add a CI test that runs the service entry point in the same file layout and working directory as the shipped image (for example, inside the built container or an isolated layout outside the repo root). Tests that run only from a repo checkout miss repo-relative paths that break once packaged.
+- **Live smoke test.** End every deploy script with a live smoke test of the running service that fails loudly (exits nonzero) and prints the rollback command.
+- **Done report.** Report the deploy as done only after the live smoke test answers one real request, as `/yw-workflow:pm` requires.
+
 ## Hands off to
 
 - The repo is hardened: `/yw-workflow:ship-loop` is what merges through the gate you just

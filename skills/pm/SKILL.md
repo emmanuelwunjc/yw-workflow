@@ -112,7 +112,7 @@ A spec stands alone. The worker sees nothing else. It holds:
 - "The PM assigns your work, so skip step 3 of the Start here block. The PM linked branch <branch> to ticket #N for you."
 - the branch name, `type/short-description`.
 - what the worker may edit, and what it must not touch.
-- the evidence that proves it is done: the literal commands and their expected result.
+- the evidence that proves it is done: the literal commands and their expected result. For a deploy task, require the live smoke test against the running service.
 - the rules a worker must keep that no hook will check for it (see the fallback cost below).
 - for a builder, the line "End your report with a `## Handoff notes` section for the PR body, per `/yw-workflow:handoff`."
 - the last line, for a builder, fixer or documenter: "commit your work on your own branch before you return (on a detached HEAD, `git switch -c wip/<folder>` first), as a WIP commit if it is unfinished, and report the branch and SHA".
@@ -172,6 +172,9 @@ evidence (PR, review verdict, the command output that proves it), and what is
 still open. Bold only what the owner must do. Each owner step says why
 only the owner can do it, and gives the literal command or link, per the
 owner-step rule in `/yw-workflow:need-me`.
+
+**Deploy tasks (live smoke test):** A deploy report says "done" only with the live smoke test result.
+A deploy is done only after the running service answers one real request, and the done report names that request and its result.
 
 ## Orca path
 
