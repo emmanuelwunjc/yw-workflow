@@ -50,7 +50,8 @@ try:
 except Exception:  # without the config the rule stays at its default, off
     handrail_config = None
 
-OPERATORS = set(";&|()<>\n")
+PUNCT = set(";&|()<>\n")
+REDIR_OP = re.compile(r"^([;&|()\n]*?)(&>>?|<<|<|>)")
 TEXT_FILE = "--text-file"
 STDIN_PATHS = frozenset({"-", "/dev/stdin", "/dev/fd/0"})
 MAX_FILE_CHARS = 40000
@@ -150,41 +151,47 @@ def _cd_target(args, cwd):
 def post_calls(command, initial_cwd="."):
     """Yield (cmd_cwd, args) for each `orca slack post` in command position."""
     cleaned = _strip_heredocs(command).replace("\\\n", " ")
-    lexer = shlex.shlex(cleaned, posix=True, punctuation_chars="".join(OPERATORS))
-    lexer.whitespace = " \t\r"
-    lexer.commenters = ""  # an unquoted #channel is an argument
+    lexer = shlex.shlex(cleaned, posix=True, punctuation_chars="".join(PUNCT))
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     try:
         tokens = list(lexer)
     except ValueError:  # unbalanced quotes: the shell refuses it anyway
         return
     cwd = Path(initial_cwd) if initial_cwd is not None else None
-    dir_stack = []
-    subshell_stack = []
-    seg = []
+    dir_stack, subshell_stack, seg, skip_target = [], [], [], False
     for token in tokens + [";"]:
-        if not (token and set(token) <= OPERATORS):
-            seg.append(token)
+        if not (token and set(token) <= PUNCT):
+            if not skip_target:
+                seg.append(token)
+            skip_target = False
             continue
+        skip_target = False
+        redir = REDIR_OP.match(token)
+        if redir:
+            token, skip_target = redir.group(1), True
+            if not token:
+                if seg and seg[-1].isdigit() and seg[-2:-1] not in ([TEXT_FILE], ["cd"], ["pushd"]):
+                    seg.pop()  # drop fd prefix such as 2 in 2>/dev/null
+                continue
         if seg:
             positions = list(_command_positions(seg))
             if positions:
-                head = Path(seg[positions[0]]).name
-                if head == "cd":
-                    cwd = _cd_target(seg[positions[0] + 1:], cwd)
-                elif head == "pushd":
-                    dir_stack.append(cwd)
-                    cwd = _cd_target(seg[positions[0] + 1:], cwd)
+                head, rest = Path(seg[positions[0]]).name, seg[positions[0] + 1:]
+                if head in ("cd", "pushd"):
+                    if head == "pushd":
+                        dir_stack.append(cwd)
+                    cwd = _cd_target(rest, cwd)
                 elif head == "popd":
                     cwd = dir_stack.pop() if dir_stack else None
             for i in positions:
-                if (Path(seg[i]).name == "orca"
-                        and seg[i + 1:i + 3] == ["slack", "post"]):
+                if Path(seg[i]).name == "orca" and seg[i + 1:i + 3] == ["slack", "post"]:
                     yield cwd, seg[i + 3:]
             seg = []
-        if "(" in token:
-            subshell_stack.append((cwd, list(dir_stack)))
-        if ")" in token and subshell_stack:
-            cwd, dir_stack = subshell_stack.pop()
+        for ch in token:
+            if ch == ")" and subshell_stack:
+                cwd, dir_stack = subshell_stack.pop()
+            elif ch == "(":
+                subshell_stack.append((cwd, list(dir_stack)))
 
 
 def text_files(args):
@@ -218,9 +225,8 @@ def problems(command, cwd, disallowed):
             found.append("an argument holds %s text (U+%04X)" % hit)
         for name in text_files(args):
             if name in STDIN_PATHS:
-                found.append("`--text-file %s` reads stdin, which this check "
-                             "cannot see: write the text to a file and pass "
-                             "its path" % name)
+                found.append("`--text-file %s` reads stdin, which this check cannot see: "
+                             "write the text to a file and pass its path" % name)
                 continue
             if cmd_cwd is None and not Path(name).is_absolute():
                 continue
@@ -232,8 +238,7 @@ def problems(command, cwd, disallowed):
                 continue  # orca reports a missing file itself
             hit = first_hit(text, disallowed)
             if hit:
-                found.append("`%s` holds %s text (U+%04X)"
-                             % ((handrail_config.safe_path(name),) + hit))
+                found.append("`%s` holds %s text (U+%04X)" % ((handrail_config.safe_path(name),) + hit))
     return found
 
 
@@ -244,7 +249,7 @@ def valid(disallowed):
     return isinstance(disallowed, dict) and bool(disallowed) and all(
         isinstance(ranges, list) and bool(ranges) and all(
             isinstance(pair, list) and len(pair) == 2
-            and all(is_int(x) for x in pair) and 0 <= pair[0] <= pair[1]
+            and all(is_int(x) for x in pair) and 0 <= pair[0] <= pair[1] <= 0x10FFFF
             for pair in ranges)
         for ranges in disallowed.values())
 
@@ -262,9 +267,8 @@ def settings(cwd):
         return False, default
     disallowed = config.value("slack_language", "disallowed")
     if not valid(disallowed):
-        sys.stderr.write("handrail: [slack_language] disallowed must be a "
-                         "non-empty map of non-empty [first, last] integer "
-                         "ranges, using the default\n")
+        sys.stderr.write("handrail: [slack_language] disallowed must be a non-empty "
+                         "map of non-empty [first, last] integer ranges, using the default\n")
         disallowed = default
     return config.enabled("slack_language"), disallowed
 
