@@ -261,6 +261,14 @@ def main():
             ("shell command subst GCP_PROJECT", f"echo $(GCP_PROJECT={FAKE_PROJ_VAL} ./deploy.sh)\n", FAKE_PROJ_VAL),
             ("shell subshell trailing GCP_PROJECT", f"(cd app && GCP_PROJECT={FAKE_PROJ_VAL})\n", FAKE_PROJ_VAL),
             ("python call string arg GCP_PROJECT", f'subprocess.run("GCP_PROJECT={FAKE_PROJ_VAL} ./deploy.sh")\n', FAKE_PROJ_VAL),
+            ("triple-double-quoted string arg GCP_PROJECT",
+             f'code = """\nsubprocess.run("GCP_PROJECT={FAKE_PROJ_VAL} ./deploy.sh")\n"""\n', FAKE_PROJ_VAL),
+            ("triple-single-quoted string arg GCP_PROJECT",
+             f"code = '''\nsubprocess.run('GCP_PROJECT={FAKE_PROJ_VAL} ./deploy.sh')\n'''\n", FAKE_PROJ_VAL),
+            ("triple-quoted escaped inner quote GCP_PROJECT",
+             f'code = """\nrun("a \\"b\\" GCP_PROJECT={FAKE_PROJ_VAL}")\n"""\n', FAKE_PROJ_VAL),
+            ("triple-quoted escaped outer-delim string GCP_PROJECT",
+             f'code = """\nrun(\\"GCP_PROJECT={FAKE_PROJ_VAL} ./deploy.sh\\")\n"""\n', FAKE_PROJ_VAL),
             ("quoted python kwarg GCP_PROJECT", f'run(GCP_PROJECT="{FAKE_PROJ_VAL}")\n', FAKE_PROJ_VAL),
             ("quoted BILLING_ACCOUNT", f'BILLING_ACCOUNT = "{FAKE_PROJ_VAL}"\n', FAKE_PROJ_VAL),
             ("quoted BILLING_ID", f'BILLING_ID="{FAKE_PROJ_VAL}"\n', FAKE_PROJ_VAL),
@@ -298,6 +306,10 @@ def main():
              "subprocess.run(cmd, env=dict(os.environ, GITHUB_TOKEN=token_str))\n"),
             ("python subprocess dict multi-kwarg",
              'subprocess.run(cmd, env=dict(os.environ, GITHUB_TOKEN=token_str, MODE="1"))\n'),
+            ("triple-quoted python dict kwarg var",
+             "code = " + '"""\n' + "cfg = dict(API_KEY=default_key)\n" + '"""\n'),
+            ("triple-quoted escaped inner quote then kwarg var",
+             "code = " + '"""\n' + 'run("a \\"b\\"", API_KEY=default_key)\n' + '"""\n'),
             ("yaml schema type", "API_KEY: string\nPASSWORD: required\n"),
             ("prose colon line", "PASSWORD: put your secret in the gitignored env file\n"),
         ]
@@ -513,6 +525,27 @@ def main():
         expect_deny("bash: arithmetic shift $((1 << 2)) does not swallow trailing redirect",
                     bash_payload(f'echo $((1 << 2)) > /tmp/ok.txt\necho "{FAKE_EMAIL_1}" > secret.py'),
                     home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: nested subshell ((true); dd <<EOF) still scanned",
+                    bash_payload(f"((true); dd of=x.py <<'EOF')\n{FAKE_EMAIL_1}\nEOF"),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: nested subshell ((true) || true) && dd <<EOF still scanned",
+                    bash_payload(f"((true) || true) && dd of=x.py <<'EOF'\n{FAKE_EMAIL_1}\nEOF"),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: nested arithmetic parens $(( ((1 + 2) + 3) )) && dd <<EOF still scanned",
+                    bash_payload(f"echo $(( ((1 + 2) + 3) )) && dd of=x.py <<'EOF'\n{FAKE_EMAIL_1}\nEOF"),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: nested parens before shift $(( (1 + (2)) << 1 )) does not swallow redirect",
+                    bash_payload(f'echo $(( (1 + (2)) << 1 )) > /tmp/ok.txt\necho "{FAKE_EMAIL_1}" > secret.py'),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: cmd subst subshell $((true); dd <<EOF) still scanned",
+                    bash_payload(f"echo $((true); dd of=x.py <<'EOF')\n{FAKE_EMAIL_1}\nEOF"),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: bare arith (( (1 + (2)) << 1 )) does not swallow redirect",
+                    bash_payload(f'(( (1 + (2)) << 1 )) > /tmp/ok.txt\necho "{FAKE_EMAIL_1}" > secret.py'),
+                    home, repo, "real email address", [FAKE_EMAIL_1])
+        expect_allow("bash: heredoc piped via |& into /tmp allowed",
+                     bash_payload(f"cat <<'EOF' |& cat > /tmp/ok.txt\n{FAKE_EMAIL_1}\nEOF"),
+                     home, repo)
         expect_deny("bash: backgrounded exempt heredoc does not exempt next heredoc",
                     bash_payload(
                         f"cat <<'EOF' > /tmp/ok.txt & dd of=x.py <<'EOF2'\n"
@@ -528,17 +561,47 @@ def main():
         expect_deny("bash: cd -L -P -- from /tmp into repo then redirect",
                     bash_payload(f'cd -L -P -- {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
                     home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: cd -P -e from /tmp into repo then redirect",
+                    bash_payload(f'cd -P -e {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
+                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: env assignment before cd from /tmp into repo",
+                    bash_payload(f'FOO=1 cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
+                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: negated cd from /tmp into repo",
+                    bash_payload(f'! cd {repo} || echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
+                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: time cd from /tmp into repo",
+                    bash_payload(f'time cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
+                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: while cd from /tmp into repo",
+                    bash_payload(f'while cd {repo}; do echo "{FAKE_EMAIL_1}" > secret.py; break; done', cwd="/tmp"),
+                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: command -- cd from /tmp into repo",
+                    bash_payload(f'command -- cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
+                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: bare cd from /tmp then redirect",
                     bash_payload(f'cd && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
                     home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: bare cd -P from /tmp then redirect",
                     bash_payload(f'cd -P && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
                     home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: bare cd -- from /tmp then redirect",
+                    bash_payload(f'cd -- && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
+                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+        expect_deny("bash: env assignment bare cd from /tmp then redirect",
+                    bash_payload(f'FOO=1 cd && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
+                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: bare cd before newline from /tmp then redirect",
                     bash_payload(f'cd\necho "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
                     home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
         expect_allow("bash: non-command cd word in /tmp keeps scratch allow",
                      bash_payload(f'echo cd && echo "{FAKE_EMAIL_1}" > scratch.txt', cwd="/tmp"),
+                     home, Path("/tmp"))
+        expect_allow("bash: echo cd then /tmp redirect allowed",
+                     bash_payload(f'echo cd && echo "{FAKE_EMAIL_1}" > /tmp/ok.txt', cwd="/tmp"),
+                     home, Path("/tmp"))
+        expect_allow("bash: command -v cd does not change directory",
+                     bash_payload(f'command -v cd && echo "{FAKE_EMAIL_1}" > scratch.txt', cwd="/tmp"),
                      home, Path("/tmp"))
 
         # cd sub && redirect to tracked sub/.env must be blocked
