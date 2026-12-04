@@ -4,8 +4,9 @@
 #   that spec per PR. The lock stays after the start. It drops when the PR has a review newer than the
 #   lock, or the lock is 3 hours old.
 # "-" starts the worker with no item link (reviewers), so the item gets no link mail.
-# Makes a new workspace in the project's Orca repo (orca_repo_id), outside any parent, with the claude CLI
-# in a terminal, starts the worker in that terminal, and prints dispatch id and workspace. The brief is the spec, then worker-rules.txt (the standing rules of
+# Makes a new workspace in the project's Orca repo (orca_repo_id), outside any parent, with the active
+# role's agent, model, effort and surface from tools/yw_models.py in a terminal, starts the worker in that
+# terminal, and prints dispatch id and workspace. The brief is the spec, then worker-rules.txt (the standing rules of
 # every loop worker), then the project's own rules: the file its worker_rules key names (a relative path is
 # under BOT_HOME). A worker_rules key whose file is missing starts nothing.
 # <lane> is the issue whose comments say "Ticket #<n> worked by" or "done". Lanes are retired: the sweep
@@ -110,14 +111,20 @@ else:
   [ "$held" = free ] || refuse "${held:-the held check printed nothing}"
 fi
 
-# Owner rule 2026-11-30: every worker runs as a claude CLI terminal. worker-start --agent opens a chat
-# (structworker_*, pty:no) and has no --surface flag. So: make the workspace with the CLI in a terminal,
-# then start the worker in that terminal (--terminal keeps worker_done mail and the --item link).
-# A start that does not finish drops the ticket lock, and removes the workspace it made (a live claude in it).
+# Every worker runs as a CLI terminal using the active preset from tools/yw_models.py.
+# worker-start --agent opens a chat (structworker_*, pty:no) and has no --surface flag. So: make the
+# workspace with the CLI in a terminal, then start the worker in that terminal (--terminal keeps
+# worker_done mail and the --item link).
+# A start that does not finish drops the ticket lock, and removes the workspace it made.
 fail() { [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1; echo "$1"; exit 1; }
 tag=${TK:-${PRN:+pr$PRN}}; wpath=
+ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
+flags_out=$(python3 -I "$LOOP/../../tools/yw_models.py" flags "$ROLE") || fail "could not read model flags for $ROLE"
+ROLE_FLAGS=()
+while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done <<< "$flags_out"
+[ ${#ROLE_FLAGS[@]} -gt 0 ] || fail "empty model flags for $ROLE"
 cr=$(orca worktree create --repo "$REPO" --name "loop-${tag:+$tag-}$(date +%s)-$$" --no-parent \
-  --agent claude --model sonnet --surface terminal --json) || fail "worktree create failed, no worker started: $cr"
+  "${ROLE_FLAGS[@]}" --json) || fail "worktree create failed, no worker started: $cr"
 read -r term wpath < <(python3 -c '
 import sys, json
 r = json.loads(sys.argv[1])["result"]; o = (r.get("launch") or {}).get("outcome") or {}
@@ -125,7 +132,7 @@ print(o.get("handle") if o.get("kind") == "terminal" else "-", r["worktree"]["pa
 [ -n "$wpath" ] || fail "worktree create gave no workspace path, no worker started (check orca worktree ps): $cr"
 # Owner rule 2026-12-01: every agent is a CLI terminal. A handle that is no term_ handle (e.g. a chat
 # session id) is no terminal, whatever kind it says.
-[[ "$term" == term_* ]] || fail "worktree create opened no claude terminal (handle ${term:--}) in $wpath, no worker started: $cr"
+[[ "$term" == term_* ]] || fail "worktree create opened no agent terminal (handle ${term:--}) in $wpath, no worker started: $cr"
 out=$(orca orchestration worker-start "${ITEM[@]}" --terminal "$term" --spec "$SPEC" 2>&1)
 ws=$(echo "$out" | grep -o 'workspace=[^ ]*' | sed 's/.*:://')
 [ -n "$ws" ] || fail "worker-start failed, $wpath removed, lock dropped: $out"
@@ -136,14 +143,14 @@ did=$(echo "$out" | grep -o 'dispatchId=[^ ]*' | head -1); did=${did#dispatchId=
   || echo "close: no watcher for $term, close it by hand after worker_done"
 
 # A brief can sit unsent in the worker's input box (3 times on 2026-11-23).
-# Read the rendered screen: the last "❯" line is the input box. Text after it = unsent.
-# A read with no rendered screen is "unknown": wait, send nothing.
+# Read the rendered screen: the last "❯" (Claude) or ">" (Antigravity) line is the input box.
+# Text after it = unsent. A read with no rendered screen is "unknown": wait, send nothing.
 brief() { orca terminal read --terminal "$1" --screen --json 2>/dev/null | python3 -c '
 import sys, json, re
 try: t = json.load(sys.stdin)["result"]["terminal"]
 except Exception: print("unknown"); sys.exit()
-p = [l for l in t.get("tail") or [] if l.startswith("\u276f")]
-# A menu line ("❯ 1. Yes") is no input box: Enter would pick that option.
+p = [l for l in t.get("tail") or [] if l.startswith("\u276f") or l == ">" or l.startswith("> ")]
+# A menu line ("❯ 1. Yes" or "> 1. Yes") is no input box: Enter would pick that option.
 print("unknown" if t.get("source") != "screen" or not p or re.match(r"\s*\d+\.", p[-1][1:]) else "unsent" if p[-1][1:].strip() else "sent")'; }
 TRIES=${SUBMIT_TRIES:-3}
 for i in $(seq 0 "$TRIES"); do

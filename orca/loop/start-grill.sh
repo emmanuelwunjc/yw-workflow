@@ -1,7 +1,7 @@
 #!/bin/bash
-# Open a grill on a ticket of the project as its own workspace, with the claude CLI in a terminal that the
-# owner answers in (owner rule 2026-12-01: every agent the loop starts is a CLI terminal, grills too).
-# The grill runs on Opus (owner rule 2026-12-03, hooks/model-rule.py).
+# Open a grill on a ticket of the project as its own workspace, with the active grill agent in a
+# terminal that the owner answers in (owner rule 2026-12-01: every agent the loop starts is a CLI terminal).
+# Agent, model, effort and surface come from tools/yw_models.py (role: grill).
 # Usage: start-grill.sh [--project <name>] [--dry-run] <ticket> [extra topic text]
 # The repo and the Orca repo id come from projects.json (project.sh).
 # Refuses (exit 1) when a workspace named grill-<ticket> or grill-<ticket>-* already exists.
@@ -31,8 +31,12 @@ existing=$(printf '%s\n' "$grills" | grep -E "/grill-$t(-|\$)" || true)
 title=$(gh issue view "$t" -R $R --json title -q .title)
 slug=$(printf '%s' "$title" | tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$//' | cut -d- -f1-5)
 name="grill-$t-$slug"
-prompt="Repo: $R. Run the mattpocock-skills:grill-with-docs skill (or yw-workflow:grill) on ticket #$t ($title). Read the repo's CLAUDE.md, the files it names, and the ticket (gh issue view $t -R $R) first. You interview the owner Yiming live in this terminal, one decision at a time, with the AskUserQuestion tool (2 to 4 options, recommended first).${topics:+ Topics: $topics.} Answer facts yourself from the repo, never ask what the repo answers. At the end write the decisions as ONE English comment on #$t and tell the owner. Chat with the owner may be in the owner's language. Do not change code."
-cmd=(orca worktree create --name "$name" --repo "id:$RID" --agent claude --model opus --surface terminal --no-parent --activate --prompt "$prompt" --json)
+prompt="Repo: $R. Run the mattpocock-skills:grill-with-docs skill (or yw-workflow:grill) on ticket #$t ($title). Read the repo's CLAUDE.md, the files it names, and the ticket (gh issue view $t -R $R) first. You interview the owner Yiming live in this terminal, one decision at a time, with the AskUserQuestion (or ask_question) tool (2 to 4 options, recommended first).${topics:+ Topics: $topics.} Answer facts yourself from the repo, never ask what the repo answers. At the end write the decisions as ONE English comment on #$t and tell the owner. Chat with the owner may be in the owner's language. Do not change code."
+flags_out=$(python3 -I "$LOOP/../../tools/yw_models.py" flags grill) || { echo "could not read model flags for grill" >&2; exit 1; }
+ROLE_FLAGS=()
+while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done <<< "$flags_out"
+[ ${#ROLE_FLAGS[@]} -gt 0 ] || { echo "empty model flags for grill" >&2; exit 1; }
+cmd=(orca worktree create --name "$name" --repo "id:$RID" "${ROLE_FLAGS[@]}" --no-parent --activate --prompt "$prompt" --json)
 
 if [ $dry = 1 ]; then printf '%q ' "${cmd[@]}"; echo; exit 0; fi
 cr=$("${cmd[@]}")
@@ -43,6 +47,6 @@ print(o.get("handle") or "-", w.get("path") or w["id"].split("::", 1)[1])' "$cr"
   || { echo "could not read the worktree create output, no grill started (check orca worktree ps): $cr" >&2; exit 1; }
 if [[ "$term" != term_* ]]; then
   orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1 || true
-  echo "worktree create opened no claude terminal (handle $term), $wpath removed, no grill started: $cr" >&2; exit 1
+  echo "worktree create opened no agent terminal (handle $term), $wpath removed, no grill started: $cr" >&2; exit 1
 fi
 echo "$wpath"

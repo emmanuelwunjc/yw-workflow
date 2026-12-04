@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Model presets and role lookup for yw-workflow.
+
+Reads preset defaults from models.json beside this file and user state from
+~/.yw-models.json. No model id lives in code.
+"""
+import datetime
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+DATA_FILE = Path(__file__).resolve().with_name("models.json")
+STATE_NAME = ".yw-models.json"
+FIELDS = ("agent", "model", "effort", "surface")
+SURFACES = ("chat", "terminal")
+
+
+def state_path(home=None):
+    return Path(home or Path.home()) / STATE_NAME
+
+
+def load_catalog(path=None):
+    data = json.loads(Path(path or DATA_FILE).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("presets"), dict):
+        raise ValueError("models catalog is malformed")
+    if data.get("default_preset") not in data["presets"]:
+        raise ValueError("default_preset missing from presets")
+    return data
+
+
+def load_state(home=None):
+    path = state_path(home)
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("state must be a JSON object")
+    return data
+
+
+def validate_role(entry, name):
+    if not isinstance(entry, dict):
+        raise ValueError("role %s must be an object" % name)
+    for key in FIELDS:
+        if key not in entry or not isinstance(entry[key], str):
+            raise ValueError("role %s field %s must be a string" % (name, key))
+    if not entry["agent"] or not entry["model"]:
+        raise ValueError("role %s needs agent and model" % name)
+    if entry["surface"] not in SURFACES:
+        raise ValueError("role %s surface must be one of %s" % (name, ", ".join(SURFACES)))
+    return {k: entry[k] for k in FIELDS}
+
+
+def parse_date(text):
+    if not isinstance(text, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        raise ValueError("date must be YYYY-MM-DD")
+    return datetime.date.fromisoformat(text)
+
+
+def resolve(catalog=None, state=None, today=None):
+    """Compute effective preset, roles, bot overrides, and expiration status."""
+    catalog = catalog or load_catalog()
+    state = state or {}
+    presets = catalog["presets"]
+    default_name = catalog["default_preset"]
+    role_names = list(catalog["roles"])
+
+    configured = state.get("preset") or default_name
+    if configured not in presets:
+        raise ValueError("unknown preset: %s" % configured)
+
+    previous = state.get("previous_preset")
+    if previous not in presets:
+        previous = default_name
+
+    until = state.get("until")
+    expired = False
+    if until is not None:
+        end_date = parse_date(until)
+        if (today or datetime.date.today()) >= end_date:
+            expired = True
+
+    active_name = previous if expired else configured
+    preset = presets[active_name]
+    roles = {name: validate_role(preset["roles"][name], name) for name in role_names}
+    overrides = set()
+
+    if not expired and state.get("overrides"):
+        raw_overrides = state["overrides"]
+        if not isinstance(raw_overrides, dict):
+            raise ValueError("overrides must be a JSON object")
+        for name, patch in raw_overrides.items():
+            if name not in roles or not isinstance(patch, dict):
+                raise ValueError("invalid override role: %s" % name)
+            merged = dict(roles[name])
+            for key, val in patch.items():
+                if key not in FIELDS:
+                    raise ValueError("unknown field %s on role %s" % (key, name))
+                merged[key] = val
+            roles[name] = validate_role(merged, name)
+            overrides.add(name)
+
+    subagent_types = {
+        k: validate_role(v, "subagent_type:%s" % k)
+        for k, v in (preset.get("subagent_types") or {}).items()
+    }
+    bots = {
+        k: validate_role(v, "bot:%s" % k)
+        for k, v in (preset.get("bots") or {}).items()
+    }
+    return {
+        "preset": active_name,
+        "configured_preset": configured,
+        "previous_preset": previous,
+        "until": until,
+        "expired": expired,
+        "automations_follow_bot": bool(preset.get("automations_follow_bot", False)),
+        "roles": roles,
+        "role_order": role_names,
+        "overrides": sorted(overrides),
+        "subagent_types": subagent_types,
+        "bots": bots,
+        "presets": {k: v.get("description", "") for k, v in presets.items()},
+    }
+
+
+def load_effective(home=None, today=None, strict=False):
+    catalog = load_catalog()
+    try:
+        state = load_state(home)
+        return resolve(catalog, state, today=today)
+    except Exception as exc:
+        if strict:
+            raise
+        sys.stderr.write("yw-models: user state unreadable (%s), using default preset\n"
+                         % type(exc).__name__)
+        return resolve(catalog, {}, today=today)
+
+
+def save_state(state, home=None):
+    target = state_path(home)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".yw-models.", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, indent=2)
+            handle.write("\n")
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def role_flags(role_cfg):
+    out = ["--agent", role_cfg["agent"], "--model", role_cfg["model"]]
+    if role_cfg["effort"]:
+        out += ["--effort", role_cfg["effort"]]
+    out += ["--surface", role_cfg["surface"]]
+    return out
+
+
+def format_flags(role_cfg):
+    return " ".join(role_flags(role_cfg))
+
+
+def format_short(spec):
+    parts = [spec["agent"], spec["model"]]
+    if spec["effort"]:
+        parts.append("effort " + spec["effort"])
+    return " / ".join(parts)
+
+
+def is_model(value, want, agent=""):
+    return bool(value) and (value == want or (bool(agent) and value.startswith("%s-%s-" % (agent, want))))
+
+
+def model_family(model, agent=""):
+    if agent:
+        match = re.match(r"%s-([a-z]+)-" % re.escape(agent), model)
+        if match:
+            return match.group(1)
+    return model
+
+
+def bot_spec(effective, bot_name=""):
+    if bot_name and bot_name in effective["bots"] and "bot" not in effective["overrides"]:
+        return effective["bots"][bot_name]
+    return effective["roles"]["bot"]
+
+
+def automation_spec(effective, bot_name=""):
+    if "automation" in effective["overrides"]:
+        return effective["roles"]["automation"]
+    if bot_name and bot_name in effective["bots"]:
+        return effective["bots"][bot_name]
+    return effective["roles"]["automation"]
+
+
+def automation_uses_bot_default(effective, bot_name=""):
+    if "automation" in effective["overrides"]:
+        return effective["roles"]["automation"]["agent"] == "bot"
+    if effective["automations_follow_bot"]:
+        return True
+    if bot_name and bot_name in effective["bots"]:
+        return True
+    return False
+
+
+def subagent_spec(effective, subagent_type=""):
+    if subagent_type and subagent_type in effective["subagent_types"]:
+        role_key = subagent_type.lower()
+        sub_agent = effective["roles"]["subagent"]["agent"]
+        if role_key in effective["roles"] and effective["roles"][role_key]["agent"] == sub_agent:
+            return effective["roles"][role_key]
+        return effective["subagent_types"][subagent_type]
+    return effective["roles"]["subagent"]
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import yw_models_cli
+    sys.exit(yw_models_cli.main())

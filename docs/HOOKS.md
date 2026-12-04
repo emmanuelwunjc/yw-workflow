@@ -4,22 +4,34 @@ The detail behind the hooks table in [`README.md`](../README.md).
 
 ## Model rule
 
-The config file of `model-rule.py` is `~/.handrail.toml` (or
-`~/.handrail.json`), table `[model_rule]`. A repo config cannot change it. The
-defaults are in `hooks/handrail_config.py`. Name only what you change:
+The presets for `model-rule.py` live in `tools/models.json`, and the active user
+choice lives in `~/.yw-models.json`. A repo config cannot change them. Manage
+them with `yw-models`:
 
-```toml
-[model_rule]
-bot = { model = "opus", surface = "chat" }          # bot automations
-plan = { model = "opus", surface = "terminal" }     # workspace plan-..., Plan subagent
-grill = { model = "opus", surface = "terminal" }    # workspace grill-...
-worker = { model = "sonnet", surface = "terminal" } # every other workspace
-subagent = { model = "sonnet", surface = "terminal" } # every other Agent call
+```bash
+yw-models show
+yw-models use claude
+yw-models use agy-week --until 2026-12-07
+yw-models set worker claude sonnet - terminal
 ```
 
-A model is an alias (`sonnet`) or a full id. An alias also accepts a full id of
-its family. The `surface` of `bot` and `subagent` is recorded and not checked:
-no command sets it. Switch the rule off with `[rules] model_rule = false`.
+Each preset maps seven roles (`bot`, `plan`, `grill`, `worker`, `reviewer`,
+`subagent`, `automation`) to `agent`, `model`, `effort` and `surface`:
+
+- `claude`: bots on Opus chat, `plan` and `grill` on Opus terminal, `worker`,
+  `reviewer` and `subagent` on Sonnet terminal, and bot automations follow their
+  bot (`--agent bot`).
+- `agy-week`: bot Matteo Wu stays on Claude Opus, Claude Code subagents stay on
+  Claude (Sonnet, and Opus for `Plan`), and every other role runs Antigravity
+  `gemini-4-neon` at `high` effort.
+
+Workspace names map to roles: `plan-...` is `plan`, `grill-...` is `grill`,
+`review-...` is `reviewer`, `loop-...` accepts `worker` or `reviewer`, and every
+other workspace is `worker`. A model alias (e.g. `sonnet`) also accepts a full
+id of its family (`claude-sonnet-...`). When `--until YYYY-MM-DD` is set, the
+hook and start scripts fall back to the earlier preset on that date; run
+`yw-models use <preset>` then to update Orca automations and bot settings.
+Switch the hook off with `[rules] model_rule = false` in `~/.handrail.toml`.
 
 ## Hooks
 
@@ -33,7 +45,7 @@ plugin path only.
 | **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs and the triage skill's AI disclaimer out of anything people read, commit messages included. Also blocks a co-author trailer at an anthropic.com address. A co-author trailer that names a person passes. It also reads the message file of a git or gh command. The file must be named after its own flag (`-F path`, `--file`, `--body-file`, `--notes-file`, or `flag=path`). The hook must also find it. It reads the file as it is before the command runs, even when the same command writes or changes it. This is a best-effort check. CI also scans some published text: see [CI gate](#ci-gate) below. |
 | **zsh-trap-guard.py** | PreToolUse | The Bash tool runs commands under zsh. Blocks an unbraced `$name:` before a letter zsh reads as a modifier (`$s:refs` applies `:r`, so write `${s}:refs`), and `for v in $VAR`, which zsh does not split into words. Ignores single-quoted text and quoted heredocs. Switch: `[rules] zsh_traps`. |
 | **slack-language.py** | PreToolUse | Off by default. When on, blocks an `orca slack post` whose arguments, or the file `--text-file` names, hold a character in a disallowed script (default: the CJK set). Blocks `--text-file -`, because a hook cannot read stdin. Known misses: the final message of a Slack-woken turn is not a tool call, so this hook never sees it, and `orca-final-language.py` covers it only on the owner's machine. It also misses text the shell makes at run time (`$VAR`, `$(cat file)`) and `orca bot reply`. Settings: `[rules] slack_language` and `[slack_language] disallowed` (a script name mapped to code point ranges). |
-| **model-rule.py** | PreToolUse, `Bash` and `Agent` | Holds the model and surface of each agent role. The roles and the config file are in [Model rule](#model-rule). Blocks `orca orchestration worker-start` without `--terminal`, a claude `orca worktree create` or `orca agent launch` without the `--model` and `--surface` of its role, a bot automation `--model` other than the bot model, and a `fork` subagent. Sets the `model` of every other Agent call with `updatedInput`. In auto mode Claude Code can deny a changed call once, and the same call sent again passes. It reads a start where the shell runs it, and treats comments, quoted text and non-shell heredocs as data. Known misses: a command inside a script file, a start that another program runs (e.g. `python3 -c`, `ssh`), a shell alias, `orca terminal create --command claude`, a project automation, and Workflow tool agents. Switch: `[rules] model_rule`, in the user config only. |
+| **model-rule.py** | PreToolUse, `Bash` and `Agent` | Holds the agent, model, effort and surface of each role. The presets and `~/.yw-models.json` are in [Model rule](#model-rule). Blocks `orca orchestration worker-start` without `--terminal` (unless the role surface is chat and its flags match), an `orca worktree create --agent` or `orca agent launch` whose `--agent`, `--model`, `--effort` or `--surface` disagrees with its role, a bot automation edit or create that disagrees with the active preset (passing `--agent bot` or edits with no agent/model/effort flags), and a `fork` subagent. Sets the `model` of every other Agent call with `updatedInput`. In auto mode Claude Code can deny a changed call once, and the same call sent again passes. It reads a start where the shell runs it, and treats comments, quoted text and non-shell heredocs as data. Known misses: a command inside a script file, a start that another program runs (e.g. `python3 -c`, `ssh`), a shell alias, `orca terminal create --command ...`, a project automation, and Workflow tool agents. Switch: `[rules] model_rule`, in the user config only. |
 | **claude-md-guard.py** | UserPromptSubmit, Stop | Blocks em-dashes, negation-then-correction, and prose questions where checkboxes are required. |
 | **handoff-freshness.py** | SessionStart (`startup`, `clear`), Stop | On a work branch whose net diff from trunk changes real files, reminds it to write the PR body's `## Handoff notes` section, and warns any work branch (a detached HEAD included) whose net diff changes `docs/HANDOFF.md`. On trunk (`main`, `master`, or what `origin/HEAD` names) or a `docs/handoff-*` branch, catches work piling up against an untouched `docs/HANDOFF.md`. Also catches a `docs/HANDOFF.md` that lacks the `## Start here` block, has a block that does not open with the current block in skill `handoff` (naming the first line that differs), still opens with an "end of a session" preamble, or has a handoff-named `.md` tracked outside `docs/` (the shape in skill `handoff`). It also warns on an empty block. When it cannot read the plugin's copy, it says the check did not run. At SessionStart it runs only this shape check, and tells the session to look for an open PR that changes `docs/HANDOFF.md` and, with none, to migrate the file as its first task, before it takes a ticket. A resumed or compacted session is left alone. Where each warning appears: at SessionStart, `HANDOFF SHAPE` goes into the session's context as `additionalContext`. At Stop, `HANDOFF SHAPE`, `HANDOFF NOTES` and `HANDOFF STALE` go out as Stop `additionalContext` JSON on stdout, once per session per warning variant. The full rule is in [DECISIONS.md](DECISIONS.md), 2026-11-16 (#125). Override: `SKIP_HANDOFF_CHECK=1`. |
 | **context-handoff.py** | PostToolBatch, UserPromptSubmit, Stop | Winds a session down when its context passes 30% of its model's context window, the owner's setting, and again at every 10% of the window past that: 300k, then every 100k, on a 1M window, and 60k, then every 20k, on a 200k window. The window comes from the model id on the last assistant message, looked up in a table in config. Opus and Sonnet get 1M. Haiku and any model the table does not name get 200k. The notice tells the model to start no new work, spawn no subagents, let running ones finish for at most 15 minutes, then write the handoff and tell the user to start a fresh session. After the 15 minutes, with no handoff written, a second notice says to save what each running subagent has, stop it, and write the handoff now. Blocks one Stop per notice while `docs/HANDOFF.md` is untouched since the notice, on any branch or worktree. Inside the 15 minutes, a Stop with a subagent or workflow still running is let through. No other background task counts, e.g. the notice's own `sleep` timer, a monitor or a teammate. Known limits: it cannot see a branch's notes in a PR body, or anything in a folder that is not a git repo, so there the deadline notice and the one block always arrive. The hook instructs and the model acts: it stops no subagent itself. Reads the size from the last assistant message's usage in the transcript. Main thread only. Settings: `[rules] context_handoff` and `[context_handoff] first_percent`, `step_percent`, `grace_minutes`, `windows`, `default_window` in `.handrail.toml`. |

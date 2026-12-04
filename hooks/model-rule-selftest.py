@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Self-test for model-rule.py. Run it after any edit to that hook.
 
-A fake `orca` on PATH answers `automations list`, and HOME is a temp folder, so
-the defaults apply unless a case writes a config. Nothing real starts.
+A fake `orca` on PATH answers `automations list` and `bot list`, and HOME is a
+temp folder, so the defaults apply unless a case writes ~/.yw-models.json or
+~/.handrail.toml. Nothing real starts.
 """
 import json
 import os
@@ -11,12 +12,24 @@ import sys
 import tempfile
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
 HOOK = str(Path(__file__).with_name("model-rule.py"))
+YW_MODELS = str(ROOT / "tools" / "yw_models.py")
 BLOCK, ALLOW = 2, 0
-LIST = {"result": {"automations": [{"id": "bot-1", "bot": {"botId": "b"}}, {"id": "proj-1"}]}}
+BOTS = {"result": {"bots": [
+    {"id": "bot-matteo-id", "name": "Matteo Wu", "agent": "claude"},
+    {"id": "bot-twenty-id", "name": "Twenty", "agent": "claude"},
+]}}
+LIST = {"result": {"automations": [
+    {"id": "bot-1", "bot": {"botId": "bot-twenty-id", "runsIn": "new"}},
+    {"id": "matteo-1", "bot": {"botId": "bot-matteo-id", "runsIn": "new"}},
+    {"id": "proj-1"},
+]}}
 CREATE = "orca worktree create --name %s --agent claude %s"
+CREATE_AGY = "orca worktree create --name %s --agent antigravity %s"
 OK = "--model sonnet --surface terminal"
 PLAN = "--model opus --surface terminal"
+AGY = "--model gemini-4-neon --effort high --surface terminal"
 
 BASH = [
     # (name, expected exit, command)
@@ -72,7 +85,7 @@ BASH = [
     ("after then", BLOCK, "if true; then orca orchestration worker-start --spec x; fi"),
     ("shell heredoc after cd", BLOCK, "cd /tmp && sh <<EOF\norca orchestration worker-start --spec x\nEOF"),
     ("unreadable quoting around a start", BLOCK, 'orca orchestration worker-start --spec "x'),
-    # b. worktree create and agent launch
+    # b. worktree create and agent launch under default claude preset
     ("sonnet terminal", ALLOW, CREATE % ("loop-1", OK)),
     ("full sonnet id", ALLOW, CREATE % ("loop-1", "--model=claude-sonnet-5-5 --surface=terminal")),
     ("sonnet chat", BLOCK, CREATE % ("loop-1", "--model sonnet --surface chat")),
@@ -81,10 +94,14 @@ BASH = [
     ("opus worker", BLOCK, CREATE % ("loop-1", PLAN)),
     ("opus grill", ALLOW, CREATE % ('"grill-$t-x"', PLAN)),
     ("opus plan", ALLOW, CREATE % ("plan-x", PLAN)),
+    ("sonnet review", ALLOW, CREATE % ("review-42", OK)),
+    ("opus review", BLOCK, CREATE % ("review-42", PLAN)),
     ("sonnet grill", BLOCK, CREATE % ("grill-4", OK)),
     ("chat grill", BLOCK, CREATE % ("grill-4", "--model opus --surface chat")),
     ("no agent", ALLOW, "orca worktree create --name x --json"),
-    ("codex agent", ALLOW, "orca worktree create --name x --agent codex"),
+    ("other agent blocked under claude preset", BLOCK, "orca worktree create --name x --agent codex"),
+    ("wrong agent with matching model and surface", BLOCK, "orca worktree create --name w-1 --agent codex " + OK),
+    ("antigravity blocked under claude preset", BLOCK, CREATE_AGY % ("x", AGY)),
     ("agent in a variable", BLOCK, 'orca worktree create --name x --agent "$A"'),
     ("flags inside the prompt do not count", BLOCK,
      CREATE % ("x", '--prompt "use --model sonnet --surface terminal"')),
@@ -93,7 +110,7 @@ BASH = [
     ("launch into a grill by path", ALLOW, "orca agent launch --agent claude --worktree path:/w/grill-4 " + PLAN),
     ("launch into a grill, sonnet", BLOCK, "orca agent launch --agent claude --worktree name:grill-4 " + OK),
     ("launch, $ORCA_CLI_COMMAND", BLOCK, "$ORCA_CLI_COMMAND agent launch --agent claude"),
-    # c. automations
+    # c. automations under claude preset
     ("bot create, sonnet", BLOCK, "orca automations create --name n --bot b --model sonnet --prompt p"),
     ("bot create, opus", ALLOW, "orca automations create --name n --bot b --model opus --prompt p"),
     ("bot create, no model", ALLOW, "orca automations create --name n --bot b --prompt p"),
@@ -101,7 +118,17 @@ BASH = [
     ("bot edit, sonnet", BLOCK, "orca automations edit bot-1 --model sonnet"),
     ("bot edit by --id, sonnet", BLOCK, "orca automations edit --id bot-1 --model sonnet"),
     ("bot edit, opus", ALLOW, "orca automations edit bot-1 --model opus"),
+    ("bot edit, --agent bot", ALLOW, "orca automations edit bot-1 --agent bot"),
+    ("bot edit, --agent bot with --model blocked", BLOCK, "orca automations edit bot-1 --agent bot --model sonnet"),
+    ("bot edit, --agent bot with --effort blocked", BLOCK, "orca automations edit bot-1 --agent bot --effort high"),
+    ("bot edit, antigravity blocked in claude", BLOCK,
+     "orca automations edit bot-1 --agent antigravity --model gemini-4-neon --effort high"),
     ("project edit, sonnet", ALLOW, "orca automations edit proj-1 --model sonnet"),
+    ("project edit after flags, sonnet", ALLOW, "orca automations edit --model sonnet proj-1"),
+    ("project edit after -- prompt value, sonnet", ALLOW,
+     'orca automations edit --model sonnet --prompt "---\nCheck" proj-1'),
+    ("project edit after empty flag value, sonnet", ALLOW,
+     'orca automations edit --model sonnet --base-branch "" proj-1'),
     ("unknown id, sonnet", BLOCK, "orca automations edit nope --model sonnet"),
     ("edit with no model", ALLOW, "orca automations edit bot-1 --disabled"),
 ]
@@ -116,12 +143,72 @@ AGENT = [
     ("fork", {"prompt": "p", "subagent_type": "fork"}, BLOCK, None),
 ]
 
-CUSTOM = """[model_rule]
-bot = { model = "sonnet" }
-plan = { model = "claude-sonnet-5-5" }
-worker = { model = "haiku", surface = "chat" }
-subagent = { model = "haiku" }
-"""
+AGY_BASH = [
+    ("worker on agy", ALLOW, CREATE_AGY % ("w-1", AGY)),
+    ("worker missing effort", BLOCK, CREATE_AGY % ("w-1", "--model gemini-4-neon --surface terminal")),
+    ("worker wrong effort", BLOCK, CREATE_AGY % ("w-1", "--model gemini-4-neon --effort low --surface terminal")),
+    ("worker on claude blocked in agy-week", BLOCK, CREATE % ("w-1", OK)),
+    ("wrong agent with matching agy flags", BLOCK, "orca worktree create --name w-1 --agent claude " + AGY),
+    ("plan on agy", ALLOW, CREATE_AGY % ("plan-1", AGY)),
+    ("plan on opus blocked in agy-week", BLOCK, CREATE % ("plan-1", PLAN)),
+    ("grill on agy", ALLOW, CREATE_AGY % ("grill-1", AGY)),
+    ("review on agy", ALLOW, CREATE_AGY % ("review-1", AGY)),
+    ("loop on agy", ALLOW, CREATE_AGY % ("loop-1", AGY)),
+    ("launch on agy", ALLOW, "orca agent launch --agent antigravity " + AGY),
+    ("worker-start without terminal blocked", BLOCK,
+     "orca orchestration worker-start --agent antigravity --model gemini-4-neon --spec x"),
+    ("twenty automation on agy", ALLOW,
+     "orca automations edit bot-1 --agent antigravity --model gemini-4-neon --effort high"),
+    ("twenty automation missing agent blocked", BLOCK,
+     "orca automations edit bot-1 --model gemini-4-neon --effort high"),
+    ("twenty automation missing effort blocked", BLOCK,
+     "orca automations edit bot-1 --agent antigravity --model gemini-4-neon"),
+    ("twenty automation on claude blocked", BLOCK,
+     "orca automations edit bot-1 --agent claude --model opus"),
+    ("twenty automation --agent bot allowed", ALLOW,
+     "orca automations edit bot-1 --agent bot"),
+    ("matteo automation on opus allowed", ALLOW,
+     "orca automations edit matteo-1 --model opus"),
+    ("matteo automation --agent bot allowed", ALLOW,
+     "orca automations edit matteo-1 --agent bot"),
+    ("matteo automation on agy blocked", BLOCK,
+     "orca automations edit matteo-1 --agent antigravity --model gemini-4-neon --effort high"),
+    ("matteo automation on agy after flags blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high matteo-1"),
+    ("matteo automation on opus after flags allowed", ALLOW,
+     "orca automations edit --model opus matteo-1"),
+    ("matteo automation on agy after = flags blocked", BLOCK,
+     "orca automations edit --agent=antigravity --model=gemini-4-neon --effort=high matteo-1"),
+    ("matteo automation on agy after boolean flag blocked", BLOCK,
+     "orca automations edit --disabled matteo-1 --agent antigravity --model gemini-4-neon --effort high"),
+    ("matteo automation on agy after flags and boolean flag blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high --disabled matteo-1"),
+    ("matteo automation on agy after -- separator blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high -- matteo-1"),
+    ("matteo automation on agy after -- prompt value blocked", BLOCK,
+     'orca automations edit --agent antigravity --model gemini-4-neon --effort high --prompt "---\nCheck" matteo-1'),
+    ("matteo automation on opus after -- prompt value allowed", ALLOW,
+     'orca automations edit --model opus --prompt "---\nCheck" matteo-1'),
+    ("matteo automation on agy after unknown boolean flag blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high --verbose matteo-1"),
+    ("matteo automation on agy with unmatched id blocked", BLOCK,
+     "orca automations edit --agent antigravity --model gemini-4-neon --effort high nope"),
+    ("matteo automation on agy after empty flag value blocked", BLOCK,
+     'orca automations edit --agent antigravity --model gemini-4-neon --effort high --base-branch "" matteo-1'),
+    ("matteo automation --agent bot after unknown boolean flag allowed", ALLOW,
+     "orca automations edit --agent bot --verbose matteo-1"),
+    ("create matteo automation on opus allowed", ALLOW,
+     'orca automations create --name n --bot "Matteo Wu" --model opus --prompt p'),
+    ("create matteo automation by bot id on agy blocked", BLOCK,
+     "orca automations create --name n --bot bot-matteo-id --agent antigravity --model gemini-4-neon --effort high --prompt p"),
+    ("create matteo automation by bot id on opus allowed", ALLOW,
+     "orca automations create --name n --bot bot-matteo-id --model opus --prompt p"),
+    ("create twenty automation on agy allowed", ALLOW,
+     "orca automations create --name n --bot Twenty --agent antigravity --model gemini-4-neon --effort high"),
+    ("create twenty automation on sonnet blocked", BLOCK,
+     "orca automations create --name n --bot Twenty --model sonnet"),
+]
+
 CUSTOM_BASH = [
     ("worker on the custom model and surface", ALLOW, CREATE % ("x", "--model haiku --surface chat")),
     ("worker on the default", BLOCK, CREATE % ("x", OK)),
@@ -130,8 +217,26 @@ CUSTOM_BASH = [
     ("plan keeps the default surface", ALLOW,
      CREATE % ("plan-x", "--model claude-sonnet-5-5 --surface terminal")),
     ("grill keeps the default", ALLOW, CREATE % ("grill-x", PLAN)),
-    ("bot on the custom model", ALLOW, "orca automations create --name n --bot b --model sonnet"),
-    ("bot on the default", BLOCK, "orca automations create --name n --bot b --model opus"),
+    ("review uses reviewer override", ALLOW, CREATE_AGY % ("review-7", AGY)),
+    ("review rejects worker override", BLOCK, CREATE % ("review-7", "--model haiku --surface chat")),
+    ("loop accepts worker override", ALLOW, CREATE % ("loop-7", "--model haiku --surface chat")),
+    ("loop accepts reviewer override", ALLOW, CREATE_AGY % ("loop-7", AGY)),
+    ("loop rejects grill", BLOCK, CREATE % ("loop-7", PLAN)),
+    ("bot automation on the custom model", ALLOW,
+     "orca automations create --name n --bot b --agent claude --model sonnet"),
+    ("bot automation on the default blocked", BLOCK,
+     "orca automations create --name n --bot b --model opus"),
+]
+
+CHAT_ROLE_BASH = [
+    ("chat review worker-start with reviewer flags", ALLOW,
+     "orca orchestration worker-start --name review-1 --agent antigravity --model gemini-4-neon --effort high --spec x"),
+    ("chat review worker-start rejects worker flags", BLOCK,
+     "orca orchestration worker-start --name review-1 --agent claude --model haiku --spec x"),
+    ("chat review worker-start via --worktree with reviewer flags", ALLOW,
+     "orca orchestration worker-start --worktree name:review-1 --agent antigravity --model gemini-4-neon --effort high --spec x"),
+    ("chat review worker-start via --worktree rejects worker flags", BLOCK,
+     "orca orchestration worker-start --worktree name:review-1 --agent claude --model haiku --spec x"),
 ]
 
 
@@ -139,27 +244,42 @@ def main():
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         orca = Path(tmp, "orca")
-        orca.write_text("#!/bin/sh\necho '%s'\n" % json.dumps(LIST))
+        orca.write_text(
+            "#!/bin/sh\n"
+            "[ -n \"$FAKE_ORCA_FAIL\" ] && exit 1\n"
+            "case \"$1 $2\" in\n"
+            "  'bot list') echo '%s' ;;\n"
+            "  'automations list') echo '%s' ;;\n"
+            "esac\n" % (json.dumps(BOTS), json.dumps(LIST))
+        )
         orca.chmod(0o755)
         env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ.get("PATH", ""))
 
-        def run(tool, data, cwd=tmp):
-            return subprocess.run([sys.executable, HOOK], env=env, capture_output=True, text=True, cwd=cwd,
+        def run(tool, data, cwd=tmp, extra_env=None):
+            call_env = dict(env, **extra_env) if extra_env else env
+            return subprocess.run([sys.executable, HOOK], env=call_env, capture_output=True, text=True, cwd=cwd,
                                   input=json.dumps({"tool_name": tool, "tool_input": data, "cwd": cwd}))
+
+        def ywm(*args):
+            r = subprocess.run([sys.executable, YW_MODELS, *args], env=env, capture_output=True, text=True)
+            if r.returncode != 0:
+                failures.append("yw-models %s failed: %s" % (" ".join(args), r.stderr or r.stdout))
 
         for name, want, command in BASH:
             got = run("Bash", {"command": command})
             if got.returncode != want or "Traceback" in got.stderr or (
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
                 failures.append("%s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+
         # launch with no --worktree takes the workspace of the call's folder
         grill = Path(tmp, "grill-9", "sub")
         grill.mkdir(parents=True)
         Path(grill.parent, ".git").write_text("x")
-        for want, flags in ((ALLOW, PLAN), (BLOCK, OK)):
-            got = run("Bash", {"command": "orca agent launch --agent claude " + flags}, str(grill))
+        for want, flg in ((ALLOW, PLAN), (BLOCK, OK)):
+            got = run("Bash", {"command": "orca agent launch --agent claude " + flg}, str(grill))
             if got.returncode != want:
-                failures.append("launch from a grill folder, %s: want %d got %d" % (flags, want, got.returncode))
+                failures.append("launch from a grill folder, %s: want %d got %d" % (flg, want, got.returncode))
+
         for name, data, want, model in AGENT:
             got = run("Agent", data)
             out = json.loads(got.stdout)["hookSpecificOutput"] if got.stdout.strip() else None
@@ -171,9 +291,47 @@ def main():
                 ok = ok and out is None
             if not ok:
                 failures.append("agent %s: got %d %s" % (name, got.returncode, got.stdout or got.stderr))
-        # a custom user config changes what each role needs
-        config = Path(tmp, ".handrail.toml")
-        config.write_text(CUSTOM)
+
+        # agy-week preset via ~/.yw-models.json
+        ywm("use", "agy-week", "--no-automations")
+        for name, want, command in AGY_BASH:
+            got = run("Bash", {"command": command})
+            if got.returncode != want or "Traceback" in got.stderr or (
+                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
+                failures.append("agy-week, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+        for name, want, command in (
+            ("failed lookup blocks model edit", BLOCK,
+             "orca automations edit --agent antigravity --model gemini-4-neon --effort high matteo-1"),
+            ("failed lookup allows --agent bot", ALLOW,
+             "orca automations edit --agent bot matteo-1"),
+        ):
+            got = run("Bash", {"command": command}, extra_env={"FAKE_ORCA_FAIL": "1"})
+            if got.returncode != want or "Traceback" in got.stderr or (
+                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
+                failures.append("agy-week, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+        # Agent tool stays on Claude in agy-week (Plan -> opus, rest -> sonnet)
+        for kind, model in (("Plan", "opus"), ("general-purpose", "sonnet")):
+            got = run("Agent", {"prompt": "p", "subagent_type": kind})
+            if '"model": "%s"' % model not in got.stdout:
+                failures.append("agy-week, agent %s: want %s got %s" % (kind, model, got.stdout))
+
+        # Expired until falls back to previous preset (claude)
+        state_file = Path(tmp, ".yw-models.json")
+        state_file.write_text(json.dumps({
+            "preset": "agy-week", "previous_preset": "claude", "until": "2000-01-01"
+        }))
+        if run("Bash", {"command": CREATE % ("w-1", OK)}).returncode != ALLOW:
+            failures.append("expired agy-week did not fall back to claude")
+        if run("Bash", {"command": CREATE_AGY % ("w-1", AGY)}).returncode != BLOCK:
+            failures.append("expired agy-week still allowed agy")
+
+        # Custom per-role overrides via yw-models set
+        state_file.unlink()
+        ywm("set", "worker", "claude", "haiku", "-", "chat")
+        ywm("set", "plan", "claude", "claude-sonnet-5-5")
+        ywm("set", "reviewer", "antigravity", "gemini-4-neon", "high", "terminal")
+        ywm("set", "subagent", "claude", "haiku")
+        ywm("set", "automation", "claude", "sonnet", "--no-automations")
         for name, want, command in CUSTOM_BASH:
             got = run("Bash", {"command": command})
             if got.returncode != want:
@@ -182,23 +340,41 @@ def main():
             got = run("Agent", {"prompt": "p", "subagent_type": kind})
             if '"model": "%s"' % model not in got.stdout:
                 failures.append("custom, agent %s: want %s got %s" % (kind, model, got.stdout))
-        # a repo config cannot change the roles
-        config.unlink()
+
+        # Non-worker role on chat surface via worker-start (--name and --worktree)
+        ywm("set", "reviewer", "antigravity", "gemini-4-neon", "high", "chat")
+        for name, want, command in CHAT_ROLE_BASH:
+            got = run("Bash", {"command": command})
+            if got.returncode != want or "Traceback" in got.stderr or (
+                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
+                failures.append("chat-role, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+
+        # A repo config cannot change the roles or disable model_rule
+        state_file.unlink()
         repo = Path(tmp, "repo")
         repo.mkdir()
-        Path(repo, ".handrail.toml").write_text(CUSTOM + "[rules]\nmodel_rule = false\n")
-        if run("Bash", {"command": CREATE % ("x", "--model haiku --surface chat")}, str(repo)).returncode != BLOCK:
-            failures.append("a repo config changed the roles")
-        # the user can switch the rule off, and a broken config keeps the defaults
-        for text, want in (("[rules]\nmodel_rule = false\n", ALLOW), ("not toml [", BLOCK),
-                           ('[model_rule]\nworker = "opus"\n', BLOCK)):
+        Path(repo, ".handrail.toml").write_text("[rules]\nmodel_rule = false\n")
+        Path(repo, ".yw-models.json").write_text(json.dumps({"preset": "agy-week"}))
+        if run("Bash", {"command": CREATE_AGY % ("x", AGY)}, str(repo)).returncode != BLOCK:
+            failures.append("a repo config changed the roles or disabled the rule")
+
+        # The user can switch the rule off via ~/.handrail.toml, and broken configs keep defaults armed
+        config = Path(tmp, ".handrail.toml")
+        for text, want in (("[rules]\nmodel_rule = false\n", ALLOW), ("not toml [", BLOCK)):
             config.write_text(text)
             got = run("Bash", {"command": CREATE % ("x", PLAN)})
             if got.returncode != want or "Traceback" in got.stderr:
-                failures.append("config %r: want %d got %d %s" % (text, want, got.returncode, got.stderr))
+                failures.append("handrail %r: want %d got %d %s" % (text, want, got.returncode, got.stderr))
+        config.unlink()
+        for bad_state in ("not json {", json.dumps({"preset": "nope"}), json.dumps({"overrides": "bad"})):
+            state_file.write_text(bad_state)
+            got = run("Bash", {"command": CREATE % ("x", PLAN)})
+            if got.returncode != BLOCK or "Traceback" in got.stderr:
+                failures.append("bad state %r: want %d got %d %s" % (bad_state, BLOCK, got.returncode, got.stderr))
+
     for line in failures:
         print("FAIL " + line)
-    total = len(BASH) + len(AGENT) + len(CUSTOM_BASH) + 8
+    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 16
     print("%d of %d cases pass" % (total - len(failures), total))
     sys.exit(1 if failures else 0)
 
