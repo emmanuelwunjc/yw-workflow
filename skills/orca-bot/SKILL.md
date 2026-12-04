@@ -149,6 +149,9 @@ A bot's home is `~/.orca/bots/<name>/`. Read on 2026-11-24 from Orca 1.4.273.
   already logs closed items to `memory/journal/YYYY-MM.md`). Keep at most ONE
   undated handover pointer line in `MEMORY.md`:
   `- Current Home Chat handover: memory/HANDOFF.md`.
+- Audit and clean up stale handover lines and unarchived `memory/handoff-*.md`
+  files with [memory_hygiene.py](memory_hygiene.py) (see `Memory hygiene`
+  below). Source: issue #459 (2026-12-04).
 
 `orca bot create --template` takes only Orca's built-in template ids, so a
 custom template folder cannot do this setup at create time yet. That is why
@@ -212,3 +215,66 @@ In a Home Chat, this handover is how you follow that notice. The lines and
 the guard are settings: see `bot-handover.py` in `docs/HOOKS.md` of this
 plugin. Source: issues #336 (2026-11-25, after a Home Chat waited at its limit
 because its note said "at most once every 4 hours") and #458 (2026-12-04).
+
+## Memory hygiene
+
+Use [memory_hygiene.py](memory_hygiene.py) to audit bot memory homes and clean
+up stale handover artifacts safely.
+
+### Dry-run audit and cleanup CLI
+
+Default mode is `--dry-run` (read-only audit across `~/.orca/bots`):
+
+```bash
+python3 <this skill's folder>/memory_hygiene.py
+python3 <this skill's folder>/memory_hygiene.py --bot <bot-name> --json
+```
+
+The audit reports four checks per bot:
+
+1. `MEMORY.md` line count against Orca's native thresholds: warning above 60
+   lines (Tidy-up target), urgent above 150 lines (approaching the 200-line
+   prompt truncation cliff).
+2. Dated `memory/handoff*.md` pointer lines in `MEMORY.md`, excluding the
+   canonical undated `memory/HANDOFF.md` pointer.
+3. Unarchived `memory/handoff-*.md` files directly inside `memory/`.
+4. Suspected work-state lines (PR numbers, git SHAs, worker or dispatch IDs)
+   listed as review candidates only.
+
+Applying changes requires explicit `--apply` plus `--bot <name>` or
+`--all-bots` (pass `--bot-home <path>` or `--bots-root <path>` to target a
+custom path, and `--orca-cmd <cmd>` to override `ORCA_CLI_COMMAND`):
+
+```bash
+python3 <this skill's folder>/memory_hygiene.py --apply --bot <bot-name>
+```
+
+In `--apply` mode, the CLI:
+
+- Forgets each matched dated handover pointer line and any repeatable
+  `--forget-fact "<text>"` entry strictly through
+  `orca bot memory forget --bot <resolved-name> --fact "<exact normalized text>" --json`.
+  It checks both the exit code and parsed JSON result for every call, stops on
+  the first failure, and leaves `MEMORY.md` untouched on disk.
+- Copies the newest `memory/handoff-*.md` to `memory/HANDOFF.md` when
+  `--promote-latest` is passed and `memory/HANDOFF.md` is absent, preserving
+  timestamps and leaving any existing `memory/HANDOFF.md` intact.
+- Archives `memory/handoff-*.md` files into `memory/archive/` with preserved
+  timestamps and numeric suffixes on filename collisions, refusing symlinks
+  and deleting nothing.
+
+### Ongoing periodic hygiene check
+
+Run `memory_hygiene.py --dry-run` on a patrol or weekly cadence to alert when
+`MEMORY.md` crosses 60 or 150 lines, when dated handover pointers appear, or
+when unarchived `memory/handoff-*.md` files return. This check complements
+Orca's nightly Tidy-up and `memory/journal/YYYY-MM.md`, because Tidy-up skips
+dated handover files on disk and aborts when `MEMORY.md` changes mid-run.
+
+### Cross-bot rollout coordination
+
+Rolling out `--apply` across other bots' homes goes through the owner or the
+coordinator bot under Rule 3 (Boss bot), because Rule 3 forbids a bot from
+modifying another bot's `MEMORY.md` without the owner. Individual bots may run
+`--dry-run --bot <name>` to audit their own home and escalate findings or run
+`--apply` on themselves when authorized by the owner.
