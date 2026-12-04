@@ -14,8 +14,8 @@ first three and replaces edits to them, and MEMORY.md changes only through
 `orca bot memory`. A second run changes nothing.
 
 It stops with one line, and writes nothing, when `orca` is not on PATH, the
-bot home has no SOUL.md, or its `memory` is a plain file. A memory file name
-that is a symlink, also a dangling one, counts as present.
+bot home has no SOUL.md, or its `memory` is a symlink or a plain file. A memory
+file name that is a symlink, also a dangling one, counts as present.
 
 Self-test: test_setup.py beside this file.
 """
@@ -45,8 +45,9 @@ def main(argv):
     if not soul.is_file():
         stop("%s is missing: create the bot with `orca bot create` first" % soul)
     memory = home / "memory"
-    if memory.exists() and not memory.is_dir():
-        stop("%s is a plain file. Setup needs a folder there: move the file, then run setup again" % memory)
+    if memory.is_symlink() or (memory.exists() and not memory.is_dir()):
+        kind = "a symlink" if memory.is_symlink() else "a plain file"
+        stop("%s is %s. Setup needs a folder there: move it, then run setup again" % (memory, kind))
 
     pointer = (TEMPLATES / "soul-pointer.md").read_text()
     marker = pointer.splitlines()[0]
