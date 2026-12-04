@@ -21,6 +21,7 @@ GitHub holds the state. A ticket waits only on a "blocked by" link or a label. T
 | `free_tickets.py`, `free_tickets.sh` | Prints every free ticket, best first, and the files busy in open PRs and branches. It does not cut the list at the worker cap. |
 | `clash_trial.py` | Merge trial of a free ticket against open PRs, from the names on the ticket's `Files:` line. Prints `CLASH:`, `TRIAL-CLEAN:` and `UNKNOWN:` lines through `free_tickets.py`. With no trial, the file rule stays. |
 | `slots.py`, `slot.sh`, `precheck.sh` | `SLOTS` = worker cap less held tickets less live workers. `slot.sh` re-counts right before a start. `precheck.sh` passes when there is a free ticket and a slot. |
+| `patrol_check.py`, `patrol_gh.py`, `patrol_precheck.sh` | Read-only patrol precheck for `--precheck` automations. Prints `HEALTHY` and exits `1` when idle, or prints anomaly lines (`DEAD_WORKER`, `PR_*`, `REVIEWER_STALLED`, `STALE_WAIT`, `IDLE_QUEUE`) or `PRECHECK ERROR:` and exits `0`. |
 | `start-guard.sh`, `start.sh`, `stall.sh`, `pr_wait.sh`, `start-grill.sh`, `retired_rules.sh` | The sweep: one sweep at a time, a start lock per ticket, the stall alarm, the open PR check, the retired-rule check, and a grill per ticket (a claude CLI terminal, like every agent the loop starts). |
 | `close_done.py` | Closes the terminal of a finished worker, soon after its `worker_done`. Orca keeps a terminal that `worker-start --terminal` got, so `start.sh` records the dispatch and watches it. |
 | `review-spec.sh`, `reviewer-*.txt`, `worker-rules.txt`, `merge.sh` | Worker and reviewer specs, and the merge after a pass. |
@@ -65,6 +66,28 @@ Run `bash <loop>/load.sh --all-projects` and `bash <loop>/cleanup.sh --all-proje
 ### Standalone cleanup
 
 Bots running outside `projects.json` (plain folder workspaces or local-only git repos with no GitHub remote) run `bash <loop>/cleanup.sh --standalone` (or omit `--project` when `PROJECTS_JSON` is unset and `$BOT_HOME/projects.json` is absent). Pass `--root <dir>` to limit the scan to one folder or root directory, and `--apply` to close finished worker terminals. Plain folders stay on disk even with `--remove`, local-only git repos skip remote and PR checks while still checking `git status`, and workspaces linked to `In progress` or `Needs you` items of any bot stay `KEEP`.
+
+## Patrol precheck
+
+`patrol_precheck.sh` (wrapping `patrol_check.py` with Python 3.9+ stdlib only and `/bin/bash` 3.2+) lets scheduled patrol automations skip idle runs (`HEALTHY`, exit `1`) and wake the patrol agent (exit `0`) only when an actionable anomaly or error occurs.
+
+- **Full Dev Loop mode** (default, reads `projects.json`, `gh`, `orca bot item list`, and `orca worktree ps`): detects `DEAD_WORKER`, `PR_READY_TO_MERGE`, `PR_NEEDS_REVIEW`, `PR_FIX_REVIEW`, `PR_STALLED_BLOCK`, `PR_CI_FAILED`, `PR_CONFLICT`, `REVIEWER_STALLED` (threshold via `--review-stall-mins`, default `30`), `STALE_WAIT`, and `IDLE_QUEUE` (inside `worker_cap` and `pr_cap`).
+- **Core Bot Kit mode** (`--no-github`): inspects Orca items and `orca worktree ps` (`DEAD_WORKER`, `STALE_WAIT`, `IDLE_QUEUE` inside `--worker-cap`, default `4`) with zero `gh` calls and zero `projects.json`.
+- **Exclusions and fail-open contract**: skips snoozed items, `Needs you` items, parked PRs (`parked_prs` in `projects.json` and repeatable `--exclude-pr <number>`), and issues carrying configured `skip`, `owner_wait`, `on-hold`, or `deferred` labels. Any subprocess failure, timeout, missing binary, truncated output, or JSON parse failure prints `PRECHECK ERROR: <reason>` and exits `0` so broken checks wake the run loudly.
+
+Wire `--precheck` on a scheduled automation:
+
+```bash
+# Full Dev Loop mode
+orca automations create --name "Hourly patrol" --trigger hourly --bot <bot-name> \
+  --precheck "bash <loop>/patrol_precheck.sh --project <project>" \
+  --prompt "Inspect the precheck findings and act on each anomaly."
+
+# Core Bot Kit mode (--no-github)
+orca automations create --name "Hourly patrol" --trigger hourly --bot <bot-name> \
+  --precheck "bash <loop>/patrol_precheck.sh --no-github --bot <bot-name>" \
+  --prompt "Inspect the precheck findings and act on each anomaly."
+```
 
 ## Add a project
 
