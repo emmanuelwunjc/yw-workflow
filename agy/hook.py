@@ -101,6 +101,11 @@ def claude_calls(data):
     name, args = call.get("name", ""), call.get("args") or {}
     cwd = args.get("Cwd") or data.get("cwd") or os.getcwd()
     base = {"session_id": data.get("conversationId", "nosession"), "cwd": cwd}
+    if isinstance(data.get("transcriptPath"), str) and data["transcriptPath"]:
+        base["transcript_path"] = data["transcriptPath"]
+    agent_id = data.get("agent_id") or data.get("agentId")
+    if agent_id:
+        base["agent_id"] = agent_id
     if name in SHELL_TOOLS:
         command = str(args.get(SHELL_TOOLS[name]) or "")
         return [dict(base, tool_name="Bash", tool_input={"command": command})]
@@ -361,6 +366,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
                     ("slack-language.py", "slack_language", False),
                     ("zsh-trap-guard.py", "zsh_traps", True),
                     ("pii-env-guard.py", "pii_env_guard", True),
+                    ("bot-handover.py", "bot_handover", True),
                 ):
                     if _rule_enabled(hc, policy, rule_key, default_on):
                         add_optional(hooks_dir / opt)
@@ -404,7 +410,9 @@ def pre(data):
                 policy_cache[cwd_key] = _load_policy(p, cwd=cwd_key)
             hc, policy = policy_cache[cwd_key]
             for guard in _global_pre_guards(p, payload, hc=hc, policy=policy):
-                reason, warning = run_guard(guard, payload)
+                guard_payload = dict(payload, hook_event_name="PreToolUse") if guard.name == "bot-handover.py" else payload
+                guard_env = _context_env(p) if guard.name == "bot-handover.py" else None
+                reason, warning = run_guard(guard, guard_payload, env_extra=guard_env)
                 if warning:
                     print(f"[hook warning] {warning}", file=sys.stderr)
                 if reason:
@@ -1031,18 +1039,24 @@ def _fast_freshness_message(p):
             f"Run `{cmd_hint} --check --scope global` or `--apply --scope global`.")
 
 
-def _session_start_hook_output(script, cwd, session_id):
+def _session_start_hook_output(script, cwd, session_id, env_extra=None,
+                               agent_id=None, source="startup"):
     payload = {
         "hook_event_name": "SessionStart",
-        "source": "startup",
+        "source": source,
         "cwd": cwd,
         "session_id": session_id,
     }
+    if agent_id:
+        payload["agent_id"] = agent_id
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    if env_extra:
+        env.update(env_extra)
     done = subprocess.run(
         [sys.executable, str(script)],
         input=json.dumps(payload), capture_output=True, text=True,
-        cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=5,
-        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+        cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=6,
+        env=env,
     )
     out = done.stdout.strip()
     if not out:
@@ -1066,16 +1080,24 @@ def session_start(data):
         hooks_dir = p.get("hooks")
         if hooks_dir and cwd and os.path.isdir(cwd):
             hc, policy = _load_policy(p, cwd=cwd)
+            env_extra = _context_env(p)
+            agent_id = data.get("agent_id") or data.get("agentId")
+            source = data.get("source") or "startup"
             for name, rule_key in (
                 ("handoff-freshness.py", "handoff_freshness"),
                 ("unpushed-branches.py", None),
+                ("bot-handover.py", "bot_handover"),
             ):
                 if rule_key and not _rule_enabled(hc, policy, rule_key, True):
                     continue
                 script = hooks_dir / name
                 if script.is_file():
                     try:
-                        msg = _session_start_hook_output(script, cwd, session_id)
+                        msg = _session_start_hook_output(
+                            script, cwd, session_id,
+                            env_extra=env_extra if name == "bot-handover.py" else None,
+                            agent_id=agent_id, source=source,
+                        )
                         if msg:
                             messages.append(msg)
                     except Exception as err:
