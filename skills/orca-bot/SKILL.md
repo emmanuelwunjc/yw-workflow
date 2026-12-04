@@ -126,8 +126,29 @@ A bot's home is `~/.orca/bots/<name>/`. Read on 2026-11-24 from Orca 1.4.273.
 |---|---|
 | `AGENTS.md`, `CLAUDE.md`, `bot.json` | Orca. It replaces any edit to them. `CLAUDE.md` holds only `@AGENTS.md`. |
 | `SOUL.md` | Starts with the `--purpose` line. Says who the bot is and how it works. Change it only when the owner asks. |
-| `MEMORY.md` | The bot's memory: one dated line per fact. A line taken out by hand comes back. Remove one with `orca bot memory forget --fact "<its words>"`. |
+| `MEMORY.md` | The bot's durable memory. See Orca's native memory contract below. |
+| `memory/HANDOFF.md` | Canonical Home Chat handover note, rewritten in place on each restart. |
+| `memory/archive/handoff-<YYYY-MM-DD-HHMMSS>.md` | Prior `memory/HANDOFF.md` snapshots moved here before rewriting. |
+| `memory/journal/YYYY-MM.md` | Orca automatically logs closed items here. |
+| `memory/archive.md` | Orca's nightly Tidy-up archives retired `MEMORY.md` lines here. |
 | `memory/<topic>.md` | The details behind a `MEMORY.md` line. The bot writes them. |
+
+**Orca's native memory contract:**
+
+- Orca injects `MEMORY.md` into every bot prompt up to a hard cap of 200 lines
+  (`dwn(e, 200)`), omitting later lines.
+- At turn end, Orca restores any `MEMORY.md` line deleted on disk unless it is
+  removed via `orca bot memory forget --fact "<exact normalized text>"`. Editing
+  a fact line in place restores the old line and keeps the new one as a
+  duplicate.
+- Orca's nightly Tidy-up targets 60 lines in `MEMORY.md`, explicitly preserves
+  undated lines and owner rules, archives retired facts to `memory/archive.md`,
+  and aborts with no changes if `MEMORY.md` changes mid-run or a run hits limits.
+  Tidy-up never removes `memory/handoff-*.md` files on disk.
+- Keep PR numbers, SHAs, and transient work-state lines out of `MEMORY.md` (Orca
+  already logs closed items to `memory/journal/YYYY-MM.md`). Keep at most ONE
+  undated handover pointer line in `MEMORY.md`:
+  `- Current Home Chat handover: memory/HANDOFF.md`.
 
 `orca bot create --template` takes only Orca's built-in template ids, so a
 custom template folder cannot do this setup at create time yet. That is why
@@ -162,20 +183,32 @@ setup is a separate step.
 
 ### 6. Handover near the context limit
 
-A Home Chat hands over by itself: it writes a handoff file, then runs
-`orca bot new-chat`. Only its own Home Chat can run that command. The plugin
-hook `bot-handover.py` gives the notice each turn, so the bot does not have to
-watch its own context:
+A Home Chat hands over by itself using the short layout: it rewrites one
+canonical `memory/HANDOFF.md`, keeps one undated pointer in `MEMORY.md`, and
+runs `orca bot new-chat`. Only its own Home Chat can run that command. The
+plugin hook `bot-handover.py` gives the notice each turn and auto-injects
+`memory/HANDOFF.md` on `SessionStart` for fresh Home Chats:
 
-1. Near the limit, and the chat is at least 4 hours old: write
-   `memory/handoff-<date>.md` (the date first, e.g.
-   `memory/handoff-2026-11-25.md`) and a dated `MEMORY.md` line that names it.
-2. With that file and line in place: finish the turn, then run
-   `orca bot new-chat` as its last step.
-3. At or past the limit, the 4-hour guard does not apply. The limit wins.
+1. Near the limit (when the chat is at least 4 hours old), or at/past the limit
+   (where the limit wins over the 4-hour guard):
+   - Move any prior `memory/HANDOFF.md` snapshot into
+     `memory/archive/handoff-<YYYY-MM-DD-HHMMSS>.md`.
+   - Rewrite `memory/HANDOFF.md` in place (what is done, what waits on the
+     owner, what you wait on and the event that wakes it, and the first three
+     steps for the next chat; write commands that derive numbers, never counts).
+   - Keep at most one undated pointer line in `MEMORY.md`:
+     `- Current Home Chat handover: memory/HANDOFF.md`. Never append per-restart
+     dated handover lines to `MEMORY.md`.
+2. **Reply-first rule:** if the current turn still owes a reply or plan to the
+   owner, deliver that reply to the owner first and end the turn without calling
+   `orca bot new-chat`. Calling `orca bot new-chat` mid-turn swallows the pending
+   reply and marks unread agent requests as interrupted by `new-chat`.
+3. With `memory/HANDOFF.md` and the single pointer in place and no owner reply
+   owed in the current turn: finish any tool calls and worker replies, then run
+   `orca bot new-chat` as the last step.
 
 The limit is the line where `context-handoff.py` gives its wind-down notice.
 In a Home Chat, this handover is how you follow that notice. The lines and
 the guard are settings: see `bot-handover.py` in `docs/HOOKS.md` of this
-plugin. Source: issue #336, after the Twenty bot waited at its limit on
-2026-11-25 because its note said "at most once every 4 hours".
+plugin. Source: issues #336 (2026-11-25, after a Home Chat waited at its limit
+because its note said "at most once every 4 hours") and #458 (2026-12-04).

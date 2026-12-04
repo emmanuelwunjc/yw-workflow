@@ -1,45 +1,30 @@
 #!/usr/bin/env python3
 """Tell an Orca bot Home Chat to hand over and run `orca bot new-chat` itself.
 
-Issue #336. A bot Home Chat gets mail all day, so it never has the one long
-turn that context-handoff.py's wind-down expects. Only the bot's own Home Chat
-can run `orca bot new-chat`. On 2026-11-25 the Twenty bot reached that line,
-said so twice, and waited, because its own note said "at most once every 4
-hours". This hook makes the handover happen, and the limit wins over that
-guard.
+Issue #336 and #458. A bot Home Chat gets mail all day, so it never has the
+one long turn that context-handoff.py's wind-down expects. Only the Home Chat
+can run `orca bot new-chat`. Near `near_percent` (80%) of context-handoff.py's
+wind-down line (`first_percent`, 30%) when at least `min_hours` (4) old, or
+at the limit regardless of age, the hook prompts two stages:
 
-The limit is context-handoff.py's wind-down line: `first_percent` (30) of the
-model's context window, read through that hook's own settings(), window() and
-context_tokens(), so a change there moves this line too. Two lines:
+1. No fresh non-symlink handoff newer than chat start named in MEMORY.md:
+   archive any prior memory/HANDOFF.md to memory/archive/handoff-<ts>.md,
+   rewrite memory/HANDOFF.md in place, and keep one undated MEMORY.md pointer.
+2. Both exist: deliver any owed reply or plan to the owner first, then run
+   `orca bot new-chat` when no owner reply is owed in the current turn.
 
-- near: `near_percent` of the limit (80% by default). From here, a notice,
-  but only when this chat is at least `min_hours` old (4 by default). The chat
-  starts at a handover, so its age is the time since the last one.
-- limit: from here, a notice whatever the chat's age.
+UserPromptSubmit repeats the notice; PostToolBatch sends stage 2 once.
+PreToolUse (`Bash`) guards `orca bot new-chat` once per turn against missing
+handoffs or pending owner replies. SessionStart injects non-empty
+memory/HANDOFF.md into fresh Home Chats (via bot_handover_session.py).
 
-The notice has two stages:
-
-1. No dated handoff file in memory/ newer than this chat's start, or MEMORY.md does
-   not name it: write the file and its pointer. It does not name the new-chat
-   command, so the bot cannot clear before the handoff exists.
-2. Both exist: finish the turn, then run `orca bot new-chat` as its last step.
-
-It is given on each UserPromptSubmit (the next turn) while the context stays
-past the line, and stage 2 once on PostToolBatch, so the bot can clear in the
-same turn it wrote the handoff.
-
-A bot Home Chat is a main-thread session whose cwd is a bot home (a folder
-~/.orca/bots/<name>/ that holds bot.json) and that
-`orca bot chats --all --json` marks `self` and `home`. Every chat of a bot runs in its bot home: automation
-runs and side chats too, so the folder alone is not enough. After this chat
-ran `orca bot new-chat`, it is no longer the Home Chat, and the hook says
-nothing more in it. Workers run in worktrees, and the owner's own sessions run
-in their repos, so neither is touched. When `orca bot chats` fails, the notice
-still comes, with a line that says the hook could not tell.
-
-Never fails the turn: any error prints nothing.
-Config: [rules] bot_handover, and [bot_handover] near_percent / min_hours /
-handoff_glob, in .handrail.toml (see handrail_config.py).
+A bot Home Chat is a main-thread session whose cwd is ~/.orca/bots/<name>/
+with bot.json and that `orca bot chats --all --json` marks `self` and `home`.
+After `orca bot new-chat`, Orca marks the old chat closed and the hook stays
+silent. When `orca bot chats` fails, the notice still comes with UNSURE.
+Never fails the turn: any error prints nothing. Config in .handrail.toml:
+[rules] bot_handover, and [bot_handover] near_percent, min_hours, and
+handoff_glob.
 """
 import datetime
 import importlib.util
@@ -53,6 +38,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import bot_handover_session  # noqa: E402
 try:
     import handrail_config
 except Exception:  # a broken config module still leaves the defaults below
@@ -69,7 +55,7 @@ except Exception:  # without it there is no size to read: see respond()
 RULE = "bot_handover"
 # The same values as handrail_config.VALUE_DEFAULTS, for when it fails to load.
 DEFAULTS = {"near_percent": 80, "min_hours": 4,
-            "handoff_glob": "memory/handoff-20*.md"}
+            "handoff_glob": "memory/HANDOFF.md"}
 VALID = {"near_percent": lambda v: type(v) is int and 0 < v <= 100,
          "min_hours": lambda v: type(v) is int and v >= 0,
          "handoff_glob": lambda v: (isinstance(v, str) and v.strip() != ""
@@ -79,19 +65,26 @@ CHATS_TIMEOUT = 10  # seconds; `orca bot chats --json` takes about 0.3
 
 WRITE = (
     "This bot Home Chat is at %(size)dk tokens of context%(why)s. Hand over "
-    "now. Finish or park the step in hand, and put open work on items. Then "
-    "write a handoff file at %(glob)s in this bot home (e.g. "
-    "memory/handoff-<date>.md): what is done, what waits on the owner, what "
-    "you wait on and the event that wakes it, the first three steps for the "
-    "next chat. Write the command that derives a number, never the number. "
-    "Then add a dated line to MEMORY.md that names that file. The next notice "
+    "now. Finish or park the step in hand, and put open work on items. "
+    "Move any prior memory/HANDOFF.md snapshot into "
+    "memory/archive/handoff-<YYYY-MM-DD-HHMMSS>.md, then rewrite %(glob)s "
+    "in place in this bot home: what is done, what waits on the owner, "
+    "what you wait on and the event that wakes it, and the first three "
+    "steps for the next chat. Write the command that derives a number, "
+    "never the number. Keep at most one undated pointer line in MEMORY.md "
+    "(`- Current Home Chat handover: memory/HANDOFF.md`), and never append "
+    "per-restart dated handover lines to MEMORY.md. If this turn still owes "
+    "a reply or plan to the owner, deliver that reply first. The next notice "
     "gives the command that starts the new chat.")
 CLEAR = (
-    "This bot Home Chat is at %(size)dk tokens of context%(why)s, and the "
-    "handoff file %(file)s is written and named in MEMORY.md. Finish this "
-    "turn: wait for every tool call and worker reply in it. Then, as the "
-    "last step of the turn, run `orca bot new-chat` from this Home Chat. "
-    "Only this chat can run it.")
+    "This bot Home Chat is at %(size)dk tokens of context%(why)s, and "
+    "%(file)s is written and named in MEMORY.md. Reply-first rule: if this "
+    "turn still owes a reply or plan to the owner, deliver that reply first "
+    "and end this turn without running `orca bot new-chat` (calling it "
+    "mid-turn swallows the pending reply and marks unread agent requests as "
+    "interrupted). Once any owed owner reply is delivered (or when this turn "
+    "owes no owner reply), finish any tool calls and worker replies, then run "
+    "`orca bot new-chat` as the last step. Only this chat can run it.")
 # context-handoff.py gives its own wind-down notice at the same limit. Its
 # text is for a work session, so a Home Chat is told which one to follow.
 FOLLOW = (" In a bot Home Chat, this handover is how you follow the wind-down "
@@ -132,15 +125,16 @@ def bot_home(cwd):
     return None
 
 
-def is_home_chat():
-    """True or False from `orca bot chats --json`, or None when it fails.
+def is_home_chat(timeout=None):
+    """True or False from `orca bot chats --all --json`, or None on error.
     Run from a bot's chat, it marks that chat `self`, and the Home Chat
     `home`."""
     command = os.environ.get("ORCA_CLI_COMMAND") or "orca"
+    wait = CHATS_TIMEOUT if timeout is None else timeout
     try:
         out = subprocess.run([command, "bot", "chats", "--all", "--json"],
                              capture_output=True, text=True,
-                             timeout=CHATS_TIMEOUT).stdout
+                             timeout=wait).stdout
         chats = json.loads(out)["result"]["chats"]
         mine = [c for c in chats if c.get("self") is True]
     except (OSError, ValueError, KeyError, TypeError, AttributeError,
@@ -158,7 +152,7 @@ def chat_start(transcript):
             try:
                 entry = json.loads(raw)
                 stamp = entry.get("timestamp") or entry.get("created_at")
-                # Python before 3.11 reads no "Z" suffix, and 3.9/3.10 accept <=6 fractional digits.
+                # Python < 3.11 rejects Z; 3.9/3.10 accept <=6 fractional digits.
                 stamp = re.sub(r"\.(\d{6})\d+", r".\1", stamp).replace("Z", "+00:00")
                 return datetime.datetime.fromisoformat(stamp).timestamp()
             except (ValueError, TypeError, AttributeError):
@@ -169,20 +163,33 @@ def chat_start(transcript):
 
 
 def fresh_handoff(home, glob, since):
-    """The newest handoff file newer than `since` that MEMORY.md names."""
+    """The newest non-symlink handoff newer than `since` named in MEMORY.md."""
     try:
-        memory = (home / "MEMORY.md").read_text()
+        memory = (home / "MEMORY.md").read_text(encoding="utf-8")
     except OSError:
         return None
-    files = sorted((p for p in home.glob(glob) if p.stat().st_mtime > since),
-                   key=lambda p: p.stat().st_mtime, reverse=True)
-    for path in files:
-        if path.relative_to(home).as_posix() in memory:
-            return path.relative_to(home).as_posix()
+    home_resolved = home.resolve()
+    candidates = []
+    for p in home.glob(glob):
+        if p.is_symlink() or p.parent.is_symlink():
+            continue
+        try:
+            st = p.stat()
+            if not p.is_file() or st.st_size == 0 or st.st_mtime <= since:
+                continue
+            p.resolve().relative_to(home_resolved)
+        except (OSError, ValueError):
+            continue
+        candidates.append((st.st_mtime, p))
+    for _, path in sorted(candidates, key=lambda item: item[0], reverse=True):
+        rel = path.relative_to(home).as_posix()
+        if rel in memory:
+            return rel
     return None
 
 
 def state_path(session):
+    """Per-session state path under YW_HARNESS_STATE_DIR or ~/.claude/state."""
     name = "".join(c for c in str(session) if c.isalnum() or c in "-_")
     if not name:
         return ""
@@ -191,19 +198,8 @@ def state_path(session):
     return base / "bot-handover" / name
 
 
-def respond(data, now):
-    """The JSON object to print for this event, or None to stay silent."""
-    session = data.get("session_id")
-    if not session or data.get("agent_id") or context_handoff is None:
-        return None
-    home = bot_home(data.get("cwd"))
-    if home is None:
-        return None
-    enabled, cfg = settings()
-    if not enabled:
-        return None
-    transcript = data.get("transcript_path")
-    if not isinstance(transcript, str) or not transcript:
+def _context_usage(data, transcript):
+    if context_handoff is None or not isinstance(transcript, str) or not transcript:
         return None
     found = context_handoff.context_tokens(transcript)
     if found is None:
@@ -213,25 +209,54 @@ def respond(data, now):
         model = data["model_name"]
     wind = context_handoff.settings()[1]
     limit = context_handoff.window(wind, model) * wind["first_percent"] // 100
+    return tokens, limit
+
+
+def respond(data, now):
+    """The JSON object to print for this event, or None to stay silent."""
+    event = data.get("hook_event_name", "UserPromptSubmit")
+    if event == "SessionStart":
+        return bot_handover_session.session_start_response(
+            data, is_home_chat, bot_home, settings)
+    if event == "PreToolUse":
+        return bot_handover_session.pre_tool_use_response(data, now, {
+            "bot_home": bot_home, "settings": settings,
+            "is_home_chat": is_home_chat, "state_path": state_path,
+            "context_usage": _context_usage, "chat_start": chat_start,
+            "fresh_handoff": fresh_handoff, "context_handoff": context_handoff,
+        })
+    session = data.get("session_id")
+    if not session or data.get("agent_id") or context_handoff is None:
+        return None
+    home = bot_home(data.get("cwd"))
+    if home is None:
+        return None
+    enabled, cfg = settings()
+    if not enabled:
+        return None
+    usage = _context_usage(data, data.get("transcript_path"))
+    if usage is None:
+        return None
+    tokens, limit = usage
     if tokens * 100 < limit * cfg["near_percent"]:
         return None
-    start = chat_start(transcript)
+    start = chat_start(data["transcript_path"])
     at_limit = tokens >= limit
     if not at_limit and now - start < cfg["min_hours"] * 3600:
         return None
     handoff = fresh_handoff(home, cfg["handoff_glob"], start)
-    event = data.get("hook_event_name", "UserPromptSubmit")
     state = state_path(session)
-    # PostToolBatch: once per chat, and only stage 2. Stage 1 waits for the
-    # next turn.
+    state_obj = bot_handover_session.read_bot_state(state)
+    # PostToolBatch: once per chat, and only stage 2.
     if event == "PostToolBatch" and (not handoff or not state
-                                     or state.exists()):
+                                     or state_obj.get("asked")):
         return None
-    home_chat = is_home_chat()  # the one slow check: every return above it is cheap
+    home_chat = is_home_chat()  # slow check: every return above it is cheap
     if home_chat is False:
         return None
     if event == "PostToolBatch":
-        context_handoff.write_state(state, {"asked": now}, now)
+        state_obj["asked"] = now
+        context_handoff.write_state(state, state_obj, now)
     fill = {"size": tokens // 1000, "limit": limit // 1000, "file": handoff,
             "hours": cfg["min_hours"], "glob": cfg["handoff_glob"]}
     fill["why"] = (AT_LIMIT if at_limit else NEAR) % fill

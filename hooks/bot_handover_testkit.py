@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared fixtures for hooks/bot-handover-selftest.py (issue #336).
+"""Shared fixtures for hooks/bot-handover-selftest.py (issue #336, #458).
 
 Each Env() makes a temp HOME with one bot home at ~/.orca/bots/twenty/, a
 fake transcript, and a stub `orca` (through ORCA_CLI_COMMAND) that answers
@@ -25,7 +25,7 @@ NEAR = 250000    # past near_percent (80) of the limit, under the limit
 HOUR = 3600
 T0 = 1_790_000_000.0
 NEW_CHAT = "orca bot new-chat"
-FILE = "handoff-2026-11-25.md"
+FILE = "HANDOFF.md"
 
 failures = []
 cases = 0
@@ -34,8 +34,6 @@ cases = 0
 SELF_ROWS = {
     "home": {"home": True, "self": True, "closed": False},
     "side": {"home": False, "self": True, "closed": False},
-    # Read from Orca 1.4.274 on 2026-11-25: the old Twenty Home Chat 7c98ce01,
-    # after its new-chat ran, is home false and closed true.
     "replaced": {"home": False, "self": True, "closed": True},
     "closed_home": {"home": True, "self": True, "closed": True},
     "no_self": {"home": True, "self": False, "closed": False},
@@ -62,22 +60,23 @@ def usage_line(tokens, model=MODEL):
 
 
 class Env:
-    """A temp HOME with bot `twenty`, its memory folder, a transcript and a
-    stub orca. `chat` is a SELF_ROWS key, or "fail" for an orca that errors."""
+    """A temp HOME with a bot home, its memory folder, transcript, and stub
+    orca. `chat` is a SELF_ROWS key, or "fail" for an orca that errors."""
 
     def __init__(self, tokens, chat_age_hours, chat="home", start_stamp=None,
-                 model=MODEL):
+                 model=MODEL, prompt="hi"):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         atexit.register(shutil.rmtree, self.tmp, True)
         self.home = self.tmp / "home"
         self.bot = self.home / ".orca" / "bots" / "twenty"
         (self.bot / "memory").mkdir(parents=True)
-        (self.bot / "bot.json").write_text('{"name": "Twenty"}')
+        (self.bot / "bot.json").write_text('{"name": "DemoBot"}')
+        (self.bot / "SOUL.md").write_text("# DemoBot\n")
         (self.bot / "MEMORY.md").write_text("# Memory\n")
         self.start = T0 - chat_age_hours * HOUR
         first = json.dumps({"type": "user",
                             "timestamp": start_stamp or iso(self.start),
-                            "message": {"role": "user", "content": "hi"}})
+                            "message": {"role": "user", "content": prompt}})
         self.transcript = self.tmp / "t.jsonl"
         self.transcript.write_text(first + "\n" + usage_line(tokens, model) + "\n")
         self.orca = self.tmp / "orca"
@@ -94,7 +93,7 @@ class Env:
                      "home": chat != "home", "self": False, "closed": False},
                     dict(SELF_ROWS[chat], id="me", title="this chat"),
                     *extra_rows]
-            body = json.dumps({"ok": True, "result": {"bot": "Twenty",
+            body = json.dumps({"ok": True, "result": {"bot": "DemoBot",
                                                       "chats": rows}})
         self.orca.write_text("#!/bin/sh\necho \"$*\" >> '%s'\n%scat <<'END'\n"
                              "%s\nEND\n" % (self.calls, "sleep 5\n" * hang, body))
@@ -103,20 +102,21 @@ class Env:
     def config(self, text):
         (self.home / ".handrail.toml").write_text(text)
 
-    def handoff(self, name=FILE, age_hours=0.5, pointer=True):
+    def handoff(self, name=FILE, age_hours=0.5, pointer=True,
+                content="# Handoff\n"):
         path = self.bot / "memory" / name
-        path.write_text("# Handoff\n")
+        path.write_text(content)
         mtime = T0 - age_hours * HOUR
         os.utime(path, (mtime, mtime))
         if pointer:
             with open(self.bot / "MEMORY.md", "a") as fh:
-                fh.write("- 2026-11-25 Home Chat handover: memory/%s\n" % name)
+                fh.write("- Current Home Chat handover: memory/%s\n" % name)
 
     def orca_calls(self):
         return self.calls.read_text().count("\n") if self.calls.exists() else 0
 
-    def run(self, cwd=None, event="UserPromptSubmit", hook_attrs=None,
-            **extra):
+    def run_raw(self, cwd=None, event="UserPromptSubmit", hook_attrs=None,
+                **extra):
         data = {"session_id": "s1", "transcript_path": str(self.transcript),
                 "cwd": str(cwd or self.bot), "hook_event_name": event}
         data.update(extra)
@@ -134,9 +134,23 @@ class Env:
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = val
-        if not out:
+        return json.loads(out) if out else None
+
+    def run(self, cwd=None, event="UserPromptSubmit", hook_attrs=None,
+            **extra):
+        parsed = self.run_raw(cwd=cwd, event=event, hook_attrs=hook_attrs,
+                              **extra)
+        if not parsed:
             return None
-        return json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        return parsed["hookSpecificOutput"]["additionalContext"]
+
+    def run_pre(self, cmd, cwd=None, **extra):
+        parsed = self.run_raw(cwd=cwd, event="PreToolUse", tool_name="Bash",
+                              tool_input={"command": cmd}, **extra)
+        if not parsed:
+            return None, None
+        out = parsed["hookSpecificOutput"]
+        return out.get("permissionDecision"), out.get("permissionDecisionReason")
 
 
 def check(name, cond, detail=""):
@@ -156,10 +170,50 @@ def finish():
 
 
 def asks_file(text):
-    return text is not None and "memory/handoff" in text and NEW_CHAT not in text
+    return (text is not None and "memory/HANDOFF.md" in text
+            and "memory/archive/handoff-" in text and NEW_CHAT not in text)
 
 
 def asks_new_chat(text, name=FILE):
     return text is not None and NEW_CHAT in text and "memory/" + name in text
 
 
+NEW_CHAT_MATCH_CASES = (
+    "orca bot new-chat",
+    "/usr/local/bin/orca bot new-chat",
+    "ORCA_FOO=1 orca bot new-chat",
+    '"${ORCA_CLI_COMMAND:-orca}" bot new-chat',
+    "orca bot new-chat --bot x",
+    "orca --bot x bot new-chat",
+    "orca --bot=x bot new-chat",
+    "echo hi && orca bot new-chat",
+    "false || orca bot new-chat",
+    "echo hi&&orca bot new-chat",
+    "false||orca bot new-chat",
+    "echo hi |& orca bot new-chat",
+    "case x in y) echo a ;; esac; orca bot new-chat",
+    "(echo hi && orca bot new-chat)",
+    "$(orca bot new-chat)",
+    "echo a || (echo b && orca bot new-chat)",
+    "echo hi 2>&1 && orca bot new-chat",
+    "echo foo#bar && orca bot new-chat",
+    "# comment && ignored\norca bot new-chat",
+)
+
+NEW_CHAT_NOMATCH_CASES = (
+    "# comment && orca bot new-chat",
+    "# comment || orca bot new-chat",
+    "# comment ; orca bot new-chat",
+    "# comment |& orca bot new-chat",
+    "echo hi # comment && orca bot new-chat",
+    'echo "&&" orca bot new-chat',
+    "echo '||' orca bot new-chat",
+    'echo ";" orca bot new-chat',
+    'echo "|" orca bot new-chat',
+    r"echo \&\& orca bot new-chat",
+    '"echo hi && orca bot new-chat"',
+    "echo hi && orca bot list",
+    "echo hi && orca bot new-chat --help",
+    "echo hi && echo orca bot new-chat",
+    'echo hi || grep "orca bot new-chat"',
+)

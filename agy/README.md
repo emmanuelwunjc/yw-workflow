@@ -139,7 +139,8 @@ Self-tests:
   to inject repo `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, and unmirrored
   `.agents/skills/` and run the same fast drift check.
 - `agy/hook.py` runs `context-handoff.py` and `bot-handover.py` on `PreInvocation`,
-  `PostInvocation`, and `Stop`, reading `agy` `PLANNER_RESPONSE` token counts,
+  `PostInvocation`, and `Stop`, plus `bot-handover.py` on `SessionStart` and
+  `PreToolUse` (`Bash`), reading `agy` `PLANNER_RESPONSE` token counts,
   resolving model context windows from `tools/models.json` and
   `agy/harness.json`, storing `agy` state under `~/.gemini/yw-harness-state/`,
   and failing open on missing or malformed transcripts.
