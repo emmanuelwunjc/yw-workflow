@@ -44,7 +44,7 @@ Then read authored judgment:
 | Where is it heading | the `## Next` of `$MAIN/docs/HANDOFF.md`, and the free work check that the repo `CLAUDE.md` names |
 | Which tickets are taken | each open issue with a linked branch: `gh issue develop --list <N>` prints its branches |
 | Who is live now | ListAgents, if the harness has it |
-| Why a decision went that way | `$MAIN/docs/DECISIONS.md`, if it exists |
+| Why a decision went that way | `$MAIN/docs/adr/` (`NNNN-slug.md`), and `$MAIN/docs/DECISIONS.md` (frozen) for older decisions, if either exists |
 
 **Before any status report, start the free work.** First apply the owner's
 limit on work in progress. List the branches that wait for review or merge:
@@ -157,7 +157,7 @@ Who does what at the end:
 | Each review verdict | rounds before the PR opens are in its `Rounds:` line. The PM posts the clean verdict, and each later one, on the PR with `gh pr comment`, as `fresh-eye` says. The repo's review hook looks for it before a merge |
 | The `Rounds:` line in the PR body | the PM. It goes into the body file when the PR opens. A round after that goes in with `gh pr edit`. On the fallback path each round carries its reviewer's `subagent_tokens`. Orca reports no token count, so an Orca round is its verdict and count alone, e.g. `Rounds: BLOCK 2 · PASS` |
 | Merge | the PM, with `gh pr merge <number> --squash --match-head-commit <reviewed SHA>`, under the owner's standing authorization: a clean review and CI clean at the same commit. The SHA flag makes GitHub refuse a merge of any other commit |
-| The handoff pass after the merges | a documenter worker, in its own worktree like every worker, on a `docs/handoff-*` branch per `/yw-workflow:handoff`. It is reviewed like any other change |
+| The handoff pass after the merges | a documenter worker, in its own worktree like every worker, on a `docs/handoff-*` branch per `/yw-workflow:handoff`. A decision that passes the three tests (hard to reverse, surprising without context, and the result of a real trade-off) goes to `docs/adr/NNNN-slug.md`. It is reviewed like any other change |
 
 ### 4. Answer the workers
 
