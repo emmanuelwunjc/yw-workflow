@@ -143,7 +143,10 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
     """Analyze a shell command -> ('allowlist'|'deny_write'|'repo_read'|'other', detail)."""
     if depth > 4 or not cmd.strip():
         return ("other", None)
-    resolve_path, is_under, croot, is_mem_scratch, is_read_allow, extract_subshells, tokenize_shell, split_segments = helpers
+    (
+        resolve_path, is_under, croot, is_mem_scratch, is_read_allow,
+        extract_subshells, mask_process_subs, tokenize_shell, split_segments,
+    ) = helpers
     body_scripts = []
 
     def _strip_heredoc(match):
@@ -159,13 +162,15 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
         cat, reason = analyze_shell(sub, bot_dir, effective_cwd, helpers, depth + 1)
         if cat == "deny_write":
             return (cat, reason)
-        if cat == "repo_read":
-            has_repo_read, all_allow = True, False
-        elif cat != "allowlist":
-            all_allow = False
+        has_repo_read = has_repo_read or cat == "repo_read"
+        all_allow = all_allow and cat == "allowlist"
+
+    masked, unclosed_procsub = mask_process_subs(stripped)
+    if unclosed_procsub:
+        return ("repo_read", None) if has_repo_read else ("other", None)
 
     prev_piped_allow = False
-    for raw_words, out_r, in_r, sep_before in split_segments(tokenize_shell(stripped)):
+    for raw_words, out_r, in_r, sep_before in split_segments(tokenize_shell(masked)):
         is_piped_from_allow = sep_before == "|" and prev_piped_allow
         seg_allow = True
         out_allow = bool(out_r)
@@ -280,9 +285,8 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
         else:
             fcat = None
         if fcat is not None:
-            if fcat == "repo_read":
-                has_repo_read, all_allow, seg_allow = True, False, False
-            elif fcat != "allowlist":
+            has_repo_read = has_repo_read or fcat == "repo_read"
+            if fcat != "allowlist":
                 all_allow, seg_allow = False, False
             prev_piped_allow = seg_allow
             continue
@@ -292,6 +296,4 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
             continue
         all_allow, prev_piped_allow = False, False
 
-    if all_allow and not has_repo_read:
-        return ("allowlist", None)
-    return ("repo_read", None) if has_repo_read else ("other", None)
+    return ("allowlist", None) if (all_allow and not has_repo_read) else (("repo_read", None) if has_repo_read else ("other", None))

@@ -15,24 +15,18 @@ GH_COORD_SUBS = {
     "label": frozenset({"list"}),
 }
 PIPE_FILTER_CMDS = frozenset(
-    "head tail wc nl grep egrep fgrep rg jq uniq cut tr cat less more".split()
+    "head tail wc nl grep egrep fgrep jq cut tr cat more".split()
 )
 
 
 def expand_path_text(raw_path):
     """Expand ~, $HOME, and ${HOME} without resolving symlinks."""
-    if not isinstance(raw_path, str):
-        return ""
-    text = raw_path.strip()
+    text = raw_path.strip() if isinstance(raw_path, str) else ""
     if not text:
         return ""
     home_str = str(Path.home())
     text = text.replace("${HOME}", home_str).replace("$HOME", home_str)
-    if text == "~":
-        return home_str
-    if text.startswith("~/"):
-        return home_str + text[1:]
-    return text
+    return home_str + text[1:] if (text == "~" or text.startswith("~/")) else text
 
 
 def _is_under(path, root):
@@ -44,13 +38,8 @@ def _code_root():
 
 
 def _skill_install_roots():
-    home = Path.home()
-    return (
-        (home / ".claude" / "skills").resolve(),
-        (home / ".agents" / "skills").resolve(),
-        (home / ".claude" / "plugins").resolve(),
-        (home / ".gemini" / "antigravity-cli" / "builtin" / "skills").resolve(),
-    )
+    h = Path.home()
+    return tuple((h / p).resolve() for p in (".claude/skills", ".agents/skills", ".claude/plugins", ".gemini/antigravity-cli/builtin/skills"))
 
 
 def _is_orca_resource_skill(resolved):
@@ -86,19 +75,14 @@ def is_lexical_bot_skill(raw_path, bot_dir, base_cwd, only_skills=False):
                     continue
             except OSError:
                 continue
-            # Reject '..' inside or after the first matched skill prefix so symlinks cannot escape.
+            # Reject '..' anywhere after a non-'..' segment (or from inside a skill cwd) to block cross-prefix escape.
             if ".." in raw_parts:
-                s_idx = next(
-                    (i for i in range(len(raw_parts) - slen + 1) if raw_parts[i : i + slen] == sub),
-                    None,
-                )
-                if s_idx is None:
-                    s_idx = next((i for i, part in enumerate(raw_parts) if part == "skills"), None)
-                    step = 1
-                else:
-                    step = slen
-                if s_idx is None or any(p == ".." for p in raw_parts[s_idx + step:]):
-                    return False
+                seen_real = any(p in ("skills", ".agents", ".claude") for p in Path(str(base_cwd or "")).parts)
+                for part in raw_parts:
+                    if part == ".." and seen_real:
+                        return False
+                    if part not in ("", ".", ".."):
+                        seen_real = True
             return True
     return False
 
@@ -121,24 +105,16 @@ def is_allowlisted_skill_read(raw_path, resolved, bot_dir, base_cwd):
     """True for read-only installed/system skills, yw-workflow skill docs, bot skills, and brain outputs."""
     if resolved is None:
         return False
-    if _is_brain_system_generated_read(raw_path, resolved):
-        return True
-    if any(_is_under(resolved, root) for root in _skill_install_roots()):
-        return True
-    if _is_orca_resource_skill(resolved):
+    if _is_brain_system_generated_read(raw_path, resolved) or any(_is_under(resolved, r) for r in _skill_install_roots()) or _is_orca_resource_skill(resolved):
         return True
     yw_root = (_code_root() / "yw-workflow").resolve()
-    if _is_under(resolved, yw_root / "skills") or (
-        _is_under(resolved, yw_root) and resolved.name == "SKILL.md"
-    ):
+    if _is_under(resolved, yw_root / "skills") or (_is_under(resolved, yw_root) and resolved.name == "SKILL.md"):
         return True
     if is_lexical_bot_skill(raw_path, bot_dir, base_cwd):
         return (
-            _is_under(resolved, bot_dir)
-            or _is_under(resolved, yw_root / "skills")
+            _is_under(resolved, bot_dir) or _is_under(resolved, yw_root / "skills")
             or _is_under(resolved, yw_root / "orca" / "loop")
-            or any(_is_under(resolved, root) for root in _skill_install_roots())
-            or _is_orca_resource_skill(resolved)
+            or any(_is_under(resolved, r) for r in _skill_install_roots()) or _is_orca_resource_skill(resolved)
         )
     return False
 
@@ -170,17 +146,13 @@ def is_allowlisted_script(raw_arg, base_cwd, bot_dir, resolve_path):
 
 def is_allowlisted_orca(args):
     """True for allowlisted orca bot/orchestration/worktree/terminal/skills subcommands."""
-    sub = args[0] if args else ""
-    sub2 = args[1] if len(args) > 1 else ""
-    if sub in ("bot", "orchestration"):
-        return True
-    if sub == "worktree":
-        return sub2 in ORCA_WORKTREE_SUBS
-    if sub == "terminal":
-        return sub2 in ORCA_TERMINAL_SUBS
-    if sub == "skills":
-        return sub2 in ORCA_SKILLS_SUBS
-    return False
+    sub, sub2 = (args[0] if args else ""), (args[1] if len(args) > 1 else "")
+    return (
+        sub in ("bot", "orchestration")
+        or (sub == "worktree" and sub2 in ORCA_WORKTREE_SUBS)
+        or (sub == "terminal" and sub2 in ORCA_TERMINAL_SUBS)
+        or (sub == "skills" and sub2 in ORCA_SKILLS_SUBS)
+    )
 
 
 def is_allowlisted_gh(args):
@@ -268,15 +240,38 @@ def classify_read_cmd(args, seg_cwd, bot_dir, resolve_path, is_read_allow, out_a
     return "other"
 
 
+def _yq_inplace(args):
+    for a in args:
+        if a == "--":
+            return False
+        if a in ("-i", "--inplace", "--in-place"):
+            return True
+        if a.startswith(("--inplace=", "--in-place=", "-i=")):
+            return a.split("=", 1)[1].strip().lower() not in ("false", "0")
+        if a.startswith("-") and not a.startswith("--") and "i" in a[1:]:
+            return True
+    return False
+
+
 def mutating_write_targets(base, args):
-    """Return write target paths for yq -i or sort -o, or None when read-only."""
+    """Return write target paths for yq -i, sort -o, or two-operand uniq, else None."""
     if base == "yq":
-        for a in args:
+        return [x for x in args if not x.startswith("-")] if _yq_inplace(args) else None
+    if base == "uniq":
+        pos, i = [], 0
+        while i < len(args):
+            a = args[i]
             if a == "--":
+                pos.extend(args[i + 1:])
                 break
-            if a in ("-i", "--inplace", "--in-place") or (a.startswith("-") and not a.startswith("--") and "i" in a[1:]):
-                return [x for x in args if not x.startswith("-")]
-        return None
+            if a in ("-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars") and i + 1 < len(args):
+                i += 2
+            elif a == "-" or not a.startswith("-"):
+                pos.append(a)
+                i += 1
+            else:
+                i += 1
+        return [pos[1]] if len(pos) >= 2 else None
     if base != "sort":
         return None
     targets, i = [], 0

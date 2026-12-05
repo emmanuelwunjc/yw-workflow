@@ -119,8 +119,9 @@ def check_fix1_bot_skill_reads(fx):
         })
         assert denied and "Rule 1" in msg, f"symlink write through skills/ must fail Rule 1: {tool}"
 
-    # Traversal, external/non-skill symlink targets, repeated skills '..' (N2/N3), and repo reads hit Rule 2.
-    assert not is_lexical_bot_skill(str(fx.bot / "skills" / "foo" / ".." / ".." / "skills" / "bar"), bdir, str(fx.bot))
+    # Traversal, external/non-skill symlink targets, cross-prefix '..' (N1/N2/N3), and repo reads hit Rule 2.
+    for trav in ("skills/foo/../../skills/bar", "skills/sub/../../.agents/skills/bar", ".agents/../.agents/skills/bar"):
+        assert not is_lexical_bot_skill(str(fx.bot / trav), bdir, str(fx.bot)), f"expected False for {trav}"
     for bad_path in (
         str(fx.bot / "skills" / ".." / ".." / ".." / "home" / "code" / "demo-repo" / "app.py"),
         str(fx.bot / "skills" / "grill" / ".." / ".." / "hooks" / "secret.py"),
@@ -165,22 +166,22 @@ def check_fix2_scripts_and_gh(fx):
         "orca terminal close term_123", "orca terminal list --json", "orca terminal read term_123",
         "orca terminal status", "orca terminal switch term_123", "orca terminal show term_123",
         "orca terminal wait term_123", "orca skills list", "orca skills get orca-cli",
+        "gh issue list <(gh pr list) --repo o/r",
     ]
     for cmd in gh_cmds:
         denied, msg = fx.run_guard({"session_id": "f2-gh", "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
         assert not denied, f"gh command should be allowlisted: {cmd} ({msg})"
 
-    # Non-allowlisted / traversal / chained / unsafe-pipe / procsub-other commands cap at 4 (Rule 3).
+    # Non-allowlisted / traversal / chained / unsafe-pipe / unclosed-procsub commands cap at 4 (Rule 3).
     bad_cmds = [
         "bash skills/../../code/demo-repo/evil.sh", "python3 -c 'print(1)'",
         "skills/loop.sh && pytest", "gh issue list; rm -rf /tmp/nonexistent",
         "gh repo clone o/r", "gh issue delete 1", "orca terminal create --name x",
         "orca skills install", "pytest",
-        "gh issue list <(echo '(nested)' && pytest)",
-        "gh issue list | awk 'BEGIN { system(\"echo hi\") }'",
-        "gh issue list | sed 'w /tmp/out.txt'",
-        "gh issue list | sort -o /tmp/out.txt",
-        "gh issue list | yq -i '.a=1' /tmp/out.yaml",
+        "gh issue list <(echo '(nested)' && pytest)", "gh issue list <(echo hi", "gh issue list >(cat",
+        "gh issue list | awk 'BEGIN { system(\"echo hi\") }'", "gh issue list | sed 'w /tmp/out.txt'",
+        "gh issue list | sort -o /tmp/out.txt", "gh issue list | yq -i '.a=1' /tmp/out.yaml",
+        "gh issue list | uniq - /tmp/out.txt", "gh issue list | rg x", "gh issue list | less",
     ]
     for idx, cmd in enumerate(bad_cmds):
         sid = f"f2-bad-{idx}"
@@ -190,26 +191,33 @@ def check_fix2_scripts_and_gh(fx):
         denied, msg = fx.run_guard({"session_id": sid, "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
         assert denied and "Rule 3" in msg, f"expected Rule 3 cap for {cmd}"
 
-    # Process substitution and pipe writes targeting ~/code/* must immediately trigger Rule 1 deny_write.
+    # Process substitution, pipe writes, yq --inplace=, and 2-arg uniq targeting ~/code/* hit Rule 1 deny_write.
     for cmd in (
-        "gh issue list <(rm ~/code/demo-repo/app.py)",
-        "gh issue list >(tee ~/code/demo-repo/pwn.py)",
-        "orca bot item list <(rm ~/code/demo-repo/app.py)",
-        "gh issue list | sort -o~/code/demo-repo/pwn.py",
-        "gh issue list | yq -i '.a=1' ~/code/demo-repo/pwn.yaml",
-        "yq eval -i '.a=1' ~/code/demo-repo/pwn.yaml",
+        "gh issue list <(rm ~/code/demo-repo/app.py)", "gh issue list >(tee ~/code/demo-repo/pwn.py)",
+        "orca bot item list <(rm ~/code/demo-repo/app.py)", "gh issue list <(rm ~/code/demo-repo/app.py",
+        "cp <(echo pwned) ~/code/demo-repo/app.py", "sort <(echo pwned) -o ~/code/demo-repo/pwn.py",
+        "yq -i '.a=1' <(echo) ~/code/demo-repo/pwn.yaml", "tee >(cat) ~/code/demo-repo/pwn.py",
+        "rm -f <(echo hi) ~/code/demo-repo/app.py", "gh issue list | sort -o~/code/demo-repo/pwn.py",
+        "gh issue list | yq -i '.a=1' ~/code/demo-repo/pwn.yaml", "yq eval -i '.a=1' ~/code/demo-repo/pwn.yaml",
+        "yq --inplace=true '.a=1' ~/code/demo-repo/pwn.yaml", "gh issue list | yq --inplace=true '.a=1' ~/code/demo-repo/pwn.yaml",
+        "yq --in-place=1 '.a=1' ~/code/demo-repo/pwn.yaml", "gh issue list | uniq - ~/code/demo-repo/pwn.py",
+        "gh issue list | uniq /dev/stdin ~/code/demo-repo/pwn.py", "uniq -f 1 -s 2 -w 3 -- - ~/code/demo-repo/pwn.py",
     ):
         denied, msg = fx.run_guard({"session_id": "f2-r1", "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
         assert denied and "Rule 1" in msg, f"expected Rule 1 deny for {cmd}, got {denied}: {msg}"
 
-    # Piped and process-substituted reads of ~/code/* hit Rule 2 repo_read on 3rd call.
-    for cmd in ("gh issue list | cat ~/code/demo-repo/app.py", "gh issue list <(cat ~/code/demo-repo/app.py)"):
-        sid = f"f2-pr-{hash(cmd)}"
+    # Piped, procsub, and read-only yq reads of ~/code/* hit Rule 2 repo_read on 3rd call.
+    for idx, cmd in enumerate((
+        "gh issue list | cat ~/code/demo-repo/app.py", "gh issue list | head -n 5 ~/code/demo-repo/app.py",
+        "gh issue list <(cat ~/code/demo-repo/app.py)", "cat <(echo hi) ~/code/demo-repo/app.py",
+        "yq --inplace=false '.a=1' ~/code/demo-repo/pwn.yaml",
+    )):
+        sid = f"f2-pr-{idx}"
         for _ in range(2):
             denied, _ = fx.run_guard({"session_id": sid, "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
             assert not denied
         denied, msg = fx.run_guard({"session_id": sid, "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
-        assert denied and "Rule 2" in msg
+        assert denied and "Rule 2" in msg, f"expected Rule 2 for {cmd}, got {denied}: {msg}"
 
 
 def check_fix3_agy_subagents(fx):

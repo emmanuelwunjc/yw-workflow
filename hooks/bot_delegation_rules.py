@@ -11,8 +11,26 @@ from pathlib import Path
 from bot_delegation_allowlist import expand_path_text, is_allowlisted_skill_read
 from bot_delegation_shell import analyze_shell
 
-SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n", "(", ")", "<(", ">("})
+SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n", "(", ")"})
 OUT_REDIRS = frozenset({">", ">>", ">|", "&>", "&>>", "<>"})
+
+
+def _scan_balanced_paren(text, start):
+    """Return index right after balanced ')' starting after '(', or None if unclosed."""
+    depth, q2, j, n = 1, None, start, len(text)
+    while j < n and depth > 0:
+        c2 = text[j]
+        if c2 == "\\" and q2 != "'":
+            j += 2
+            continue
+        if q2:
+            q2 = None if c2 == q2 else q2
+        elif c2 in ('"', "'"):
+            q2 = c2
+        elif c2 in "()":
+            depth += 1 if c2 == "(" else -1
+        j += 1
+    return j if depth == 0 else None
 
 
 def extract_subshells(text):
@@ -29,21 +47,9 @@ def extract_subshells(text):
             quote = ch if quote is None else (None if quote == ch else quote)
             i += 1
         elif text.startswith("$(", i) or (quote is None and text.startswith(("<(", ">("), i)):
-            start, depth, q2, j = i + 2, 1, None, i + 2
-            while j < n and depth > 0:
-                c2 = text[j]
-                if c2 == "\\" and q2 != "'":
-                    j += 2
-                    continue
-                if q2:
-                    q2 = None if c2 == q2 else q2
-                elif c2 in ('"', "'"):
-                    q2 = c2
-                elif c2 in "()":
-                    depth += 1 if c2 == "(" else -1
-                j += 1
-            yield text[start : j - 1 if depth == 0 else j]
-            i = j
+            end = _scan_balanced_paren(text, i + 2)
+            yield text[i + 2 : end - 1] if end is not None else text[i + 2 :]
+            i = end if end is not None else n
         elif ch == "`":
             j = i + 1
             while j < n and text[j] != "`":
@@ -52,6 +58,34 @@ def extract_subshells(text):
             i = j + 1
         else:
             i += 1
+
+
+def mask_process_subs(text):
+    """Replace balanced <(...) / >(...) outside quotes with __PROCSUB__; report unclosed."""
+    out, i, n, quote = [], 0, len(text), None
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            out.append(text[i : i + 2])
+            i += 2
+        elif quote == "'":
+            out.append(ch)
+            quote = None if ch == "'" else quote
+            i += 1
+        elif ch in ('"', "'"):
+            out.append(ch)
+            quote = ch if quote is None else (None if quote == ch else quote)
+            i += 1
+        elif quote is None and text.startswith(("<(", ">("), i):
+            end = _scan_balanced_paren(text, i + 2)
+            if end is None:
+                return None, True
+            out.append(" __PROCSUB__ ")
+            i = end
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out), False
 
 
 def tokenize_shell(text):
@@ -242,7 +276,7 @@ def classify_tool_call(tool_name, tool_input, bot_dir, effective_cwd):
             cmd = str(inp.get("command") or inp.get("CommandLine") or inp.get("Input") or "")
         helpers = (
             resolve_path, is_under, croot, is_allowlisted_memory_or_scratch,
-            is_allowlisted_read, extract_subshells, tokenize_shell, split_segments,
+            is_allowlisted_read, extract_subshells, mask_process_subs, tokenize_shell, split_segments,
         )
         return analyze_shell(cmd, bot_dir, effective_cwd, helpers)
 
