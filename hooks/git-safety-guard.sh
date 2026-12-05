@@ -18,15 +18,15 @@ cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
 sid="$(printf '%s' "$input" | jq -r '.session_id // "nosession"')"
 [ -z "$cmd" ] && exit 0
 
-HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="${BASH_SOURCE[0]}"
+while [ -L "$SRC" ]; do
+  DIR="$(cd -P "$(dirname "$SRC")" && pwd)"
+  SRC="$(readlink "$SRC")"
+  [[ "$SRC" != /* ]] && SRC="$DIR/$SRC"
+done
+HOOK_DIR="$(cd -P "$(dirname "$SRC")" && pwd)"
 PY="${GIT_SAFETY_PYTHON:-python3}"
 command -v "$PY" >/dev/null 2>&1 || PY=/usr/bin/python3
-
-parsed="$(printf '%s' "$input" | "$PY" "$HOOK_DIR/git_safety_parser.py")" || exit 0
-cmd_count="$(printf '%s' "$parsed" | jq '.commands | length' 2>/dev/null || printf '0')"
-[ "$cmd_count" -eq 0 ] && exit 0
-
-marker="${TMPDIR:-/tmp}/claude-git-status-seen-${sid}"
 
 deny() {
   jq -n --arg reason "$1" \
@@ -38,6 +38,16 @@ note() {
   jq -n --arg msg "$1" '{systemMessage:$msg}'
   exit 0
 }
+
+if ! parsed="$(printf '%s' "$input" | "$PY" "$HOOK_DIR/git_safety_parser.py")"; then
+  deny "CLAUDE.md: git-safety-guard parser failed; refusing to run command unchecked."
+fi
+if ! cmd_count="$(printf '%s' "$parsed" | jq '.commands | length' 2>/dev/null)"; then
+  deny "CLAUDE.md: git-safety-guard received invalid parser output; refusing to run command unchecked."
+fi
+[ "$cmd_count" -eq 0 ] && exit 0
+
+marker="${TMPDIR:-/tmp}/claude-git-status-seen-${sid}"
 
 # Pass 1: check all blocking rules before any non-blocking note can exit 0.
 while IFS= read -r item; do

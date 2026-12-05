@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Shell lexing and path-resolution helpers for hooks/git_safety_parser.py."""
+"""Heredoc stripping, path resolution, and wrapper unwrapping for git_safety_parser."""
 from __future__ import annotations
 
 import os
 import re
-import shlex
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from git_safety_lex import read_ansic, tokenize_shell  # noqa: E402
 
 SHELL_PREFIXES = frozenset({
     "{", "}", "!", "then", "do", "else", "elif", "if", "while", "until",
     "time", "command", "builtin", "exec", "nohup",
 })
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*\+?=")
-OPERATORS = set(";&|()<>\n")
-SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n", "(", ")"})
 WRAPPER_SPECS = {
     "timeout": (frozenset({"-s", "-k", "--signal", "--kill-after"}), 1),
     "sudo": (frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U"}), 0),
@@ -76,6 +78,10 @@ def strip_heredocs_and_comments(text: str) -> str:
         elif ch == "\\" and i + 1 < n:
             out.append(text[i : i + 2])
             i += 2
+        elif text.startswith("$'", i):
+            _, j = read_ansic(text, i + 2)
+            out.append(text[i:j])
+            i = j
         elif ch == "'":
             out.append(ch)
             stack.append("squote")
@@ -88,6 +94,10 @@ def strip_heredocs_and_comments(text: str) -> str:
             out.append("$(")
             stack.append("cmd")
             i += 2
+        elif ch == "(":
+            out.append(ch)
+            stack.append("cmd")
+            i += 1
         elif ch == ")" and len(stack) > 1:
             out.append(ch)
             stack.pop()
@@ -129,90 +139,13 @@ def strip_heredocs_and_comments(text: str) -> str:
     return "".join(out)
 
 
-def extract_subshells(text: str) -> list[str]:
-    """Extract double-quoted $(...) and non-single-quoted backtick bodies."""
-    found, stack, i, n = [], ["cmd"], 0, len(text)
-    while i < n:
-        ctx, ch = stack[-1], text[i]
-        if ctx == "squote":
-            if ch == "'":
-                stack.pop()
-            i += 1
-        elif ch == "\\" and i + 1 < n:
-            i += 2
-        elif ch == "`":
-            j = i + 1
-            while j < n and text[j] != "`":
-                j += 2 if text[j] == "\\" else 1
-            found.append(text[i + 1 : j])
-            i = j + 1
-        elif ctx == "dquote":
-            if ch == '"':
-                stack.pop()
-                i += 1
-            elif text.startswith("$(", i):
-                depth, j, inner_q = 1, i + 2, None
-                while j < n and depth > 0:
-                    c = text[j]
-                    if inner_q == "'":
-                        if c == "'":
-                            inner_q = None
-                    elif c == "\\" and j + 1 < n:
-                        j += 1
-                    elif inner_q == '"':
-                        if c == '"':
-                            inner_q = None
-                    elif c in ("'", '"'):
-                        inner_q = c
-                    elif c == "(":
-                        depth += 1
-                    elif c == ")":
-                        depth -= 1
-                    j += 1
-                found.append(text[i + 2 : (j - 1 if depth == 0 else n)])
-                i = j
-            else:
-                i += 1
-        else:
-            if ch == "'":
-                stack.append("squote")
-            elif ch == '"':
-                stack.append("dquote")
-            i += 1
-    return found
-
-
-def tokenize_shell(text: str) -> list[str]:
-    """Tokenize shell text with shlex, falling back per line on unbalanced quotes."""
-    joined = text.replace("\\\n", " ")
-
-    def lex(src: str) -> list[str]:
-        lx = shlex.shlex(src, posix=True, punctuation_chars=";&|()<>\n")
-        lx.whitespace = " \t\r"
-        lx.whitespace_split = True
-        lx.commenters = ""
-        return list(lx)
-
-    try:
-        return lex(joined)
-    except ValueError:
-        tokens = []
-        for line in joined.split("\n"):
-            try:
-                tokens.extend(lex(line))
-            except ValueError:
-                pass
-            tokens.append("\n")
-        return tokens
-
-
 def resolve_dir(raw_target: str, base_cwd: str | None) -> tuple[str | None, str]:
     """Resolve a literal cd/pushd/-C path, returning (path, reason_if_none)."""
     if not raw_target or raw_target == "-" or any(c in raw_target for c in ("$", "`", "*", "?")):
         return None, f"cannot resolve target `{raw_target}`"
-    path = os.path.expanduser(raw_target)
-    if path.startswith("~"):
+    if raw_target.startswith("~"):
         return None, f"cannot expand home path `{raw_target}`"
+    path = raw_target
     if not os.path.isabs(path):
         if base_cwd is None:
             return None, f"relative path `{raw_target}` after unknown directory"
@@ -223,9 +156,21 @@ def resolve_dir(raw_target: str, base_cwd: str | None) -> tuple[str | None, str]
     return path, ""
 
 
+def _env_split_payload(words: list[str], i: int):
+    """Return (payload, tokens_consumed) for env -S/--split-string, or None."""
+    a, n = words[i], len(words)
+    if (a in ("-S", "--split-string") or (a.startswith("-") and not a.startswith("--") and a.endswith("S"))) and i + 1 < n:
+        return words[i + 1], 2
+    if a.startswith("-S") and len(a) > 2:
+        return a[2:], 1
+    if a.startswith("--split-string="):
+        return a[len("--split-string="):], 1
+    return None
+
+
 def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
     """Strip shell prefixes, assignments, and wrapper commands (env, timeout, sudo, xargs)."""
-    i, n = 0, len(words)
+    i, n, splices = 0, len(words), 0
     while i < n:
         w = words[i]
         base = os.path.basename(w)
@@ -238,9 +183,15 @@ def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
                 if a == "--":
                     i += 1
                     break
-                if ASSIGNMENT.match(a) or a in ("-i", "-0", "--null"):
+                split_info = _env_split_payload(words, i) if splices < 8 else None
+                if split_info:
+                    payload, consume = split_info
+                    extra = [t[0] for t in tokenize_shell(payload) if t[0] != "\n"]
+                    words = words[:i] + extra + words[i + consume :]
+                    n, splices = len(words), splices + 1
+                elif ASSIGNMENT.match(a) or a in ("-i", "-0", "--null"):
                     i += 1
-                elif a in ("-u", "-S", "--unset", "--split-string"):
+                elif a in ("-u", "--unset"):
                     i += 2
                 elif a in ("-C", "--chdir") and i + 1 < n:
                     cwd, cwd_why = resolve_dir(words[i + 1], cwd)
@@ -262,7 +213,7 @@ def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
                 i += 2 if words[i] in val_flags else 1
             if i < n and words[i] == "--":
                 i += 1
-            elif skip_pos and i < n:
+            if skip_pos and i < n:
                 i += skip_pos
         else:
             break

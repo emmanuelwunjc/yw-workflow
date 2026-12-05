@@ -226,6 +226,49 @@ out="$( ( cd "$SECOND_DIRTY" && jq -n --arg cmd "cd $FEATURE_REPO && git switch 
 ok '! noted_dirty "$out"' "clean second repo reached by cd with dirty session repo stays silent"
 
 rm -f "${TMPDIR:-/tmp}/claude-git-status-seen-selftest-r5"
+
+echo "=== Review R1: quoted operators, ANSI-C quotes, procsub, pushd -n, subshell cwd, wrappers ==="
+for c in \
+  'git commit -m ">" --no-verify' \
+  'git commit -m ";" --no-verify' \
+  'git commit -m "&&" --no-verify' \
+  'git push -o ">" --force origin main' \
+  'git commit -m \> --no-verify' \
+  'git commit --no-verify -m $'\''it\'\''s'\''' \
+  'echo $'\''it\'\''s'\'' && git commit --no-verify -m x' \
+  "cd $MAIN_REPO && echo \$'it\\'s' && git commit -m x" \
+  'cat <(git commit --no-verify -m x)' \
+  'tee >(git commit --no-verify -m x)' \
+  "cd $MAIN_REPO && echo \"\$(git commit -m x)\"" \
+  "cd $MAIN_REPO && echo \"\`git commit -m x\`\"" \
+  'env -S "git commit --no-verify -m x"' \
+  'env --split-string="git commit --no-verify -m x"' \
+  'bash +o errexit -c "git commit --no-verify -m x"' \
+  'timeout -- 5 git commit --no-verify -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok 'denied "$out"' "blocked from feature repo: $c"
+done
+
+for c in \
+  "cat <(true && cd $FEATURE_REPO) && git commit -m x" \
+  "pushd -n $FEATURE_REPO && git commit -m x"; do
+  out="$(run_hook "$c" "$MAIN_REPO")"
+  ok 'denied "$out"' "blocked from main repo: $c"
+done
+
+out="$(run_hook "cd -LP $MAIN_REPO && git commit -m x" "$FEATURE_REPO")"
+ok 'denied "$out"' "cd -LP to main repo is denied"
+out="$(run_hook "cd -LP $FEATURE_REPO && git commit -m x" "$MAIN_REPO")"
+ok '! denied "$out"' "cd -LP to feature repo resolves and is allowed"
+
+git init -q -b work "$HOME_DIR/on-feat"
+git -C "$HOME_DIR/on-feat" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init
+out="$(run_hook_home 'cd "~/on-feat" && git commit -m x' "$MAIN_REPO" "$HOME_DIR")"
+ok 'denied_asks_literal_c "$out"' "quoted tilde cd does not expand home and denies closed"
+
+out="$(GIT_SAFETY_PYTHON=/usr/bin/false run_hook 'echo hi' "$FEATURE_REPO")"
+ok 'denied "$out"' "parser failure fails closed"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
