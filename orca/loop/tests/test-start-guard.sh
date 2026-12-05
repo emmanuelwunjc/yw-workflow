@@ -123,6 +123,7 @@ check "no BOT_HOME and no START_LOCKS: exit 2" "$(env -u START_LOCKS -u BOT_HOME
 # Atomic os.mkdir regression (#483): a racy mkdir in PATH (exiting 0 on existing dirs) cannot grant two takes,
 # and 8 concurrent session takers still yield one winner and a queued mark.
 REAL_MKDIR=$(command -v mkdir)
+REAL_RMDIR=$(command -v rmdir)
 racymkdir=$T/racymkdir; mkdir -p "$racymkdir"
 printf '#!/bin/bash\nexec "%s" -p "$@"\n' "$REAL_MKDIR" > "$racymkdir/mkdir"; chmod +x "$racymkdir/mkdir"
 mkdir -p "$START_LOCKS"
@@ -140,5 +141,38 @@ check "python3 fails on take: leaves no guard" "$([ -d "$G" ] && echo held || ec
 touch "$T/notdir"
 START_LOCKS="$T/notdir" bash "$HERE/start-guard.sh" take > "$T/out" 2> "$T/err"; rc=$?
 check "non-EEXIST os.mkdir error (ENOTDIR): exit 1, ERROR on stderr, no held message" "$rc:$(grep -c '^ERROR:' "$T/err"):$(grep -c 'held by another sweep' "$T/out")" "1:1:0"
+# Release race (#366): a new sweep C takes the guard right after A's rmdir removes it.
+fakermdir=$T/fakermdir; mkdir -p "$fakermdir"
+printf '#!/bin/bash\n"%s" "$@" || exit 1\nORCA_AGENT_SESSION_ID=C PATH="%s" bash "%s/start-guard.sh" take >/dev/null 2>&1\nexit 0\n' "$REAL_RMDIR" "$PATH" "$HERE" > "$fakermdir/rmdir"; chmod +x "$fakermdir/rmdir"
+as A take >/dev/null
+PATH="$fakermdir:$PATH" ORCA_AGENT_SESSION_ID=A bash "$HERE/start-guard.sh" release > "$T/out" 2> "$T/err"; rc=$?
+check "release race (#366): plain release exits 0, no ERROR, C owns guard" "$rc:$(grep -c '^ERROR:' "$T/err"):$(cat "$G/owner" 2>/dev/null)" "0:0:C"
+as C release >/dev/null
+as A take >/dev/null; as B take >/dev/null
+PATH="$fakermdir:$PATH" ORCA_AGENT_SESSION_ID=A bash "$HERE/start-guard.sh" release > "$T/out" 2> "$T/err"; rc=$?
+check "release race (#366): queued release exits 3, QUEUED, no ERROR, C owns guard" "$rc:$(grep -c '^QUEUED:' "$T/out"):$(grep -c '^ERROR:' "$T/err"):$(cat "$G/owner" 2>/dev/null)" "3:1:0:C"
+as C release >/dev/null
+marks 3; as A take >/dev/null
+PATH="$fakerm:$fakermdir:$PATH" ORCA_AGENT_SESSION_ID=A bash "$HERE/start-guard.sh" release > "$T/out" 2> "$T/err"; rc=$?
+check "release race (#366): extra rmdir after 3 marks exits 3, QUEUED, C owns guard" "$rc:$(grep -c '^QUEUED:' "$T/out"):$(grep -c '^ERROR:' "$T/err"):$(cat "$G/owner" 2>/dev/null)" "3:1:0:C"
+as C release >/dev/null
+# Nit 1 (#366): freed=1 inside the loop stops the extra rmdir from deleting C's new empty dir before owner is written.
+printf '#!/bin/bash\n[ -e "%s/mid" ] && exec "%s" "$@"\ntouch "%s/mid"\n"%s" "$@" || exit 1\n"%s" "%s"\n' "$T" "$REAL_RMDIR" "$T" "$REAL_RMDIR" "$REAL_MKDIR" "$G" > "$fakermdir/rmdir"
+as A take >/dev/null
+rm -f "$T/mid"
+PATH="$fakermdir:$PATH" ORCA_AGENT_SESSION_ID=A bash "$HERE/start-guard.sh" release > "$T/out" 2> "$T/err"; rc=$?
+check "release race (#366): freed=1 in loop preserves new empty guard dir" "$rc:$([ -d "$G" ] && echo held || echo gone)" "0:held"
+rmdir "$G" 2>/dev/null || true
+# Stale takeover right before rmdir (#366): rmdir never freed the guard, so release reports ERROR and C keeps it.
+printf '#!/bin/bash\nif [ ! -e "%s/stole" ]; then touch "%s/stole"; touch -t "%s" "%s"; ORCA_AGENT_SESSION_ID=C PATH="%s" bash "%s/start-guard.sh" take >/dev/null 2>&1; fi\nexec "%s" "$@"\n' "$T" "$T" "$(ago_ts 11)" "$G" "$PATH" "$HERE" "$REAL_RMDIR" > "$fakermdir/rmdir"
+as A take >/dev/null; as B take >/dev/null; old "$G" "$G/owner"
+rm -f "$T/stole"
+PATH="$fakermdir:$PATH" ORCA_AGENT_SESSION_ID=A bash "$HERE/start-guard.sh" release > "$T/out" 2> "$T/err"; rc=$?
+check "stale takeover before rmdir (#366): exits 1, ERROR, no QUEUED, C owns guard" "$rc:$(grep -c '^ERROR:' "$T/err"):$(grep -c '^QUEUED:' "$T/out"):$(cat "$G/owner" 2>/dev/null)" "1:1:0:C"
+as C release >/dev/null
+printf '#!/bin/bash\nif [ ! -e "%s/stole2" ]; then touch "%s/stole2"; touch -t "%s" "%s"; ORCA_AGENT_SESSION_ID=C PATH="%s" bash "%s/start-guard.sh" take >/dev/null 2>&1; ORCA_AGENT_SESSION_ID=C PATH="%s" bash "%s/start-guard.sh" release >/dev/null 2>&1; fi\nexec "%s" "$@"\n' "$T" "$T" "$(ago_ts 11)" "$G" "$PATH" "$HERE" "$PATH" "$HERE" "$REAL_RMDIR" > "$fakermdir/rmdir"
+as A take >/dev/null; old "$G" "$G/owner"; rm -f "$T/stole2"
+PATH="$fakermdir:$PATH" ORCA_AGENT_SESSION_ID=A bash "$HERE/start-guard.sh" release > "$T/out" 2> "$T/err"; rc=$?
+check "stale takeover and release before rmdir (#366): exits 1, ERROR, guard gone" "$rc:$(grep -c '^ERROR:' "$T/err"):$([ -d "$G" ] && echo held || echo gone)" "1:1:gone"
 [ $fail = 0 ] && echo "test-start-guard ok"
 exit $fail
