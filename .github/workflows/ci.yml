@@ -27,7 +27,7 @@ jobs:
           fetch-depth: 0
 
       - name: Hook self-tests
-        run: (for t in ./hooks/*-selftest.*; do "$t" || exit 1; done)
+        run: (for t in ./hooks/tests/*-selftest.*; do "$t" || exit 1; done)
 
       - name: Repo checks
         run: ./tools/check-repo.py

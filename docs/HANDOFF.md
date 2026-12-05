@@ -37,60 +37,40 @@ within hours. Derive them with `gh issue list` and the scripts in the repo.
 
 ## Now
 
-This repo is Yiming's engineering workflow, packaged as a Claude Code
-plugin. `README.md` says what each skill and hook does, and `docs/HOOKS.md`
-holds the full hook rules. The counts live in the README, and
-`tools/check-repo.py` checks them against the skills on every run.
+This repo is a standalone engineering workflow and multi-agent orchestration platform for Claude Code, Antigravity CLI (`agy`), and Orca. It ships 17 skills, 4 role agents (`agents/*.md`), 15 wired hooks in `hooks/hooks.json` (including `hooks/bot-delegation-guard.py`), `hooks/no-email-send.py` for `agy`, and the Orca work loop (`orca/loop/`). `README.md` summarizes each skill and hook, `docs/HOOKS.md` documents the hook rules, and `tools/check-repo.py` checks counts and tables on every run.
 
-The gate is these commands. CI (`.github/workflows/ci.yml`) runs the first
-two, word for word:
+Core subsystems in place:
+
+- **Guard hooks and CI action:** Runtime hooks live directly in `hooks/` and self-tests live in `hooks/tests/` (`hooks/tests/*-selftest.*`). `.github/actions/guards/action.yml` exposes the reusable PR guard check.
+- **Orca loop (`orca/loop/`):** Autonomous ticket ranking, clash-checked parallel worktree dispatch, patrol precheck (`orca/loop/patrol_precheck.sh`), terminal closeout, and cleanup. Loop tests live in `orca/loop/tests/` and run via `bash orca/loop/selftest.sh`.
+- **Cross-tool sync and model presets:** `tools/yw-models` switches role-based model and effort presets across Claude Code, `agy`, and Orca. `agy/sync.py` keeps rules, skills, plugins, settings, and bot homes aligned (`agy/README.md`).
+- **Four-axis GitHub taxonomy:** `tools/label_sync.py` and `tools/label_taxonomy.json` standardize priority (`P0`..`P3`), type, area, and status labels.
+- **Retired mechanisms:** Mutation testing is retired per the 2026-12-03 owner decision (`docs/adr/0001-mutation-runner-copied-verbatim.md` is superseded). `lane` issues and `lane_claim.py` are retired (`#228`); tickets are claimed with `gh issue develop`. `skills/git-lanes/SKILL.md` remains intact for compatibility while sibling repos finish migrating to `git-worktrees`.
+
+Verification commands (`.github/workflows/ci.yml` runs the first three):
 
 ```bash
-(for t in ./hooks/*-selftest.*; do "$t" || exit 1; done)  # do the guards work
-./tools/check-repo.py                 # do the repo checks pass
-git log --oneline main..HEAD          # what is unmerged
-claude plugin validate .              # whether it installs
-npx skills add . -l                   # what the skills path would serve
+(for t in ./hooks/tests/*-selftest.*; do "$t" || exit 1; done)
+bash orca/loop/selftest.sh
+./tools/check-repo.py
+/usr/bin/python3 ./tools/check-repo.py
+python3 agy/sync.py --check --scope all
+git log --oneline origin/main..HEAD
 ```
 
-- **Lane issues are retired** (2026-11-24, #228). A ticket's state lives on
-  GitHub, as the Start here block says. Some `lane` issues are still open
-  until their steps move to tickets: `gh issue list --label lane --state open`.
-- **This repo names no free work check.** It has no root `CLAUDE.md` yet.
-  So step 2 of the block sends a session to `## Next` below. #238 (move the
-  Orca free-work, sweep and cleanup scripts into this repo) brings one.
-- **The handoff layout is short now** (map #193). This file holds only the
-  block, `## Now`, `## Next` and `## Read next`. A decision that passes the
-  three ADR tests goes to `docs/adr/`. `docs/DECISIONS.md` is frozen.
-- **Every PR raises the plugin version.** Each merge makes the next open
-  branch rebase and take the next version. Before you raise the version,
-  read it on trunk: `git show origin/main:.claude-plugin/plugin.json`.
-- **This repo is public.** Check every commit of a branch for private-repo
-  detail before its first push (`docs/adr/0004-public-repo-holds-no-private-detail.md`).
-  Never push the old local `feat/132-goal-tracker*` branches: they hold that
-  detail (#278). List them: `git branch --list 'feat/132*'`.
+- **Short handoff layout (`#193`):** This file keeps only `## Start here`, `## Now`, `## Next`, and `## Read next`. Durable trade-offs go to `docs/adr/`. `docs/DECISIONS.md` is frozen history.
+- **Every PR raises the plugin version:** Check `git show origin/main:.claude-plugin/plugin.json` before raising `.claude-plugin/plugin.json`.
+- **This repo is public:** Check every commit on a branch for private-repo detail before pushing (`docs/adr/0004-public-repo-holds-no-private-detail.md`). Never push local `feat/132*` branches (`#278`).
 
 ## Next
 
-1. `parallel`: finish the lane retirement. For each open `lane` issue,
-   copy each `## Next` step that is still open to its ticket as a comment,
-   or open a ticket for it. Make each "after #X" a "blocked by" link. Then
-   close the lane issue with a pointer to where its steps went. List them:
-   `gh issue list --label lane --state open`.
-2. `parallel`: the rest of handoff layer 3 (#196). #200 (the Handoff
-   docs part of `~/CLAUDE.md`): check its boxes, and close it if they pass.
-3. `after the owner reads this file`: #204 (move twenty,
-   sals-day-in-life-dryrun and reimburse to this layout).
-4. `parallel`: any other open ticket with no linked branch, no open
-   blocker, and no `needs-owner` or `wayfinder:grilling` label:
-   `gh issue list --state open --json number,title,labels`.
+1. `after #496`: Execute Stage 3 (`#497`) to overhaul `README.md` as the standalone platform front page and align companion docs (`docs/HOOKS.md`, `agy/README.md`, `skills/*/SKILL.md`, and `.claude-plugin/marketplace.json`).
+2. `parallel`: Take any open ticket on GitHub with no linked branch, no open blocker, and no `needs-owner` or `wayfinder:grilling` label:
+   `gh issue list --state open --json number,title,labels`
 
 Waits on the owner:
 
-- **Read this file, the pilot of the short layout, and say go or change
-  for #204.**
-- #159 (a CI step that runs recorded mutations) adds to a workflow. Ask
-  before you add it.
+- Items labeled `needs-owner` (`gh issue list --label needs-owner --state open`).
 
 ## Read next
 

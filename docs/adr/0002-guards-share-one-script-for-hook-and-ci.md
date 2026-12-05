@@ -18,7 +18,7 @@ separate CI linter would be two policies with one name.
 
 ## Consequences
 
-The two modes fail in opposite directions, and `hooks/scan-modes-selftest.py`
+The two modes fail in opposite directions, and `hooks/tests/scan-modes-selftest.py`
 tests both. A crash in hook mode exits 0, so a guard never wedges a live
 session. A crash in `scan` mode fails the job. `check-pr` runs the review
 gate only: in CI it is itself one of the checks, so an all-checks-passed
