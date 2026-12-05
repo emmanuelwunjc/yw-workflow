@@ -196,6 +196,13 @@ setup is a separate step.
   (`gh issue list --label needs-owner --state open --json number --jq length`)
   against the bot's open items (`orca bot item list --bot "<bot name>" --json`).
   Source: owner decision, 2026-11-23 (issue #287).
+- **Follow the four-axis priority order and patrol skips.** Pick candidate
+  tickets in `P0 > P1 > P2` order, then unprioritized tickets, then ticket
+  number ascending. Automatic patrol and free-work checks skip `P3`,
+  `type:planning`, `blocked`, `needs-owner`, `tracker`, `on-hold`, and
+  `deferred`. Sync repo labels with
+  `python3 tools/label_sync.py --project <name> --prune-retired --apply` and
+  audit open issues with `--audit --strict`.
 
 ### 6. Handover near the context limit
 

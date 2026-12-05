@@ -297,6 +297,7 @@ permission notice in full, which is what MIT actually requires.
 - `hooks/` the guards, their self-tests, and `hooks.json`.
 - `.github/actions/guards/` the composite action that runs the guards in CI.
 - `tools/check-repo.py` what the self-tests do not cover.
+- `tools/label_sync.py`, `tools/label_taxonomy.json` sync and audit the 4-axis GitHub label taxonomy (`P0`..`P3`, `type:*`, `area:*`, status guardrails). See [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md#label-taxonomy-4-axis).
 - `tools/yw-models`, `tools/yw_models.py`, `tools/yw_models_cli.py`, `tools/models.json` model presets and the CLI that switches them.
 - `docs/HOOKS.md` each hook's full rules, the CI gate, and the config.
 - `docs/HANDOFF.md` where the work stands now, and what comes next.
