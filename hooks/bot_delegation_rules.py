@@ -8,6 +8,7 @@ import re
 import shlex
 from pathlib import Path
 
+from bot_delegation_allowlist import expand_path_text, is_allowlisted_skill_read
 from bot_delegation_shell import analyze_shell
 
 SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n", "(", ")"})
@@ -66,19 +67,20 @@ def tokenize_shell(text):
 
 
 def split_segments(tokens):
-    """Split shell tokens into [(words, out_redirs, in_redirs)] per command."""
-    segs, cur = [], []
+    """Split shell tokens into [(words, out_redirs, in_redirs, sep_before)]."""
+    segs, cur, next_sep = [], [], None
     for tok in tokens:
         if tok in SEPARATORS:
             if cur:
-                segs.append(cur)
+                segs.append((cur, next_sep))
                 cur = []
+            next_sep = tok
         else:
             cur.append(tok)
     if cur:
-        segs.append(cur)
+        segs.append((cur, next_sep))
     parsed = []
-    for seg in segs:
+    for seg, sep_before in segs:
         words, out_r, in_r, i = [], [], [], 0
         while i < len(seg):
             tok = seg[i]
@@ -95,7 +97,7 @@ def split_segments(tokens):
             else:
                 words.append(tok)
                 i += 1
-        parsed.append((words, out_r, in_r))
+        parsed.append((words, out_r, in_r, sep_before))
     return parsed
 
 ALLOWLIST_TOOLS = frozenset({
@@ -152,17 +154,9 @@ def is_under(path, root):
 
 def resolve_path(raw_path, base_cwd):
     """Expand ~, $HOME, relative paths, and symlinks."""
-    if not isinstance(raw_path, str):
-        return None
-    text = raw_path.strip()
+    text = expand_path_text(raw_path)
     if not text:
         return None
-    home_str = str(Path.home())
-    text = text.replace("${HOME}", home_str).replace("$HOME", home_str)
-    if text == "~":
-        text = home_str
-    elif text.startswith("~/"):
-        text = home_str + text[1:]
     try:
         p = Path(text)
         if not p.is_absolute():
@@ -190,6 +184,13 @@ def is_allowlisted_memory_or_scratch(resolved, bot_dir):
         if parts[i] == "orca" and parts[i + 1] == "chat-scratch":
             return True
     return False
+
+
+def is_allowlisted_read(raw_path, resolved, bot_dir, base_cwd):
+    """True for read-only memory/scratch, installed/system skills, and bot skill reads."""
+    return is_allowlisted_memory_or_scratch(resolved, bot_dir) or is_allowlisted_skill_read(
+        raw_path, resolved, bot_dir, base_cwd
+    )
 
 
 def classify_tool_call(tool_name, tool_input, bot_dir, effective_cwd):
@@ -222,11 +223,12 @@ def classify_tool_call(tool_name, tool_input, bot_dir, effective_cwd):
             pat = str(inp.get("pattern") or inp.get("glob") or "")
             if pat.startswith(("~/", "$HOME/", "${HOME}/", "/")):
                 raw = re.split(r"[*?\[\]]", pat, maxsplit=1)[0] or pat
-        res = resolve_path(raw or effective_cwd, effective_cwd)
+        target = raw or effective_cwd
+        res = resolve_path(target, effective_cwd)
+        if is_allowlisted_read(target, res, bot_dir, effective_cwd):
+            return ("allowlist", None)
         if is_under(res, croot):
             return ("repo_read", None)
-        if is_allowlisted_memory_or_scratch(res, bot_dir):
-            return ("allowlist", None)
         return ("other", None)
 
     if tool_name in SHELL_TOOLS:
@@ -240,7 +242,7 @@ def classify_tool_call(tool_name, tool_input, bot_dir, effective_cwd):
             cmd = str(inp.get("command") or inp.get("CommandLine") or inp.get("Input") or "")
         helpers = (
             resolve_path, is_under, croot, is_allowlisted_memory_or_scratch,
-            extract_subshells, tokenize_shell, split_segments,
+            is_allowlisted_read, extract_subshells, tokenize_shell, split_segments,
         )
         return analyze_shell(cmd, bot_dir, effective_cwd, helpers)
 

@@ -4,9 +4,13 @@ import os
 import re
 from pathlib import Path
 
+from bot_delegation_allowlist import (
+    PIPE_FILTER_CMDS, classify_read_cmd, is_allowlisted_gh,
+    is_allowlisted_script, is_safe_pipe_filter,
+)
+
 ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::-[^}]*)?\}?$")
 ORCA_WORKTREE_SUBS = frozenset({"ps", "create", "set", "rm"})
-ALLOWLIST_SCRIPTS = ("/skills/slack-post/post.sh", "/skills/needs-you/ask.sh")
 KEYWORDS = frozenset(
     "! { } if then elif else fi while until do done case esac "
     "time nohup command exec builtin env sudo nice caffeinate timeout xargs".split()
@@ -135,21 +139,11 @@ def _find_script_arg(args, is_shell=False):
     return None, False, None
 
 
-def _is_allowlisted_script(raw_arg, base_cwd, resolve_path):
-    if not raw_arg:
-        return False
-    norm = raw_arg.replace("\\", "/")
-    if any(norm.endswith(s) or norm == s.lstrip("/") for s in ALLOWLIST_SCRIPTS):
-        return True
-    res = resolve_path(raw_arg, base_cwd)
-    return res is not None and any(res.as_posix().endswith(s) for s in ALLOWLIST_SCRIPTS)
-
-
 def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
     """Analyze a shell command -> ('allowlist'|'deny_write'|'repo_read'|'other', detail)."""
     if depth > 4 or not cmd.strip():
         return ("other", None)
-    resolve_path, is_under, croot, is_mem_scratch, extract_subshells, tokenize_shell, split_segments = helpers
+    resolve_path, is_under, croot, is_mem_scratch, is_read_allow, extract_subshells, tokenize_shell, split_segments = helpers
     body_scripts = []
 
     def _strip_heredoc(match):
@@ -170,7 +164,10 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
         elif cat != "allowlist":
             all_allow = False
 
-    for raw_words, out_r, in_r in split_segments(tokenize_shell(stripped)):
+    prev_piped_allow = False
+    for raw_words, out_r, in_r, sep_before in split_segments(tokenize_shell(stripped)):
+        is_piped_from_allow = sep_before == "|" and prev_piped_allow
+        seg_allow = True
         out_allow = bool(out_r)
         for target in out_r:
             if target == "/dev/null":
@@ -179,13 +176,15 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
             if is_under(res, croot):
                 return ("deny_write", f"redirect into ~/code/* ({target})")
             if not is_mem_scratch(res, bot_dir):
-                all_allow, out_allow = False, False
+                all_allow, out_allow, seg_allow = False, False, False
         for src in in_r:
-            if is_under(resolve_path(src, seg_cwd), croot):
-                has_repo_read, all_allow = True, False
+            sres = resolve_path(src, seg_cwd)
+            if not is_read_allow(src, sres, bot_dir, seg_cwd) and is_under(sres, croot):
+                has_repo_read, all_allow, seg_allow = True, False, False
 
         words, git_env_dirs = _skip_wrappers(raw_words, seg_cwd, resolve_path)
         if not words:
+            prev_piped_allow = False
             continue
         cmd_word, args = words[0], words[1:]
         base = os.path.basename(cmd_word)
@@ -197,7 +196,8 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
                 if res is not None:
                     seg_cwd = str(res)
                     if is_under(res, croot):
-                        all_allow = False
+                        all_allow, seg_allow = False, False
+            prev_piped_allow = False
             continue
 
         if base == "eval" or base in SHELL_NAMES:
@@ -211,12 +211,14 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
                     return (cat, reason)
                 has_repo_read = has_repo_read or cat == "repo_read"
                 all_allow = all_allow and cat == "allowlist"
-            elif not _is_allowlisted_script(script_arg, seg_cwd, resolve_path):
-                all_allow = False
+                seg_allow = seg_allow and cat == "allowlist"
+            elif not is_allowlisted_script(script_arg, seg_cwd, bot_dir, resolve_path):
+                all_allow, seg_allow = False, False
+            prev_piped_allow = seg_allow
             continue
 
         if base == "python" or base.startswith("python3"):
-            _, is_c, inline = _find_script_arg(args, is_shell=False)
+            script_arg, is_c, inline = _find_script_arg(args, is_shell=False)
             targets_code = (
                 is_under(resolve_path(".", seg_cwd), croot)
                 or CODE_REF_RE.search(inline or "")
@@ -224,15 +226,24 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
             )
             if is_c and inline and PY_WRITE_RE.search(inline) and targets_code:
                 return ("deny_write", "inline python write targeting ~/code/*")
-            all_allow = False
+            if is_c or not is_allowlisted_script(script_arg, seg_cwd, bot_dir, resolve_path):
+                all_allow, seg_allow = False, False
+            prev_piped_allow = seg_allow
             continue
 
-        if _is_allowlisted_script(cmd_word, seg_cwd, resolve_path):
+        if is_allowlisted_script(cmd_word, seg_cwd, bot_dir, resolve_path):
+            prev_piped_allow = seg_allow
             continue
         if base == "orca" or ORCA_CMD_RE.match(cmd_word):
             sub, sub2 = (args[0] if args else ""), (args[1] if len(args) > 1 else "")
             if not (sub in ("bot", "orchestration") or (sub == "worktree" and sub2 in ORCA_WORKTREE_SUBS)):
-                all_allow = False
+                all_allow, seg_allow = False, False
+            prev_piped_allow = seg_allow
+            continue
+        if base == "gh":
+            if not is_allowlisted_gh(args):
+                all_allow, seg_allow = False, False
+            prev_piped_allow = seg_allow
             continue
         if base == "git":
             subcmd, sub_args, dirs = _git_info(args, seg_cwd, git_env_dirs, resolve_path)
@@ -242,7 +253,7 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
                 return ("deny_write", f"git {subcmd} targeting ~/code/*")
             if targets_code:
                 has_repo_read = True
-            all_allow = False
+            all_allow, prev_piped_allow = False, False
             continue
 
         is_mut = base in MUTATING_CMDS or (base == "sed" and _has_in_place_flag(args)) or (base == "perl" and _has_in_place_flag(args, True))
@@ -258,20 +269,28 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
             elif any(is_under(resolve_path(p, seg_cwd), croot) for p in paths):
                 return ("deny_write", f"{base} targeting ~/code/*")
             if not (paths and all(is_mem_scratch(resolve_path(p, seg_cwd), bot_dir) for p in paths)):
-                all_allow = False
+                all_allow, seg_allow = False, False
+            prev_piped_allow = seg_allow
             continue
 
-        if base in READ_CMDS:
-            paths = [a for a in args if not a.startswith("-")]
-            if is_under(resolve_path(".", seg_cwd), croot) or any(is_under(resolve_path(p, seg_cwd), croot) for p in paths):
-                has_repo_read, all_allow = True, False
-            elif not ((paths and all(is_mem_scratch(resolve_path(p, seg_cwd), bot_dir) for p in paths)) or (not paths and out_allow)):
-                all_allow = False
+        if is_piped_from_allow and base in PIPE_FILTER_CMDS:
+            fcat = is_safe_pipe_filter(args, seg_cwd, bot_dir, resolve_path, is_read_allow)
+        elif base in READ_CMDS:
+            fcat = classify_read_cmd(args, seg_cwd, bot_dir, resolve_path, is_read_allow, out_allow)
+        else:
+            fcat = None
+        if fcat is not None:
+            if fcat == "repo_read":
+                has_repo_read, all_allow, seg_allow = True, False, False
+            elif fcat != "allowlist":
+                all_allow, seg_allow = False, False
+            prev_piped_allow = seg_allow
             continue
 
         if base in ("echo", "printf") and out_allow:
+            prev_piped_allow = seg_allow
             continue
-        all_allow = False
+        all_allow, prev_piped_allow = False, False
 
     if all_allow and not has_repo_read:
         return ("allowlist", None)
