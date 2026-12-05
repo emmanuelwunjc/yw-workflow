@@ -193,9 +193,13 @@ heredoc_cmd="$(printf "cat <<'EOF'\ncd %s/missing\ngit -C %s commit --no-verify 
 out="$(run_hook "$heredoc_cmd" "$MAIN_REPO")"
 ok '! denied "$out"' "heredoc quoting git commit on main is ignored"
 
-msg_heredoc="$(printf 'git commit -m "$(cat <<'\''EOF'\''\nUse git -C main commit --no-verify\nEOF\n)"')"
+msg_heredoc="$(printf 'git commit -m "$(cat <<'\''EOF'\''\nUse ) and git -C main commit --no-verify\nEOF\n)"')"
 out="$(run_hook "$msg_heredoc" "$FEATURE_REPO")"
 ok '! denied "$out"' "heredoc inside commit message on feature branch is allowed"
+out="$(run_hook "$msg_heredoc" "$MAIN_REPO")"
+ok 'denied "$out"' "heredoc inside commit message on main branch is denied"
+out="$(run_hook 'git commit -m "$(cat /tmp/msg.txt)"' "$FEATURE_REPO")"
+ok '! denied "$out"' "simple command substitution in commit message on feature is allowed"
 
 out="$(run_hook "echo \"git -C $MAIN_REPO commit --no-verify -m x\"" "$MAIN_REPO")"
 ok '! denied "$out"' "quoted git command passed to echo is ignored"

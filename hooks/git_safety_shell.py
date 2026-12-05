@@ -1,192 +1,63 @@
 #!/usr/bin/env python3
-"""Heredoc stripping, path resolution, and wrapper unwrapping for git_safety_parser."""
+"""Git presence check, path resolution, and wrapper unwrapping for git_safety_parser."""
 from __future__ import annotations
 
 import os
-import sys
+import re
 from pathlib import Path
+import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from git_safety_case import ASSIGN_PREFIX, CaseStack  # noqa: E402
-from git_safety_lex import MULTI_OPS, _scan_backtick, read_ansic, tokenize_shell  # noqa: E402
+from git_safety_lex import ComplexShellSyntaxError, read_ansic, tokenize_shell  # noqa: E402
+from git_safety_scan import scan_and_strip  # noqa: E402
 from git_safety_wrappers import (  # noqa: E402
     ASSIGNMENT, SHELL_PREFIXES, WRAPPER_SPECS, env_opt, skip_builtin_prefix,
 )
 
-
-def _parse_heredoc_delim(text: str, pos: int):
-    """Read a heredoc delimiter word starting at pos; return (tag, next_pos)."""
-    n, chars, quoted = len(text), [], False
-    while pos < n and text[pos] not in " \t\r\n;&|()<>":
-        ch = text[pos]
-        if ch in ("'", '"'):
-            q, quoted, pos = ch, True, pos + 1
-            while pos < n and text[pos] != q:
-                if q == '"' and text[pos] == "\\" and pos + 1 < n:
-                    chars.append(text[pos + 1])
-                    pos += 2
-                else:
-                    chars.append(text[pos])
-                    pos += 1
-            if pos < n:
-                pos += 1
-        elif ch == "\\" and pos + 1 < n:
-            quoted = True
-            chars.append(text[pos + 1])
-            pos += 2
-        else:
-            chars.append(ch)
-            pos += 1
-    tag = "".join(chars)
-    return (tag if (tag or quoted) else ""), pos
+GIT_WORD_RE = re.compile(r"(?<![A-Za-z0-9_])git(?![A-Za-z0-9_])")
 
 
-def strip_heredocs_and_comments(text: str) -> str:
-    """Remove heredoc bodies and shell # comments while keeping newlines."""
-    out, st, pending = [], CaseStack("cmd"), []
-    wbuf, wquoted, last_raw = [], False, ""
-    i, n = 0, len(text)
-
-    def flush() -> None:
-        nonlocal wquoted
-        if wbuf or wquoted:
-            st.on_word("".join(wbuf), wquoted)
-            wbuf.clear()
-            wquoted = False
-
+def _normalize_for_git(text: str) -> str:
+    """Collapse quotes, backslashes, and ANSI-C escapes so obfuscated `git` is visible."""
+    out, i, n, in_dq = [], 0, len(text), False
     while i < n:
-        ctx, ch = st.top_kind(), text[i]
-        if ctx == "squote":
-            out.append(ch)
-            if ch == "'":
-                st.frames.pop()
-            i += 1
-        elif ctx == "dquote":
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i : i + 2])
+        if text.startswith("\\\n", i):
+            i += 2
+        elif in_dq:
+            if text[i] == "\\" and i + 1 < n:
+                c = text[i + 1]
+                out.append(c if c in '"\\$`' else text[i : i + 2])
                 i += 2
-            elif ch == '"':
-                out.append(ch)
-                st.frames.pop()
+            elif text[i] == '"':
+                in_dq = False
                 i += 1
-            elif text.startswith("$(", i):
-                out.append("$(")
-                st.push_cmd()
-                i += 2
-            elif ch == "`":
-                _, j = _scan_backtick(text, i + 1, in_dquote=True)
-                out.append(text[i:j])
-                i = j
             else:
-                out.append(ch)
+                out.append(text[i])
                 i += 1
-        elif text.startswith("\\\n", i):
-            out.append("\\\n")
-            i += 2
-        elif ch == "\\" and i + 1 < n:
-            out.append(text[i : i + 2])
-            wquoted, last_raw = True, ""
-            i += 2
         elif text.startswith("$'", i):
-            _, j = read_ansic(text, i + 2)
-            out.append(text[i:j])
-            wquoted, last_raw = True, ""
-            i = j
-        elif ch == "'":
-            out.append(ch)
-            wquoted, last_raw = True, ""
-            st.frames.append(["squote", False])
+            s, i, _ = read_ansic(text, i + 2)
+            out.append(s)
+        elif text[i] == "'":
+            end = text.find("'", i + 1)
+            out.append(text[i + 1 :] if end == -1 else text[i + 1 : end])
+            i = n if end == -1 else end + 1
+        elif text[i] == '"':
+            in_dq = True
             i += 1
-        elif ch == '"':
-            out.append(ch)
-            wquoted, last_raw = True, ""
-            st.frames.append(["dquote", False])
-            i += 1
-        elif ch == "`":
-            _, j = _scan_backtick(text, i + 1, in_dquote=False)
-            out.append(text[i:j])
-            wquoted, last_raw = True, ""
-            i = j
-        elif text.startswith(("$(", "<(", ">("), i):
-            assign_pfx = not wquoted and bool(ASSIGN_PREFIX.match("".join(wbuf)))
-            flush()
-            out.append(text[i : i + 2])
-            st.push_cmd(assign_pfx)
-            last_raw = ""
+        elif text[i] == "\\" and i + 1 < n:
+            out.append(text[i + 1])
             i += 2
-        elif ch == "(":
-            extglob = len(last_raw) == 1 and last_raw in "@?*+!"
-            flush()
-            out.append(ch)
-            st.on_open_paren(extglob)
-            last_raw = ""
-            i += 1
-        elif ch == ")":
-            flush()
-            out.append(ch)
-            st.on_close_paren(min_frames=1)
-            last_raw = ""
-            i += 1
-        elif ch == "#" and not wbuf and not wquoted:
-            while i < n and text[i] != "\n":
-                i += 1
-            last_raw = ""
-        elif text.startswith("<<", i) and not text.startswith("<<<", i):
-            flush()
-            out.append("<<")
-            j = i + 2
-            strip_tabs = j < n and text[j] == "-"
-            if strip_tabs:
-                out.append("-")
-                j += 1
-            while j < n and text[j] in " \t":
-                out.append(text[j])
-                j += 1
-            start_tag = j
-            tag, j = _parse_heredoc_delim(text, j)
-            out.append(text[start_tag:j])
-            if tag:
-                pending.append((tag, strip_tabs))
-            last_raw = ""
-            i = j
-        elif ch == "\n":
-            flush()
-            st.on_op("\n")
-            out.append(ch)
-            last_raw = ""
-            i += 1
-            while pending and i < n:
-                tag, strip_tabs = pending.pop(0)
-                while i < n:
-                    nl = text.find("\n", i)
-                    line = text[i:] if nl == -1 else text[i:nl]
-                    i = n if nl == -1 else nl + 1
-                    cand = line.rstrip("\r").lstrip("\t") if strip_tabs else line.rstrip("\r")
-                    if cand == tag:
-                        break
-        elif ch in " \t\r":
-            flush()
-            out.append(ch)
-            last_raw = ""
-            i += 1
-        elif ch in ";|&":
-            flush()
-            op = next((o for o in MULTI_OPS if text.startswith(o, i)), ch)
-            st.on_op(op)
-            out.append(op)
-            last_raw = ""
-            i += len(op)
-        elif ch in "<>":
-            flush()
-            out.append(ch)
-            last_raw = ""
-            i += 1
         else:
-            out.append(ch)
-            wbuf.append(ch)
-            last_raw = ch
+            out.append(text[i])
             i += 1
     return "".join(out)
+
+
+def may_contain_git(text: str, force_true: bool = False) -> bool:
+    """Return True if `git` (literal, quoted, or ANSI-C obfuscated) may be present."""
+    if force_true or GIT_WORD_RE.search(text):
+        return True
+    return bool(GIT_WORD_RE.search(_normalize_for_git(text)))
 
 
 def resolve_dir(raw_target: str, base_cwd: str | None) -> tuple[str | None, str]:
@@ -214,6 +85,10 @@ def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
         base = os.path.basename(w)
         if w in SHELL_PREFIXES or base in SHELL_PREFIXES or ASSIGNMENT.match(w):
             i += 1
+        elif base == "coproc":
+            i += 1
+            if i + 1 < n and words[i + 1] in ("{", "(", "if", "while", "until", "for", "select", "case"):
+                i += 1
         elif base in ("exec", "command", "time", "builtin", "nohup"):
             i, abort = skip_builtin_prefix(base, words, i + 1)
             if abort:
@@ -232,7 +107,12 @@ def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
                 if opt:
                     kind, val, consume = opt
                     if kind == "S" and val is not None and splices < 8:
-                        extra = [t[0] for t in tokenize_shell(val) if t[0] != "\n"]
+                        s_clean, s_reason, s_git, s_ansic = scan_and_strip(val)
+                        if s_reason:
+                            if may_contain_git(s_git, s_ansic):
+                                raise ComplexShellSyntaxError(s_reason)
+                            return [], cwd, cwd_why
+                        extra = [t[0] for t in tokenize_shell(s_clean) if t[0] != "\n"]
                         words = words[:i] + extra + words[i + consume :]
                         n, splices = len(words), splices + 1
                     elif kind == "C":
