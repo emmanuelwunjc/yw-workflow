@@ -11,8 +11,10 @@ from pathlib import Path
 from bot_delegation_allowlist import expand_path_text, is_allowlisted_skill_read
 from bot_delegation_shell import analyze_shell
 
-SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n", "(", ")"})
+SEPARATORS = frozenset({";", "&&", "||", "|", "|&", "&", "\n", "(", ")"})
 OUT_REDIRS = frozenset({">", ">>", ">|", "&>", "&>>", "<>"})
+SHELL_OP_CHARS = frozenset(";&|()<>\n")
+SHELL_OP_RE = re.compile(r"&>>|<<<|<<|>>|\|\||&&|\|&|>\||&>|>&|<>|[;&|()<>\n]")
 
 
 def _scan_balanced_paren(text, start):
@@ -95,9 +97,16 @@ def tokenize_shell(text):
         lx.whitespace = " \t\r"
         lx.whitespace_split = True
         lx.commenters = "#"
-        return list(lx)
+        raw = list(lx)
     except ValueError:
-        return text.split()
+        raw = text.split()
+    tokens = []
+    for tok in raw:
+        if tok and all(c in SHELL_OP_CHARS for c in tok):
+            tokens.extend(SHELL_OP_RE.findall(tok))
+        else:
+            tokens.append(tok)
+    return tokens
 
 
 def split_segments(tokens):
