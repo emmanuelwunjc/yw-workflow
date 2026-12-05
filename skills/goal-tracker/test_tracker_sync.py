@@ -48,7 +48,10 @@ def snapshot(**kids):
 STATES = {n: "open" for n in LAYERS.values()}
 
 
-def sync(issues, children, states=STATES, layers=LAYERS):
+def sync(issues, children, states=STATES, layers=LAYERS, exempt=(), other_slices=()):
+    if exempt or other_slices:
+        return tracker_sync.sync_plan(
+            issues, children, layers, states, TRACKER, CONFIG, exempt, other_slices)
     return tracker_sync.sync_plan(issues, children, layers, states, TRACKER, CONFIG)
 
 
@@ -73,12 +76,12 @@ def filler_issues(*skip):
     return [issue(500 + n, [lb]) for lb, n in LAYERS.items() if n not in skip]
 
 
-def map_file(text):
+def map_file(text, directory=None, name="tracker-layers.yml"):
     """Write text to a temporary map file and return its path."""
-    handle = tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False)
-    handle.write(text)
-    handle.close()
-    return handle.name
+    parent = Path(directory) if directory else Path(tempfile.mkdtemp())
+    path = parent / name
+    path.write_text(text, encoding="utf-8")
+    return str(path)
 
 
 # Sync: moves
@@ -386,13 +389,13 @@ def test_slice_label_not_in_the_map_warns_that_it_is_not_in_the_map():
 
 # The coverage check: an open issue with no slice: label is invisible to every tracker
 
-def run_main(argv, open_issues, map_text=HEAD + '  "slice:core": "Layer: Core"\n'):
+def run_main(argv, open_issues, map_text=HEAD + '  "slice:core": "Layer: Core"\n', config_path=None):
     """Run main() with every gh read stubbed. Returns (exit code, stdout)."""
     def rows(path):
         return open_issues if "state=open" in path else []
     saved, saved_argv = tracker_sync.rows, sys.argv
     tracker_sync.rows = rows
-    sys.argv = ["tracker_sync.py", *argv, "--config", map_file(map_text)]
+    sys.argv = ["tracker_sync.py", *argv, "--config", config_path or map_file(map_text)]
     os.environ["GITHUB_REPOSITORY"] = "o/r"
     out = io.StringIO()
     try:
@@ -693,6 +696,95 @@ def test_a_body_already_cut_exits_0_with_nothing_on_stderr():
     for argv in (["--migrate", "--dry-run"], ["--sync", "--dry-run"]):
         code, out, err = run_main_on_old_body(argv, GOOD_BODY)
         assert (code, err) == (0, ""), (argv, code, out, err)
+
+
+def test_exempt_ticket_is_not_moved_and_warns_with_issue_and_label():
+    # An issue carrying an exempt label (map exempt:, glob, or default "tracker")
+    # must never move into or out of a layer, and prints a warning naming both.
+    a = issue(301, ["slice:core", "V2"])
+    b = issue(302, ["slice:core", "slice:v2-core"])
+    c = issue(303, ["slice:core", "tracker"])
+    keep = issue(701, ["slice:core"])
+    calls, warnings = sync(
+        filler_issues() + [a, b, c], busy(t100=[a], l201=[keep, b]),
+        exempt=["v2", "slice:v2-*"],
+    )
+    assert calls == [], calls
+    for num, label in ((301, "V2"), (302, "slice:v2-core"), (303, "tracker")):
+        assert any(f"#{num}" in w and label in w for w in warnings), (num, label, warnings)
+
+
+def test_exempt_ticket_is_excluded_from_counts_and_order():
+    kids = {
+        12: [layer_issue("slice:core")],
+        201: [
+            issue(7, ["slice:core"]),
+            issue(3, ["slice:core"], "closed"),
+            issue(8, ["slice:core", "v2"]),
+            issue(9, ["slice:core", "slice:v2-core"], "closed"),
+            issue(10, ["slice:core", "tracker"]),
+        ],
+    }
+    text = HEAD + '  "slice:core": "Layer: Core"\nexempt:\n  - "v2"\n  - "slice:v2-*"\n'
+    saved = tracker_sync.children_of, tracker_sync.gh, tracker_sync.run
+    tracker_sync.children_of = lambda repo, n: kids.get(n, [])
+    tracker_sync.gh = lambda *args: json.dumps({"body": GOOD_BODY})
+    tracker_sync.run = lambda repo, call, dry_run, note="": {}
+    try:
+        code_c, out_c = run_main(["--counts"], [], text)
+        code_o, out_o = run_main(["--order"], [], text)
+    finally:
+        tracker_sync.children_of, tracker_sync.gh, tracker_sync.run = saved
+    assert (code_c, out_c.splitlines()) == (0, ["Layer: Core: 1 of 2 closed"]), (code_c, out_c)
+    assert (code_o, out_o.split()) == (0, ["7"]), (code_o, out_o)
+
+
+def test_two_tracker_maps_skip_moving_and_warn_with_issue_and_label():
+    # Issue whose slice label appears in a second tracker's map is not moved and warns.
+    x = issue(301, ["slice:core"])
+    y = issue(302, ["slice:v2-core"])
+    keep = issue(701, ["slice:core"])
+    calls, warnings = sync(
+        filler_issues() + [x], busy(t100=[x], l201=[keep, y]),
+        other_slices={"slice:core", "slice:v2-core"},
+    )
+    assert calls == [], calls
+    assert any("#301" in w and "slice:core" in w for w in warnings), warnings
+    assert any("#302" in w and "slice:v2-core" in w for w in warnings), warnings
+
+    # End-to-end with two map files in one directory (plus an unrelated yaml file).
+    d = tempfile.mkdtemp()
+    m1 = map_file(
+        'tracker: 12\nlayers:\n  "slice:core": "Layer: Core"\n  "slice:docs": "Layer: Docs"\n',
+        d, "tracker-layers.yml",
+    )
+    map_file('tracker: 99\nlayers:\n  "slice:docs": "Layer: V2 Docs"\n  "slice:v2-core": "Layer: V2 Core"\n',
+             d, "tracker-v2.yml")
+    map_file("version: 2\nupdates:\n  - package-ecosystem: github-actions\n", d, "dependabot.yml")
+    c_core, c_docs, c_v2 = issue(303, ["slice:core"]), issue(304, ["slice:docs"]), issue(305, ["slice:v2-core"])
+    kids = {12: [issue(201, ["slice:core"], title="Layer: Core"),
+                 issue(202, ["slice:docs"], "closed", title="Layer: Docs"), c_core, c_docs],
+            201: [c_v2], 202: []}
+    made = []
+    saved = tracker_sync.children_of, tracker_sync.labeled_issues, tracker_sync.run, tracker_sync.layer_groups
+    tracker_sync.children_of = lambda repo, n: kids.get(n, [])
+    tracker_sync.labeled_issues = lambda repo, cfg: [c_core, c_docs]
+    tracker_sync.run = lambda repo, call, dry_run, note="": made.append(call) or {}
+    tracker_sync.layer_groups = lambda repo, t, layers, cfg: (GOOD_BODY, GROUPS)
+    try:
+        code, out = run_main(["--sync", "--dry-run"], [], config_path=m1)
+    finally:
+        tracker_sync.children_of, tracker_sync.labeled_issues, tracker_sync.run, tracker_sync.layer_groups = saved
+    assert code == 0, (code, out)
+    assert made == [add(201, 303)], (made, out)
+    assert any("#304" in line and "slice:docs" in line for line in out.splitlines()), out
+    assert any("#305" in line and "slice:v2-core" in line for line in out.splitlines()), out
+
+
+def test_skill_explains_exempt_labels_and_multi_tracker_warning():
+    text = " ".join((HERE / "SKILL.md").read_text(encoding="utf-8").split())
+    assert "exempt:" in text and "--counts" in text and "--order" in text, text
+    assert "another tracker" in text.lower() or "two tracker" in text.lower(), text
 
 
 failed = []
