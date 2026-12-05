@@ -100,12 +100,14 @@ HANDOFF = getattr(handoff_touch, "HANDOFF", "docs/HANDOFF.md")
 # e.g. the notice's own sleep timer, is not one (#183).
 AGENT_TASKS = ("subagent", "workflow")
 
-WRITE = ("write the handoff now: load the yw-workflow:handoff skill, then %s "
-         "on a docs/handoff-* branch, or a `## Handoff notes` section in the "
-         "PR body on any other branch, per the repo's rules. For a ticket you "
-         "did not finish, push its branch and comment on the ticket where the "
-         "work stopped. Then tell the user to start a fresh session."
-         % HANDOFF)
+WRITE = ("write the handoff now: load the yw-workflow:handoff skill. If this "
+         "session merged any PR, run the handoff pass on a docs/handoff-* "
+         "branch, whatever branch it is on. If this session merged nothing, "
+         "write %s on a docs/handoff-* branch, or a `## Handoff notes` "
+         "section in the PR body on any other branch, per the repo's rules. "
+         "For a ticket you did not finish, push its branch and comment on the "
+         "ticket where the work stopped. Then tell the user to start a fresh "
+         "session." % HANDOFF)
 # A plain folder has no branch and no PR, so its text names neither.
 WRITE_FOLDER = ("write the handoff now: load the yw-workflow:handoff skill, and "
                 "ask the user where it should live if that is not already "
