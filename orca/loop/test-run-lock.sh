@@ -3,6 +3,8 @@
 # pr_wait.sh, with a fake gh and orca. No network. Usage: bash test-run-lock.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+REAL_PS=$(command -v ps)
+REAL_READLINK=$(command -v readlink)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/home" "$T/ws"; cd "$T"
 echo '{"projects": {"alpha": {"repo": "o/alpha", "ws_root": "'"$T/ws"'", "git_dir": "'"$T"'", "retire_hold_days": 7, "labels": {"owner_wait": "needs-owner"}}}}' > projects.json
@@ -62,7 +64,7 @@ wait; rm -f "$L/pr_wait-alpha"
 mkdir "$T/psshim"; cat > "$T/psshim/ps" <<SH
 #!/bin/bash
 case " \$* " in *" -p \${PS_BLANK_PID:-x} "*) exit 1 ;; esac
-exec /bin/ps "\$@"
+exec "$REAL_PS" "\$@"
 SH
 chmod +x "$T/psshim/ps"; ln -sfn "$me" "$L/pr_wait-alpha"
 PS_BLANK_PID=$$ PATH="$T/psshim:$PATH" bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
@@ -77,10 +79,10 @@ check "a stale lock while .take is held: exit 3, could not take" "$?:$(grep -c '
 rmdir "$L/pr_wait-alpha.take"
 # The run under .take reads the lock again: a lock that went live in between stays.
 # The readlink shim prints a stale target on its first call only.
-mkdir "$T/shim"; cat > "$T/shim/readlink" <<'SH'
+mkdir "$T/shim"; cat > "$T/shim/readlink" <<SH
 #!/bin/bash
-[ -e "$BOT_HOME/shim-used" ] || { touch "$BOT_HOME/shim-used"; echo "999999 Thu Jan  1 00:00:00 1970"; exit 0; }
-exec /usr/bin/readlink "$@"
+[ -e "\$BOT_HOME/shim-used" ] || { touch "\$BOT_HOME/shim-used"; echo "999999 Thu Jan  1 00:00:00 1970"; exit 0; }
+exec "$REAL_READLINK" "\$@"
 SH
 chmod +x "$T/shim/readlink"; ln -sfn "$me" "$L/pr_wait-alpha"
 PATH="$T/shim:$PATH" bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
