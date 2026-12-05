@@ -202,6 +202,66 @@ for c in \
   ok '! denied "$out"' "non-executing lookup or invalid wrapper option allowed: $c"
 done
 
+echo "=== Round 4 B1: space before () and leading ( in case pattern ==="
+for c in \
+  'echo "$(f () { case a in a) git commit --no-verify -m x;; esac; }; f)"' \
+  'cat <(f () { case a in a) git commit --no-verify -m x;; esac; }; f)' \
+  'tee >(f () { case a in a) git commit --no-verify -m x;; esac; }; f)' \
+  'echo "$(case a in (a) echo ok;; esac)" "x" && git commit --no-verify -m x' \
+  'echo "$(case a in @(a|b)) echo ok;; esac)" "x" && git commit --no-verify -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok 'denied "$out"' "empty extglob prefix bypass blocked: $c"
+done
+
+for c in \
+  'echo "$(f () { case a in a) echo ok;; esac; }; f)" && git commit -m x' \
+  'echo "$(case a in @(a|b)) echo ok;; esac)" && git commit -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok '! denied "$out"' "safe spaced function or extglob case allowed: $c"
+done
+
+echo "=== Round 4 B2: for/select do without semicolon inside substitutions ==="
+for c in \
+  'echo "$(for x do case a in a) git commit --no-verify -m x;; esac; done)"' \
+  'cat <(for x do case a in a) git commit --no-verify -m x;; esac; done)' \
+  'tee >(for x do case a in a) git commit --no-verify -m x;; esac; done)' \
+  'echo "$(for ((i=0; i<1; i++)) do case a in a) git commit --no-verify -m x;; esac; done)"' \
+  'cat <(for ((i=0; i<1; i++)) do case a in a) git commit --no-verify -m x;; esac; done)' \
+  'tee >(for ((i=0; i<1; i++)) do case a in a) git commit --no-verify -m x;; esac; done)' \
+  'echo "$(select x do case a in a) git commit --no-verify -m x;; esac; done)"' \
+  'cat <(select x do case a in a) git commit --no-verify -m x;; esac; done)' \
+  'tee >(select x do case a in a) git commit --no-verify -m x;; esac; done)' \
+  'echo "$(for (( (i=0); i<1; i++ )) do case a in a) git commit --no-verify -m x;; esac; done)"' \
+  'echo "$(for x in do; do case a in a) git commit --no-verify -m x;; esac; done)"' \
+  'echo "$(for x "do" case a in a) echo ok)" "x" && git commit --no-verify -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok 'denied "$out"' "for/select do substitution blocked: $c"
+done
+
+for c in \
+  'echo "$(for x do echo ok; done)" && git commit -m x' \
+  'echo "$(for x in do; do echo ok; done)" && git commit -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok '! denied "$out"' "safe for-do loop allowed: $c"
+done
+
+echo "=== Round 4 B3: ANSI-C \\c\\' escape keeps quote open ==="
+for c in \
+  'git $'\''com\x00\c\'\''ignored'\''mit --no-verify -m x' \
+  'echo $'\''a\c\'\'''\'' && git commit --no-verify -m x' \
+  'echo $'\''a\c\\'\'' && git commit --no-verify -m x' \
+  'echo $'\''a\c\\\'\'''\'' && git commit --no-verify -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok 'denied "$out"' "ANSI-C \\c\\' escape blocked: $c"
+done
+
+for c in \
+  'echo $'\''a\c\'\'''\'' && git commit -m x' \
+  'echo $'\''a\c\\\'\'''\'' && git commit -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok '! denied "$out"' "safe ANSI-C \\c\\' allowed: $c"
+done
+
 echo
 echo "PARSER SELFTEST RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

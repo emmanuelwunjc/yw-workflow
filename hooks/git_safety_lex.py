@@ -52,6 +52,8 @@ def read_ansic(text: str, pos: int) -> tuple[str, int]:
             elif esc == "c" and j + 2 < n and text[j + 2] != "'":
                 if text[j + 2 : j + 4] == "\\\\":
                     piece, j = "\x1c", j + 4
+                elif text[j + 2 : j + 4] == "\\'":
+                    piece, j = "\x1c'", j + 4
                 else:
                     ch = text[j + 2]
                     if ch == "?":
@@ -163,7 +165,7 @@ def _scan_paren(text: str, pos: int) -> tuple[str, int]:
             last_raw = ""
             j += 2
         elif c == "(":
-            extglob = last_raw in "@?*+!"
+            extglob = len(last_raw) == 1 and last_raw in "@?*+!"
             flush()
             st.on_open_paren(extglob)
             last_raw = ""

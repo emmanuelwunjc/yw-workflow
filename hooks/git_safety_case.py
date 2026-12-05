@@ -37,6 +37,14 @@ class CaseStack:
         if mode == "func_kw":
             f[1], f[2] = (True, "fn_cand") if not quoted else (False, "")
             return
+        if mode in ("for_var", "select_var"):
+            f[2] = "loop_do" if not quoted else ""
+            return
+        if mode == "loop_do":
+            f[2] = ""
+            if not quoted and word == "do":
+                f[1] = True
+            return
         if not flag:
             f[2] = ""
             return
@@ -52,6 +60,8 @@ class CaseStack:
                 self.frames[-1][1], self.frames[-1][2] = True, ""
         elif not quoted and word == "function":
             f[1], f[2] = False, "func_kw"
+        elif not quoted and word in ("for", "select"):
+            f[1], f[2] = False, "for_var" if word == "for" else "select_var"
         elif not quoted and word in ("time", "coproc"):
             f[2] = word
         elif not quoted and (word in CMD_PREFIX_WORDS or ASSIGN_PREFIX.match(word) or prev_mode == "coproc"):
@@ -98,10 +108,14 @@ class CaseStack:
             if not (flag and not extglob):
                 self.frames.append(["pat_paren", False, ""])
         else:
+            for_arith = kind in ("cmd", "case_body") and not extglob and f[2] == "for_var"
             fn_paren = kind in ("cmd", "case_body") and not extglob and f[2] == "fn_cand"
             if kind in ("cmd", "case_body"):
                 f[2] = ""
-            self.frames.append(["cmd", True, "fn_paren" if fn_paren else ""])
+            if for_arith:
+                self.frames.append(["for_arith", False, ""])
+            else:
+                self.frames.append(["cmd", True, "fn_paren" if fn_paren else ""])
 
     def on_close_paren(self, min_frames: int = 0) -> bool:
         """Handle ')'; return True if stack emptied past min_frames."""
@@ -114,8 +128,10 @@ class CaseStack:
             return False
         if len(self.frames) > min_frames:
             popped = self.frames.pop()
-            if (len(popped) > 2 and popped[2] == "fn_paren"
-                    and self.frames and self.frames[-1][0] in ("cmd", "case_body")):
-                self.frames[-1][1], self.frames[-1][2] = True, ""
+            if self.frames and self.frames[-1][0] in ("cmd", "case_body"):
+                if popped[0] == "for_arith":
+                    self.frames[-1][1], self.frames[-1][2] = False, "loop_do"
+                elif len(popped) > 2 and popped[2] == "fn_paren":
+                    self.frames[-1][1], self.frames[-1][2] = True, ""
             return not self.frames
         return False
