@@ -982,6 +982,7 @@ def main():
             "zsh_traps",
             "issue_first_guard",
             "handoff_freshness",
+            "handoff_shape",
             "ste_guard",
             "english_only",
             "slack_language",

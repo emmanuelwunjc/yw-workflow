@@ -187,6 +187,24 @@ setup is a separate step.
   and never changes its status. Source: owner, 2026-11-24: a daily reminder
   moved 5 owner-blocked items from Needs you to Waiting, and the owner had to
   ask where they were.
+- **Look for an agent path before putting an admin-only step on the owner.**
+  When a step looks admin-only, search for an agent path to the same result
+  first. Try delete and recreate first, e.g. deleting a GitHub comment revision
+  needs an admin, so repost the clean text and delete the old comment, issue,
+  or file. Other agent paths include a different command the bot token can run,
+  or a worker on a machine that holds the access. When no path works, follow the
+  owner-step rule in [skills/need-me/SKILL.md](../need-me/SKILL.md) and list
+  the paths tried and why each failed on the `Needs you` item. Source: owner,
+  2026-11-25.
+- **A change that cuts bot oversight goes to the owner.** Any change that cuts
+  a bot's view of an agent, a repo, or a queue goes to the owner as a
+  `Needs you` decision. Examples: removing or turning off a status plugin, a
+  hook that reports agent state, a watch on a channel, or access to a
+  state-reading tool. Put the decision on a `Needs you` item with three lines:
+  what the change fixes, what the bot can no longer see after it, and an option
+  that keeps the view (for example, fix the bug in the plugin). The bot never
+  approves such a change itself, even when it fixes a real bug.
+  Source: (owner, 2026-11-25).
 - **Mark a finished item done in the same turn.** A PR merged or a ticket
   closed makes its item done at once. Never set it to Waiting to stop the
   "nothing is running" line. Source: owner, 2026-11-24.
@@ -194,6 +212,13 @@ setup is a separate step.
   leaves without an answer, move the item to Needs you so it stays on a list.
   Put Needs you on an item right away only when the owner is away. Source:
   owner, 2026-11-24.
+- **Match a short reply when two asks are open.** When two or more asks to the
+  owner are open (a chat question, a Needs you item, a card), act on a short
+  reply (one word, a number, `"yes"`, `"ignore"`) only when it quotes or clearly
+  names one ask. Otherwise, ask one short question first, e.g. `"Is 'ignore'
+  for the Reviewer card or for the eval rows?"`. Send no instruction to a worker
+  or a bot until the match is clear. With one ask open, act on the reply at
+  once. Source: owner, 2026-11-25.
 - **Single-source-of-truth items across bots.** A single-project task gets an
   item only on its owning PM bot. When a boss or status bot hands off
   single-project work to a PM bot, it creates no duplicate shadow `Waiting`

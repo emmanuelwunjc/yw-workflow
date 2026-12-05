@@ -62,10 +62,12 @@ lists.
 
 The same script runs on SessionStart (issue #117), for a new session or a
 /clear only. There it runs only the shape check, offline, and never the
-branch checks. A problem goes out as additionalContext with one more step:
-run a `gh pr list` command that finds an open PR changing the file, and with
-none, migrate the file as the first task, before taking a ticket. So an old repo migrates when a session opens in it,
-and the session does not follow the old block for its whole first turn.
+branch checks. A real shape problem goes out as additionalContext with one
+more step: run a `gh pr list` command that finds an open PR changing the file,
+and with none, migrate the file as the first task, before taking a ticket. So
+an old repo migrates when a session opens in it, and the session does not
+follow the old block for its whole first turn. A check that did not run (e.g.
+an unreadable plugin skill) omits the reshape help and first-task step.
 
 Escape hatch: SKIP_HANDOFF_CHECK=1 in the environment, for all of it.
 """
@@ -79,8 +81,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
-    from handoff_touch import HANDOFF, git, touched_since
-    from handoff_shape import START_HERE, path_problems, shape_problems
+    from handoff_touch import HANDOFF, git, handoff_policy, touched_since
+    from handoff_shape import START_HERE, path_problems, shape_checks
     from handoff_sent import send_once
 except Exception:  # a missing or broken helper: no check, and never a crash
     sys.exit(0)
@@ -101,13 +103,13 @@ SHAPE_HELP = ("The shape, with the block to paste, is in the yw-workflow skill "
               "skills/handoff (invoke /yw-workflow:handoff).")
 # Added at SessionStart, so an old repo migrates before it takes a ticket.
 # The session runs the command. The hook itself makes no network call.
-OPEN_PR_CMD = ("gh pr list --state open --limit 100 --json number,title,files "
-               "--jq '.[] | select(any(.files[]; .path == \"" + HANDOFF + "\")) "
-               "| \"#\\(.number) \\(.title)\"'")
-FIRST_TASK = (f"First run `{OPEN_PR_CMD}`. It prints a PR: a migration is "
-              f"open, so skip it. It prints nothing: migrate {HANDOFF} to this "
-              f"shape as your first task, before you take a ticket or start any "
-              f"other work.")
+def first_task(handoff_path: str = HANDOFF) -> str:
+    cmd = ("gh pr list --state open --limit 100 --json number,title,files "
+           "--jq '.[] | select(any(.files[]; .path == \"" + handoff_path + "\")) "
+           "| \"#\\(.number) \\(.title)\"'")
+    return (f"First run `{cmd}`. It prints a PR: a migration is open, so "
+            f"skip it. It prints nothing: migrate {handoff_path} to this shape "
+            f"as your first task, before you take a ticket or start any other work.")
 
 
 def is_ancestor(a: str, b: str) -> bool:
@@ -153,28 +155,27 @@ def branch_base(branch: str, names: set[str]) -> tuple[str, list[str]]:
     return (keep[0][2] if keep else ""), [ref for _, ref, _ in keep]
 
 
-def branch_notes(touched_handoff: bool, real: bool, ref: str, detached: bool) -> str:
+def branch_notes(touched_handoff: bool, real: bool, ref: str, detached: bool,
+                 handoff_path: str = HANDOFF) -> str:
     who = "these commits" if detached else "this branch"
-    edited = (f"Only a handoff branch edits {HANDOFF}: {who} touched it, and "
+    edited = (f"Only a handoff branch edits {handoff_path}: {who} touched it, and "
               f"every concurrent branch that does hits a merge conflict there. Move "
               f"those lines into the PR body and restore the file from where "
               f"this work left trunk:\n"
-              f"  git checkout $(git merge-base HEAD {ref}) -- {HANDOFF}\n"
+              f"  git checkout $(git merge-base HEAD {ref}) -- {handoff_path}\n"
               f"One exception: a branch that changes the `{START_HERE}` block "
-              f"itself edits {HANDOFF}, and this warning is expected there.\n\n"
+              f"itself edits {handoff_path}, and this warning is expected there.\n\n"
               if touched_handoff else "")
     if not real:
         return f"HANDOFF NOTES: {edited}Deliberate skip: SKIP_HANDOFF_CHECK=1\n"
     return (
-        f"HANDOFF NOTES: this branch changes real files.\n\n"
-        f"{edited}"
+        f"HANDOFF NOTES: this branch changes real files.\n\n{edited}"
         f"Write what the next session needs in a `{NOTES_HEADING}` section of "
         f"this branch's PR body, now, while you still remember why: decisions "
         f"and why, what was deliberately not done, which alternative lost, what "
         f"trap cost time. No test counts, no SHAs. After merge, a handoff pass "
         f"on a {HANDOFF_BRANCH_PREFIX}* branch sends each note to its home.\n"
-        f"Deliberate skip: SKIP_HANDOFF_CHECK=1\n"
-    )
+        f"Deliberate skip: SKIP_HANDOFF_CHECK=1\n")
 
 
 def main() -> None:
@@ -183,43 +184,47 @@ def main() -> None:
         event = data.get("hook_event_name")
     except Exception:
         sys.exit(0)
-
     if os.environ.get("SKIP_HANDOFF_CHECK") == "1":
         sys.exit(0)
     top = git("rev-parse", "--show-toplevel").strip()
     if not top:
         sys.exit(0)
+    freshness_on, shape_on, handoff_path, stray_allow = handoff_policy()
+    if not (freshness_on or shape_on):
+        sys.exit(0)
 
-    problems = shape_problems(top)
-    shape = [f"HANDOFF SHAPE: {problem}\n{SHAPE_HELP}\n"
-             f"Deliberate skip: SKIP_HANDOFF_CHECK=1\n\n"
-             for problem in problems]
-    # A dead pointer (issue #201) is one line: no block help, no migrate order.
-    dead = path_problems(top)
-    paths = "".join(f"HANDOFF PATH: {p}\n" for p in dead)
-    if dead:
-        paths += "Deliberate skip: SKIP_HANDOFF_CHECK=1\n\n"
+    problems, dead, shape_items, paths = [], [], [], ""
+    if shape_on:
+        problems, skipped = shape_checks(top, handoff_path, stray_allow)
+        shape_items = [
+            (p, f"HANDOFF SHAPE: {p}\n{help_line}Deliberate skip: SKIP_HANDOFF_CHECK=1\n\n")
+            for group, help_line in ((problems, SHAPE_HELP + "\n"), (skipped, ""))
+            for p in group]
+        # A dead pointer (issue #201) is one line: no block help, no migrate order.
+        dead = path_problems(top, handoff_path)
+        if dead:
+            paths = "".join(f"HANDOFF PATH: {p}\n" for p in dead) + "Deliberate skip: SKIP_HANDOFF_CHECK=1\n\n"
     if event == "SessionStart":
-        if shape or dead:
+        if shape_items or dead:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": event,
-                "additionalContext": paths + "".join(shape)
-                + (FIRST_TASK if shape else "")}}))
+                "additionalContext": paths + "".join(w for _, w in shape_items)
+                + (first_task(handoff_path) if problems else "")}}))
         sys.exit(0)
     # Stop. A warning reaches the model only as JSON on stdout (issue #125):
     # Claude never sees stderr from a hook that exits 0. While a Stop hook
     # already keeps the turn going, say nothing, so this never loops.
     if data.get("stop_hook_active"):
         sys.exit(0)
-    keyed = [(f"SHAPE/{p.splitlines()[0]}", w)
-             for p, w in zip(problems, shape)] + branch_warning()
+    keyed = ([(f"SHAPE/{p.splitlines()[0]}", w) for p, w in shape_items]
+             + (branch_warning(handoff_path) if freshness_on else []))
     if dead:
         keyed.insert(0, ("PATH/" + "|".join(dead), paths))
     send_once(str(data.get("session_id") or ""), keyed)
     sys.exit(0)
 
 
-def branch_warning() -> list[tuple[str, str]]:
+def branch_warning(handoff_path: str = HANDOFF) -> list[tuple[str, str]]:
     """[(key, HANDOFF NOTES)] on a work branch, [(key, HANDOFF STALE)] on trunk, or
     [] for neither. The key names the variant send_once records."""
     branch = git("branch", "--show-current").strip()
@@ -234,12 +239,12 @@ def branch_warning() -> list[tuple[str, str]]:
         # base can be a local trunk that diverged from origin, and a branch that
         # merged origin's handoff pass must not be told to revert it.
         touched = bool(refs) and all(
-            git("diff", "--name-only", ref, "HEAD", "--", HANDOFF).strip()
+            git("diff", "--name-only", ref, "HEAD", "--", ":(top)" + handoff_path).strip()
             for ref in refs)
         if not (touched or real):
             return []
         key = "NOTES/" + "+".join(v for v, on in (("real", real), ("edited", touched)) if on)
-        return [(key, branch_notes(touched, real, refs[0], not branch))]
+        return [(key, branch_notes(touched, real, refs[0], not branch, handoff_path))]
 
     # Trunk or a handoff branch: commits made in roughly this session.
     # Wall-clock is the only signal available here, so it is deliberately
@@ -256,22 +261,22 @@ def branch_warning() -> list[tuple[str, str]]:
 
     # A commit in the window that touched the handoff, or an uncommitted edit
     # to it (the session is mid-update), means it is being kept.
-    if real_work < MIN_COMMITS or touched_since("8.hours"):
+    if real_work < MIN_COMMITS or touched_since("8.hours", handoff_path=handoff_path):
         return []
 
-    exists = bool(git("ls-files", HANDOFF).strip())
+    exists = bool(git("ls-files", "--", ":(top)" + handoff_path).strip())
     if exists:
         what = (f"run the handoff pass now, on a {HANDOFF_BRANCH_PREFIX}* "
                 f"branch: send each line of the `{NOTES_HEADING}` of each PR "
                 f"merged since the last pass to one place, and rewrite "
-                f"`## Now` and `## Next` in {HANDOFF}")
+                f"`## Now` and `## Next` in {handoff_path}")
     else:
-        what = (f"{HANDOFF} does not exist yet. Create it in a handoff pass "
+        what = (f"{handoff_path} does not exist yet. Create it in a handoff pass "
                 f"on a {HANDOFF_BRANCH_PREFIX}* branch")
 
     return [("STALE", (
         f"HANDOFF STALE: {real_work} commits of real work this session and "
-        f"nothing touched {HANDOFF}.\n\n"
+        f"nothing touched {handoff_path}.\n\n"
         f"CLAUDE.md Section 6: the handoff is written down AS WORK HAPPENS. "
         f"Written at the end, it is composed from a compacted memory of the "
         f"session, and the reasoning that mattered is what drops out first.\n\n"
