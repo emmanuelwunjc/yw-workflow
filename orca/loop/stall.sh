@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: stall.sh [--project <name>] <free> <started> <room> <explained> [<clash n>...] | --cap   (STARTS_LOG=<path> moves the log)
+# usage: stall.sh [--project <name>] [--guard-refused] <free> <started> <room> <explained> [<clash n>...] | --cap   (STARTS_LOG=<path> moves the log)
 # The sweep's stall tripwire (retro of 2026-11-24: the sweep said "started no worker" for hours).
 #   <free>       the count of FREE: lines of the free work check
 #   <started>    the workers this run started
@@ -17,6 +17,9 @@
 # The "alarm=1" field marks a stall already named.
 # Exit 1 and a "STALL:" line when this run and the run before it are both stalled, once per stall:
 # the alarm stays set while the stall goes on, and clears on the first run that is not stalled.
+#   --guard-refused  start-guard.sh take exited 1 in this sweep: another sweep holds the guard and got
+#                    this run's queue. Logs the run with stalled=0 guard_refused=1, never fires STALL:, and
+#                    breaks a stall pair.
 #   --cap        in place of the four counts: the free work check printed a CAP: line (too many open PRs).
 #                A cap run is never stalled, so it never fires and it breaks a stall pair. It prints one
 #                CAP: line: the bot moves the open PRs (sweep step 6), and the cap itself never goes to
@@ -26,8 +29,13 @@ set -u
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 [ "$ALL_PROJECTS" = 0 ] || { echo "stall.sh takes one project" >&2; exit 2; }
 LOG=${STARTS_LOG:-$BOT_HOME/logs/starts.log}
+guard_refused=0
+if [ "${1:-}" = --guard-refused ]; then
+  guard_refused=1
+  shift
+fi
 if [ "${1:-}" = --cap ]; then
-  [ $# -eq 1 ] || { sed -n '2p' "$0" >&2; exit 2; }
+  [ "$guard_refused" = 0 ] && [ $# -eq 1 ] || { sed -n '2p' "$0" >&2; exit 2; }
   mkdir -p "$(dirname "$LOG")"
   echo "$(TZ=America/New_York date '+%F %T %Z') project=$PROJECT free=0 started=0 room=0 explained=0 stalled=0 alarm=0 cap=1" >> "$LOG"
   echo "CAP: at the open PR cap. Start nothing. The bot must review, fix or merge the open PRs (sweep step 6). The cap itself never goes to Needs you"
@@ -38,7 +46,7 @@ for n in "$1" "$2" "$4" "${3#-}" "${@:5}"; do case "$n" in ''|*[!0-9]*) echo "no
 [ $(($# - 4)) -le "$4" ] || { echo "more clash numbers ($(($# - 4))) than explained drops ($4)" >&2; exit 2; }
 room=$3; [ "$room" -ge 0 ] || room=0
 explained=$4
-if [ $# -gt 4 ]; then
+if [ "$guard_refused" = 0 ] && [ $# -gt 4 ]; then
   . "$LOOP/run-lock.sh"; R=$(pget repo) || exit 2
   for n in "${@:5}"; do
     [ "$(gh api "repos/$R/issues/$n" --jq .state 2>/dev/null)" = closed ] || continue
@@ -47,14 +55,15 @@ if [ $# -gt 4 ]; then
   done
 fi
 mkdir -p "$(dirname "$LOG")"
-stalled=0; [ "$2" -eq 0 ] && [ "$room" -ge 1 ] && [ "$explained" -lt "$1" ] && stalled=1
+stalled=0; [ "$guard_refused" = 0 ] && [ "$2" -eq 0 ] && [ "$room" -ge 1 ] && [ "$explained" -lt "$1" ] && stalled=1
 # The last run: was it stalled, and was its stall already named?
 prev=$(grep " project=$PROJECT free=" "$LOG" 2>/dev/null | tail -1 | grep -o 'stalled=[01] alarm=[01]')
 alarm=0; fire=0
 if [ $stalled = 1 ] && [ "${prev%% *}" = stalled=1 ]; then
   alarm=1; [ "${prev##* }" = alarm=1 ] || fire=1
 fi
-echo "$(TZ=America/New_York date '+%F %T %Z') project=$PROJECT free=$1 started=$2 room=$room explained=$explained stalled=$stalled alarm=$alarm" >> "$LOG"
+extra=""; [ "$guard_refused" = 1 ] && extra=" guard_refused=1"
+echo "$(TZ=America/New_York date '+%F %T %Z') project=$PROJECT free=$1 started=$2 room=$room explained=$explained stalled=$stalled alarm=$alarm$extra" >> "$LOG"
 [ $fire = 1 ] || exit 0
 echo "STALL: two sweeps in a row had $1 FREE tickets and room for $room workers, and started none"
 exit 1
