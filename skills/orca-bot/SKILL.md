@@ -202,7 +202,7 @@ setup is a separate step.
   `type:planning`, `blocked`, `needs-owner`, `tracker`, `on-hold`, and
   `deferred`. Sync repo labels with
   `python3 tools/label_sync.py --project <name> --prune-retired --apply` and
-  audit open issues with `--audit --strict`.
+  audit open issues with `--audit --strict`. Source: owner, 2026-12-04.
 
 ### 6. Handover near the context limit
 
