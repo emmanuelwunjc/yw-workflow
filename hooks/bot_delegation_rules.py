@@ -8,14 +8,33 @@ import re
 import shlex
 from pathlib import Path
 
+from bot_delegation_allowlist import expand_path_text, is_allowlisted_skill_read
 from bot_delegation_shell import analyze_shell
 
 SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n", "(", ")"})
 OUT_REDIRS = frozenset({">", ">>", ">|", "&>", "&>>", "<>"})
 
 
+def _scan_balanced_paren(text, start):
+    """Return index right after balanced ')' starting after '(', or None if unclosed."""
+    depth, q2, j, n = 1, None, start, len(text)
+    while j < n and depth > 0:
+        c2 = text[j]
+        if c2 == "\\" and q2 != "'":
+            j += 2
+            continue
+        if q2:
+            q2 = None if c2 == q2 else q2
+        elif c2 in ('"', "'"):
+            q2 = c2
+        elif c2 in "()":
+            depth += 1 if c2 == "(" else -1
+        j += 1
+    return j if depth == 0 else None
+
+
 def extract_subshells(text):
-    """Yield bodies inside $(...) and backticks outside single quotes."""
+    """Yield bodies inside $(...), <(...), >(...), and backticks."""
     i, n, quote = 0, len(text), None
     while i < n:
         ch = text[i]
@@ -27,22 +46,10 @@ def extract_subshells(text):
         elif ch in ('"', "'"):
             quote = ch if quote is None else (None if quote == ch else quote)
             i += 1
-        elif text.startswith("$(", i):
-            start, depth, q2, j = i + 2, 1, None, i + 2
-            while j < n and depth > 0:
-                c2 = text[j]
-                if c2 == "\\" and q2 != "'":
-                    j += 2
-                    continue
-                if q2:
-                    q2 = None if c2 == q2 else q2
-                elif c2 in ('"', "'"):
-                    q2 = c2
-                elif c2 in "()":
-                    depth += 1 if c2 == "(" else -1
-                j += 1
-            yield text[start : j - 1 if depth == 0 else j]
-            i = j
+        elif text.startswith("$(", i) or (quote is None and text.startswith(("<(", ">("), i)):
+            end = _scan_balanced_paren(text, i + 2)
+            yield text[i + 2 : end - 1] if end is not None else text[i + 2 :]
+            i = end if end is not None else n
         elif ch == "`":
             j = i + 1
             while j < n and text[j] != "`":
@@ -51,6 +58,34 @@ def extract_subshells(text):
             i = j + 1
         else:
             i += 1
+
+
+def mask_process_subs(text):
+    """Replace balanced <(...) / >(...) outside quotes with __PROCSUB__; report unclosed."""
+    out, i, n, quote = [], 0, len(text), None
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            out.append(text[i : i + 2])
+            i += 2
+        elif quote == "'":
+            out.append(ch)
+            quote = None if ch == "'" else quote
+            i += 1
+        elif ch in ('"', "'"):
+            out.append(ch)
+            quote = ch if quote is None else (None if quote == ch else quote)
+            i += 1
+        elif quote is None and text.startswith(("<(", ">("), i):
+            end = _scan_balanced_paren(text, i + 2)
+            if end is None:
+                return None, True
+            out.append(" __PROCSUB__ ")
+            i = end
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out), False
 
 
 def tokenize_shell(text):
@@ -66,19 +101,20 @@ def tokenize_shell(text):
 
 
 def split_segments(tokens):
-    """Split shell tokens into [(words, out_redirs, in_redirs)] per command."""
-    segs, cur = [], []
+    """Split shell tokens into [(words, out_redirs, in_redirs, sep_before)]."""
+    segs, cur, next_sep = [], [], None
     for tok in tokens:
         if tok in SEPARATORS:
             if cur:
-                segs.append(cur)
+                segs.append((cur, next_sep))
                 cur = []
+            next_sep = tok
         else:
             cur.append(tok)
     if cur:
-        segs.append(cur)
+        segs.append((cur, next_sep))
     parsed = []
-    for seg in segs:
+    for seg, sep_before in segs:
         words, out_r, in_r, i = [], [], [], 0
         while i < len(seg):
             tok = seg[i]
@@ -95,7 +131,7 @@ def split_segments(tokens):
             else:
                 words.append(tok)
                 i += 1
-        parsed.append((words, out_r, in_r))
+        parsed.append((words, out_r, in_r, sep_before))
     return parsed
 
 ALLOWLIST_TOOLS = frozenset({
@@ -152,17 +188,9 @@ def is_under(path, root):
 
 def resolve_path(raw_path, base_cwd):
     """Expand ~, $HOME, relative paths, and symlinks."""
-    if not isinstance(raw_path, str):
-        return None
-    text = raw_path.strip()
+    text = expand_path_text(raw_path)
     if not text:
         return None
-    home_str = str(Path.home())
-    text = text.replace("${HOME}", home_str).replace("$HOME", home_str)
-    if text == "~":
-        text = home_str
-    elif text.startswith("~/"):
-        text = home_str + text[1:]
     try:
         p = Path(text)
         if not p.is_absolute():
@@ -190,6 +218,13 @@ def is_allowlisted_memory_or_scratch(resolved, bot_dir):
         if parts[i] == "orca" and parts[i + 1] == "chat-scratch":
             return True
     return False
+
+
+def is_allowlisted_read(raw_path, resolved, bot_dir, base_cwd):
+    """True for read-only memory/scratch, installed/system skills, and bot skill reads."""
+    return is_allowlisted_memory_or_scratch(resolved, bot_dir) or is_allowlisted_skill_read(
+        raw_path, resolved, bot_dir, base_cwd
+    )
 
 
 def classify_tool_call(tool_name, tool_input, bot_dir, effective_cwd):
@@ -222,11 +257,12 @@ def classify_tool_call(tool_name, tool_input, bot_dir, effective_cwd):
             pat = str(inp.get("pattern") or inp.get("glob") or "")
             if pat.startswith(("~/", "$HOME/", "${HOME}/", "/")):
                 raw = re.split(r"[*?\[\]]", pat, maxsplit=1)[0] or pat
-        res = resolve_path(raw or effective_cwd, effective_cwd)
+        target = raw or effective_cwd
+        res = resolve_path(target, effective_cwd)
+        if is_allowlisted_read(target, res, bot_dir, effective_cwd):
+            return ("allowlist", None)
         if is_under(res, croot):
             return ("repo_read", None)
-        if is_allowlisted_memory_or_scratch(res, bot_dir):
-            return ("allowlist", None)
         return ("other", None)
 
     if tool_name in SHELL_TOOLS:
@@ -240,7 +276,7 @@ def classify_tool_call(tool_name, tool_input, bot_dir, effective_cwd):
             cmd = str(inp.get("command") or inp.get("CommandLine") or inp.get("Input") or "")
         helpers = (
             resolve_path, is_under, croot, is_allowlisted_memory_or_scratch,
-            extract_subshells, tokenize_shell, split_segments,
+            is_allowlisted_read, extract_subshells, mask_process_subs, tokenize_shell, split_segments,
         )
         return analyze_shell(cmd, bot_dir, effective_cwd, helpers)
 
