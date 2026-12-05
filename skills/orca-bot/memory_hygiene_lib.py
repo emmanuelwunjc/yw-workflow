@@ -21,7 +21,7 @@ _PR_RE = re.compile(
     r"(?i)\bPR\s*#?\d+\b|/pull/\d+\b|(?<![A-Za-z0-9_])#\d+\b"
 )
 _SHA_RE = re.compile(
-    r"\b(?=.*\d)(?=.*[a-f])[0-9a-f]{7,40}\b"
+    r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"
     r"|\b(?:sha|commit)[:=\s]+[0-9a-f]{7,40}\b",
     re.IGNORECASE,
 )
@@ -106,8 +106,14 @@ def resolve_bot_name(bot_home):
     if bot_json.is_file():
         try:
             data = json.loads(bot_json.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = None
+        except ValueError as exc:
+            raise HygieneError(
+                "malformed bot.json at %s: %s" % (bot_json, exc)
+            ) from exc
+        except OSError as exc:
+            raise HygieneError(
+                "failed to read bot.json at %s: %s" % (bot_json, exc)
+            ) from exc
         if isinstance(data, dict):
             name = data.get("name")
             if isinstance(name, str) and name.strip():
@@ -115,10 +121,16 @@ def resolve_bot_name(bot_home):
     return bot_home.name
 
 
+def _is_canonical_handoff(match):
+    folder, _, filename = match.partition("/")
+    stem, _, ext = filename.partition(".")
+    return folder.lower() == "memory" and stem == "HANDOFF" and ext.lower() == "md"
+
+
 def is_dated_handover_pointer(line):
     """True when line points to memory/handoff*.md other than memory/HANDOFF.md."""
     matches = _POINTER_RE.findall(line)
-    return any(match != "memory/HANDOFF.md" for match in matches)
+    return any(not _is_canonical_handoff(match) for match in matches)
 
 
 def work_state_reasons(line):

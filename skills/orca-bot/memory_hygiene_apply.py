@@ -119,8 +119,10 @@ def copy_preserve_no_overwrite(src, dst):
     rflags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     rfd = os.open(str(src), rflags)
+    created = False
     try:
         wfd = os.open(str(dst), wflags, stat.S_IMODE(st.st_mode))
+        created = True
         try:
             while True:
                 buf = os.read(rfd, 65536)
@@ -132,9 +134,16 @@ def copy_preserve_no_overwrite(src, dst):
                     view = view[written:]
         finally:
             os.close(wfd)
+        os.utime(str(dst), ns=(st.st_atime_ns, st.st_mtime_ns))
+    except BaseException:
+        if created:
+            try:
+                os.unlink(str(dst))
+            except OSError:
+                pass
+        raise
     finally:
         os.close(rfd)
-    os.utime(str(dst), ns=(st.st_atime_ns, st.st_mtime_ns))
 
 
 def archive_file(src, archive_dir):
