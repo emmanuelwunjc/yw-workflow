@@ -41,4 +41,4 @@ The scripts never write. Put the printed commands in the report and stop. A comm
 
     bash <skill>/test-audit.sh
 
-CI runs it through `hooks/gcp-cost-audit-selftest.sh`. It puts a fake gcloud and a fake bq on PATH, with fixtures in the shape of real list output, so nothing reaches Google. It covers: all labelled, one gap with a rename, no legacy values, the region and project in their places, a gcloud error (exit 2), a missing or empty argument (exit 2), no default project, region or app in the code, the budget warnings of cost.sh, no write call reaching gcloud, no write verb outside printed text, ASCII only.
+CI runs it through `hooks/tests/gcp-cost-audit-selftest.sh`. It puts a fake gcloud and a fake bq on PATH, with fixtures in the shape of real list output, so nothing reaches Google. It covers: all labelled, one gap with a rename, no legacy values, the region and project in their places, a gcloud error (exit 2), a missing or empty argument (exit 2), no default project, region or app in the code, the budget warnings of cost.sh, no write call reaching gcloud, no write verb outside printed text, ASCII only.

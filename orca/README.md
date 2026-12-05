@@ -1,11 +1,30 @@
 # The Orca workflow
 
-Orca runs Claude Code sessions as workers, and an Orca bot is a chat that
-starts and watches them. This folder holds the parts of yw-workflow that only
-make sense inside Orca. Skill `pm` (in `skills/pm/`) runs one batch of tickets
-through Orca workers. Skill `orca-bot` (in `skills/orca-bot/`) holds the rules
-every bot follows. The loop below lets a bot keep a repo's free tickets moving
-with no prompt.
+Orca runs Claude Code and Antigravity (`agy`) sessions as workers (routed through `tools/yw_models.py`), and an Orca bot coordinates them. This folder holds the autonomous Orca orchestration layer of the standalone `yw-workflow` platform. Skill `pm` (in `skills/pm/`) runs one batch of tickets through Orca workers. Skill `orca-bot` (in `skills/orca-bot/`) holds the rules every bot follows. Skill `orca-loop` (`orca/loop/`) lets a bot run a repo's autonomous work loop, patrol precheck, and workspace cleanup without prompting.
+
+## Quickstart
+
+Run an idle-skipping patrol precheck for a scheduled automation:
+
+```bash
+# Full Dev Loop mode (reads projects.json, gh, and Orca state; exits 1 when healthy)
+bash orca/loop/patrol_precheck.sh --project <project> --bot <bot-name>
+
+# Core Bot Kit mode (Orca items and terminals only; zero gh calls)
+bash orca/loop/patrol_precheck.sh --no-github --bot <bot-name>
+```
+
+Inspect or clean up finished worker terminals and workspaces (dry run unless `--apply`):
+
+```bash
+# Standalone mode for plain folders or local-only repos without projects.json
+bash orca/loop/cleanup.sh --standalone
+bash orca/loop/cleanup.sh --standalone --root <dir> --apply
+
+# Project mode across every configured repository
+bash orca/loop/cleanup.sh --all-projects
+bash orca/loop/cleanup.sh --all-projects --apply --remove
+```
 
 ## loop: the work loop of a bot
 

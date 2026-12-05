@@ -41,7 +41,7 @@ A second run changes nothing. It stops with one line, and writes nothing, when
 A memory file name that is a symlink, also a dangling one, counts as present, so
 setup never writes through it. The texts it writes are in `templates/`. Its
 self-test is `test_setup.py`, which CI runs through
-`hooks/orca-bot-selftest.py`.
+`hooks/tests/orca-bot-selftest.py`.
 
 The two memory files are not listed in `MEMORY.md`, because only
 `orca bot memory` changes that file. The `SOUL.md` block names them.
