@@ -203,6 +203,13 @@ setup is a separate step.
   leaves without an answer, move the item to Needs you so it stays on a list.
   Put Needs you on an item right away only when the owner is away. Source:
   owner, 2026-11-24.
+- **Match a short reply when two asks are open.** When two or more asks to the
+  owner are open (a chat question, a Needs you item, a card), act on a short
+  reply (one word, a number, `"yes"`, `"ignore"`) only when it quotes or clearly
+  names one ask. Otherwise, ask one short question first, e.g. `"Is 'ignore'
+  for the Reviewer card or for the eval rows?"`. Send no instruction to a worker
+  or a bot until the match is clear. With one ask open, act on the reply at
+  once. Source: owner, 2026-11-25.
 - **Single-source-of-truth items across bots.** A single-project task gets an
   item only on its owning PM bot. When a boss or status bot hands off
   single-project work to a PM bot, it creates no duplicate shadow `Waiting`
