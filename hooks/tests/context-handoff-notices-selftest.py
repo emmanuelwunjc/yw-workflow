@@ -12,6 +12,9 @@ from context_handoff_testkit import (
 import json
 import os
 
+MERGED = ("If this session merged any PR, run the handoff pass on a "
+          "docs/handoff-* branch, whatever branch it is on.")
+
 # --- thresholds and steps ------------------------------------------------
 e = Env()
 e.repo()  # the repo wording names the branch and the PR body
@@ -31,6 +34,8 @@ check("the notice says how to come back at the deadline",
 check("the notice says where the handoff goes",
       "handoff skill" in text and "docs/HANDOFF.md" in text
       and "## Handoff notes" in text, True)
+check("the notice requires a handoff pass when a PR was merged",
+      MERGED in text and "If this session merged nothing" in text, True)
 check("the notice ends with a fresh session", "fresh session" in text, True)
 check("the notice names the skill with its plugin prefix",
       "load the yw-workflow:handoff skill" in text, True)
@@ -230,12 +235,16 @@ e.at(310_000, now=T0)
 reason = blocked(e.stop(T0 + 1))
 check("in a git repo the block says the notes may be in the PR body",
       "already in the PR body" in reason, True)
+check("in a git repo the block requires a handoff pass when a PR was merged",
+      MERGED in reason and "If this session merged nothing" in reason, True)
 e = Env()
 e.repo()
 e.at(310_000, now=T0)
 text = context(e.at(311_000, now=T0 + 15 * MIN)[1])
 check("in a git repo the deadline notice names the skill with its plugin prefix",
       "load the yw-workflow:handoff skill" in text, True)
+check("in a git repo the deadline notice requires a handoff pass on merge",
+      MERGED in text and "If this session merged nothing" in text, True)
 
 # a plain folder: no repo, so no branch and no PR body either
 e = Env()
