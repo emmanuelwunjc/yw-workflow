@@ -25,7 +25,7 @@ dispatches someone else.
 - When a change alters a global property (a layout invariant, a timeout, an
   auth boundary). Requirements written under the old assumption rot silently.
 
-Green CI is not a review. CI proves the tests pass. It does not prove the change
+Passing CI is not a review. CI proves the tests pass. It does not prove the change
 matches what its issue asked for, and it does not catch a bad design decision.
 
 ## How to run it
@@ -62,7 +62,7 @@ when a finding blocks and which extra failure-mode checks to run. A brief with
 no tier means tier 1.
 
 - **Tier 1:** any check whose silent failure lets wrong output through, on CI
-  or local. E.g. a sources check, a fact-check gate, or a local guard such as
+  or local. E.g. a sources check, a fact check, or a local guard such as
   `hooks/require-code-review.py`. When that guard fails silently, an
   unreviewed merge goes through. Verify behavioral test coverage, check edge
   cases and real-world failure modes, and ask the read and stub questions in
@@ -149,21 +149,22 @@ measure "52 cases".
 **Forbid fixing.** "Do not fix anything. Do not commit." A reviewer that fixes
 things stops reviewing.
 
-**When the change builds or fixes something, pair it with Matt Pocock's skills.**
+**Verify tests fail first.**
 Breaking a change finds defects. It does not check the change against the
 repo's written standards or against what its ticket asked for, and it cannot
 tell a check that was written to fail first from one written after the code.
 
-- The author builds with `mattpocock-skills:tdd`, one failing test before each
-  slice of code. A bug fix starts with `mattpocock-skills:diagnosing-bugs`, which
-  refuses to theorize until one command already fails on this bug.
+- The author builds test-first, one failing test before each slice of code
+  (using `mattpocock-skills:tdd` if installed). A bug fix starts by finding one
+  command that already fails on this bug (or `mattpocock-skills:diagnosing-bugs`
+  if installed) before theorizing.
 - The reviewer checks that with something it can run. Revert the non-test part
   of the diff and show the new test fails. For a bug fix, show the reproduction
   command fails on the base and passes on the branch. A test that passes with the
   code reverted is a finding.
 - Each round has one adversarial reviewer. The owner retired the separate
   `mattpocock-skills:code-review` reviewer on 2026-11-25. A reviewer that has
-  the Skill tool may run code-review itself as part of its own review.
+  the Skill tool may run a standards review itself as part of its own review.
   Its prompt names the ticket under `Read first`, so the one reviewer also
   checks the change against what the ticket asked for.
 
@@ -220,11 +221,11 @@ of them is acceptable.
 
 Then post the verdict where the change lives, including what you did NOT fix and
 why. Post it with `gh pr comment <n> --body-file <file>`, first line `PASS`,
-`BLOCK` or `REVIEW`. The merge gate (`hooks/require-code-review.py`) counts
+`BLOCK` or `REVIEW`. The merge check (`hooks/require-code-review.py`) counts
 `PASS` or `BLOCK` at the start of any line, and `REVIEW` never lets a merge
 through. It reads PR comments on every plugin version. Since plugin
 1.19.28 it also reads the body of a review posted with
-`gh pr review <n> --comment`. A copy of the gate older than that sees no
+`gh pr review <n> --comment`. A copy of the check older than that sees no
 review, and CI fails with "nothing has reviewed it". See `ship-loop` for
 running this repeatedly until the feedback is clean.
 

@@ -78,5 +78,5 @@ Close with one line naming what this lets them do now.
 - The explanation reveals a decision the user has to make rather than a fact
   they have to learn: `/yw-workflow:grill`.
 - They asked because something is blocked on them: `/yw-workflow:need-me`.
-- The last message did not land: `/mattpocock-skills:wait-what` says it again
-  with context, in Simplified Technical English.
+- The last message did not land: restate it with context in Simplified
+  Technical English (or use `/mattpocock-skills:wait-what` if installed).

@@ -19,7 +19,7 @@ The pattern comes from the tracker of edsim-paper, a private repo, read
 - `tracker_progress.py`: the rule for the top issue body, the group counts,
   and the start order.
 - `test_tracker_sync.py`: its offline self-check. CI runs it through
-  `hooks/goal-tracker-selftest.py`.
+  `hooks/tests/goal-tracker-selftest.py`.
 - `tracker.yml`: the optional workflow.
 - `tracker-layers.yml`: a template of the label-to-layer map.
 

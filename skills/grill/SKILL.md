@@ -83,8 +83,9 @@ building the wrong thing confidently is worse than no grilling.
   `/yw-workflow:ship-loop`.
 - A decision passes three tests: it is hard to reverse, it is surprising without
   context, and it is the result of a real trade-off. Write it as one ADR,
-  `docs/adr/NNNN-slug.md`, in the format of `ADR-FORMAT.md` in
-  `/mattpocock-skills:domain-modeling`. Make `docs/adr/` only with its first ADR.
+  `docs/adr/NNNN-slug.md` (Context, Decision, Alternatives considered,
+  Consequences; or use `/mattpocock-skills:domain-modeling` if installed). Make
+  `docs/adr/` only with its first ADR.
 - Any other decision goes into the skill, code or doc it changes.
 - Record one decision in one place only. The PR's `## Handoff notes` can link to
   the ADR, but do not copy it.
@@ -92,8 +93,8 @@ building the wrong thing confidently is worse than no grilling.
   status to `superseded by ADR-NNNN` and change nothing else. A decision is
   superseded, never deleted.
 - `docs/DECISIONS.md` is frozen. Read it for older decisions. Add nothing to it.
-- A domain term needs one fixed meaning: `/mattpocock-skills:domain-modeling` can
-  write it to `GLOSSARY.md`.
+- A domain term needs one fixed meaning: write it to `GLOSSARY.md` (or use
+  `/mattpocock-skills:domain-modeling` if installed).
 - You could not get an answer: `/yw-workflow:need-me` puts the open question in front of the
   human in the format they can act on.
 - They cannot answer because they do not yet understand what is being decided:
