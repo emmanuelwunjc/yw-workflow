@@ -17,6 +17,8 @@ bash orca/loop/patrol_precheck.sh --no-github --bot <bot-name>
 Inspect or clean up finished worker terminals and workspaces (dry run unless `--apply`):
 
 ```bash
+export BOT_HOME=~/.orca/bots/<bot>
+
 # Standalone mode for plain folders or local-only repos without projects.json
 bash orca/loop/cleanup.sh --standalone
 bash orca/loop/cleanup.sh --standalone --root <dir> --apply

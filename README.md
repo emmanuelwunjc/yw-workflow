@@ -75,13 +75,16 @@ flowchart LR
     end
 
     idea --> grill --> way --> goal
+    labels -. labels .-> goal
     goal --> wt --> loop --> rev
     rev -->|blocking| loop
     rev -->|clean| hand
-    guards -. enforces .-> Ship
+    guards -. enforces .-> loop
+    goal -. batches .-> pm
     pm --> orca
-    models -. configures .-> Scale
-    agy -. syncs .-> Scale
+    models -. configures .-> orca
+    agy -. syncs .-> pm
+    orca -. handover .-> bh
     hand --> bh
 
     classDef yw fill:#1f4e79,stroke:#1f4e79,color:#ffffff
@@ -161,13 +164,13 @@ Wire these hooks in one place only. Wiring a hook here and in `~/.claude/setting
 
 ```bash
 ./tools/yw-models show
-./tools/yw-models use agy-week --until 2026-12-07
+./tools/yw-models use agy-week --until YYYY-MM-DD --dry-run
 ./tools/yw-models use claude --dry-run
 ./tools/yw-models set worker claude sonnet - terminal
 ./tools/yw-models tier orchestrator high
 ./tools/yw-models reset
 python3 tools/yw_caps.py show --all
-python3 tools/yw_caps.py set --project twenty --preset sprint --dry-run
+python3 tools/yw_caps.py set --project <project> --preset sprint --dry-run
 ```
 
 Four named subagent roles in `agents/*.md` pin `model: sonnet` and enforce role-scoped tool allow-lists checked by `tools/check-repo.py`:
