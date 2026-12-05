@@ -43,4 +43,4 @@ bash <skill>/ask.sh --selftest
 python3 <skill>/test_ask.py
 ```
 
-CI runs it through `hooks/needs-you-selftest.py`.
+CI runs it through `hooks/tests/needs-you-selftest.py`.

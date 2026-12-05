@@ -13,16 +13,15 @@ version: 3.0.1
 Say that line back when you start, so whoever invoked this knows what they
 got.
 
-**If `mattpocock-skills:handoff` loaded with this skill, this skill wins.**
-Two installed plugins each carry a skill named `handoff`. The Plugin row of
-the Claude Code skills page (https://code.claude.com/docs/en/skills, "Choose
-where skills load") says a skill at `<plugin>/skills/<skill-name>/SKILL.md`
-loads "Wherever the plugin is enabled, as `/plugin-name:skill-name`". So both
-load, as `yw-workflow:handoff` and `mattpocock-skills:handoff`. That page does
-not say which of the two a bare `/handoff` runs. The other skill says: "Save to
-the temporary directory of the user's OS (`$TMPDIR`, else `/tmp`; `%TEMP%` on
-Windows)". That temp-folder file loses. The handoff goes to `docs/HANDOFF.md`,
-or to a PR's `## Handoff notes`, as the rules below say.
+**If another plugin's `handoff` skill (such as `mattpocock-skills:handoff`) is
+also installed, this skill wins.** Two plugins can carry a skill named
+`handoff`. The Plugin row of the Claude Code skills page
+(https://code.claude.com/docs/en/skills, "Choose where skills load") says a
+skill at `<plugin>/skills/<skill-name>/SKILL.md` loads "Wherever the plugin is
+enabled, as `/plugin-name:skill-name`". When both load, `/handoff` is
+ambiguous. A third-party skill that saves to `$TMPDIR` or `/tmp` loses here:
+the handoff goes to `docs/HANDOFF.md`, or to a PR's `## Handoff notes`, as the
+rules below say.
 
 A handoff exists so the next session starts working without anyone composing
 an opening prompt. The owner decided on 2026-09-16 that pointing a fresh agent
@@ -216,7 +215,7 @@ that merges the PRs runs it before it stops.
 
    | The line is | It goes to |
    |---|---|
-   | a decision that is hard to reverse, surprising without context, and the result of a real trade-off (all three) | a new `docs/adr/NNNN-slug.md`, in the format of `ADR-FORMAT.md` in `/mattpocock-skills:domain-modeling` (make `docs/adr/` only with its first ADR) |
+   | a decision that is hard to reverse, surprising without context, and the result of a real trade-off (all three) | a new `docs/adr/NNNN-slug.md` (Context, Decision, Alternatives considered, Consequences; or `ADR-FORMAT.md` in `/mattpocock-skills:domain-modeling` if installed; make `docs/adr/` only with its first ADR) |
    | a fact about now | the file that holds it: `## Now`, a skill, or `GLOSSARY.md` |
    | a trap that a mechanism can fix (a hook, a check, a config) | a `housekeeping` ticket |
    | a habit, a trap only a person can avoid | `LESSONS.md` |

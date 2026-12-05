@@ -23,8 +23,8 @@ in a comment that dies at merge. This is the version that closes.
 
 Step 6 says exactly when the loop stops.
 
-The Workflow diagram in this plugin's `README.md` shows where this loop sits
-beside the other skills.
+The Architecture diagram in this plugin's `README.md` shows where this loop sits
+with the other skills.
 
 ## 1. Ticket
 
@@ -65,7 +65,7 @@ the file its `--config` names, e.g. `.github/tracker-mvp.yml`, else
 fits, file the ticket with no `slice:` label and name it in your report.
 Each sync lists the open issues with none (`goal-tracker` step 9).
 
-A ticket from `mattpocock-skills:to-tickets` is a draft. Its template has
+If a draft ticket comes from `mattpocock-skills:to-tickets`, its template has
 acceptance criteria only, and it leaves out paths and code on purpose. Before
 work starts, add the ELI5 on top, the problem, the reproduction, and the
 verification commands. Tell `to-tickets` to leave off its `ready-for-agent`
@@ -159,10 +159,10 @@ fix that did not happen:
 - **A check that greps for a string proves the code exists, not that it works.**
   Measure behavior.
 
-### mattpocock's `implement` and `implement-spec`
+### Optional external implementers (`implement` and `implement-spec`)
 
-`mattpocock-skills:implement` and `mattpocock-skills:implement-spec` may do
-this step only. Their own `code-review` run is a self-check. So step 4 still
+If using `mattpocock-skills:implement` or `mattpocock-skills:implement-spec` for
+this step, their own `code-review` run is a self-check, so step 4 still
 dispatches `fresh-eye`.
 
 `implement-spec` runs in the coordinating session, because a builder has no
@@ -180,7 +180,7 @@ as `~/CLAUDE.md` section 3 says.
 
 ## 4. Review (not by you)
 
-Dispatch `fresh-eye`. An agent reviewing its own work is a self-check. Green CI
+Dispatch `fresh-eye`. An agent reviewing its own work is a self-check. Passing CI
 is not a review either: it proves the tests pass, not that the change matches
 what its ticket asked for.
 
@@ -354,10 +354,10 @@ continue other branches.
 
 ### A finding from `retro`
 
-A `mattpocock-skills:retro` finding that a mechanism can fix goes to a
-housekeeping ticket. A finding that is a habit goes to `LESSONS.md`, beside
-`~/CLAUDE.md`. Add to `CODING_STANDARDS.md` only in a repo that already has
-one.
+A retro finding (e.g. from `mattpocock-skills:retro` if installed) that a
+mechanism can fix goes to a housekeeping ticket. A finding that is a habit goes
+to `LESSONS.md`, beside `~/CLAUDE.md`. Add to `CODING_STANDARDS.md` only in a
+repo that already has one.
 
 ## Running it unattended
 
@@ -385,9 +385,11 @@ loop took three or more fix rounds (step 7).
 
 - `fresh-eye` for step 4. It carries the reviewer prompt skeleton and the
   blocking rules.
-- `mattpocock-skills:tdd` for step 3 when the change is behavioral.
-- `mattpocock-skills:diagnosing-bugs` for step 3 when the change fixes a bug: it
-  gets one command failing on the bug before any fix.
+- Test-first delivery (write a failing test before each slice of code; or
+  `mattpocock-skills:tdd` if installed) for step 3 when the change is
+  behavioral.
+- Reproduce with one failing command first (or `mattpocock-skills:diagnosing-bugs`
+  if installed) for step 3 when the change fixes a bug.
 - `security-review` in addition to `fresh-eye` for anything touching auth, input
   handling, secrets, or outbound calls.
 - `/loop` for unattended interval running.
