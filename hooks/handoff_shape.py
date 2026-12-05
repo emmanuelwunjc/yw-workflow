@@ -24,8 +24,9 @@ skill describes. shape_problems() returns one string per problem:
     have looked for, and it never passes silently.
 
 path_problems() returns one string per dead pointer (issue #201): a path in
-backticks in docs/HANDOFF.md or a docs/adr/*.md file that is not on disk,
-with the file and the line. A dead pointer is no shape problem, so the hook
+backticks in docs/HANDOFF.md or an active docs/adr/*.md file that is not on disk,
+with the file and the line. ADRs whose Status: header starts with `superseded`
+are skipped (issue #302). A dead pointer is no shape problem, so the hook
 gives it no migrate order. A path is a token with a `/` and a file extension,
 e.g. `docs/nope.md`, read from the repo top, whose first part is an entry at
 the repo top. So `roles/aiplatform.user` and `${CLAUDE_PLUGIN_ROOT}/x.py` are
@@ -165,10 +166,28 @@ def ignored(top: str, paths: list[str]) -> set[str]:
     return set(filter(None, out.stdout.split("\0")))
 
 
+def is_superseded(lines: list[str]) -> bool:
+    """True when an ADR header carries a Status: line starting with superseded.
+    Checks only lines outside fenced blocks before the first ## heading."""
+    fenced = False
+    for line in lines:
+        if FENCE.match(line):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        if line.startswith("## "):
+            break
+        s = line.strip()
+        if s.lower().startswith("status:") and s.split(":", 1)[1].strip().lower().startswith("superseded"):
+            return True
+    return False
+
+
 def path_problems(top: str) -> list[str]:
-    """One warning per dead path in docs/HANDOFF.md and each docs/adr/*.md.
-    A read that fails names it. An unreadable docs/HANDOFF.md is left to
-    shape_problems(), which already names it."""
+    """One warning per dead path in docs/HANDOFF.md and each non-superseded
+    docs/adr/*.md. A read that fails names it. An unreadable docs/HANDOFF.md
+    is left to shape_problems(), which already names it."""
     found, problems = [], []
     try:
         with open(os.path.join(top, HANDOFF), encoding="utf-8",
@@ -189,7 +208,9 @@ def path_problems(top: str) -> list[str]:
         try:
             with open(os.path.join(adr_dir, name), encoding="utf-8",
                       errors="replace") as fh:
-                found += dead_paths(top, rel, fh.read().splitlines())
+                lines = fh.read().splitlines()
+            if not is_superseded(lines):
+                found += dead_paths(top, rel, lines)
         except OSError as exc:
             problems.append(f"cannot read {rel} at {os.path.join(adr_dir, name)} "
                             f"({exc.strerror}), so its path check did not run. "
