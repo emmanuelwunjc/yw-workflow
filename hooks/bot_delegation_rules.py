@@ -43,7 +43,7 @@ def extract_subshells(text):
                 j += 1
             yield text[start : j - 1 if depth == 0 else j]
             i = j
-        elif ch == "`" and quote is None:
+        elif ch == "`":
             j = i + 1
             while j < n and text[j] != "`":
                 j += 2 if text[j] == "\\" else 1

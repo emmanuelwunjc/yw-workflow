@@ -72,8 +72,12 @@ def _git_info(args, seg_cwd, env_dirs, resolve_path):
                     dirs.append(d)
             i += 2
             continue
-        if a.startswith(("--git-dir=", "--work-tree=")):
-            d = resolve_path(a.split("=", 1)[1], seg_cwd)
+        raw = (
+            a[2:] if (a.startswith("-C") and len(a) > 2)
+            else (a.split("=", 1)[1] if a.startswith(("--git-dir=", "--work-tree=")) else None)
+        )
+        if raw is not None:
+            d = resolve_path(raw, seg_cwd)
             if d is not None:
                 dirs.append(d)
         i += 1
@@ -213,7 +217,12 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
 
         if base == "python" or base.startswith("python3"):
             _, is_c, inline = _find_script_arg(args, is_shell=False)
-            if is_c and inline and PY_WRITE_RE.search(inline) and (CODE_REF_RE.search(inline) or str(croot) in inline):
+            targets_code = (
+                is_under(resolve_path(".", seg_cwd), croot)
+                or CODE_REF_RE.search(inline or "")
+                or str(croot) in (inline or "")
+            )
+            if is_c and inline and PY_WRITE_RE.search(inline) and targets_code:
                 return ("deny_write", "inline python write targeting ~/code/*")
             all_allow = False
             continue

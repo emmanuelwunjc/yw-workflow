@@ -89,6 +89,11 @@ def check_rule1(fx):
         "perl -pi -e 's/1/2/' ~/code/demo-repo/app.py",
         "echo hi > ~/code/demo-repo/out.txt", "echo hi >> $HOME/code/demo-repo/out.txt",
         "bash -c 'rm ~/code/demo-repo/app.py'",
+        'echo "`rm ~/code/demo-repo/app.py`"',
+        'orca bot item list "`rm ~/code/demo-repo/app.py`"',
+        "git -C~/code/demo-repo commit -m msg",
+        "git --work-tree=~/code/demo-repo commit -m msg",
+        "cd ~/code/demo-repo && python3 -c \"open('app.py', 'w').write('x')\"",
     ]
     for cmd in deny_cmds:
         denied, msg = fx.run_guard({
@@ -97,11 +102,12 @@ def check_rule1(fx):
         })
         assert denied and "Rule 1" in msg, f"Rule 1 failed to block: {cmd}"
 
-    # Read-only script invocations pass Rule 1 (and do not trigger Rule 2).
+    # Read-only scripts and escaped double-quoted backticks pass Rule 1.
     for i, cmd in enumerate((
         "python3 ~/code/demo-repo/tools/yw_models.py flags worker",
         "bash ~/code/demo-repo/orca/loop/start.sh --project demo",
         "python3 ~/code/demo-repo/agy/sync.py --check --scope all",
+        r'echo "\`rm ~/code/demo-repo/app.py\`"',
     )):
         denied, msg = fx.run_guard({
             "session_id": "r1-scripts", "cwd": str(fx.bot),
@@ -132,6 +138,17 @@ def check_rule2_and_rule3(fx):
         "tool_name": "Glob", "tool_input": {"pattern": "~/code/demo-repo/*.py"},
     })
     assert not denied
+    # Attached -C<path> counts toward Rule 2 as well.
+    denied, _ = fx.run_guard({
+        "session_id": sid, "cwd": str(fx.bot),
+        "tool_name": "Bash", "tool_input": {"command": "git -C~/code/demo-repo status"},
+    })
+    assert not denied
+    denied, _ = fx.run_guard({
+        "session_id": sid, "cwd": str(fx.bot),
+        "tool_name": "Read", "tool_input": {"file_path": "~/code/demo-repo/app.py"},
+    })
+    assert denied, "git -C<path> status must count toward Rule 2 read cap"
 
     # Reset via transcript turn index (ignoring tool_result).
     tr = fx.tmp / "claude_tr.jsonl"
@@ -237,6 +254,7 @@ def check_agy_integration(fx):
 
     assert pre("write_file", Path=str(fx.code / "a.py"), Content="x")["decision"] == "deny"
     assert pre("run_command", CommandLine="git commit -m hi", Cwd=str(fx.code))["decision"] == "deny"
+    assert pre("run_command", CommandLine="python3 -c \"open('app.py', 'w').write('x')\"", Cwd=str(fx.code))["decision"] == "deny"
     assert pre("read_file", AbsolutePath=str(fx.code / "a.py")) is None
     assert pre("grep_search", SearchPath=str(fx.code), Query="x") is None
     r3 = pre("list_dir", DirectoryPath=str(fx.code))
