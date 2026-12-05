@@ -83,6 +83,9 @@ PORTABLE_CLAUDE_HOOKS = {
     "agy-repo-bridge.py",
     "context-handoff.py",
     "bot-handover.py",
+    "bot-delegation-guard.py",
+    "bot_delegation_rules.py",
+    "bot_delegation_shell.py",
 }
 CLAUDE_ONLY_HOOKS = {
     "usage-wind-down.py",
@@ -108,6 +111,7 @@ CORE_BOT_HANDRAIL_RULES = {
     "model_rule": True,
     "context_handoff": True,
     "bot_handover": True,
+    "bot_delegation_guard": True,
     "em_dash": False,
     "negation": False,
     "git_safety": False,

@@ -97,7 +97,7 @@ Self-tests:
   `~/.yw-models.json`, and the target bot home. Preserves `SOUL.md`,
   `MEMORY.md`, user `skills.json` entries, `useG1Credits`, and Vertex AI / GCP
   auth keys. Enables core guards (`no_email_send`, `pii_env_guard`,
-  `model_rule`, `context_handoff`, `bot_handover`) in `~/.handrail.toml` while
+  `model_rule`, `context_handoff`, `bot_handover`, `bot_delegation_guard`) in `~/.handrail.toml` while
   disabling coding, PR-review, handoff, and prose hooks (`em_dash`,
   `negation`, `git_safety`, `require_review`, `ai_attribution`, `zsh_traps`,
   `issue_first_guard`, `handoff_freshness`, `ste_guard`, `english_only`,
