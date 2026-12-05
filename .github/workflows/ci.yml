@@ -12,9 +12,8 @@ permissions:
   contents: read
 
 jobs:
-  # One job, so branch protection has one required context to name. It runs the
-  # exact commands docs/HANDOFF.md calls the gate, because CI that runs
-  # something else is a second, undocumented policy.
+  # The check job runs the hook self-tests and repo checks named in
+  # docs/HANDOFF.md, plus event-specific PR body and main commit checks.
   check:
     runs-on: ubuntu-latest
     steps:
@@ -31,6 +30,15 @@ jobs:
 
       - name: Repo checks
         run: ./tools/check-repo.py
+
+      # Every PR body opens with an ELI5 section that holds text (see
+      # docs/research/orca-issue-pr-style.md). The body goes through the
+      # environment, never string interpolation: it is attacker-controlled text.
+      - name: PR body starts with ELI5
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: ./tools/pr_eli5.py
 
       # A squash-merge body set at merge time (gh pr merge --body, --body-file,
       # or the web UI) is written after the PR checks ran, so they never see it
