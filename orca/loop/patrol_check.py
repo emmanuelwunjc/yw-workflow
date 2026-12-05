@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import patrol_gh  # noqa: E402
 
-DEFAULT_HOLD_LABELS = {"on-hold", "deferred", "needs-owner"}
+DEFAULT_HOLD_LABELS = {"on-hold", "deferred", "needs-owner", "blocked"}
 REVIEW_PR_RE = re.compile(r"\b(?:review(?: of)?|fix round of) pr #?(\d+)\b", re.I)
 REVIEW_ROLE_RE = re.compile(r"^(review of pr|fix round)|adversarial review|\breviewer\b", re.I)
 PR_TEXT_RE = re.compile(r"\bPR\s*#?(\d+)\b", re.I)

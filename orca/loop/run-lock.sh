@@ -15,9 +15,10 @@
 # Diagnosis of 2026-11-29: runs overlapped on a machine at load 191 on 10 cores, and
 # each run took 30 minutes in place of 2. No call was blocked, but none had a limit.
 # The start time in one format for every caller: ps prints local time in the locale's words.
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/atomic-mkdir.sh"
 run_lock_start() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null || true; }
 run_lock() {
-  local dir=${RUN_LOCKS:-$BOT_HOME/locks} me held pid now
+  local dir=${RUN_LOCKS:-$BOT_HOME/locks} me held pid now rc
   RUN_LOCK=$dir/$(basename "$0" .sh)-$PROJECT
   me="$$ $(run_lock_start $$)"
   [ "$me" != "$$ " ] || { echo "ERROR $(basename "$0"): ps cannot read the start time of this run, so no lock is taken. Stop." >&2; exit 1; }
@@ -35,12 +36,21 @@ run_lock() {
     # read, so a new live lock is never removed. A .take over 1 minute old is from a run
     # that died in these two lines.
     find "$RUN_LOCK.take" -maxdepth 0 -mmin +1 -exec rmdir {} \; 2>/dev/null || true
-    if mkdir "$RUN_LOCK.take" 2>/dev/null; then
-      [ "$(readlink "$RUN_LOCK")" = "$held" ] && rm -f "$RUN_LOCK"
-      rmdir "$RUN_LOCK.take"
-    else
-      sleep 0.2
-    fi
+    rc=0
+    atomic_mkdir "$RUN_LOCK.take" || rc=$?
+    case $rc in
+      0)
+        [ "$(readlink "$RUN_LOCK" 2>/dev/null)" = "$held" ] && rm -f "$RUN_LOCK"
+        rmdir "$RUN_LOCK.take"
+        ;;
+      2)
+        sleep 0.2
+        ;;
+      *)
+        echo "ERROR $(basename "$0") --project $PROJECT: could not take $RUN_LOCK.take. This run exits." >&2
+        exit 1
+        ;;
+    esac
   done
   echo "BUSY $(basename "$0") --project $PROJECT: could not take $RUN_LOCK in 10 tries. This run exits." >&2
   exit 3

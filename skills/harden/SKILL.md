@@ -216,7 +216,18 @@ git switch - && git branch -D probe/branch-protection
 If rewriting `main` is off the table for a non-empty probe commit, run
 `git revert --no-edit <probe-sha>` on a new branch and merge it through a PR.
 
-## Step 6: Scope discipline
+## Step 6: Sync issue labels
+
+Run `tools/label_sync.py` from the yw-workflow plugin to bootstrap the standard four-axis label taxonomy (`P0`..`P3`, `type:*`, `needs-owner`, `tracker`, `blocked`, plus repo `area:<name>` labels) and prune retired GitHub defaults (`accessibility`, `good first issue`, `help wanted`, `lane`):
+
+```bash
+python3 tools/label_sync.py --repo <owner/repo> --areas <csv> --prune-retired
+python3 tools/label_sync.py --repo <owner/repo> --areas <csv> --prune-retired --apply
+```
+
+Add `--retire-legacy` once existing `bug`, `enhancement`, `documentation`, and `housekeeping` issues are migrated to `type:*`, and run `--audit --strict` to verify open issues each carry one Priority, one Type, and one Area.
+
+## Step 7: Scope discipline
 
 If the repo already has an open, unrelated PR in flight, put this hygiene
 work on its own short-lived branch off `main` rather than bundling it into

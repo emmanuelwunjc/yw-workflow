@@ -3,6 +3,8 @@
 # pr_wait.sh, with a fake gh and orca. No network. Usage: bash test-run-lock.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+REAL_PS=$(command -v ps)
+REAL_READLINK=$(command -v readlink)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/home" "$T/ws"; cd "$T"
 echo '{"projects": {"alpha": {"repo": "o/alpha", "ws_root": "'"$T/ws"'", "git_dir": "'"$T"'", "retire_hold_days": 7, "labels": {"owner_wait": "needs-owner"}}}}' > projects.json
@@ -62,7 +64,7 @@ wait; rm -f "$L/pr_wait-alpha"
 mkdir "$T/psshim"; cat > "$T/psshim/ps" <<SH
 #!/bin/bash
 case " \$* " in *" -p \${PS_BLANK_PID:-x} "*) exit 1 ;; esac
-exec /bin/ps "\$@"
+exec "$REAL_PS" "\$@"
 SH
 chmod +x "$T/psshim/ps"; ln -sfn "$me" "$L/pr_wait-alpha"
 PS_BLANK_PID=$$ PATH="$T/psshim:$PATH" bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
@@ -77,10 +79,10 @@ check "a stale lock while .take is held: exit 3, could not take" "$?:$(grep -c '
 rmdir "$L/pr_wait-alpha.take"
 # The run under .take reads the lock again: a lock that went live in between stays.
 # The readlink shim prints a stale target on its first call only.
-mkdir "$T/shim"; cat > "$T/shim/readlink" <<'SH'
+mkdir "$T/shim"; cat > "$T/shim/readlink" <<SH
 #!/bin/bash
-[ -e "$BOT_HOME/shim-used" ] || { touch "$BOT_HOME/shim-used"; echo "999999 Thu Jan  1 00:00:00 1970"; exit 0; }
-exec /usr/bin/readlink "$@"
+[ -e "\$BOT_HOME/shim-used" ] || { touch "\$BOT_HOME/shim-used"; echo "999999 Thu Jan  1 00:00:00 1970"; exit 0; }
+exec "$REAL_READLINK" "\$@"
 SH
 chmod +x "$T/shim/readlink"; ln -sfn "$me" "$L/pr_wait-alpha"
 PATH="$T/shim:$PATH" bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
@@ -111,7 +113,50 @@ check "6 runs at once: exactly one runs" "$(cat "$T"/race* | grep -c '^0$'):$(ca
 ln -sfn "999999 Thu Jan  1 00:00:00 1970" "$L/pr_wait-alpha"; rm -f "$T"/race*
 for i in 1 2 3 4 5 6; do (bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1; echo $? > "$T/race$i") & done; wait
 check "6 runs at once on a stale lock: exactly one runs" "$(cat "$T"/race* | grep -c '^0$'):$(cat "$T"/race* | grep -c '^3$')" 1:5
+# Atomic os.mkdir regression (#483): a racy mkdir in PATH (exiting 0 on existing dirs) cannot break .take exclusion.
+REAL_MKDIR=$(command -v mkdir)
+REAL_PYTHON3=$(command -v python3)
+mkdir -p "$T/racymkdir"
+printf '#!/bin/bash\nexec "%s" -p "$@"\n' "$REAL_MKDIR" > "$T/racymkdir/mkdir"; chmod +x "$T/racymkdir/mkdir"
+ln -sfn "999999 Thu Jan  1 00:00:00 1970" "$L/pr_wait-alpha"; mkdir -p "$L/pr_wait-alpha.take"
+out=$(PATH="$T/racymkdir:$PATH" bash "$HERE/pr_wait.sh" --project alpha 2>&1); rc=$?
+check "racy mkdir in PATH: held .take still blocks stale lock takeover (exit 3)" "$rc:$(grep -c 'could not take' <<<"$out")" "3:1"
+rmdir "$L/pr_wait-alpha.take"
+rm -f "$T"/race*
+for i in 1 2 3 4 5 6; do (PATH="$T/racymkdir:$PATH" bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1; echo $? > "$T/race$i") & done; wait
+check "racy mkdir in PATH: 6 runs at once on a stale lock, exactly one wins" "$(cat "$T"/race* | grep -c '^0$'):$(cat "$T"/race* | grep -c '^3$')" "1:5"
+# Concurrent stale lock contention under set -euo pipefail (cleanup.sh).
+ln -sfn "999999 Thu Jan  1 00:00:00 1970" "$L/cleanup-alpha"; rm -f "$T"/race*
+for i in 1 2 3 4 5 6; do (bash "$HERE/cleanup.sh" --project alpha >/dev/null 2>&1; echo $? > "$T/race$i") & done; wait
+check "6 cleanup.sh runs (set -euo pipefail) on a stale lock: one wins" "$(cat "$T"/race* | grep -c '^0$'):$(cat "$T"/race* | grep -c '^3$')" "1:5"
 unset FAKE_SLEEP
+# Error paths offline: python3 fails or os.mkdir hits a non-EEXIST error during .take creation.
+mkdir -p "$T/pyfail"
+cat > "$T/pyfail/python3" <<SH
+#!/bin/bash
+if [ "\${1:-}" = "-c" ]; then
+  case "\${2:-}" in *os.mkdir*) exit "\${FAKE_MKDIR_PY_RC:-1}" ;; esac
+fi
+exec "$REAL_PYTHON3" "\$@"
+SH
+chmod +x "$T/pyfail/python3"
+for s in pr_wait cleanup; do
+  rm -f "$BOT_HOME/calls"
+  ln -sfn "999999 Thu Jan  1 00:00:00 1970" "$L/$s-alpha"
+  PATH="$T/pyfail:$PATH" bash "$HERE/$s.sh" --project alpha > "$T/out" 2> "$T/err"; rc=$?
+  check "$s.sh: python3 fails on .take: exit 1, ERROR on stderr, no calls" "$rc:$(grep -c '^ERROR ' "$T/err"):$([ -e "$BOT_HOME/calls" ] && echo called || echo none)" "1:1:none"
+  rm -f "$L/$s-alpha"
+done
+ln -sfn "999999 Thu Jan  1 00:00:00 1970" "$L/cleanup-alpha"
+FAKE_MKDIR_PY_RC=3 PATH="$T/pyfail:$PATH" bash "$HERE/cleanup.sh" --project alpha > "$T/out" 2> "$T/err"; rc=$?
+check "cleanup.sh: non-EEXIST os.mkdir exit 3 on .take: exit 1, ERROR on stderr" "$rc:$(grep -c '^ERROR ' "$T/err")" "1:1"
+rm -f "$L/cleanup-alpha"
+if [ "$(id -u)" -ne 0 ]; then
+  ln -sfn "999999 Thu Jan  1 00:00:00 1970" "$L/cleanup-alpha"; chmod 500 "$L"
+  bash "$HERE/cleanup.sh" --project alpha > "$T/out" 2> "$T/err"; rc=$?
+  chmod 700 "$L"; rm -f "$L/cleanup-alpha"
+  check "cleanup.sh: unwritable locks dir (EACCES) on .take: exit 1, ERROR on stderr" "$rc:$(grep -c '^ERROR ' "$T/err")" "1:1"
+fi
 
 # A hung call is cut at the limit (LOOP_CALL_SECS), and the run fails and says which call.
 export FAKE_SLEEP=31.7 LOOP_CALL_SECS=1

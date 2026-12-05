@@ -38,6 +38,17 @@ SPEC="$(cat "$2"; sed -e "s#~/.orca/bots/<bot>#$BOT_HOME#g" "$LOOP/worker-rules.
 ITEM=(--item "$1"); [ "$1" = - ] && ITEM=()
 if [ -n "$DRY" ]; then echo "worker-start ${ITEM[*]} (spec $(echo "$SPEC" | wc -l) lines)"; exit 0; fi
 
+. "$LOOP/atomic-mkdir.sh"
+take_lock() { # $1 = lock dir, $2 = busy label, $3 = spec file
+  local rc=0
+  atomic_mkdir "$1" || rc=$?
+  case $rc in
+    0) echo "$3 $(date -u +%FT%TZ) pid $$" > "$1/owner" ;;
+    2) echo "$2: locked by $(cat "$1/owner" 2>/dev/null) (no worker started)"; exit 1 ;;
+    *) echo "$2: could not take lock (no worker started)"; exit 1 ;;
+  esac
+}
+
 if [[ "${3:-}" =~ ^pr-[0-9]+$ ]]; then
   PRN=${3#pr-}; K=$(basename "$2" .txt); L="$LOCKS/pr-$PRN-$K"
   mkdir -p "$LOCKS"
@@ -53,8 +64,7 @@ if [[ "${3:-}" =~ ^pr-[0-9]+$ ]]; then
       [ "$(date -r "$L" +%s 2>/dev/null)" = "$m" ] && rm -rf "$L"
     fi
   fi
-  mkdir "$L" 2>/dev/null || { echo "PR $PRN $K: locked by $(cat "$L/owner" 2>/dev/null) (no worker started)"; exit 1; }
-  echo "$2 $(date -u +%FT%TZ) pid $$" > "$L/owner"
+  take_lock "$L" "PR $PRN $K" "$2"
 elif [ -n "$3" ]; then
   TK=${3#\#}; L="$LOCKS/$TK"
   mkdir -p "$LOCKS"
@@ -76,8 +86,7 @@ for line in sys.stdin:
       [ "$(date -r "$L" +%s 2>/dev/null)" = "$m" ] && rm -rf "$L"
     fi
   fi
-  mkdir "$L" 2>/dev/null || { echo "#$TK: locked by $(cat "$L/owner" 2>/dev/null) (no worker started)"; exit 1; }
-  echo "$2 $(date -u +%FT%TZ) pid $$" > "$L/owner"
+  take_lock "$L" "#$TK" "$2"
   refuse() { rm -rf "$L"; echo "#$TK: $1 (no worker started)"; exit 1; }
   # Re-read the lane and orca worktree ps. The ticket is held when:
   #   - a "worked by" comment with no later "done" is under 3 hours old, or

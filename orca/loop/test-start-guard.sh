@@ -2,6 +2,9 @@
 # Test start-guard.sh on a temp locks folder. No network. Usage: bash test-start-guard.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+REAL_RM=$(command -v rm)
+REAL_TOUCH=$(command -v touch)
+ago_ts() { date -v-"$1"M +%Y%m%d%H%M 2>/dev/null || date -d "$1 minutes ago" +%Y%m%d%H%M; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export START_LOCKS="$T/locks"
 # The cases below without a session run as a shell outside Orca. The #363 cases set one per call.
@@ -14,9 +17,9 @@ check "take with no locks folder yet: taken" "$(g take)" 0
 check "a second take while held: refused" "$(g take)" 1
 check "release" "$(g release)" 0
 check "take after release: taken" "$(g take)" 0
-touch -t "$(date -v-11M +%Y%m%d%H%M)" "$START_LOCKS/sweep-start/owner"
+touch -t "$(ago_ts 11)" "$START_LOCKS/sweep-start/owner"
 check "a guard over 10 minutes old is dropped: taken" "$(g take)" 0
-touch -t "$(date -v-9M +%Y%m%d%H%M)" "$START_LOCKS/sweep-start/owner"
+touch -t "$(ago_ts 9)" "$START_LOCKS/sweep-start/owner"
 check "a guard under 10 minutes old holds: refused" "$(g take)" 1
 g release >/dev/null
 check "no or a wrong argument: exit 2" "$(g; g wait)" "$(printf '2\n2')"
@@ -36,7 +39,7 @@ done
 # and dropped their queues. A refused take leaves its queue to the holder, whose release then says so.
 G=$START_LOCKS/sweep-start
 as() { local who=$1; shift; ORCA_AGENT_SESSION_ID=$who bash "$HERE/start-guard.sh" "$@" >/dev/null 2>&1; echo $?; }
-old() { touch -t "$(date -v-11M +%Y%m%d%H%M)" "$@"; }
+old() { touch -t "$(ago_ts 11)" "$@"; }
 check "queue: sweep A takes" "$(as A take)" 0
 check "queue: the guard names its owner" "$(cat "$G/owner")" A
 check "queue: sweep B is refused, exit 1" "$(as B take)" 1
@@ -58,7 +61,7 @@ mkdir -p "$G"; chmod 500 "$G"
 check "queue: the mark cannot be written, the guard is still held: exit 1" "$(as B take)" 1
 chmod 700 "$G"; rmdir "$G"
 fake=$T/fakebin; mkdir -p "$fake"
-printf '#!/bin/bash\n/bin/rm -rf "%s"; exec /usr/bin/touch "$@"\n' "$G" > "$fake/touch"; chmod +x "$fake/touch"
+printf '#!/bin/bash\n"%s" -rf "%s"; exec "%s" "$@"\n' "$REAL_RM" "$G" "$REAL_TOUCH" > "$fake/touch"; chmod +x "$fake/touch"
 mkdir "$G"; echo A > "$G/owner"
 check "queue: the guard is released before the mark is written: taken, exit 0" "$(PATH=$fake:$PATH as B take)" 0
 check "queue: and B owns it" "$(cat "$G/owner" 2>/dev/null)" B
@@ -79,14 +82,14 @@ check "a guard with no owner file and the mark of that refused take: release fre
 # Round 2 review: a mark written just before the holder's release must not be lost. A fake rm runs a take of B
 # first, as a release that removed the mark before its rmdir would meet it.
 fakerm=$T/fakerm; mkdir -p "$fakerm"
-printf '#!/bin/bash\nORCA_AGENT_SESSION_ID=B bash "%s" take >/dev/null 2>&1; exec /bin/rm "$@"\n' "$HERE/start-guard.sh" > "$fakerm/rm"; chmod +x "$fakerm/rm"
+printf '#!/bin/bash\nORCA_AGENT_SESSION_ID=B bash "%s" take >/dev/null 2>&1; exec "%s" "$@"\n' "$HERE/start-guard.sh" "$REAL_RM" > "$fakerm/rm"; chmod +x "$fakerm/rm"
 as A take >/dev/null
 check "a mark written during the release: QUEUED, exit 3" "$(PATH=$fakerm:$PATH as A release)" 3
 check "a mark written during the release: the guard is free" "$([ -d "$G" ] && echo held)" ""
 # Round 3 review: a take of C whose mark lands inside the loop, between its test for a mark and its rm of one.
 # The stub runs the take only on an rm that names the mark, and logs its exit code. Each logged take must
 # have got the guard (0), or the release must exit 3, so no refused take loses its queue.
-printf '#!/bin/bash\ncase "$*" in *queued*) ORCA_AGENT_SESSION_ID=C bash "%s" take >/dev/null 2>&1; echo $? >> "%s/clog" ;; esac\nexec /bin/rm "$@"\n' "$HERE/start-guard.sh" "$T" > "$fakerm/rm"
+printf '#!/bin/bash\ncase "$*" in *queued*) ORCA_AGENT_SESSION_ID=C bash "%s" take >/dev/null 2>&1; echo $? >> "%s/clog" ;; esac\nexec "%s" "$@"\n' "$HERE/start-guard.sh" "$T" "$REAL_RM" > "$fakerm/rm"
 for pre in none B; do
   rm -f "$T/clog"; as A take >/dev/null; [ $pre = B ] && as B take >/dev/null
   rc=$(PATH=$fakerm:$PATH as A release)
@@ -95,7 +98,7 @@ for pre in none B; do
   as C release >/dev/null
 done
 # A fake rm that writes a new mark each time it removes something, N times: the loop needs more rmdirs.
-marks() { rm -f "$T/n"; printf '#!/bin/bash\n/bin/rm "$@"; n=$(cat "%s/n" 2>/dev/null || echo 0); [ "$n" -lt %s ] && { echo $((n+1)) > "%s/n"; /usr/bin/touch "%s/queued"; }; exit 0\n' "$T" "$1" "$T" "$G" > "$fakerm/rm"; }
+marks() { rm -f "$T/n"; printf '#!/bin/bash\n"%s" "$@"; n=$(cat "%s/n" 2>/dev/null || echo 0); [ "$n" -lt %s ] && { echo $((n+1)) > "%s/n"; "%s" "%s/queued"; }; exit 0\n' "$REAL_RM" "$T" "$1" "$T" "$REAL_TOUCH" "$G" > "$fakerm/rm"; }
 marks 2; as A take >/dev/null; as B take >/dev/null
 check "two more marks during the release: the loop frees the guard, exit 3" "$(PATH=$fakerm:$PATH as A release; [ -d "$G" ] && echo held)" 3
 marks 3; as A take >/dev/null
@@ -117,5 +120,25 @@ check "A takes again while A holds it: exit 1" "$(as A take)" 1
 check "and leaves no mark" "$(ls "$G")" owner
 check "and A's release exits 0" "$(as A release)" 0
 check "no BOT_HOME and no START_LOCKS: exit 2" "$(env -u START_LOCKS -u BOT_HOME bash "$HERE/start-guard.sh" take >/dev/null 2>&1; echo $?)" 2
+# Atomic os.mkdir regression (#483): a racy mkdir in PATH (exiting 0 on existing dirs) cannot grant two takes,
+# and 8 concurrent session takers still yield one winner and a queued mark.
+REAL_MKDIR=$(command -v mkdir)
+racymkdir=$T/racymkdir; mkdir -p "$racymkdir"
+printf '#!/bin/bash\nexec "%s" -p "$@"\n' "$REAL_MKDIR" > "$racymkdir/mkdir"; chmod +x "$racymkdir/mkdir"
+mkdir -p "$START_LOCKS"
+for i in 1 2 3 4 5 6 7 8; do (PATH="$racymkdir:$PATH" as "S$i" take > "$T/srace-$i") & done; wait
+check "racy mkdir in PATH: 8 session takers at once, one wins" "$(cat "$T"/srace-* | grep -c '^0$'):$(cat "$T"/srace-* | grep -c '^1$')" "1:7"
+check "racy mkdir in PATH: losers leave queued mark" "$([ -e "$G/queued" ] && echo queued || echo none)" queued
+winner=$(cat "$G/owner" 2>/dev/null)
+check "racy mkdir in PATH: winner release exits 3 (QUEUED)" "$(as "$winner" release)" 3
+# Error paths offline: python3 fails, or lock parent is not a directory (ENOTDIR, independent of uid).
+pyfail=$T/pyfail; mkdir -p "$pyfail"
+printf '#!/bin/bash\nexit 1\n' > "$pyfail/python3"; chmod +x "$pyfail/python3"
+PATH="$pyfail:$PATH" bash "$HERE/start-guard.sh" take > "$T/out" 2> "$T/err"; rc=$?
+check "python3 fails on take: exit 1, ERROR on stderr, no held message" "$rc:$(grep -c '^ERROR:' "$T/err"):$(grep -c 'held by another sweep' "$T/out")" "1:1:0"
+check "python3 fails on take: leaves no guard" "$([ -d "$G" ] && echo held || echo none)" none
+touch "$T/notdir"
+START_LOCKS="$T/notdir" bash "$HERE/start-guard.sh" take > "$T/out" 2> "$T/err"; rc=$?
+check "non-EEXIST os.mkdir error (ENOTDIR): exit 1, ERROR on stderr, no held message" "$rc:$(grep -c '^ERROR:' "$T/err"):$(grep -c 'held by another sweep' "$T/out")" "1:1:0"
 [ $fail = 0 ] && echo "test-start-guard ok"
 exit $fail

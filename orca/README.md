@@ -18,6 +18,7 @@ Projects:
 
 - [`loop/projects.json`](loop/projects.json): one entry per repo (repo, workspace root, labels, caps, rules).
 - [`loop/projects.py`](loop/projects.py): reads it for the Python scripts.
+- [`loop/taxonomy.py`](loop/taxonomy.py): shared 4-axis label priority ordering and patrol-skip helpers.
 - [`loop/project.sh`](loop/project.sh): reads it for the shell scripts, and takes `--project` and `--all-projects`.
 
 Free work check:
@@ -30,6 +31,7 @@ Free work check:
 
 Sweep:
 
+- [`loop/atomic-mkdir.sh`](loop/atomic-mkdir.sh): atomic lock directory creation via Python `os.mkdir`.
 - [`loop/start-guard.sh`](loop/start-guard.sh): one sweep at a time starts workers.
 - [`loop/start.sh`](loop/start.sh): starts one worker or reviewer, behind a lock per ticket or PR.
 - [`loop/close_done.py`](loop/close_done.py): closes the terminal of a finished worker, soon after its `worker_done`.
