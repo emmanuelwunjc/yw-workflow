@@ -9,6 +9,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import projects  # noqa: E402
+import taxonomy  # noqa: E402
 
 OK_CI = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 FAIL_CI = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
@@ -244,11 +245,11 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
         items, idx, prs_by_num, issues_by_num, repo, proj_name, excluded, stall_mins, now_ts, timeout_secs, h)
     findings.extend(item_findings)
 
-    taken_held, taken_branches, free_tickets = 0, set(), []
+    taken_held, taken_branches, free_ranked = 0, set(), []
     for iss in sorted(open_issues, key=lambda x: x["number"]):
         inum = iss["number"]
         ilabels = {l["name"] for l in (iss.get("labels") or {}).get("nodes") or []}
-        is_skipped = bool(ilabels & skip_labels or {x.lower() for x in ilabels} & h["DEFAULT_HOLD_LABELS"])
+        is_skipped = taxonomy.is_skipped(ilabels, lbl, h["DEFAULT_HOLD_LABELS"])
         branches = [b["ref"]["name"] for b in (iss.get("linkedBranches") or {}).get("nodes") or [] if b.get("ref")]
         for b in [br for br in branches if br not in prs_by_branch]:
             taken_branches.add(b)
@@ -262,7 +263,10 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
             continue
         if work_prefixes and not any(l.startswith(work_prefixes) for l in ilabels):
             continue
-        free_tickets.append(inum)
+        free_ranked.append((taxonomy.ticket_rank(ilabels, lbl), inum))
+    if any(r[1] < 2 for r, _ in free_ranked):
+        free_ranked = [f for f in free_ranked if f[0][1] < 2]
+    free_tickets = [inum for _, inum in sorted(free_ranked)]
 
     ws_root = (proj.get("ws_root") or "").rstrip("/")
     live = sum(1 for w, b in idx["live_non_review"]

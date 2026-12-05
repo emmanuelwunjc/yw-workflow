@@ -347,5 +347,25 @@ g checkout -q main; src 9 7 1; g commit -qam moved; g checkout -qb p64; src 9 7 
 g update-ref refs/pull/64/head HEAD; pr 64 "$(g rev-parse HEAD)" | jq -s . > "$T/prs-moved.json"
 want "trial: the base branch is fetched again, so a stale clone reads the new main" "$(marks "$(trial "$T/prs-moved.json")")" \
   "$(printf 'CLASH: #30 PR #64 pkg/foo.py\nTRIAL-CLEAN: #5 pkg/foo.py PR #64\nTRIAL-CLEAN: #10 pkg/foo.py PR #64')"
+
+# 4-axis taxonomy: P0 > P1 > P2 > unprioritized (mvp < other < nits), and skip P3, type:planning, blocked, needs-owner, tracker.
+jq '.projects.alpha.labels = {"work": "type:", "skip": []}' "$T/alpha.json" > "$T/tax.json"
+{ iss 200 P2,type:feature
+  iss 201 P0,type:bug
+  iss 202 P1,type:feature
+  iss 203 type:docs
+  iss 204 P3,type:nit
+  iss 205 P0,type:planning
+  iss 206 P0,type:bug,blocked
+  iss 207 P0,type:bug,needs-owner
+  iss 208 P0,type:feature,tracker
+} | page | jq -s . > "$T/gql-tax.json"
+want "4-axis priority order P0 > P1 > P2 > unprioritized and skips P3/planning/blocked/needs-owner/tracker" \
+  "$(PROJECTS_JSON=$T/tax.json GQL=$T/gql-tax.json PRS=$T/prs.json lines FREE)" \
+  "$(printf 'FREE: #201\nFREE: #202\nFREE: #200\nFREE: #203')"
+jq '.projects.alpha.labels.priority = ["P1", "P0"]' "$T/tax.json" > "$T/tax-custom.json"
+want "4-axis custom labels.priority overrides order" \
+  "$(PROJECTS_JSON=$T/tax-custom.json GQL=$T/gql-tax.json PRS=$T/prs.json lines FREE)" \
+  "$(printf 'FREE: #202\nFREE: #201\nFREE: #200\nFREE: #203')"
 [ $fail = 0 ] && echo "test-free ok"
 exit $fail

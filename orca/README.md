@@ -18,6 +18,7 @@ Projects:
 
 - [`loop/projects.json`](loop/projects.json): one entry per repo (repo, workspace root, labels, caps, rules).
 - [`loop/projects.py`](loop/projects.py): reads it for the Python scripts.
+- [`loop/taxonomy.py`](loop/taxonomy.py): shared 4-axis label priority ordering and patrol-skip helpers.
 - [`loop/project.sh`](loop/project.sh): reads it for the shell scripts, and takes `--project` and `--all-projects`.
 
 Free work check:
@@ -33,7 +34,7 @@ Sweep:
 - [`loop/start-guard.sh`](loop/start-guard.sh): one sweep at a time starts workers.
 - [`loop/start.sh`](loop/start.sh): starts one worker or reviewer, behind a lock per ticket or PR.
 - [`loop/close_done.py`](loop/close_done.py): closes the terminal of a finished worker, soon after its `worker_done`.
-- [`loop/start-grill.sh`](loop/start-grill.sh): opens a grill on a ticket as a CLI terminal using the active preset from `tools/yw_models.py`, one per ticket.
+- [`loop/start-grill.sh`](loop/start-grill.sh): opens a grill on a ticket as a CLI terminal using the active preset from `tools/yw_models.py`, one per ticket, only when `--owner-approved` is passed after explicit owner go-ahead.
 - [`loop/stall.sh`](loop/stall.sh): alarms when two sweeps in a row had free work and started nothing.
 - [`loop/pr_wait.sh`](loop/pr_wait.sh): one line per open PR that waits on nobody.
 - [`loop/retired_rules.sh`](loop/retired_rules.sh): one line per item or worker mail that names a phrase of a rule the owner replaced.

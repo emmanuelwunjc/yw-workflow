@@ -216,6 +216,8 @@ pattern came back before its general fix. That housekeeping ticket goes first
 
 Then post the verdict where the change lives, including what you did not fix.
 
+When filing deferred review nits as tickets, label them with `P3`, `type:nit`, and `area:<name>` (splitting review nits out of legacy `housekeeping`). Automatic patrol skips `P3` so nits wait cleanly in the backlog while `P0` through `P2` work ships.
+
 ## 6. Loop
 
 Go back to step 4 with the new state. If a round changes code, the next round
@@ -318,14 +320,13 @@ count. Before the branch merges:
    than the run that measured it", not "line 104 of the 0.3a write-up".
 2. Search the tracker for open tickets that can meet it. Search by the kind of
    work, e.g. every ticket that writes up a measurement.
-3. File one ticket with the label `housekeeping`. It holds the pattern, the
+3. File one ticket with `type:feature` or `type:bug` (and `P1` + `area:<name>`, or legacy `housekeeping` where not yet migrated). It holds the pattern, the
    general fix, the similar tickets, and the PR that found it. Make the general
    fix a mechanism where one can exist, in the order of `~/CLAUDE.md` section
    3: a hook that blocks it, CI that fails on it, a config setting that forbids
    it. Below those, a rule in a ticket template or reviewer prompt, then prose.
 
-Create the label once for each repo. `--force` makes a second run harmless and
-still reports a real error:
+Keep deferred review nits separate with `P3`, `type:nit`, and `area:<name>`. Ensure the standard labels exist via `tools/label_sync.py --repo <owner/repo> --apply` (or, for legacy `housekeeping` repos, create the label once with `--force`):
 
     gh label create housekeeping --force --description "General fix for a pattern a long review loop found"
 
