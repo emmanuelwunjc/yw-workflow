@@ -4,9 +4,12 @@ import os
 from pathlib import Path
 
 ALLOWLIST_SCRIPTS = ("/skills/slack-post/post.sh", "/skills/needs-you/ask.sh")
-ORCA_WORKTREE_SUBS = frozenset({"ps", "create", "set", "rm"})
-ORCA_TERMINAL_SUBS = frozenset({"close", "list", "read", "status", "switch", "show", "wait"})
-ORCA_SKILLS_SUBS = frozenset({"get", "list"})
+ORCA_SUBS = {
+    "worktree": frozenset({"ps", "create", "set", "rm", "list", "show"}),
+    "terminal": frozenset({"close", "list", "read", "status", "switch", "show", "wait"}),
+    "skills": frozenset({"get", "list"}),
+    "agent": frozenset({"launch"}),
+}
 GH_COORD_SUBS = {
     "issue": frozenset({"list", "view", "edit", "develop", "create", "comment", "close", "reopen", "status"}),
     "pr": frozenset({"list", "view", "checks", "diff", "status", "comment", "review", "edit", "merge", "ready", "close"}),
@@ -143,14 +146,9 @@ def is_allowlisted_script(raw_arg, base_cwd, bot_dir, resolve_path):
 
 
 def is_allowlisted_orca(args):
-    """True for allowlisted orca bot/orchestration/worktree/terminal/skills subcommands."""
+    """True for allowlisted orca bot/orchestration/worktree/terminal/skills/agent subcommands."""
     sub, sub2 = (args[0] if args else ""), (args[1] if len(args) > 1 else "")
-    return (
-        sub in ("bot", "orchestration")
-        or (sub == "worktree" and sub2 in ORCA_WORKTREE_SUBS)
-        or (sub == "terminal" and sub2 in ORCA_TERMINAL_SUBS)
-        or (sub == "skills" and sub2 in ORCA_SKILLS_SUBS)
-    )
+    return sub in ("bot", "orchestration") or (sub in ORCA_SUBS and sub2 in ORCA_SUBS[sub])
 
 
 def is_allowlisted_gh(args):
