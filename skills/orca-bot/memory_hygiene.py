@@ -226,7 +226,7 @@ def run_cli(argv):
         else:
             print(_format_text(report))
         return 0
-    except HygieneError as exc:
+    except (HygieneError, OSError) as exc:
         if use_json:
             print(json.dumps({"ok": False, "mode": mode, "error": str(exc)}, indent=2))
         print("orca-bot memory-hygiene: %s" % exc, file=sys.stderr)
