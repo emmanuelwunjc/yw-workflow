@@ -205,6 +205,10 @@ The third is the one people skip. "Considered and rejected" and "never noticed"
 look identical later, and only one of them is fine. If a reviewer asks for
 something and you measured it and it cost too much, say so with the number.
 
+Relay review findings to the fixer as the reviewer's evidence (source path plus
+exact quote). The fixer re-reads the cited source before editing, and any
+coordinator claim in a fix brief carries its source line too.
+
 A finding that asks for a guard on work that belongs to a later ticket goes
 into that ticket's acceptance criteria. A guard protects only behavior that
 exists today. Written ahead of the code, it has nothing to fail against, and it
