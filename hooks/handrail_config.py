@@ -742,6 +742,14 @@ class Config:
         return "See `%s`." % self._policy_doc if self._policy_doc else ""
 
 
+def _warn_unknown_key(source_name, section, key):
+    """Warn once on stderr when a known config section has an unknown key."""
+    sys.stderr.write(
+        "handrail: %s [%s] has unknown key `%s`, ignoring it\n"
+        % (source_name, section, safe_path(key, limit=80))
+    )
+
+
 def load(cwd=None, ci=False):
     """Effective config for this run.
 
@@ -773,12 +781,18 @@ def load(cwd=None, ci=False):
     if not isinstance(user_rules, dict):
         raise ValueError("user [rules] must be a table")
     rules = dict(DEFAULTS)
-    rules.update({k: bool(v) for k, v in user_rules.items() if k in DEFAULTS})
+    for k, v in user_rules.items():
+        if k in DEFAULTS:
+            rules[k] = bool(v)
+        else:
+            _warn_unknown_key("user", "rules", k)
     repo_rules = repo.get("rules") or {}
     if isinstance(repo_rules, dict):
         for name, on in repo_rules.items():
             # The ratchet: a repo may enable, never disable.
-            if name in DEFAULTS and on:
+            if name not in DEFAULTS:
+                _warn_unknown_key("repo", "rules", name)
+            elif on:
                 rules[name] = True
     elif ci:
         raise ValueError("repo [rules] must be a table")
@@ -806,6 +820,8 @@ def load(cwd=None, ci=False):
             for key, val in sec.items():
                 if key in defaults:
                     values[section][key] = val
+                else:
+                    _warn_unknown_key(source_name, section, key)
 
     raw_doc = repo.get("policy_doc")
     doc, base = (raw_doc if isinstance(raw_doc, str) else None), root

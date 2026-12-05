@@ -7,6 +7,7 @@ and agy/harness.json (longest matching case-insensitive prefix wins).
 """
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -17,6 +18,7 @@ except Exception:  # a broken config module still leaves the defaults below
     handrail_config = None
 
 RULE = "context_handoff"
+MIN_WINDOW = 10000
 # The same values as handrail_config.VALUE_DEFAULTS, for a broken config
 # module. The input self-test checks the two match.
 DEFAULTS = {"first_percent": 30, "step_percent": 10, "grace_minutes": 15,
@@ -33,6 +35,16 @@ def _is_pos_int(val):
     return isinstance(val, int) and not isinstance(val, bool) and val > 0
 
 
+def _is_valid_window(val):
+    return _is_pos_int(val) and val >= MIN_WINDOW
+
+
+def _safe_key(key):
+    if handrail_config is not None:
+        return handrail_config.safe_path(key, limit=80)
+    return re.sub(r"[^A-Za-z0-9._/-]", "?", str(key))[:80]
+
+
 def _read_json_quiet(path):
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -47,7 +59,7 @@ def _agy_default_window():
     if env_win:
         try:
             parsed = int(env_win)
-            if parsed > 0:
+            if _is_valid_window(parsed):
                 return parsed
         except ValueError:
             pass
@@ -56,16 +68,23 @@ def _agy_default_window():
     doc = _read_json_quiet(harness_path)
     cfg = doc.get("context_handoff")
     win = cfg.get("antigravity_default_window") if isinstance(cfg, dict) else None
-    return win if _is_pos_int(win) else None
+    return win if _is_valid_window(win) else None
 
 
-def _merge_windows(target, raw):
-    """Merge valid positive-int {prefix: window} entries into target lowercased."""
-    if isinstance(raw, dict):
-        target.update(
-            (k.lower(), v) for k, v in raw.items()
-            if isinstance(k, str) and k and _is_pos_int(v)
-        )
+def _merge_windows(target, raw, warn=False):
+    """Merge valid {prefix: window} entries (>= MIN_WINDOW) into target lowercased."""
+    if not isinstance(raw, dict):
+        return
+    for k, v in raw.items():
+        if not isinstance(k, str) or not k:
+            continue
+        if _is_valid_window(v):
+            target[k.lower()] = v
+        elif warn and _is_pos_int(v):
+            sys.stderr.write(
+                "handrail: [context_handoff] window `%s` (%d) is below %d, "
+                "using default\n" % (_safe_key(k), v, MIN_WINDOW)
+            )
 
 
 def _load_agy_catalog_info():
@@ -105,7 +124,7 @@ def _load_agy_catalog_info():
                         mid = role_cfg.get("model")
                         if isinstance(mid, str) and mid:
                             agy_models.add(mid)
-                            if _is_pos_int(role_cfg.get("context_window")):
+                            if _is_valid_window(role_cfg.get("context_window")):
                                 windows.setdefault(mid.lower(), role_cfg["context_window"])
 
     agy_default = _agy_default_window()
@@ -130,9 +149,23 @@ def settings():
         out = dict(DEFAULTS)
         out["windows"] = windows
         return True, out
-    _merge_windows(windows, values["windows"])
-    out = {key: val if _is_pos_int(val) else DEFAULTS[key]
-           for key, val in values.items() if key != "windows"}
+    _merge_windows(windows, values["windows"], warn=True)
+    out = {}
+    for key, val in values.items():
+        if key == "windows":
+            continue
+        if key == "default_window":
+            if _is_valid_window(val):
+                out[key] = val
+            else:
+                if _is_pos_int(val):
+                    sys.stderr.write(
+                        "handrail: [context_handoff] default_window (%d) is "
+                        "below %d, using default\n" % (val, MIN_WINDOW)
+                    )
+                out[key] = DEFAULTS[key]
+        else:
+            out[key] = val if _is_pos_int(val) else DEFAULTS[key]
     for key in ("first_percent", "step_percent"):
         if out[key] > 100:
             out[key] = DEFAULTS[key]
@@ -144,12 +177,14 @@ def window(cfg, model):
     """The context window of this model: the longest matching prefix."""
     agy_windows, display_to_id = _load_agy_catalog_info()
     raw_default = cfg.get("default_window") if isinstance(cfg, dict) else None
-    default = raw_default if _is_pos_int(raw_default) else DEFAULTS["default_window"]
+    default = (raw_default if _is_valid_window(raw_default)
+               else DEFAULTS["default_window"])
     if isinstance(model, str):
         model = display_to_id.get(model, model)
     if not isinstance(model, str):
         return default
-    windows = dict(agy_windows)
+    windows = {k.lower(): v for k, v in DEFAULTS["windows"].items()}
+    windows.update(agy_windows)
     _merge_windows(windows, cfg.get("windows") if isinstance(cfg, dict) else None)
     lower = model.lower()
     keys = [k for k in windows if lower.startswith(k)]
