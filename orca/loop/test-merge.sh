@@ -130,4 +130,87 @@ FAKE_REPO=o/beta FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 bg "--project beta in the
 FAKE_REPO=o/beta FAKE_STALE=1 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "--project beta, pr_cap 0: one try" 1 "after 1 tries" --project beta
 run "two projects and no --project: exit 2" 2 "name one with --project"
 [ -e "$T/log" ] && { echo "FAIL gh called with two projects and no --project"; fail=1; }
+
+# Clone sync after merge (#362): fast-forward only on a clean base-branch clone, never touch
+# other branches, dirty trees, worktrees, or diverged history.
+g() { git -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+g init -q --bare -b main "$T/origin.git"
+g clone -q "$T/origin.git" "$T/clone"
+g -C "$T/clone" commit -q --allow-empty -m c1
+g -C "$T/clone" push -q origin main
+c1=$(g -C "$T/clone" rev-parse HEAD)
+# Push new commits from a separate seed clone so $T/clone lags behind origin/main.
+g clone -q "$T/origin.git" "$T/seed"
+g -C "$T/seed" commit -q --allow-empty -m c2
+g -C "$T/seed" push -q origin main
+c2=$(g -C "$T/seed" rev-parse HEAD)
+
+jq --arg d "$T/clone" '{projects: {alpha: (.projects.alpha + {git_dir: $d})}}' "$T/projects.json" > "$T/sync.json"
+export PROJECTS_JSON=$T/sync.json
+FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "clean main clone fast-forwards after merge" 0 "clone synced:"
+if [ "$(g -C "$T/clone" log -1 --format=%H)" != "$c2" ] || [ "$(g -C "$T/clone" rev-parse origin/main)" != "$c2" ]; then
+  echo "FAIL clean main clone did not fast-forward to origin/main ($c2)"; fail=1
+fi
+
+# Background mode also syncs the clean main clone and keeps FINAL: merged as the last line.
+g -C "$T/seed" commit -q --allow-empty -m c3
+g -C "$T/seed" push -q origin main
+c3=$(g -C "$T/seed" rev-parse HEAD)
+FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 bg "background merge syncs clean main clone" "^FINAL: merged #622"
+if ! grep -q "clone synced:" "$T/logs/merge-622.log" || [ "$(g -C "$T/clone" log -1 --format=%H)" != "$c3" ]; then
+  echo "FAIL background merge did not fast-forward clean main clone"; fail=1
+fi
+
+# Dirty working tree: skipped with one clear log line, local change preserved, merge still exits 0.
+g -C "$T/seed" commit -q --allow-empty -m c4
+g -C "$T/seed" push -q origin main
+c4=$(g -C "$T/seed" rev-parse HEAD)
+echo dirty > "$T/clone/untracked.txt"
+FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "dirty clone is skipped" 0 "clone sync skipped:.*has local changes"
+if [ "$(g -C "$T/clone" log -1 --format=%H)" != "$c3" ] || [ "$(cat "$T/clone/untracked.txt")" != dirty ]; then
+  echo "FAIL dirty clone was modified or updated"; fail=1
+fi
+rm "$T/clone/untracked.txt"
+
+# Non-main branch: skipped with one clear log line, HEAD stays on the other branch.
+g -C "$T/clone" checkout -qb feat/other
+FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "non-main branch is skipped" 0 "clone sync skipped:.*not main"
+if [ "$(g -C "$T/clone" symbolic-ref --short HEAD)" != feat/other ] || [ "$(g -C "$T/clone" log -1 --format=%H)" != "$c3" ]; then
+  echo "FAIL non-main branch clone was touched"; fail=1
+fi
+
+# Linked worktree on main: skipped and left untouched.
+g -C "$T/clone" worktree add -q "$T/wt" main
+jq --arg d "$T/wt" '{projects: {alpha: (.projects.alpha + {git_dir: $d})}}' "$T/projects.json" > "$T/sync-wt.json"
+PROJECTS_JSON=$T/sync-wt.json FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+  run "linked worktree on main is skipped" 0 "clone sync skipped:.*worktree"
+if [ "$(g -C "$T/wt" log -1 --format=%H)" != "$c3" ]; then
+  echo "FAIL linked worktree was updated"; fail=1
+fi
+g -C "$T/clone" worktree remove -f "$T/wt"
+
+# Diverged local main: fast-forward fails cleanly, emits one clear log line, merge still exits 0.
+g -C "$T/clone" checkout -q main
+g -C "$T/clone" commit -q --allow-empty -m local1
+local1=$(g -C "$T/clone" rev-parse HEAD)
+FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "diverged main is skipped" 0 "clone sync skipped:.*could not fast-forward"
+if [ "$(g -C "$T/clone" log -1 --format=%H)" != "$local1" ]; then
+  echo "FAIL diverged main was altered"; fail=1
+fi
+
+# Configured non-main base branch (e.g. trunk): fast-forwards trunk cleanly.
+g -C "$T/seed" checkout -qb trunk
+g -C "$T/seed" commit -q --allow-empty -m t1
+g -C "$T/seed" push -q origin trunk
+g -C "$T/clone" fetch -q origin trunk
+g -C "$T/clone" checkout -q -b trunk origin/trunk
+g -C "$T/seed" commit -q --allow-empty -m t2
+g -C "$T/seed" push -q origin trunk
+t2=$(g -C "$T/seed" rev-parse HEAD)
+jq --arg d "$T/clone" '{projects: {alpha: (.projects.alpha + {git_dir: $d, base: "trunk"})}}' "$T/projects.json" > "$T/sync-base.json"
+PROJECTS_JSON=$T/sync-base.json FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+  run "configured base branch fast-forwards" 0 "clone synced:.*(trunk at"
+if [ "$(g -C "$T/clone" log -1 --format=%H)" != "$t2" ]; then
+  echo "FAIL configured base branch trunk did not fast-forward"; fail=1
+fi
 exit $fail
