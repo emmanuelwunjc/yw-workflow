@@ -17,8 +17,9 @@ RULE 1 - AskUserQuestion for interview-style questions (CLAUDE.md section 6)
     Two layers counter that:
       remind -> re-inject the rule at the SAME recency as the skill text.
       check  -> refuse to end the turn if a grill-mode turn still asked in prose.
-    The check skips a "?" in code (ticket 303). Grill mode ends at the first
-    grill-mode turn that asks no question (ticket 319, see check).
+    The check skips a "?" in code (ticket 303) and a "?" starting a URL query
+    (ticket 308). Grill mode ends at the first grill-mode turn that asks no
+    question (ticket 319, see check).
     A prior attempt to fix this with a memory file failed twice over: memory is
     advisory, and that one was scoped to a single project so it never loaded
     elsewhere. Hence a global hook.
@@ -53,7 +54,6 @@ SAFETY
 import json
 import re
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -61,6 +61,30 @@ try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
     handrail_config = None
+
+import claude_md_negation as _negation_mod  # noqa: E402
+from claude_md_negation import NEGATION_PATTERNS  # noqa: E402
+from claude_md_prose import (  # noqa: E402
+    ASKUSER_PROBLEM,
+    EM_DASH,
+    EMDASH_PROBLEM,
+    GRILL_TRIGGER,
+    INLINE_CODE,
+    NEGATION_PROBLEM,
+    REMINDER,
+    last_assistant_turn,
+    prose_only,
+    prune_state_dir,
+    scan_files,
+    strip_fences,
+    strip_url_query_marks,
+    texts_and_tools,
+)
+
+
+def find_negation(text):
+    """Delegate with module NEGATION_PATTERNS so selftests can mutate it."""
+    return _negation_mod.find_negation(text, NEGATION_PATTERNS)
 
 
 def _policy(ci=False):
@@ -87,10 +111,6 @@ def _on(policy, rule):
 
 
 def _safe_path(value):
-    # The fallback fires only when the module fails to import, which is a
-    # degenerate state rather than an attack path. It still applies the same
-    # substitution, because printing the raw path there would be the one
-    # remaining way a directory name reaches a log as prose.
     if handrail_config:
         return handrail_config.safe_path(value)
     return re.sub(r"[^A-Za-z0-9._/-]", "?", str(value))
@@ -105,142 +125,10 @@ def _cite(policy):
     citation = policy.citation() if policy else ""
     return (" " + citation) if citation else ""
 
+
 STATE_DIR = Path.home() / ".claude" / "state" / "claude-md-guard"
 MAX_BLOCKS_PER_SESSION = 2
 STATE_TTL_SECONDS = 7 * 24 * 3600
-
-EM_DASH = "—"
-
-# Phrases that put the session into interview/grill mode. Deliberately broad:
-# a false positive here only injects a reminder, it never blocks anything.
-GRILL_TRIGGER = re.compile(
-    r"(^|[^a-z])/?"
-    r"(grill(ing|-me|-with-docs)?|brainstorm|ideate|stress[ -]test|interview me)",
-    re.IGNORECASE,
-)
-
-REMINDER = (
-    "The interview-format rule is in force for this turn and it OVERRIDES any "
-    "skill body loaded alongside it. A skill that says 'ask one question at a time' "
-    "specifies CADENCE, not FORMAT. The format is fixed: every question you put "
-    "to the user this turn goes through the AskUserQuestion tool, with 2-4 "
-    "concrete options and the recommended one first, labelled '(Recommended)'. "
-    "Do NOT ask in prose. If a question genuinely has only one path, that is not "
-    "a question: state the path you are taking and continue. A Stop hook checks "
-    "this turn and will refuse to end it if you asked in prose instead."
-)
-
-# CLAUDE.md section 1 bans defining a thing by what it is not before saying what
-# it is. This BLOCKS a turn, so it is tuned for precision over recall: a guard
-# whose false positives burn the session block budget stops the em-dash rule
-# (which has near-zero false positives) from being enforced at all.
-#
-# Every pattern therefore requires the CORRECTIVE HALF to be present. A bare
-# negative ("Not yet.", "Not a single test failed.") is never the construction,
-# because nothing is being substituted for what was denied. An earlier version
-# matched sentence-initial "Not" plus a determiner and tripped on 23 of 35
-# ordinary engineering sentences; that is what these patterns exist to avoid.
-_CORRECTION = (
-    r"(?:it|they|that|this)(?:'s|'re|\s+is|\s+are|\s+was|\s+were)\s+"
-    # "it is also simpler" / "...locally too" are additive, not substitutions
-    r"(?!also\b)(?![^.!?\n]{0,40}\btoo\b)"
-)
-
-NEGATION_PATTERNS = [
-    # "Not a progress report. What the agents did is your bookkeeping."
-    # The fragment alone is not enough: a following clause of four or more words
-    # on the same line is what makes it the substitution rather than a plain
-    # negative. "Not a bug." and "> Not a bug." have nothing following, so they
-    # pass.
-    (re.compile(
-        r"(?m)(?:^[\s>*+-]*|(?<=[.!?] ))"
-        # same line only: \s would cross into the next list item, making an
-        # unrelated bullet look like the restatement.
-        r"Not\s+(?:a|an|the)\s+[^.!?\n]{2,70}\.[ \t]+"
-        # ponytail: opener blacklist, not a parser. A following clause starting
-        # with an imperative or a participle ("Filed as issue #42", "Set FOO=1")
-        # is a separate fact rather than a restatement. Widen the list if a real
-        # miss shows up.
-        r"(?!(?:[A-Z]\w*ed|Set|Run|Use|See|Add|Try|Check|Do|Go|Make|Write|Fix"
-        r"|Ship|Keep|Open|Send|Prefer|Leave|Pick|Skip|Drop|Read|Start|Stop"
-        r"|Treat|Put|File|Note|Merge|Land)\b)"
-        r"(?:\S+\s+){3,}\S"
-    ), 'a "Not X. Y." substitution'),
-    # "Not a review of the branch, but a read of the diff."
-    # "only" is excluded: "Not only did the build pass, but coverage rose" is
-    # the additive construction, which is fine.
-    (re.compile(
-        r"(?im)(?:^[\s>*+-]*|(?<=[.!?] ))"
-        r"Not\s+(?:a|an|the|just|simply|merely)\s+[^.!?\n]{2,90},\s*but\s+"
-        # The sentence anchor above is what does the work here: the rhetorical
-        # form opens a sentence. The auxiliary blacklist and the determiner
-        # below only catch the easiest independent clauses, and a lexical verb
-        # ("but the reviewer asked for it anyway") still gets through. That
-        # residue is recorded in the self-test rather than papered over.
-        r"(?![^.!?\n]{0,45}\b(?:is|are|was|were|has|have|had|do|does|did|can|will"
-        r"|would|should|could|may|might|must|please|let)\b)"
-        r"(?:a|an|the)\s+\w+"
-    ), 'a "Not X, but Y" pair'),
-    # "It's not just X, it's Y" anywhere in the sentence. The "also" exclusion
-    # keeps "Not only is the parser faster, it is also simpler" out.
-    (re.compile(
-        r"(?i)\bnot\s+(?:just|only|simply|merely)\s+[^.!?\n]{1,80}[,;.]\s*"
-        + _CORRECTION
-    ), 'an "It\'s not just X, it\'s Y" pair'),
-    # "This is not documentation, it is a contract."
-    (re.compile(
-        r"(?im)(?:^[\s>*+-]*|"
-        # "e.g. " and "i.e. " end in a dot without ending a sentence, so they
-        # would otherwise manufacture an anchor mid-sentence. A single-word
-        # abbreviation ("No. 3") is rarer and left alone.
-        r"(?<![A-Za-z]\.[A-Za-z]\. )(?<=[.!?] ))"
-        # a subordinating conjunction makes the negation a CONDITION and the
-        # "it is a ..." its consequence, with nothing substituted:
-        # "If the value is not present in the cache, it is a miss."
-        r"(?!(?:if|when|where|unless|because|since|whenever|while|as|until"
-        r"|after|before|though|although)\b)"
-        r"[^.!?\n]{0,80}?\b(?:is|are|was|were)\s+not\b[^.!?\n]{1,70}[,;]\s*"
-        + _CORRECTION + r"(?:a|an|the)\s+\w+"
-    ), 'an "X is not A, it is B" pair'),
-    # "X isn't about A, it's about B"
-    (re.compile(
-        r"(?i)\b(?:isn't|is not|aren't|are not|wasn't|was not|'s not|'re not)"
-        r"\s+about\b"
-        r"[^.!?\n]{0,70}[.,;]\s*(?:it|they|that)(?:'s|'re|\s+is|\s+are)\s+about\b"
-    ), 'an "X isn\'t about A, it\'s about B" pair'),
-    # "Less ceremony, more shipping" / "less about ceremony and more about
-    # shipping". "than" is excluded so "Less than 5, more than 2" passes.
-    (re.compile(
-        r"(?im)"
-        # "less about ceremony and more about shipping", anywhere
-        r"\bless\s+about\s+\w+[^.!?\n]{0,50}\s+and\s+more\s+about\b"
-        # "less a framework, more a convention": the determiner marks a
-        # substituted noun rather than a comparison, so it holds mid-sentence.
-        r"|\bless\s+(?:a|an|as\s+a)\s+\w+[^.!?\n]{0,40},\s*more\s+(?!than\b)\w+"
-        # "Less ceremony, more shipping." Bare adjectives ("less risky, more
-        # work") are an ordinary comparison mid-sentence, so this form counts
-        # only when it opens the sentence, which is where the rhetoric lives.
-        r"|(?:^[\s>*+-]*|(?<=[.!?] ))Less\s+(?!than\b)\w+[^.!?\n]{0,40},"
-        r"\s*more\s+(?!than\b)\w+"
-    ), 'a "Less X, more Y" pair'),
-]
-
-
-def find_negation(text):
-    """Return (label, quote) for the first banned construction, or None.
-
-    Emphasis markers are stripped first so `**Not a backlog.**` is seen the same
-    as the bare sentence; without this the bolded form (the common one) escapes.
-    """
-    flat = text.replace("**", "").replace("*", "").replace("_", "")
-    for pattern, label in NEGATION_PATTERNS:
-        hit = pattern.search(flat)
-        if hit:
-            return label, hit.group(0).strip()[:90]
-    return None
-
-
-INLINE_CODE = re.compile(r"`[^`\n]*`")
 
 
 def read_input():
@@ -253,21 +141,6 @@ def read_input():
 def state_file(session_id, name):
     return STATE_DIR / f"{session_id}.{name}"
 
-
-def prune_state():
-    """Keep the state dir from growing without bound. Best-effort only."""
-    try:
-        cutoff = time.time() - STATE_TTL_SECONDS
-        for path in STATE_DIR.glob("*"):
-            if path.is_file() and path.stat().st_mtime < cutoff:
-                path.unlink()
-    except OSError:
-        pass
-
-
-# ---------------------------------------------------------------------------
-# remind (UserPromptSubmit)
-# ---------------------------------------------------------------------------
 
 def remind(data):
     prompt = data.get("prompt") or ""
@@ -283,7 +156,7 @@ def remind(data):
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         state_file(session_id, "grill").write_text("1")
-        prune_state()
+        prune_state_dir(STATE_DIR, STATE_TTL_SECONDS)
     except OSError:
         pass  # reminder still worth injecting even if the flag write fails
 
@@ -293,126 +166,6 @@ def remind(data):
             "additionalContext": REMINDER,
         }
     }
-
-
-# ---------------------------------------------------------------------------
-# check (Stop)
-# ---------------------------------------------------------------------------
-
-def last_assistant_turn(transcript_path):
-    """Assistant messages since the last real user message.
-
-    Walks the JSONL transcript backwards. A user entry whose content is purely
-    tool_result blocks is part of the SAME turn (it is the harness feeding tool
-    output back), so it does not terminate the walk.
-    """
-    entries = []
-    try:
-        with open(transcript_path, encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entries.append(json.loads(line))
-                except ValueError:
-                    continue
-    except OSError:
-        return []
-
-    turn = []
-    for entry in reversed(entries):
-        message = entry.get("message") or {}
-        role = message.get("role") or entry.get("type")
-        if role == "assistant":
-            turn.append(message)
-        elif role == "user":
-            content = message.get("content")
-            is_tool_output = (
-                isinstance(content, list)
-                and content
-                and all(
-                    isinstance(block, dict) and block.get("type") == "tool_result"
-                    for block in content
-                )
-            )
-            if is_tool_output:
-                continue
-            break
-    turn.reverse()
-    return turn
-
-
-def texts_and_tools(turn):
-    texts, tools = [], set()
-    for message in turn:
-        content = message.get("content")
-        if isinstance(content, str):
-            texts.append(content)
-            continue
-        for block in content or []:
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "text":
-                texts.append(block.get("text") or "")
-            elif block.get("type") == "tool_use":
-                tools.add(block.get("name") or "")
-    return texts, tools
-
-
-def strip_fences(text):
-    """Drop fenced code blocks, toggling on fence lines rather than regex pairs.
-
-    A non-greedy ```...``` pairs the first opener with the first closer, so a
-    fence nested inside another (a markdown block quoting a python one) leaks
-    its middle back into the prose and can block a turn on quoted source.
-    """
-    out, held, fence, fence_char, fence_quoted = [], [], 0, "", False
-    for line in text.split("\n"):
-        stripped = line.lstrip()
-        quoted = stripped.startswith(">")
-        # A fenced block inside a blockquote is still a fenced block, so the
-        # quote markers come off before the marker is measured. Only while the
-        # block ITSELF is quoted, though: inside an ordinary fence a leading ">"
-        # is literal content, and stripping it there let a quoted markdown
-        # sample close its own container early and leak the rest as prose.
-        # Remembering the fence's quoted-ness is what makes this work. A plain
-        # `if not fence` guard does not: the closing "> ```" then goes
-        # unrecognised, the fence never closes, and the unterminated-fence
-        # recovery hands the whole block back as prose.
-        if not fence or fence_quoted:
-            while stripped.startswith(">"):
-                stripped = stripped[1:].lstrip()
-        marker = "`" if stripped.startswith("`") else "~"
-        ticks = len(stripped) - len(stripped.lstrip(marker))
-        if ticks >= 3:
-            if not fence:
-                fence, fence_char, held, fence_quoted = ticks, marker, [], quoted
-                continue
-            # markdown closes a fence only with one at least as long, which is
-            # how a longer outer fence can legally wrap a shorter inner one.
-            if marker == fence_char and ticks >= fence:
-                fence, held = 0, []
-                continue
-        if fence:
-            held.append(line)
-        else:
-            out.append(line)
-    # A fence that never closes is a truncated block, not a licence to skip the
-    # rest of the document. Put those lines back rather than turning both rules
-    # off for the turn with no signal.
-    return "\n".join(out + held)
-
-
-def prose_only(text):
-    """Strip code, so a quoted em-dash (rule 2) or a "?" in code (rule 1) is
-    not scanned as prose.
-
-    ponytail: fenced and inline code only. A 4-space-indented code block is
-    still scanned as prose, so quoting a diff that way can block a turn.
-    Assistant turns almost always use fences; widen this if that stops holding.
-    """
-    return INLINE_CODE.sub("", strip_fences(text))
 
 
 def check(data):
@@ -446,20 +199,13 @@ def check(data):
     # spend the em-dash rule's slots, so one wrong negation block could switch
     # off a near-zero-false-positive literal match for the rest of the session.
     spent = {rule: budget(rule) for rule in ("emdash", "negation", "askuser")}
-
-    problems = []
-    charged = []
-
+    problems, charged = [], []
     prose = prose_only("\n".join(texts))
 
     if (_on(policy, "em_dash") and EM_DASH in prose
             and spent["emdash"][1] < MAX_BLOCKS_PER_SESSION):
         charged.append("emdash")
-        problems.append(
-            "You used an em-dash." + _cite(policy) + " Rewrite the offending "
-            "sentences using periods, colons, or parentheses, then send the "
-            "corrected response. Do not acknowledge this in the response body."
-        )
+        problems.append(EMDASH_PROBLEM % _cite(policy))
 
     negation = (find_negation(prose)
                 if _on(policy, "negation")
@@ -467,23 +213,17 @@ def check(data):
     if negation:
         charged.append("negation")
         label, quote = negation
-        problems.append(
-            "You used " + label + ", here: \"" + quote + "\"." + _cite(policy) +
-            " Never define a thing by what it is not before saying what it "
-            "is. State the positive claim once and stop. Rewrite that sentence "
-            "and send the corrected response. Do not acknowledge this in the "
-            "response body."
-        )
+        problems.append(NEGATION_PROBLEM % (label, quote, _cite(policy)))
 
     # Ticket 319: grill mode ends at the first grill-mode turn that asks no
     # question, through the tool or in prose. A grill asks every turn, so its
     # turn 2 (the owner answers "A", the next question follows) stays checked.
-    # Before, the flag lasted the whole session, and in a long Orca bot Home
-    # Chat it blocked replies days after the grill (ticket 303).
+    # URL-query "?" replacement runs before the 400-char tail slice so a long
+    # URL spanning the boundary keeps its scheme and does not false-block.
     grill_flag = state_file(session_id, "grill")
     if (_on(policy, "ask_user_question") and grill_flag.exists()
             and "AskUserQuestion" not in tools):
-        tail = prose_only(texts[-1]).strip()[-400:]
+        tail = strip_url_query_marks(prose_only(texts[-1])).strip()[-400:]
         if "?" not in tail:
             try:
                 grill_flag.unlink()
@@ -491,15 +231,7 @@ def check(data):
                 pass
         elif spent["askuser"][1] < MAX_BLOCKS_PER_SESSION:
             charged.append("askuser")
-            problems.append(
-                "This is a grilling/interview turn and you ended it by "
-                "asking the user a question in prose, without "
-                "calling AskUserQuestion. Re-ask that same question through the "
-                "AskUserQuestion tool: 2-4 concrete options, recommended one "
-                "first and labelled '(Recommended)'. If it truly has one path, "
-                "state the path and continue instead of asking."
-                + _cite(policy)
-            )
+            problems.append(ASKUSER_PROBLEM % _cite(policy))
 
     if not problems:
         return {}
@@ -516,45 +248,7 @@ def check(data):
 
 
 def scan(paths):
-    """CI mode: apply the prose rules to files instead of a transcript.
-
-    The hook rules run against one assistant turn held in memory. In CI there is
-    no transcript, so the same two pure checks (em-dash, negation) run over the
-    text of each file. Code is stripped first by the same prose_only() the hook
-    uses, so a fenced sample containing an em-dash stays legal here too.
-
-    ponytail: reports the offending quote, not a line number. find_negation()
-    matches against text with emphasis markers removed, so the quote does not
-    map back to a raw file offset without re-deriving it. Grepping the quote
-    finds it. Add positions if annotations ever need them.
-
-    Returns the number of files with at least one finding.
-    """
-    bad = 0
-    for name in paths:
-        try:
-            text = Path(name).read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            # A path that cannot be read is a broken invocation, not a pass.
-            # Sanitised like every other repo-controlled string: this lands in a
-            # CI log rather than a block reason, and it is the same class.
-            print("%s: cannot read (%s)" % (_safe_path(name),
-                                            _safe_error(exc)), file=sys.stderr)
-            bad += 1
-            continue
-        prose = prose_only(text)
-        found = []
-        if EM_DASH in prose:
-            found.append("em-dash")
-        negation = find_negation(prose)
-        if negation:
-            label, quote = negation
-            found.append('%s: "%s"' % (label, quote))
-        if found:
-            bad += 1
-            for f in found:
-                print("%s: %s" % (_safe_path(name), f), file=sys.stderr)
-    return bad
+    return scan_files(paths, _safe_path, _safe_error, find_negation)
 
 
 def main():
