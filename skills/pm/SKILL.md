@@ -188,16 +188,25 @@ hooks.
 1. Load Orca's own guide once: `orca skills get orchestration`. Follow it for
    the commands. It changes with each Orca release, so it is not copied here.
 2. Start each worker in the PM's folder, then end the turn. Orca wakes the PM.
-   Each start names `--model sonnet`, builders and reviewers alike, because
-   workers run on Sonnet whatever the default model is (owner, 2026-12-02).
-   Each worker is a CLI terminal. Make the terminal first, then start the
-   worker in it with the `outcome.handle` of the result (a `term_` handle).
-   The hook `model-rule.py` blocks a `worker-start` with no `--terminal`.
-   The quoted `'SPEC'` keeps every `$`, backtick and backslash of the spec as
-   written:
+   Each worker runs as a CLI terminal using the active model preset
+   (`tools/yw_models.py`). Run `yw-models flags worker` (or
+   `yw-models flags reviewer` for a reviewer) first as its own step. Pass the
+   printed literal `--agent`, `--model`, optional `--effort`, and
+   `--surface terminal` flags directly to `orca agent launch --worktree current --json`
+   (avoid `$(...)` shell command substitution because `hooks/model-rule.py`
+   checks commands before expansion). Verify `outcome.handle` in the JSON
+   output starts with `term_` before running `orca orchestration worker-start --terminal <term_ handle>`.
+   Never pass `--agent`, `--model`, or `--effort` alongside `--terminal`, and
+   never call `worker-start` without `--terminal` (which `hooks/model-rule.py`
+   blocks). The quoted `'SPEC'` keeps every `$`, backtick and backslash of the
+   spec as written:
 
    ```bash
-   orca agent launch --agent claude --model sonnet --surface terminal --worktree current --json
+   yw-models flags worker
+   ```
+
+   ```bash
+   orca agent launch <literal --agent --model [--effort] --surface terminal flags> --worktree current --json
    ```
 
    ```bash
