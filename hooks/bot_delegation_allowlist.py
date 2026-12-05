@@ -15,7 +15,7 @@ GH_COORD_SUBS = {
     "label": frozenset({"list"}),
 }
 PIPE_FILTER_CMDS = frozenset(
-    "head tail wc nl grep egrep fgrep rg jq yq sed awk sort uniq cut tr cat less more".split()
+    "head tail wc nl grep egrep fgrep rg jq uniq cut tr cat less more".split()
 )
 
 
@@ -86,13 +86,18 @@ def is_lexical_bot_skill(raw_path, bot_dir, base_cwd, only_skills=False):
                     continue
             except OSError:
                 continue
-            # Reject '..' inside or after the skill prefix so symlinks cannot escape.
+            # Reject '..' inside or after the first matched skill prefix so symlinks cannot escape.
             if ".." in raw_parts:
-                try:
-                    s_idx = max(i for i, part in enumerate(raw_parts) if part == "skills")
-                except ValueError:
-                    return False
-                if any(p == ".." for p in raw_parts[s_idx + 1:]):
+                s_idx = next(
+                    (i for i in range(len(raw_parts) - slen + 1) if raw_parts[i : i + slen] == sub),
+                    None,
+                )
+                if s_idx is None:
+                    s_idx = next((i for i, part in enumerate(raw_parts) if part == "skills"), None)
+                    step = 1
+                else:
+                    step = slen
+                if s_idx is None or any(p == ".." for p in raw_parts[s_idx + step:]):
                     return False
             return True
     return False
@@ -130,7 +135,8 @@ def is_allowlisted_skill_read(raw_path, resolved, bot_dir, base_cwd):
     if is_lexical_bot_skill(raw_path, bot_dir, base_cwd):
         return (
             _is_under(resolved, bot_dir)
-            or _is_under(resolved, yw_root)
+            or _is_under(resolved, yw_root / "skills")
+            or _is_under(resolved, yw_root / "orca" / "loop")
             or any(_is_under(resolved, root) for root in _skill_install_roots())
             or _is_orca_resource_skill(resolved)
         )
@@ -154,7 +160,11 @@ def is_allowlisted_script(raw_arg, base_cwd, bot_dir, resolve_path):
     if res is not None and _is_under(res, yw_loop) and res != yw_loop:
         return True
     if is_lexical_bot_skill(raw_arg, bot_dir, base_cwd, only_skills=True):
-        return res is not None and (_is_under(res, bot_dir) or _is_under(res, yw_root))
+        return res is not None and (
+            _is_under(res, bot_dir)
+            or _is_under(res, yw_root / "skills")
+            or _is_under(res, yw_loop)
+        )
     return False
 
 
@@ -256,3 +266,34 @@ def classify_read_cmd(args, seg_cwd, bot_dir, resolve_path, is_read_allow, out_a
     ):
         return "allowlist"
     return "other"
+
+
+def mutating_write_targets(base, args):
+    """Return write target paths for yq -i or sort -o, or None when read-only."""
+    if base == "yq":
+        for a in args:
+            if a == "--":
+                break
+            if a in ("-i", "--inplace", "--in-place") or (a.startswith("-") and not a.startswith("--") and "i" in a[1:]):
+                return [x for x in args if not x.startswith("-")]
+        return None
+    if base != "sort":
+        return None
+    targets, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            break
+        if a in ("-o", "--output") and i + 1 < len(args):
+            targets.append(args[i + 1])
+            i += 2
+        elif a.startswith("--output="):
+            targets.append(a.split("=", 1)[1])
+            i += 1
+        elif a.startswith("-") and not a.startswith("--") and "o" in a[1:]:
+            after = a.split("o", 1)[1]
+            targets.append(after if after else (args[i + 1] if i + 1 < len(args) else ""))
+            i += 1 if after else 2
+        else:
+            i += 1
+    return [t for t in targets if t] or None

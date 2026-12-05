@@ -11,12 +11,12 @@ from pathlib import Path
 from bot_delegation_allowlist import expand_path_text, is_allowlisted_skill_read
 from bot_delegation_shell import analyze_shell
 
-SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n", "(", ")"})
+SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n", "(", ")", "<(", ">("})
 OUT_REDIRS = frozenset({">", ">>", ">|", "&>", "&>>", "<>"})
 
 
 def extract_subshells(text):
-    """Yield bodies inside $(...) and backticks outside single quotes."""
+    """Yield bodies inside $(...), <(...), >(...), and backticks."""
     i, n, quote = 0, len(text), None
     while i < n:
         ch = text[i]
@@ -28,7 +28,7 @@ def extract_subshells(text):
         elif ch in ('"', "'"):
             quote = ch if quote is None else (None if quote == ch else quote)
             i += 1
-        elif text.startswith("$(", i):
+        elif text.startswith("$(", i) or (quote is None and text.startswith(("<(", ">("), i)):
             start, depth, q2, j = i + 2, 1, None, i + 2
             while j < n and depth > 0:
                 c2 = text[j]

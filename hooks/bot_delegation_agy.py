@@ -88,8 +88,10 @@ def _verify_agy_transcript_subagent(data, app_data_dir, session_id):
                         parent_logs = brain_root / m.group(1) / ".system_generated" / "logs"
                         for name in ("transcript.jsonl", "transcript_full.jsonl"):
                             pt = parent_logs / name
-                            if pt.is_file() and session_id in pt.read_text(encoding="utf-8", errors="replace"):
-                                return True
+                            if pt.is_file():
+                                with open(pt, encoding="utf-8", errors="replace") as pfh:
+                                    if any(session_id in line for line in pfh):
+                                        return True
     except OSError:
         return False
     return False

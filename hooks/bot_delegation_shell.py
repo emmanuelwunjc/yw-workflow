@@ -7,6 +7,7 @@ from pathlib import Path
 from bot_delegation_allowlist import (
     PIPE_FILTER_CMDS, classify_read_cmd, is_allowlisted_gh,
     is_allowlisted_orca, is_allowlisted_script, is_safe_pipe_filter,
+    mutating_write_targets,
 )
 
 ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::-[^}]*)?\}?$")
@@ -254,9 +255,10 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
             all_allow, prev_piped_allow = False, False
             continue
 
-        is_mut = base in MUTATING_CMDS or (base == "sed" and _has_in_place_flag(args)) or (base == "perl" and _has_in_place_flag(args, True))
+        extra_mut = mutating_write_targets(base, args)
+        is_mut = extra_mut is not None or base in MUTATING_CMDS or (base == "sed" and _has_in_place_flag(args)) or (base == "perl" and _has_in_place_flag(args, True))
         if is_mut:
-            paths = [a for a in args if not a.startswith("-")]
+            paths = extra_mut if extra_mut is not None else [a for a in args if not a.startswith("-")]
             if base == "cp":
                 t_dirs = [args[j + 1] for j, a in enumerate(args[:-1]) if a == "-t"]
                 dests = t_dirs or (paths[-1:] if len(paths) >= 2 else paths)
