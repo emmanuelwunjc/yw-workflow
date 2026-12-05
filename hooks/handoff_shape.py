@@ -5,7 +5,8 @@ handoff-freshness.py asks this on Stop and at SessionStart (issue #117). The
 owner decided on 2026-09-16 that pointing a fresh agent at docs/HANDOFF.md is
 the whole prompt, and its Start here block sends the session on to the repo's
 free work check. That works only if the file has the shape the
-skill describes. shape_problems() returns one string per problem:
+skill describes. shape_checks() returns (problems, skipped), where each list
+holds one string per finding, and shape_problems() returns both combined:
   - docs/HANDOFF.md has no "## Start here" line
   - its Start here block does not open with the block in the plugin's
     skills/handoff/SKILL.md (issue #118). The block runs from the
@@ -94,30 +95,31 @@ def plugin_block() -> list[str] | None:
     return block or None
 
 
-def drift_problems(lines: list[str]) -> list[str]:
-    """The repo's block must open with the plugin's, line for line. Lines after
-    the plugin's last line are the repo's own, e.g. what the repo is."""
+def drift_problems(lines: list[str]) -> tuple[list[str], list[str]]:
+    """(problems, skipped): the repo's block must open with the plugin's, line
+    for line. Lines after the plugin's last line are the repo's own, e.g. what
+    the repo is."""
     if not any(ln.strip() == START_HERE for ln in lines):
-        return []  # shape_problems already warns that the line is missing
+        return [], []  # shape_checks already warns that the line is missing
     want = plugin_block()
     if want is None:
-        return [f"cannot read the plugin's `{START_HERE}` block at {SKILL}, "
-                f"so the drift check did not run."]
+        return [], [f"cannot read the plugin's `{START_HERE}` block at {SKILL}, "
+                    f"so the drift check did not run."]
     have = trimmed(block_lines(lines))
     end = "(the block ends here)"
     if not have:  # trimmed() drops blank lines at the end, so blank is empty
         first = next((ln for ln in want if ln), "")
         return [f"{HANDOFF}'s `{START_HERE}` block differs from the plugin's: "
                 f"it is empty. Paste the current block from {SKILL}.\n"
-                f"  this file: {end}\n  plugin:    {first}"]
+                f"  this file: {end}\n  plugin:    {first}"], []
     for i, theirs in enumerate(want):
         mine = have[i][1] if i < len(have) else end
         if mine != theirs:
             n = have[i][0] if i < len(have) else have[-1][0] + 1
             return [f"{HANDOFF}'s `{START_HERE}` block differs from the plugin's, "
                     f"first at line {n}. Paste the current block from {SKILL}.\n"
-                    f"  this file: {mine}\n  plugin:    {theirs}"]
-    return []
+                    f"  this file: {mine}\n  plugin:    {theirs}"], []
+    return [], []
 
 
 ADR_DIR = "docs/adr"
@@ -227,9 +229,9 @@ def path_problems(top: str) -> list[str]:
                        for rel, n, path in found if path not in skip]
 
 
-def shape_problems(top: str) -> list[str]:
-    """Each string is one warning; empty means the handoff has the right shape."""
-    problems = []
+def shape_checks(top: str) -> tuple[list[str], list[str]]:
+    """(problems, skipped): real shape problems and checks that could not run."""
+    problems, skipped = [], []
     lines = None
     handoff = os.path.join(top, HANDOFF)
     try:
@@ -238,15 +240,17 @@ def shape_problems(top: str) -> list[str]:
     except (FileNotFoundError, NotADirectoryError):
         pass
     except OSError as exc:
-        problems.append(f"cannot read {HANDOFF} at {handoff} ({exc.strerror}), "
-                        f"so its shape checks did not run. Fix its permissions.")
+        skipped.append(f"cannot read {HANDOFF} at {handoff} ({exc.strerror}), "
+                       f"so its shape checks did not run. Fix its permissions.")
     if lines is not None:
         if not any(ln.strip() == START_HERE for ln in lines):
             problems.append(
                 f"{HANDOFF} has no `{START_HERE}` line. A fresh session starts from "
                 f"that block, which sends it to the free work check, so paste "
                 f"the Start here block at the top, above everything else.")
-        problems += drift_problems(lines)
+        drift, drift_skipped = drift_problems(lines)
+        problems += drift
+        skipped += drift_skipped
         head = "\n".join(lines[:PREAMBLE_LINES]).lower()
         hit = next((p for p in OLD_PREAMBLE if p in head), None)
         if hit:
@@ -257,8 +261,9 @@ def shape_problems(top: str) -> list[str]:
     try:
         tracked = git("-C", top, "ls-files", "-z", check=True).split("\0")
     except RuntimeError as exc:
-        return problems + [f"git cannot list the tracked files, so the check for "
-                           f"handoff files outside docs/ did not run: {exc}"]
+        skipped.append(f"git cannot list the tracked files, so the check for "
+                       f"handoff files outside docs/ did not run: {exc}")
+        return problems, skipped
     stray = [f for f in tracked
              if "handoff" in os.path.basename(f).lower()
              and f.lower().endswith(".md")
@@ -267,4 +272,10 @@ def shape_problems(top: str) -> list[str]:
         problems.append(
             f"handoff-named files tracked outside docs/: {', '.join(sorted(stray))}. "
             f"The one handoff lives at {HANDOFF}. Fold these into it and delete them.")
-    return problems
+    return problems, skipped
+
+
+def shape_problems(top: str) -> list[str]:
+    """Each string is one warning; empty means the handoff has the right shape."""
+    problems, skipped = shape_checks(top)
+    return problems + skipped
