@@ -81,7 +81,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
-    from handoff_touch import HANDOFF, git, handoff_policy, touched_since
+    from handoff_touch import HANDOFF, git, handoff_policy, merge_block_reason, touched_since, unhanded_off_merge
     from handoff_shape import START_HERE, path_problems, shape_checks
     from handoff_sent import send_once
 except Exception:  # a missing or broken helper: no check, and never a crash
@@ -216,6 +216,9 @@ def main() -> None:
     # already keeps the turn going, say nothing, so this never loops.
     if data.get("stop_hook_active"):
         sys.exit(0)
+    if freshness_on and unhanded_off_merge(data.get("transcript_path") or data.get("transcriptPath"), HANDOFF_BRANCH_PREFIX):
+        print(json.dumps({"decision": "block", "reason": merge_block_reason(handoff_path, HANDOFF_BRANCH_PREFIX)}))
+        sys.exit(0)
     keyed = ([(f"SHAPE/{p.splitlines()[0]}", w) for p, w in shape_items]
              + (branch_warning(handoff_path) if freshness_on else []))
     if dead:
@@ -250,8 +253,7 @@ def branch_warning(handoff_path: str = HANDOFF) -> list[tuple[str, str]]:
     # Wall-clock is the only signal available here, so it is deliberately
     # generous: a false negative (no warning) is much cheaper than nagging a
     # session that did nothing.
-    log = git("log", "--since=8.hours", "--pretty=%H", "--no-merges")
-    shas = [s for s in log.split() if s]
+    shas = git("log", "--since=8.hours", "--pretty=%H", "--no-merges").split()
 
     real_work = 0
     for sha in shas:

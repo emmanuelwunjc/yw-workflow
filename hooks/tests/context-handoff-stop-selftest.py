@@ -12,7 +12,8 @@ import shutil
 import time
 
 from context_handoff_testkit import (
-    HOOK, MIN, T0, Env, blocked, check, finish, silent, usage_line, warned)
+    HOOK, MIN, T0, Env, bash_line, blocked, check, context, deadline, finish,
+    planner_line, silent, tool_error_line, usage_line, user_line, warned)
 
 # --- a missing or broken helper module -------------------------------------------
 # An install can lose handoff_touch.py or carry a broken one. The hook must still
@@ -24,7 +25,7 @@ for label, helper in (("missing", None), ("raises", "raise RuntimeError('broken'
     copy.mkdir()
     shutil.copy(HOOK, copy / "context-handoff.py")
     for helper_name in ("handrail_config.py", "context_handoff_windows.py",
-                        "context_handoff_session.py"):
+                        "context_handoff_session.py", "handoff_merge.py"):
         shutil.copy(pathlib.Path(HOOK).with_name(helper_name), copy)
     if helper:
         (copy / "handoff_touch.py").write_text(helper)
@@ -164,5 +165,63 @@ check("the notice time defaults to the real clock",
       abs((e.state().get("noticed") or 0) - time.time()) < 60, True)
 r = e.run(event="Stop")
 check("the script prints the Stop block", bool(blocked(r)), True)
+
+# --- PR-body exit omitted after a PR merge (#67) -----------------------------
+def merged_env(*lines):
+    env = Env()
+    env.repo()
+    env.write(*lines, usage_line(310_000))
+    warned(env.run(now=T0))
+    return env
+
+
+e = merged_env(user_line(), bash_line("gh pr merge 65 --squash"))
+reason = blocked(e.stop(T0 + 1))
+check("merged PR Stop block omits the PR-body exit",
+      bool(reason) and "already in the PR body" not in reason
+      and "say so and stop again" not in reason
+      and "This check sees only docs/HANDOFF.md." in reason, True)
+
+e = merged_env(user_line(), bash_line("gh pr merge 65 --squash"))
+d = e.run(now=T0 + 15 * MIN)
+text = context(d[1])
+check("merged PR deadline notice omits the PR-body exit",
+      deadline(d) and "already in the PR body" not in text
+      and "say so and stop again" not in text
+      and "This check sees only docs/HANDOFF.md." in text, True)
+reason = blocked(e.stop(T0 + 16 * MIN))
+check("merged PR Stop after deadline omits the PR-body exit",
+      bool(reason) and "already in the PR body" not in reason, True)
+
+e = merged_env(user_line(), bash_line("gh pr merge 65 --squash"),
+               bash_line("git checkout -b docs/handoff-1205", call_id="t2"))
+reason = blocked(e.stop(T0 + 1))
+check("merged PR with handoff branch but untouched handoff still omits PR-body exit",
+      bool(reason) and "already in the PR body" not in reason, True)
+e.write(user_line(), bash_line("gh pr merge 65 --squash"), usage_line(410_000))
+e.run(now=T0 + 2)
+e.commit_handoff(when=T0 + 3)
+check("merged PR with committed handoff allows Stop", silent(e.stop(T0 + 4)), True)
+
+e = merged_env(user_line(), json.dumps({
+    "type": "PLANNER_RESPONSE", "input_tokens": 1000, "cache_read_tokens": 309_000,
+    "tool_calls": [{"name": "run_command", "args": {"CommandLine": "gh pr merge 65"}}],
+}))
+reason = blocked(e.stop(T0 + 1))
+check("agy PLANNER_RESPONSE run_command merge omits the PR-body exit",
+      bool(reason) and "already in the PR body" not in reason, True)
+
+for label, lines in (
+    ("quoted echo", (user_line(), bash_line('echo "gh pr merge 65"'))),
+    ("non-merge gh pr view", (user_line(), bash_line("gh pr view 65"))),
+    ("gh pr merge --help", (user_line(), bash_line("gh pr merge --help"))),
+    ("failed gh pr merge", (user_line(), bash_line("gh pr merge 65"), tool_error_line())),
+    ("prose text mention", (json.dumps({"type": "assistant", "message": {
+        "role": "assistant", "content": [{"type": "text", "text": "gh pr merge 65"}]}}),)),
+):
+    e = merged_env(*lines)
+    reason = blocked(e.stop(T0 + 1))
+    check("non-merge (%s) keeps the PR-body exit" % label,
+          bool(reason) and "already in the PR body" in reason, True)
 
 finish("stop")
