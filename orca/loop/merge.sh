@@ -73,6 +73,51 @@ while :; do
   grep -qiE "not up to date|was modified" <<<"$out" || { echo "merge of #$PR failed: not merged"; exit 1; }
   [ "$try" -lt "$TRIES" ] || { echo "#$PR still out of date after $TRIES tries: not merged"; exit 1; }
 done
+sync_clone() {
+  local dir base gd gcd gd_abs gcd_abs branch status err
+  dir=$(python3 -I "$LOOP/projects.py" get "$PROJECT" git_dir 2>/dev/null) || dir=
+  [ -n "$dir" ] || return 0
+  base=$(python3 -I "$LOOP/projects.py" get "$PROJECT" base 2>/dev/null) || base=
+  [ -n "$base" ] || base=main
+  if [ ! -d "$dir" ] || [ "$(git -C "$dir" rev-parse --is-inside-work-tree 2>/dev/null || true)" != true ]; then
+    echo "clone sync skipped: $dir is not a git checkout"
+    return 0
+  fi
+  gd=$(git -C "$dir" rev-parse --git-dir 2>/dev/null || true)
+  gcd=$(git -C "$dir" rev-parse --git-common-dir 2>/dev/null || true)
+  if [ -n "$gd" ] && [ -n "$gcd" ]; then
+    gd_abs=$(cd "$dir" && cd "$gd" 2>/dev/null && pwd -P || true)
+    gcd_abs=$(cd "$dir" && cd "$gcd" 2>/dev/null && pwd -P || true)
+  fi
+  if [ -z "${gd_abs:-}" ] || [ "$gd_abs" != "${gcd_abs:-}" ]; then
+    echo "clone sync skipped: $dir is a worktree"
+    return 0
+  fi
+  branch=$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null || true)
+  if [ "$branch" != "$base" ]; then
+    echo "clone sync skipped: $dir is on ${branch:-detached HEAD}, not $base"
+    return 0
+  fi
+  if ! status=$(git -C "$dir" status --porcelain 2>&1); then
+    echo "clone sync skipped: git status failed in $dir: $(echo "$status" | tail -1)"
+    return 0
+  fi
+  if [ -n "$status" ]; then
+    echo "clone sync skipped: $dir has local changes"
+    return 0
+  fi
+  if ! err=$(git -C "$dir" fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" 2>&1); then
+    echo "clone sync skipped: git fetch origin $base failed in $dir: $(echo "$err" | tail -1)"
+    return 0
+  fi
+  if ! err=$(git -C "$dir" merge --ff-only "refs/remotes/origin/$base" 2>&1); then
+    echo "clone sync skipped: $dir could not fast-forward to origin/$base: $(echo "$err" | tail -1)"
+    return 0
+  fi
+  echo "clone synced: $dir ($base at $(git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo unknown))"
+}
+
 orca bot item comment "$ITEM" --text "PR $PR merged (squash) after an independent comment review and a passing CI. SKIP_REVIEW_GATE=1 was set for this merge, because the hook does not see a same-account comment review." >/dev/null ||
   echo "WARNING: merged, but the item comment failed (item $ITEM). Log the override on the item by hand."
+sync_clone
 echo "merged #$PR"
