@@ -903,7 +903,10 @@ def stop(data):
             hooks_dir = p.get("hooks")
             if hooks_dir:
                 hf = hooks_dir / "handoff-freshness.py"
-                if hf.is_file() and _rule_enabled(hc, policy, "handoff_freshness", True):
+                if hf.is_file() and (
+                    _rule_enabled(hc, policy, "handoff_freshness", True)
+                    or _rule_enabled(hc, policy, "handoff_shape", True)
+                ):
                     try:
                         blk, advisory = _run_stop_script(hf, [], stop_payload, cwd)
                         if advisory:
@@ -1139,7 +1142,7 @@ def session_start(data):
             agent_id = data.get("agent_id") or data.get("agentId")
             source = data.get("source") or "startup"
             for name, rule_key in (
-                ("handoff-freshness.py", "handoff_freshness"),
+                ("handoff-freshness.py", "handoff_shape"),
                 ("unpushed-branches.py", None),
                 ("bot-handover.py", "bot_handover"),
             ):

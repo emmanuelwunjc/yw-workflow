@@ -62,6 +62,7 @@ DEFAULTS = {
     "negation": False,
     "ask_user_question": True,
     "handoff_freshness": True,
+    "handoff_shape": True,
     "ai_attribution": True,
     "require_review": True,
     "pii_env_guard": True,
@@ -101,7 +102,7 @@ VALUE_DEFAULTS = {
         # what keeps the hole closed when a team adopts one.
         "wrappers": [],
     },
-    "handoff": {"path": "docs/HANDOFF.md"},
+    "handoff": {"path": "docs/HANDOFF.md", "stray_allowlist": []},
     # The wind-down notice is given at `first_percent` of the session's
     # context window, then again at each `step_percent` past it. The owner's
     # call: 120k tokens on 2026-09-21, 300k on 2026-11-20, then "Use 30% of

@@ -732,6 +732,60 @@ with tempfile.TemporaryDirectory() as tmp_str:
     finally:
         paths_file.write_text(saved_paths_text, encoding="utf-8")
 
+    # 5d. Split handoff_freshness vs handoff_shape gating through agy/hook.py (issue #13).
+    hf_repo = tmp / "hf_toggle_repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(hf_repo)], check=True)
+    (hf_repo / "docs").mkdir()
+    (hf_repo / "docs" / "HANDOFF.md").write_text("# Old handoff\nmissing start here\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(hf_repo), "add", "docs/HANDOFF.md"], check=True)
+    old_stamp = "@%d +0000" % (int(time.time()) - 2 * 24 * 3600)
+    subprocess.run(
+        ["git", "-C", str(hf_repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
+        check=True, env=dict(os.environ, GIT_AUTHOR_DATE=old_stamp, GIT_COMMITTER_DATE=old_stamp),
+    )
+    for idx in (1, 2):
+        f = hf_repo / f"work_{idx}.py"
+        f.write_text(f"x = {idx}\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(hf_repo), "add", f.name], check=True)
+        subprocess.run(
+            ["git", "-C", str(hf_repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", f"work {idx}"],
+            check=True,
+        )
+
+    def _hf_stop(cid):
+        return hook_raw("stop", {
+            "conversationId": cid, "cwd": str(hf_repo), "terminationReason": "NO_TOOL_CALL",
+        })
+
+    def _hf_start(cid):
+        return hook_raw("session-start", {"conversationId": cid, "cwd": str(hf_repo)})
+
+    # Baseline (both defaults true): SessionStart emits HANDOFF SHAPE; Stop emits both.
+    base_ss, _ = _hf_start("hf-base-ss")
+    assert "HANDOFF SHAPE" in (injected_text(base_ss) or ""), base_ss
+    base_stop_out, base_stop_err = _hf_stop("hf-base-stop")
+    assert base_stop_out == {"decision": ""}
+    assert "HANDOFF SHAPE" in base_stop_err and "HANDOFF STALE" in base_stop_err, base_stop_err
+
+    # (a) handoff_freshness = false alone: SessionStart keeps HANDOFF SHAPE; Stop drops STALE, keeps SHAPE.
+    (tmp / ".handrail.toml").write_text("[rules]\nhandoff_freshness = false\n", encoding="utf-8")
+    try:
+        foff_ss, _ = _hf_start("hf-foff-ss")
+        assert "HANDOFF SHAPE" in (injected_text(foff_ss) or ""), foff_ss
+        foff_stop_out, foff_stop_err = _hf_stop("hf-foff-stop")
+        assert foff_stop_out == {"decision": ""}
+        assert "HANDOFF SHAPE" in foff_stop_err and "HANDOFF STALE" not in foff_stop_err, foff_stop_err
+
+        # (b) handoff_shape = false alone: SessionStart omits HANDOFF SHAPE; Stop keeps STALE, drops SHAPE.
+        (tmp / ".handrail.toml").write_text("[rules]\nhandoff_shape = false\n", encoding="utf-8")
+        soff_ss, _ = _hf_start("hf-soff-ss")
+        assert "HANDOFF SHAPE" not in (injected_text(soff_ss) or ""), soff_ss
+        soff_stop_out, soff_stop_err = _hf_stop("hf-soff-stop")
+        assert soff_stop_out == {"decision": ""}
+        assert "HANDOFF STALE" in soff_stop_err and "HANDOFF SHAPE" not in soff_stop_err, soff_stop_err
+    finally:
+        (tmp / ".handrail.toml").unlink()
+
     # Stop fails open on invalid JSON stdin and on missing claude-md-guard.py.
     assert hook("stop", "{not json") == {"decision": ""}
     (tmp / "plugin" / "paths.json").write_text(json.dumps(

@@ -120,6 +120,7 @@ CORE_BOT_HANDRAIL_RULES = {
     "zsh_traps": False,
     "issue_first_guard": False,
     "handoff_freshness": False,
+    "handoff_shape": False,
     "ste_guard": False,
     "english_only": False,
     "slack_language": False,
