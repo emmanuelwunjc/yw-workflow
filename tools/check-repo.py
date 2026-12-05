@@ -440,10 +440,10 @@ check("skills/orca-bot/test_memory_hygiene.py passes",
 # different on a branch than on the trunk, so ask it separately.
 print("plugin version")
 version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
-
-
-def parts(v):
-    return tuple(int(n) for n in v.split(".") if n.isdigit())
+spec = importlib.util.spec_from_file_location(
+    "version_check", ROOT / "tools" / "version_check.py")
+version_check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(version_check)
 
 
 def run(*args):
@@ -458,12 +458,12 @@ if trunk and head and trunk != head:
     # on a branch: the version has to move, or the change is uninstallable
     before = run("git", "show", "%s:.claude-plugin/plugin.json" % trunk)
     base = json.loads(before)["version"] if before else ""
-    check("version %s is ahead of main's %s" % (version, base or "<unknown>"),
-          bool(base) and parts(version) > parts(base))
+    label, ok = version_check.branch_version_check(version, base)
+    check(label, ok)
 elif tag:
     # on the trunk: equal to the last tag is the released state, behind it is not
     check("version %s is at or ahead of last tag %s" % (version, tag),
-          parts(version) >= parts(tag.lstrip("v")))
+          version_check.parts(version) >= version_check.parts(tag.lstrip("v")))
 else:
     check("version is set (%s), no tag and no trunk to compare" % version,
           bool(version))
