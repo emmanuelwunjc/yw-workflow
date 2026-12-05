@@ -3,8 +3,9 @@
 The template's parts are its `## ` headings. Step 1's parts are the bold lead
 of each bullet, e.g. `- **Reproduction.** ...`, inside `## 1. Ticket`.
 `problems()` returns one line per difference, and an empty list when both
-name the same parts. tools/check-repo.py runs it on the real files.
-Self-test: hooks/ticket-parts-selftest.py.
+name the same parts in the same order with ELI5 first.
+tools/check-repo.py runs it on the real files.
+Self-test: hooks/tests/ticket-parts-selftest.py.
 """
 import re
 
@@ -38,4 +39,16 @@ def problems(template_text, ship_loop_text):
     out += ["template names twice: " + p for p in set(tmpl) if tmpl.count(p) > 1]
     out += ["ship-loop step 1 names twice: " + p
             for p in set(step) if step.count(p) > 1]
+    if tmpl and tmpl[0] != "ELI5":
+        out.append("template first part must be ELI5, got: " + tmpl[0])
+    # compare shared unique parts in order so missing or duplicated parts do
+    # not trigger a false order mismatch
+    shared = set(tmpl) & set(step)
+    tmpl_order = [p for p in dict.fromkeys(tmpl) if p in shared]
+    step_order = [p for p in dict.fromkeys(step) if p in shared]
+    if tmpl_order != step_order:
+        out.append(
+            "part order differs: template has (%s), ship-loop step 1 has (%s)"
+            % (", ".join(tmpl_order), ", ".join(step_order))
+        )
     return out
