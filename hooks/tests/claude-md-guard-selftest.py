@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Self-test for claude-md-guard.py: the negation-then-correction detector,
-the code stripping, and the prose-question check (rule 1).
+"""Self-test for claude-md-guard.py: negation-then-correction and code stripping.
 
-A blocking guard is only worth having if it can fail on the right input and
-stay quiet on the wrong one. The MUST_TRIP cases are real sentences that
-shipped past this guard before it existed; the MUST_NOT_TRIP cases are plain
-factual negatives that must never block a turn.
+Rule 1 (AskUserQuestion and URL-query handling) lives in
+claude-md-guard-ask-selftest.py.
 
-Run: ./hooks/claude-md-guard-selftest.py
+Run: ./hooks/tests/claude-md-guard-selftest.py
 """
 import importlib.util
+import re as _re
 import sys
 from pathlib import Path
 
@@ -22,7 +20,7 @@ spec.loader.exec_module(guard)
 MUST_TRIP = [
     # one per pattern, plus the forms that shipped past this guard before it
     # existed. Each entry names the pattern it is the unique cover for, so the
-    # mutation check below can prove no pattern is dead weight.
+    # check below can prove no pattern is dead weight.
     "Not a progress report. What the agents did is your bookkeeping.",      # 0
     "**Not a backlog.** Tickets nobody waits on stay in the tracker.",      # 0
     "Not a review of the whole branch. A read of the diff and nothing more.",  # 0
@@ -181,7 +179,6 @@ for name, text, should_trip in FENCE_CASES:
 
 # A pattern no case uniquely covers is dead weight that can never make this
 # test fail. Disable each in turn and require at least one MUST_TRIP to go dark.
-import re as _re
 NEVER = _re.compile(r"(?!x)x")
 originals = list(guard.NEGATION_PATTERNS)
 for i in range(len(originals)):
@@ -196,128 +193,6 @@ for i in range(len(originals)):
         )
 guard.NEGATION_PATTERNS = originals
 
-# RULE 1 (AskUserQuestion) through check() itself, on a fake transcript in
-# grill mode unless a case says no. Ticket 303: the check blocked replies whose
-# only "?" sat in code. A "?" in a URL still blocks: skipping it safely is a
-# separate ticket. Ticket 319: in an Orca bot Home Chat the check runs during a
-# grill, like in any session, and stays quiet with no grill.
-import json as _json
-import tempfile as _tempfile
-_tmpdir = _tempfile.TemporaryDirectory()
-_tmp = Path(_tmpdir.name)
-guard.STATE_DIR = _tmp / "state"
-guard._policy = lambda ci=False: None  # defaults: every rule on, no citation
-_BOTS = Path.home() / ".orca" / "bots"
-_BOT_HOME = str(_BOTS / "yw-workflow")
-_ITEM = ("Yiming, **select a choice on item 129: which change to the mutation "
-         "gate do you want?** I recommend option A.")
-ASK_CASES = [
-    # (name, reply, cwd, must block[, in grill mode, default True])
-    ("bot Home Chat with no grill, pointing to an item card",
-     _ITEM, _BOT_HOME, False, False),
-    ("bot Home Chat with no grill, a subfolder of the bot home",
-     "Which option do you want?", _BOT_HOME + "/memory", False, False),
-    ("bot Home Chat in a grill, a prose question",
-     "Yiming, which option do you want?", _BOT_HOME, True),
-    ("bot Home Chat in a grill, a subfolder of the bot home",
-     "Which option do you want?", _BOT_HOME + "/memory", True),
-    ("a ? only inside inline code",
-     "Yiming, the line `x = a ? b : c` stays and I took option A.", "/tmp", False),
-    ("a ? only inside a fenced block",
-     "Yiming, I took option A.\n```\nok = input('go?')\n```", "/tmp", False),
-    ("a real prose question outside a bot home",
-     "Yiming, which option do you want?", "/tmp", True),
-    ("a bold prose question outside a bot home", _ITEM, "/tmp", True),
-    ("a folder that only looks like a bot home",
-     "Which option do you want?",
-     str(Path.home() / ".orca" / "bots-old" / "x"), True),
-    ("a bot home path under another root",
-     "Which option do you want?", "/srv/.orca/bots/x", True),
-    ("no cwd in the hook input", "Which option do you want?", None, True),
-    ("the bots folder itself is no bot home",
-     "Which option do you want?", str(_BOTS), True),
-    ("a .. path that leaves the bot home",
-     "Which option do you want?", str(_BOTS / "x" / ".." / ".." / "y"), True),
-    ("a question right after a URL",
-     "Yiming, is the list at https://x.org/issues?", "/tmp", True),
-    ("a URL that ends in a ? asks it",
-     "Yiming, do you mean https://x.org/search?", "/tmp", True),
-    ("a cwd that cannot be read as a path",
-     "Which option do you want?", str(_BOTS / "x") + "\x00y", True),
-]
-# Each of these ended a turn with a question the base check blocked. They must
-# still block, with or without a link right before the "?".
-for tail in ("?!", "?:", "?.", "?,", "?\u201d", "?\U0001f642", "?|", "?~~",
-             "?<br>", "?\u2013", "?_", "?__", "?Reply with A or B.", "?-",
-             "?/", "?#", "?=", "?&", "?%"):
-    ASK_CASES.append(("a question ending in " + repr(tail),
-                      "Yiming, which option do you want" + tail, "/tmp", True))
-for tail in ("?", "?**", "?*", "?_", "?\"", "?\u201d", "?)", "?.", "?,", "?!",
-             "?:", "?;", "?]", "?<br>", "?|", "?\U0001f642", "?>"):
-    ASK_CASES.append(("a question ending in a link and " + repr(tail),
-                      "**Yiming, should I merge https://x.org/pull/5" + tail,
-                      "/tmp", True))
-for i, (name, reply, cwd, must_block, *grill) in enumerate(ASK_CASES):
-    sid = "ask%d" % i
-    transcript = _tmp / (sid + ".jsonl")
-    transcript.write_text(
-        _json.dumps({"type": "user", "message": {"role": "user",
-                                                 "content": "grill me"}}) + "\n"
-        + _json.dumps({"type": "assistant", "message": {
-            "role": "assistant",
-            "content": [{"type": "text", "text": reply}]}}) + "\n")
-    guard.STATE_DIR.mkdir(parents=True, exist_ok=True)
-    if grill != [False]:
-        guard.state_file(sid, "grill").write_text("1")
-    data = {"session_id": sid, "transcript_path": str(transcript)}
-    if cwd is not None:
-        data["cwd"] = cwd
-    blocked = guard.check(data).get("decision") == "block"
-    if blocked != must_block:
-        failures.append("ASK: %s (expected block=%s)" % (name, must_block))
-
-# Ticket 319: grill mode ends at the first turn in grill mode that asks no
-# question (no AskUserQuestion call and no "?" in prose). Each case runs its
-# turns in order in one session that starts in grill mode. Only the last
-# turn's result is checked. _ASK is a turn that asks through the tool.
-_ASK = "ASK"
-GRILL_END_CASES = [
-    # (name, turns, cwd, last turn must block)
-    ("turn 2 of a grill: the tool asked, then a prose question",
-     [_ASK, "Yiming, which option comes next?"], "/tmp", True),
-    ("turn 2 of a grill: a blocked prose question, then another",
-     ["Which option first?", "Which option next?"], "/tmp", True),
-    ("turn 2 of a grill in a bot Home Chat",
-     [_ASK, "Yiming, which option comes next?"], _BOT_HOME, True),
-    ("a prose question after a grill turn that asked nothing",
-     ["The plan is settled: option A.", "Which option do you want?"],
-     "/tmp", False),
-    ("an item card in a bot Home Chat after the grill ended",
-     ["The plan is settled: option A.", _ITEM], _BOT_HOME, False),
-    ("a ? only in code asks nothing, so the grill ends",
-     ["I keep `x = a ? b : c`.", "Which option do you want?"], "/tmp", False),
-]
-for i, (name, turns, cwd, must_block) in enumerate(GRILL_END_CASES):
-    sid = "end%d" % i
-    guard.state_file(sid, "grill").write_text("1")
-    blocked = False
-    for j, reply in enumerate(turns):
-        content = ([{"type": "tool_use", "name": "AskUserQuestion", "input": {}},
-                    {"type": "text", "text": "Yiming, I took option A."}]
-                   if reply == _ASK else [{"type": "text", "text": reply}])
-        transcript = _tmp / ("%s-%d.jsonl" % (sid, j))
-        transcript.write_text(
-            _json.dumps({"type": "user", "message": {"role": "user",
-                                                     "content": "A"}}) + "\n"
-            + _json.dumps({"type": "assistant", "message": {
-                "role": "assistant", "content": content}}) + "\n")
-        blocked = guard.check({"session_id": sid, "cwd": cwd,
-                               "transcript_path": str(transcript)}
-                              ).get("decision") == "block"
-    if blocked != must_block:
-        failures.append("GRILL END: %s (expected block=%s)" % (name, must_block))
-_tmpdir.cleanup()
-
 for text in KNOWN_FALSE_POSITIVES:
     if not guard.find_negation(text):
         print("NOTE: a recorded false positive no longer trips, which is an "
@@ -327,12 +202,12 @@ for text in KNOWN_MISSES:
     if guard.find_negation(text):
         print("NOTE: a recorded gap is now caught, which is an improvement: " + text)
 
-total = len(MUST_TRIP) + len(MUST_NOT_TRIP) + len(FENCE_CASES) + len(ASK_CASES) + len(GRILL_END_CASES)
+total = len(MUST_TRIP) + len(MUST_NOT_TRIP) + len(FENCE_CASES)
 if failures:
     print("\n".join(failures))
     print("\nRESULT: %d failed of %d cases" % (len(failures), total))
     sys.exit(1)
-print("claude-md-guard: %d cases pass (%d trip, %d stay quiet, %d code-fence, "
-      "%d question, %d grill end), and all %d patterns are uniquely covered"
-      % (total, len(MUST_TRIP), len(MUST_NOT_TRIP), len(FENCE_CASES), len(ASK_CASES),
-         len(GRILL_END_CASES), len(guard.NEGATION_PATTERNS)))
+print("claude-md-guard: %d cases pass (%d trip, %d stay quiet, %d code-fence), "
+      "and all %d patterns are uniquely covered"
+      % (total, len(MUST_TRIP), len(MUST_NOT_TRIP), len(FENCE_CASES),
+         len(guard.NEGATION_PATTERNS)))
