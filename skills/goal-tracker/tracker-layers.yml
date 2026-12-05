@@ -9,8 +9,9 @@
 # layer as "slice:<part>": "<title>" in double quotes, indented two spaces.
 # <part> is lower-case letters, digits and -. A title holds no " and no \.
 # An optional exempt: line comes last, with one - "<label>" line per label,
-# indented two spaces. --sync lists each open issue with no slice: label, and
-# skips an issue with an exempt label. tracker is always exempt.
+# indented two spaces (supports * wildcards, e.g. "slice:v2-*"). Issues with an
+# exempt label are skipped by --sync, --counts, --order, and the unlabeled list.
+# tracker is always exempt.
 # Comment lines and blank lines are skipped. Any other line stops the script.
 # Optional: add the line  body: none  here to stop --sync from reading or writing the
 # tracker body, for a repo that keeps its body by hand.
