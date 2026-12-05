@@ -49,6 +49,7 @@ check "queue: and A's guard and the mark stay" "$(ls "$G" | tr '\n' ' ')" "owner
 out=$(ORCA_AGENT_SESSION_ID=A bash "$HERE/start-guard.sh" release 2>&1); rc=$?
 check "queue: A's release frees the guard, exit 3" "$rc $([ -d "$G" ] && echo held)" "3 "
 check "queue: A's release prints a QUEUED line" "$(echo "$out" | grep -c '^QUEUED:')" 1
+check "queue: A's QUEUED line tells holder to finish current run's report steps first" "$(echo "$out" | grep -c "Finish the current run's report steps first, then run the sweep again")" 1
 check "queue: A takes again for the re-run, exit 0" "$(as A take)" 0
 check "queue: A's release with no new mark: exit 0" "$(as A release)" 0
 check "release with no guard: exit 0" "$(as A release)" 0
