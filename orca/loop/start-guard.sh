@@ -15,8 +15,8 @@
 #   the owner file's, so a mark does not make a dead sweep's guard look new.
 # release: exit 0 when the guard is freed, or was not there. Exit 1 when another session owns it: nothing is
 #   removed (on 2026-11-25 a twenty sweep released after its refused take and removed a live guard).
-#   Exit 3 when a refused take left its mark: the guard is freed too, and a QUEUED: line tells the holder to run
-#   the sweep again, through take. A sweep that does not act on exit 3 is left as before this change: the queue
+#   Exit 3 when a refused take left its mark: the guard is freed too, and a QUEUED: line tells the holder to finish
+#   the current run's report steps first, then run the sweep again, through take. A sweep that does not act on exit 3 is left as before this change: the queue
 #   waits for the next sweep. With no session in the environment, release frees only a guard that names no
 #   owner, and never exits 3.
 #   release removes the mark only after its rmdir failed on it, so a mark written up to the rmdir that frees
@@ -85,7 +85,7 @@ case "${1:-}" in
     [ $freed = 1 ] || { rmdir "$L" 2>/dev/null && freed=1; }
     [ $freed = 1 ] || { echo "ERROR: cannot remove $L" >&2; exit 1; }
     if [ $q = 1 ] && [ -n "$ME" ]; then
-      echo "QUEUED: another sweep found the guard held and left its queue to you. The guard is free. Run the sweep again from step 1: count, keep, take the guard, start, release."
+      echo "QUEUED: another sweep found the guard held and left its queue to you. The guard is free. Finish the current run's report steps first, then run the sweep again from step 1: count, keep, take the guard, start, release."
       exit 3
     fi
     exit 0 ;;
