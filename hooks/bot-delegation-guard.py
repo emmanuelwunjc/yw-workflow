@@ -20,6 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+from bot_delegation_agy import is_agy_subagent  # noqa: E402
 from bot_delegation_rules import bot_home, classify_tool_call  # noqa: E402
 
 try:
@@ -42,11 +43,15 @@ def _is_excluded_session(data):
     for key in ("agent_id", "agentId", "parentConversationId", "parent_conversation_id"):
         if data.get(key):
             return True
+    session_id = str(data.get("session_id") or data.get("conversationId") or "").strip()
+    root_id = str(data.get("rootConversationId") or "").strip()
+    if root_id and session_id and root_id != session_id:
+        return True
     if os.environ.get("ORCA_TERMINAL_ID", "").startswith("term_"):
         return True
     if os.environ.get("ORCA_TASK_ID"):
         return True
-    return False
+    return is_agy_subagent(data, session_id)
 
 
 def _load_policy(cwd):
