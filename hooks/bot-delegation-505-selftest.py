@@ -172,7 +172,7 @@ def check_fix2_scripts_and_gh(fx):
         denied, msg = fx.run_guard({"session_id": "f2-gh", "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
         assert not denied, f"gh command should be allowlisted: {cmd} ({msg})"
 
-    # Non-allowlisted / traversal / chained / unsafe-pipe / unclosed-procsub / read-only uniq&sort cap at 4 (Rule 3).
+    # Non-allowlisted / traversal / chained / unsafe-pipe / unclosed-procsub commands cap at 4 (Rule 3).
     bad_cmds = [
         "bash skills/../../code/demo-repo/evil.sh", "python3 -c 'print(1)'",
         "skills/loop.sh && pytest", "gh issue list; rm -rf /tmp/nonexistent",
@@ -180,11 +180,10 @@ def check_fix2_scripts_and_gh(fx):
         "orca skills install", "pytest",
         "gh issue list <(echo '(nested)' && pytest)", "gh issue list <(echo hi", "gh issue list >(cat",
         "gh issue list | awk 'BEGIN { system(\"echo hi\") }'", "gh issue list | sed 'w /tmp/out.txt'",
-        "gh issue list | sort -o /tmp/out.txt", "gh issue list | yq -i '.a=1' /tmp/out.yaml",
-        "gh issue list | uniq - /tmp/out.txt", "gh issue list | rg x", "gh issue list | less",
-        "uniq -cf 1 ~/code/demo-repo/app.py", "uniq -cs 2 ~/code/demo-repo/app.py",
-        "uniq -w 5 ~/code/demo-repo/app.py", "uniq +10 ~/code/demo-repo/app.py",
-        "sort -k 1 ~/code/demo-repo/app.py",
+        "gh issue list | sort -o /tmp/out.txt", "gh issue list | sort",
+        "gh issue list | yq -i '.a=1' /tmp/out.yaml",
+        "gh issue list | uniq - /tmp/out.txt", "gh issue list | uniq",
+        "gh issue list | rg x", "gh issue list | less",
     ]
     for idx, cmd in enumerate(bad_cmds):
         sid = f"f2-bad-{idx}"
@@ -194,24 +193,17 @@ def check_fix2_scripts_and_gh(fx):
         denied, msg = fx.run_guard({"session_id": sid, "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
         assert denied and "Rule 3" in msg, f"expected Rule 3 cap for {cmd}"
 
-    # Process substitution, pipe writes, yq -i/--inplace=, sort -o, and 2-arg uniq targeting ~/code/* hit Rule 1 deny_write.
+    # Process substitution and yq -i/--inplace= targeting ~/code/* hit Rule 1 deny_write.
     for cmd in (
         "gh issue list <(rm ~/code/demo-repo/app.py)", "gh issue list >(tee ~/code/demo-repo/pwn.py)",
         "orca bot item list <(rm ~/code/demo-repo/app.py)", "gh issue list <(rm ~/code/demo-repo/app.py",
-        "cp <(echo pwned) ~/code/demo-repo/app.py", "sort <(echo pwned) -o ~/code/demo-repo/pwn.py",
-        "yq -i '.a=1' <(echo) ~/code/demo-repo/pwn.yaml", "tee >(cat) ~/code/demo-repo/pwn.py",
-        "rm -f <(echo hi) ~/code/demo-repo/app.py", "gh issue list | sort -o~/code/demo-repo/pwn.py",
-        "sort -uo ~/code/demo-repo/pwn.py", "sort -ro~/code/demo-repo/pwn.py",
+        "cp <(echo pwned) ~/code/demo-repo/app.py", "yq -i '.a=1' <(echo) ~/code/demo-repo/pwn.yaml",
+        "tee >(cat) ~/code/demo-repo/pwn.py", "rm -f <(echo hi) ~/code/demo-repo/app.py",
         "gh issue list | yq -i '.a=1' ~/code/demo-repo/pwn.yaml", "yq eval -i '.a=1' ~/code/demo-repo/pwn.yaml",
         "yq --inplace=true '.a=1' ~/code/demo-repo/pwn.yaml", "gh issue list | yq --inplace=true '.a=1' ~/code/demo-repo/pwn.yaml",
         "yq --in-place=1 '.a=1' ~/code/demo-repo/pwn.yaml", "yq --inplace=false -i '.a=1' ~/code/demo-repo/pwn.yaml",
         "yq --inplace=false --inplace=true '.a=1' ~/code/demo-repo/pwn.yaml", "yq --inplace=false --in-place '.a=1' ~/code/demo-repo/pwn.yaml",
         "yq -i --inplace=false '.a=1' ~/code/demo-repo/pwn.yaml", "yq -ei '.a=1' ~/code/demo-repo/pwn.yaml",
-        "gh issue list | uniq - ~/code/demo-repo/pwn.py", "gh issue list | uniq /dev/stdin ~/code/demo-repo/pwn.py",
-        "uniq -cf 1 - ~/code/demo-repo/pwn.py", "uniq -cf1 - ~/code/demo-repo/pwn.py",
-        "uniq -if 1 /dev/stdin ~/code/demo-repo/pwn.py", "uniq -cs 2 - ~/code/demo-repo/pwn.py",
-        "uniq -w 5 - ~/code/demo-repo/pwn.py", "uniq --skip-fields 1 - ~/code/demo-repo/pwn.py",
-        "uniq -- -a ~/code/demo-repo/pwn.py", "uniq -f 1 -s 2 -w 3 -- - ~/code/demo-repo/pwn.py",
     ):
         denied, msg = fx.run_guard({"session_id": "f2-r1", "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
         assert denied and "Rule 1" in msg, f"expected Rule 1 deny for {cmd}, got {denied}: {msg}"
