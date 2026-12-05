@@ -19,9 +19,18 @@ repo, since there is no history to ask.
 
 git runs in the process's working directory, which is the session's.
 """
+import fnmatch
+import re
 import subprocess
+import sys
+
+try:
+    import handrail_config
+except Exception:  # missing or broken config module falls back to defaults
+    handrail_config = None
 
 HANDOFF = "docs/HANDOFF.md"
+_SAFE_PATH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 
 
 def git(*args: str, check: bool = False) -> str:
@@ -44,17 +53,100 @@ def git(*args: str, check: bool = False) -> str:
     return ""
 
 
-def touched_since(since: str, all_refs: bool = False) -> bool:
+def touched_since(since: str, all_refs: bool = False,
+                  handoff_path: str = HANDOFF) -> bool:
     """`since` is anything `git log --since` takes: "8.hours", "@1790000000"."""
     refs = ["--all"] if all_refs else []
     for sha in git("log", *refs, "--since=" + since, "--pretty=%H",
                    "--no-merges").split():
-        if any(f.endswith(HANDOFF)
-               for f in git("show", "--name-only", "--pretty=", sha).split()):
+        if any(f == handoff_path
+               for f in git("show", "--name-only", "--pretty=", sha).splitlines()):
             return True
     # ponytail: an uncommitted edit carries no time, so one made before `since`
     # counts too. Compare the file's mtime if that ever matters.
-    return HANDOFF in git("status", "--porcelain", "--untracked-files=all")
+    return bool(git("status", "--porcelain", "--untracked-files=all", "--",
+                    ":(top)" + handoff_path).strip())
+
+
+def valid_handoff_path(raw) -> str:
+    """Relative handoff path in the repo, or HANDOFF when unset or unsafe."""
+    if not isinstance(raw, str):
+        return HANDOFF
+    p = raw.strip()
+    while p.startswith("./"):
+        p = p[2:]
+    if (not _SAFE_PATH.fullmatch(p) or p.startswith("/")
+            or p.endswith("/") or ".." in p.split("/")):
+        return HANDOFF
+    return p
+
+
+def _match_glob(path: str, pat: str) -> bool:
+    segs, pats = path.split("/"), pat.split("/")
+    m, n = len(segs), len(pats)
+    dp = [False] * (n + 1)
+    dp[n] = True
+    for j in range(n - 1, -1, -1):
+        if pats[j] == "**":
+            dp[j] = dp[j + 1]
+    for i in range(m - 1, -1, -1):
+        nxt = [False] * (n + 1)
+        for j in range(n - 1, -1, -1):
+            if pats[j] == "**":
+                nxt[j] = nxt[j + 1] or dp[j]
+            elif fnmatch.fnmatchcase(segs[i], pats[j]):
+                nxt[j] = dp[j + 1]
+        dp = nxt
+    return dp[0]
+
+
+def is_stray_allowed(path: str, allowlist) -> bool:
+    """True when a repo-relative path matches any entry in stray_allowlist."""
+    for raw in allowlist or ():
+        if not isinstance(raw, str):
+            continue
+        pat = raw.strip()
+        while pat.startswith("./"):
+            pat = pat[2:]
+        pat = pat.lstrip("/")
+        if not pat:
+            continue
+        has_glob = any(c in pat for c in "*?[")
+        if not has_glob:
+            if pat.endswith("/") and path.startswith(pat):
+                return True
+            if path == pat or path.startswith(pat + "/"):
+                return True
+        else:
+            if pat.endswith("/"):
+                pat += "**"
+            if _match_glob(path, pat):
+                return True
+    return False
+
+
+def handoff_policy():
+    """Return (freshness_on, shape_on, handoff_path, stray_allowlist)."""
+    if handrail_config is None:
+        return True, True, HANDOFF, []
+    try:
+        cfg = handrail_config.load()
+    except Exception as exc:
+        sys.stderr.write(
+            "handrail: config unreadable (%s), enforcing handoff defaults\n"
+            % handrail_config.safe_error(exc)
+        )
+        return True, True, HANDOFF, []
+    freshness_on = cfg.enabled("handoff_freshness")
+    shape_on = cfg.enabled("handoff_shape")
+    path = valid_handoff_path(cfg.value("handoff", "path"))
+    raw_allow = cfg.value("handoff", "stray_allowlist")
+    if isinstance(raw_allow, list):
+        allow = [s for s in raw_allow if isinstance(s, str)]
+    else:
+        sys.stderr.write("handrail: [handoff] stray_allowlist must be a list of strings\n")
+        allow = []
+    return freshness_on, shape_on, path, allow
 
 
 def in_repo() -> bool:

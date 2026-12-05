@@ -100,7 +100,7 @@ Self-tests:
   `model_rule`, `context_handoff`, `bot_handover`, `bot_delegation_guard`) in `~/.handrail.toml` while
   disabling coding, PR-review, handoff, and prose hooks (`em_dash`,
   `negation`, `git_safety`, `require_review`, `ai_attribution`, `zsh_traps`,
-  `issue_first_guard`, `handoff_freshness`, `ste_guard`, `english_only`,
+  `issue_first_guard`, `handoff_freshness`, `handoff_shape`, `ste_guard`, `english_only`,
   `slack_language`). Defaults `--preset` to `agy-3tier` and `--skills` to
   `orca-bot,needs-you,eli5,need-me,handoff,grill`, skipping any skill absent
   on disk.
