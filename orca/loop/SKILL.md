@@ -17,7 +17,7 @@ GitHub holds the state. A ticket waits only on a "blocked by" link or a label. T
 
 | File | What it does |
 |---|---|
-| `projects.json`, `projects.py`, `project.sh`, `taxonomy.py` | One entry per project (repo, Orca repo id, workspace root, git dir, labels, worker cap, PR cap, shared files, review and worker rules), plus shared four-axis priority ranking (`P0 > P1 > P2`) and automatic patrol skips. No script names a repo. |
+| `projects.json`, `projects.py`, `caps.py`, `cap_presets.json`, `project.sh`, `taxonomy.py` | One entry per project (repo, Orca repo id, workspace root, git dir, labels, worker cap, PR cap, shared files, review and worker rules), cap-tuning presets and safe ceilings (`show`/`set`), plus shared four-axis priority ranking (`P0 > P1 > P2`) and automatic patrol skips. No script names a repo. |
 | `free_tickets.py`, `free_tickets.sh` | Prints every free ticket, best first, and the files busy in open PRs and branches. It does not cut the list at the worker cap. |
 | `clash_trial.py` | Merge trial of a free ticket against open PRs, from the names on the ticket's `Files:` line. Prints `CLASH:`, `TRIAL-CLEAN:` and `UNKNOWN:` lines through `free_tickets.py`. With no trial, the file rule stays. |
 | `slots.py`, `slot.sh`, `precheck.sh` | `SLOTS` = worker cap less held tickets less live workers. `slot.sh` re-counts right before a start. `precheck.sh` passes when there is a free ticket and a slot. |
@@ -89,10 +89,25 @@ orca automations create --name "Hourly patrol" --trigger hourly --bot <bot-name>
   --prompt "Inspect the precheck findings and act on each anomaly."
 ```
 
+## Cap tuning
+
+Inspect or tune caps across `projects.json` and `~/.orca/bots/*/projects.json` with `projects.py` or `tools/yw-caps` (`tools/yw_caps.py`):
+
+```bash
+python3 <loop>/projects.py show --all
+python3 tools/yw-caps set --project twenty --preset sprint --dry-run
+python3 tools/yw-caps set --project twenty --workers 12 --prs 10 --live-agent-cap 16 --live-terminal-max 48
+```
+
+- Presets and safe ceilings live in `cap_presets.json`: `quiet` (`4`/`4`), `normal` (`8`/`6`), `sprint` (`12`/`10`); ceilings are `worker_cap` `1..24`, `pr_cap` `1..20`, `live_agent_cap` `1..32`, `live_terminal_max` `1..100`.
+- Explicit `--workers` and `--prs` override preset values. Setting `pr_cap > worker_cap` prints a warning to stderr and still succeeds (`exit 0`).
+- `set` reads raw JSON without expanding `~/` paths, writes atomically via temp file + `fsync` + `os.replace`, and scans bot skills, `SOUL.md`, `MEMORY.md`, `SKILL.md`, `*.txt`, and `orca automations list --json` (skip with `--no-automations`, or target `--scan-root <dir>`) for hardcoded cap references to review.
+- Read live cap values dynamically in scripts and prompts with `projects.py get <project> worker_cap`, `projects.py get <project> pr_cap`, `projects.py top live_agent_cap`, and `projects.py top live_terminal_max`.
+
 ## Add a project
 
 1. Bootstrap the four-axis label taxonomy (`python3 tools/label_sync.py --repo <repo> --areas <csv> --prune-retired --apply`) or inspect existing labels (`gh label list -R <repo>`). An open ticket with no work label prints as `NO SLICE` and never starts, so count them too: `gh issue list -R <repo> --limit 1000 --json labels --jq 'map(select(.labels == [])) | length'`.
-2. Add an entry to the projects file the scripts read (see the top of this file). The scripts need `repo`, `orca_repo_id`, `ws_root`, `git_dir`, `worker_cap`, `pr_cap`, `retire_hold_days`, `review_rules`, `labels.work` and `labels.owner_wait`. `labels.work` is one prefix (twenty: `slice:`) or a list of prefixes (yw-workflow: `["type:", "slice:"]`), and optional `labels.priority` and `labels.areas` configure custom priority order and area names for `tools/label_sync.py --project <p>`. The other keys of the `twenty` entry may stay out. No script reads `live_agent_cap`, `labels.grill` or `gcp` yet (the sweep reads `labels.grill` by hand in step 2). Put project rules in the file its `worker_rules` key names, never in `worker-rules.txt`.
+2. Add an entry to the projects file the scripts read (see the top of this file). The scripts need `repo`, `orca_repo_id`, `ws_root`, `git_dir`, `worker_cap`, `pr_cap`, `retire_hold_days`, `review_rules`, `labels.work` and `labels.owner_wait`. `labels.work` is one prefix (twenty: `slice:`) or a list of prefixes (yw-workflow: `["type:", "slice:"]`), and optional `labels.priority` and `labels.areas` configure custom priority order and area names for `tools/label_sync.py --project <p>`. The other keys of the `twenty` entry may stay out. No loop script reads `labels.grill` or `gcp` yet (the sweep reads `labels.grill` by hand in step 2; `live_agent_cap` is read and tuned via `projects.py`). Put project rules in the file its `worker_rules` key names, never in `worker-rules.txt`.
 3. Dry run: `bash <loop>/free_tickets.sh --project <p>` and `bash <loop>/cleanup.sh --project <p>` print a list with no error.
 
 ## Lessons (2026-11-24)
