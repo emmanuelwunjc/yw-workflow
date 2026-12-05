@@ -244,6 +244,25 @@ prints the manual Orca UI steps for bot settings (`orca bot` has no edit CLI).
 start scripts (`orca/loop/start.sh`, `orca/loop/start-grill.sh`) read the same
 module (`tools/yw_models.py`).
 
+## Cap tuning
+
+[`orca/loop/cap_presets.json`](orca/loop/cap_presets.json) holds named loop cap
+presets (`quiet`, `normal`, `sprint`) and safe ceilings for `worker_cap`,
+`pr_cap`, `live_agent_cap`, and `live_terminal_max`. Use `tools/yw-caps`
+(`tools/yw_caps.py`) or `orca/loop/projects.py` (`show` and `set`) to inspect
+and tune caps across `orca/loop/projects.json` and `~/.orca/bots/*/projects.json`:
+
+```bash
+python3 tools/yw_caps.py show --all
+python3 tools/yw_caps.py set --project twenty --preset sprint --dry-run
+python3 tools/yw_caps.py set --project twenty --workers 12 --prs 10 --live-agent-cap 16 --live-terminal-max 48
+```
+
+`set` validates integers against safe ceilings, preserves unexpanded `~/`
+paths and unrelated keys via atomic writes, warns when `pr_cap` exceeds
+`worker_cap`, and scans bot skills, docs, and `orca automations list --json`
+for hardcoded cap numbers to review.
+
 ## Checks
 
 ```bash
@@ -300,6 +319,7 @@ permission notice in full, which is what MIT actually requires.
 - `tools/check-repo.py` what the self-tests do not cover.
 - `tools/label_sync.py`, `tools/label_taxonomy.json` sync and audit the 4-axis GitHub label taxonomy (`P0`..`P3`, `type:*`, `area:*`, status guardrails). See [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md#label-taxonomy-4-axis).
 - `tools/yw-models`, `tools/yw_models.py`, `tools/yw_models_cli.py`, `tools/models.json` model presets and the CLI that switches them.
+- `tools/yw-caps`, `tools/yw_caps.py`, `orca/loop/caps.py`, `orca/loop/cap_presets.json` loop worker, PR, agent, and terminal cap presets and the CLI that tunes them.
 - `docs/HOOKS.md` each hook's full rules, the CI gate, and the config.
 - `docs/HANDOFF.md` where the work stands now, and what comes next.
 - `docs/adr/` one file per decision, and why it went that way.

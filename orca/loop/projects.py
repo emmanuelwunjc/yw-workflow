@@ -17,6 +17,8 @@ sample projects.json beside this script.
                                             or key.
     python3 projects.py top <key>           a value shared by all projects, e.g.
                                             live_terminal_max
+    python3 projects.py show [...]          inspect caps across projects.json files
+    python3 projects.py set [...]           tune caps safely across projects.json files
 
 A string that starts with "~/" comes back with the home folder in its place.
 Python callers: `import projects; projects.project(name)` gives the same values, and
@@ -138,9 +140,17 @@ def main(argv):
         print(show(dig(project(argv[1]), argv[2], f"project {argv[1]}")))
     elif cmd == "top" and len(argv) == 2:
         print(show(dig({k: v for k, v in load().items() if k != "projects"}, argv[1], path())))
+    elif cmd in ("show", "set"):
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        try:
+            import caps
+        except ImportError as exc:
+            fail(f"cannot load caps module: {exc}")
+        return caps.main(argv)
     else:
-        fail("usage: projects.py name [<project>] | list | get <project> <key> | top <key>")
+        fail("usage: projects.py name [<project>] | list | get <project> <key> | top <key> | show [...] | set [...]")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

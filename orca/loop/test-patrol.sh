@@ -179,5 +179,10 @@ JSON
 out_min=$(run_precheck --project alpha --projects-json "$T/projects-min.json"); rc_min=$?
 check "automatic skips suppress IDLE_QUEUE even with empty labels.skip" "$rc_min:$out_min" "1:HEALTHY"
 
+# 10. Missing worker_cap or pr_cap fails open with PRECHECK ERROR (no hardcoded 8/6 fallback)
+jq 'del(.projects.alpha.worker_cap)' "$T/projects.json" > "$T/projects-nocap.json"
+out_nocap=$(run_precheck --project alpha --projects-json "$T/projects-nocap.json"); rc_nocap=$?
+check "missing worker_cap fails open with PRECHECK ERROR" "$rc_nocap:$(grep -c '^PRECHECK ERROR:' <<<"$out_nocap")" "0:1"
+
 [ $fail = 0 ] && echo "test-patrol ok"
 exit $fail
