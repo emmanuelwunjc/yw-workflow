@@ -22,6 +22,7 @@ sys.path.insert(0, str(HOOKS))
 
 from handoff_sent import SENT_FILE
 from handoff_shape import FENCED
+from handoff_touch import HANDOFF, is_stray_allowed, valid_handoff_path
 
 HOOK = str(HOOKS / "handoff-freshness.py")
 
@@ -422,8 +423,14 @@ def run_hook(cwd, env_extra=None, event=None, extra=None):
     env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
     env.update(env_extra or {})
     data = dict({"hook_event_name": event} if event else {}, **(extra or {}))
-    got = subprocess.run([sys.executable, HOOK], input=json.dumps(data), cwd=cwd,
-                         env=env, capture_output=True, text=True)
+    if "HOME" not in (env_extra or {}):
+        with tempfile.TemporaryDirectory() as home:
+            env["HOME"] = home
+            got = subprocess.run([sys.executable, HOOK], input=json.dumps(data), cwd=cwd,
+                                 env=env, capture_output=True, text=True)
+    else:
+        got = subprocess.run([sys.executable, HOOK], input=json.dumps(data), cwd=cwd,
+                             env=env, capture_output=True, text=True)
     got.warn = stop_text(got)
     return got
 
@@ -550,6 +557,7 @@ def run_plugin_copy_hook(repo_files, tracked, setup_plugin, event="SessionStart"
         repo.mkdir()
         make_repo(repo, repo_files, tracked)
         env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
+        env["HOME"] = tmp
         restore = setup_plugin(skill_path)
         try:
             got = subprocess.run([sys.executable, str(hooks / "handoff-freshness.py")],
@@ -915,6 +923,289 @@ def failed_read_failures():
     return failures
 
 
+def config_failures():
+    """Issue #13: handrail config stray_allowlist, custom handoff.path, and
+    separate handoff_freshness vs handoff_shape [rules] toggles and ratchet."""
+    failures = 0
+
+    def check(label, got, want=(), forbid=(), event="Stop", allow_stderr=False):
+        nonlocal failures
+        if event == "SessionStart":
+            try:
+                text = json.loads(got.stdout)["hookSpecificOutput"]["additionalContext"]
+            except Exception:
+                text = ""
+        else:
+            text = got.warn
+        missing = [w for w in want if w not in text]
+        present = [f for f in forbid if f in text]
+        bad_err = (not allow_stderr and bool(got.stderr))
+        if got.returncode != 0 or missing or present or bad_err:
+            failures += 1
+            print(f"FAIL config ({label}): exit={got.returncode} "
+                  f"missing={missing} unwanted={present}"
+                  f"\n--- out ---\n{text}\n--- stderr ---\n{got.stderr}")
+
+    # 1. Stray allowlist fixtures: allowlisted stays silent, non-allowlisted warns.
+    stray_cases = (
+        ("dir prefix allowlist silences nested files",
+         {"docs/HANDOFF.md": GOOD,
+          ".handrail.toml": '[handoff]\nstray_allowlist = ["submission/handoff/"]\n',
+          "submission/handoff/ch1-handoff.md": "x\n",
+          "submission/handoff/part1/ch2-handoff.md": "y\n"},
+         [], ["HANDOFF SHAPE", "submission/handoff"]),
+        ("mixed allowlisted and non-allowlisted warns only on non-allowlisted",
+         {"docs/HANDOFF.md": GOOD,
+          ".handrail.toml": '[handoff]\nstray_allowlist = ["submission/handoff/"]\n',
+          "submission/handoff/ch1-handoff.md": "x\n",
+          "notes/stray-handoff.md": "y\n"},
+         ["HANDOFF SHAPE", "notes/stray-handoff.md"],
+         ["submission/handoff/ch1-handoff.md"]),
+        ("single-segment glob allows direct child and flags nested",
+         {"docs/HANDOFF.md": GOOD,
+          ".handrail.toml": '[handoff]\nstray_allowlist = ["submission/handoff/*.md"]\n',
+          "submission/handoff/ch1-handoff.md": "x\n",
+          "submission/handoff/sub/ch2-handoff.md": "y\n"},
+         ["HANDOFF SHAPE", "submission/handoff/sub/ch2-handoff.md"],
+         ["submission/handoff/ch1-handoff.md"]),
+        ("recursive glob allows direct and nested",
+         {"docs/HANDOFF.md": GOOD,
+          ".handrail.toml": '[handoff]\nstray_allowlist = ["submission/handoff/**/*.md"]\n',
+          "submission/handoff/ch1-handoff.md": "x\n",
+          "submission/handoff/sub/ch2-handoff.md": "y\n"},
+         [], ["HANDOFF SHAPE"]),
+        ("exact path allowlist leaves sibling stray warning",
+         {"docs/HANDOFF.md": GOOD,
+          ".handrail.toml": '[handoff]\nstray_allowlist = ["notes/content-handoff.md"]\n',
+          "notes/content-handoff.md": "x\n",
+          "notes/other-handoff.md": "y\n"},
+         ["HANDOFF SHAPE", "notes/other-handoff.md"],
+         ["notes/content-handoff.md"]),
+        ("/./ and // allowlist prefixes silence matching files",
+         {"docs/HANDOFF.md": GOOD,
+          ".handrail.toml": '[handoff]\nstray_allowlist = ["/./submission/handoff/", "notes//"]\n',
+          "submission/handoff/ch1-handoff.md": "x\n",
+          "notes/extra-handoff.md": "y\n"},
+         [], ["HANDOFF SHAPE"]),
+        ("trailing-slash glob requires a segment after the slash",
+         {"docs/HANDOFF.md": GOOD,
+          ".handrail.toml": '[handoff]\nstray_allowlist = ["submission/handoff/*/"]\n',
+          "submission/handoff/ch1-handoff.md": "x\n",
+          "submission/handoff/sub/ch2-handoff.md": "y\n"},
+         ["HANDOFF SHAPE", "submission/handoff/ch1-handoff.md"],
+         ["submission/handoff/sub/ch2-handoff.md"]),
+    )
+    for label, files, want, forbid in stray_cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            make_repo(tmp, files, list(files))
+            check(label, run_hook(tmp), want=want, forbid=forbid)
+
+    for ok, target, pats in (
+        (True, "submission/handoff/ch1-handoff.md", ["/./submission/handoff/"]),
+        (True, "submission/handoff/ch1-handoff.md", ["submission//handoff/"]),
+        (True, "submission/handoff/sub/ch1-handoff.md", ["submission/handoff/*/"]),
+        (False, "submission/handoff/ch1-handoff.md", ["submission/handoff/*/"]),
+        (True, "submission/p1/handoff/ch1-handoff.md", ["submission/*/handoff/"]),
+        (False, "submission/p1/handoff", ["submission/*/handoff/"]),
+        (False, "submission/handoff/ch1-handoff.md", ["/", "./", "/."]),
+    ):
+        if is_stray_allowed(target, pats) is not ok:
+            failures += 1
+            print(f"FAIL is_stray_allowed({target!r}, {pats!r}) expected {ok}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {"docs/HANDOFF.md": GOOD,
+                 ".handrail.toml": '[handoff]\nstray_allowlist = "submission/handoff/"\n',
+                 "submission/handoff/ch1-handoff.md": "x\n"}
+        make_repo(tmp, files, list(files))
+        got = run_hook(tmp)
+        check("malformed non-list stray_allowlist warns on stderr and catches stray",
+              got, want=["HANDOFF SHAPE", "submission/handoff/ch1-handoff.md"],
+              allow_stderr=True)
+        if "stray_allowlist must be a list" not in got.stderr:
+            failures += 1
+            print(f"FAIL config: expected stderr warning for non-list allowlist, got {got.stderr!r}")
+
+    # 2. Custom handoff.path handling across shape, path, SessionStart, and freshness.
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {"notes/HANDOFF.md": GOOD,
+                 ".handrail.toml": '[handoff]\npath = "notes/HANDOFF.md"\n'}
+        make_repo(tmp, files, list(files))
+        check("custom path valid handoff outside docs/ is silent",
+              run_hook(tmp), forbid=["HANDOFF"])
+        check("custom path valid handoff at SessionStart is silent",
+              run_hook(tmp, event="SessionStart"), event="SessionStart",
+              forbid=["HANDOFF"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {"notes/HANDOFF.md": NO_BLOCK,
+                 ".handrail.toml": '[handoff]\npath = "notes/HANDOFF.md"\n'}
+        make_repo(tmp, files, list(files))
+        check("custom path missing block warns on Stop naming custom path",
+              run_hook(tmp), want=["HANDOFF SHAPE", "notes/HANDOFF.md has no `## Start here` line"])
+        check("custom path missing block at SessionStart migrates custom path",
+              run_hook(tmp, event="SessionStart"), event="SessionStart",
+              want=["HANDOFF SHAPE", "migrate notes/HANDOFF.md to this shape",
+                    '.path == "notes/HANDOFF.md"'],
+              forbid=["docs/HANDOFF.md"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        dead_custom = GOOD + "\nSee `notes/nope.md`.\n"
+        files = {"notes/HANDOFF.md": dead_custom,
+                 ".handrail.toml": '[handoff]\npath = "notes/HANDOFF.md"\n'}
+        make_repo(tmp, files, list(files))
+        check("custom path dead pointer names custom path",
+              run_hook(tmp), want=[PATH_LABEL, f"notes/HANDOFF.md:{DEAD_LINE}", "`notes/nope.md`"],
+              forbid=["HANDOFF SHAPE"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {"notes/HANDOFF.md": GOOD,
+                 ".handrail.toml": '[handoff]\npath = "notes/HANDOFF.md"\n'}
+        make_repo(tmp, files, list(files))
+        stamp = "@%d +0000" % (int(time.time()) - 2 * 24 * 3600)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
+                        "commit", "-q", "-m", "init"], cwd=tmp, check=True,
+                       capture_output=True, env=dict(os.environ, GIT_AUTHOR_DATE=stamp,
+                                                     GIT_COMMITTER_DATE=stamp))
+        for name in ("a.py", "b.py"):
+            pathlib.Path(tmp, name).write_text("1\n")
+            git(tmp, "add", name)
+            git(tmp, "commit", "-q", "-m", name)
+        check("custom path untouched triggers HANDOFF STALE",
+              run_hook(tmp), want=["HANDOFF STALE", "nothing touched notes/HANDOFF.md"])
+        pathlib.Path(tmp, "notes/HANDOFF.md").write_text(GOOD + "\nupdated\n")
+        check("custom path edited in worktree silences HANDOFF STALE",
+              run_hook(tmp), forbid=["HANDOFF STALE", "HANDOFF SHAPE"])
+        git(tmp, "checkout", "-q", "--", "notes/HANDOFF.md")
+        git(tmp, "checkout", "-q", "-b", "feat/custom")
+        pathlib.Path(tmp, "notes/HANDOFF.md").write_text(GOOD + "\nbranch edit\n")
+        git(tmp, "add", "notes/HANDOFF.md")
+        git(tmp, "commit", "-q", "-m", "edit custom handoff")
+        check("custom path branch edit names custom path in revert advice",
+              run_hook(tmp),
+              want=["HANDOFF NOTES", "Only a handoff branch edits notes/HANDOFF.md",
+                    "-- notes/HANDOFF.md"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {"docs/HANDOFF.md": NO_BLOCK,
+                 ".handrail.toml": '[handoff]\npath = "../escape.md"\n'}
+        make_repo(tmp, files, list(files))
+        check("unsafe handoff.path falls back to docs/HANDOFF.md",
+              run_hook(tmp), want=["HANDOFF SHAPE", "docs/HANDOFF.md has no `## Start here` line"])
+
+    for raw, want_path in (
+        ("notes/./HANDOFF.md", "notes/HANDOFF.md"),
+        ("notes//HANDOFF.md", "notes/HANDOFF.md"),
+        ("./notes/./HANDOFF.md", "notes/HANDOFF.md"),
+        (".", HANDOFF),
+        ("./.", HANDOFF),
+        ("notes/.", HANDOFF),
+        ("notes/./", HANDOFF),
+        ("/notes/HANDOFF.md", HANDOFF),
+        ("notes/../HANDOFF.md", HANDOFF),
+    ):
+        got_path = valid_handoff_path(raw)
+        if got_path != want_path:
+            failures += 1
+            print(f"FAIL valid_handoff_path({raw!r}) = {got_path!r}, want {want_path!r}")
+
+    for raw in ("notes/./HANDOFF.md", "notes//HANDOFF.md"):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"notes/HANDOFF.md": GOOD,
+                     ".handrail.toml": f'[handoff]\npath = "{raw}"\n'}
+            make_repo(tmp, files, list(files))
+            check(f"normalized handoff.path {raw!r} is silent on Stop",
+                  run_hook(tmp), forbid=["HANDOFF"])
+            check(f"normalized handoff.path {raw!r} is silent at SessionStart",
+                  run_hook(tmp, event="SessionStart"), event="SessionStart",
+                  forbid=["HANDOFF"])
+
+    for raw in (".", "./.", "notes/.", "notes/./"):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"docs/HANDOFF.md": NO_BLOCK,
+                     ".handrail.toml": f'[handoff]\npath = "{raw}"\n'}
+            make_repo(tmp, files, list(files))
+            check(f"directory dot handoff.path {raw!r} falls back to docs/HANDOFF.md",
+                  run_hook(tmp),
+                  want=["HANDOFF SHAPE", "docs/HANDOFF.md has no `## Start here` line"],
+                  forbid=["cannot read"])
+
+    # 3. Separate handoff_freshness vs handoff_shape [rules] toggles and ratchet.
+    with tempfile.TemporaryDirectory() as tmp_root:
+        home = pathlib.Path(tmp_root, "home")
+        repo = pathlib.Path(tmp_root, "repo")
+        home.mkdir()
+        repo.mkdir()
+        stale_repo(repo)
+        pathlib.Path(repo, "AGENT_HANDOFF.md").write_text("x\n")
+        git(repo, "add", "AGENT_HANDOFF.md")
+        env_home = {"HOME": str(home)}
+
+        # Baseline: both fire on Stop, shape fires on SessionStart.
+        check("toggle baseline Stop fires both",
+              run_hook(repo, env_home), want=["HANDOFF SHAPE", "HANDOFF STALE"])
+        check("toggle baseline SessionStart fires shape",
+              run_hook(repo, env_home, event="SessionStart"),
+              event="SessionStart", want=["HANDOFF SHAPE"])
+
+        # User turns off handoff_freshness only: shape stays on.
+        (home / ".handrail.toml").write_text("[rules]\nhandoff_freshness = false\n")
+        check("freshness off: Stop keeps shape and drops stale",
+              run_hook(repo, env_home), want=["HANDOFF SHAPE"], forbid=["HANDOFF STALE"])
+        check("freshness off: SessionStart keeps shape",
+              run_hook(repo, env_home, event="SessionStart"),
+              event="SessionStart", want=["HANDOFF SHAPE"])
+
+        # User turns off handoff_shape only: freshness stays on, SessionStart silent.
+        (home / ".handrail.toml").write_text("[rules]\nhandoff_shape = false\n")
+        check("shape off: Stop keeps stale and drops shape",
+              run_hook(repo, env_home), want=["HANDOFF STALE"], forbid=["HANDOFF SHAPE"])
+        check("shape off: SessionStart is silent",
+              run_hook(repo, env_home, event="SessionStart"),
+              event="SessionStart", forbid=["HANDOFF"])
+
+        # User turns off both: both Stop and SessionStart are silent.
+        (home / ".handrail.toml").write_text(
+            "[rules]\nhandoff_freshness = false\nhandoff_shape = false\n")
+        check("both off: Stop is silent",
+              run_hook(repo, env_home), forbid=["HANDOFF"])
+        check("both off: SessionStart is silent",
+              run_hook(repo, env_home, event="SessionStart"),
+              event="SessionStart", forbid=["HANDOFF"])
+
+        # Ratchet: repo switches freshness back on over user's off, shape stays off.
+        (repo / ".handrail.toml").write_text("[rules]\nhandoff_freshness = true\n")
+        check("ratchet: repo turns freshness back on while shape stays off",
+              run_hook(repo, env_home), want=["HANDOFF STALE"], forbid=["HANDOFF SHAPE"])
+
+        # Ratchet: repo switches shape back on over user's off, freshness stays off.
+        (repo / ".handrail.toml").write_text("[rules]\nhandoff_shape = true\n")
+        check("ratchet: repo turns shape back on while freshness stays off",
+              run_hook(repo, env_home), want=["HANDOFF SHAPE"], forbid=["HANDOFF STALE"])
+
+        # Ratchet: repo cannot switch either rule off when user has them on.
+        (home / ".handrail.toml").unlink()
+        (repo / ".handrail.toml").write_text(
+            "[rules]\nhandoff_freshness = false\nhandoff_shape = false\n")
+        check("ratchet: repo cannot disable either rule",
+              run_hook(repo, env_home), want=["HANDOFF SHAPE", "HANDOFF STALE"])
+        check("ratchet: repo cannot disable SessionStart shape",
+              run_hook(repo, env_home, event="SessionStart"),
+              event="SessionStart", want=["HANDOFF SHAPE"])
+
+        # SKIP_HANDOFF_CHECK=1 stays the blunt escape for both.
+        (repo / ".handrail.toml").unlink()
+        check("SKIP_HANDOFF_CHECK=1 silences both on Stop",
+              run_hook(repo, {"HOME": str(home), "SKIP_HANDOFF_CHECK": "1"}),
+              forbid=["HANDOFF"])
+        check("SKIP_HANDOFF_CHECK=1 silences SessionStart",
+              run_hook(repo, {"HOME": str(home), "SKIP_HANDOFF_CHECK": "1"},
+                       event="SessionStart"),
+              event="SessionStart", forbid=["HANDOFF"])
+
+    return failures
+
+
 def make_repo(tmp, files, tracked):
     """Write files (None skips one) and `git add` the tracked ones."""
     git(tmp, "init", "-q")
@@ -1229,6 +1520,7 @@ def main():
             make_repo(repo, {"a.py": "1\n"}, ["a.py"])
             git(repo, "commit", "-q", "-m", "one")
             env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
+            env["HOME"] = tmp
             got = subprocess.run([sys.executable, str(copy / "handoff-freshness.py")],
                                  input="{}", cwd=repo, env=env,
                                  capture_output=True, text=True)
@@ -1269,6 +1561,7 @@ def main():
             repo.mkdir()
             make_repo(repo, {"docs/HANDOFF.md": OLD_STEP6}, ["docs/HANDOFF.md"])
             env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
+            env["HOME"] = tmp
             got = subprocess.run([sys.executable, str(hooks / "handoff-freshness.py")],
                                  input="{}", cwd=repo, env=env,
                                  capture_output=True, text=True)
@@ -1297,6 +1590,7 @@ def main():
     failures += session_start_failures()
     failures += stop_channel_failures()
     failures += stop_once_failures()
+    failures += config_failures()
 
     # the block takes tickets, and names no lane issue or lane script (#228)
     for word in ("lane", "Held by"):
