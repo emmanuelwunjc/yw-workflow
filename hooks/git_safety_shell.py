@@ -115,7 +115,7 @@ def strip_heredocs_and_comments(text: str) -> str:
             last_raw = ""
             i += 2
         elif ch == "(":
-            extglob = last_raw in "@?*+!"
+            extglob = len(last_raw) == 1 and last_raw in "@?*+!"
             flush()
             out.append(ch)
             st.on_open_paren(extglob)
