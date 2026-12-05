@@ -34,14 +34,16 @@ def stop_text(got):
 
 def run_hook(cwd):
     env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
-    return subprocess.run(
-        [sys.executable, HOOK],
-        input="{}",
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    with tempfile.TemporaryDirectory() as home:
+        env["HOME"] = home
+        return subprocess.run(
+            [sys.executable, HOOK],
+            input="{}",
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
 
 
 def check_mode600(label, content, forbid):
