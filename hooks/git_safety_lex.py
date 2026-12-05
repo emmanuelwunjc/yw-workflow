@@ -3,11 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from git_safety_case import ASSIGN_PREFIX, CaseStack  # noqa: E402
 
 MULTI_OPS = (
     "<<<", "<<-", "&>>", ";;&",
@@ -22,13 +17,41 @@ HEXDIGITS = frozenset("0123456789abcdefABCDEF")
 OCTDIGITS = frozenset("01234567")
 
 
+class ComplexShellSyntaxError(ValueError):
+    """Raised when shell syntax is too complex or malformed to parse safely."""
+
+
+def logical_prefix(text: str, i: int, k: int = 3) -> str:
+    """Return up to k logical chars starting at i, skipping backslash-newline continuations."""
+    out, n = [], len(text)
+    while i < n and len(out) < k:
+        if text.startswith("\\\n", i):
+            i += 2
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def advance_logical(text: str, i: int, count: int) -> int:
+    """Advance count logical chars from i, skipping backslash-newline continuations."""
+    n = len(text)
+    while i < n and count > 0:
+        if text.startswith("\\\n", i):
+            i += 2
+        else:
+            i += 1
+            count -= 1
+    return i
+
+
 def _safe_chr(cp: int) -> str:
     """Return chr(cp) when valid Unicode scalar, else U+FFFD."""
     return chr(cp) if (0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF)) else "\ufffd"
 
 
-def read_ansic(text: str, pos: int) -> tuple[str, int]:
-    """Read $'...' starting after $' and return (decoded_text, next_pos)."""
+def read_ansic(text: str, pos: int) -> tuple[str, int, bool]:
+    """Read $'...' starting after $' and return (decoded_text, next_pos, closed)."""
     out, j, n, nul_seen = [], pos, len(text), False
     while j < n and text[j] != "'":
         if text[j] == "\\" and j + 1 < n:
@@ -73,17 +96,21 @@ def read_ansic(text: str, pos: int) -> tuple[str, int]:
                 nul_seen = True
             else:
                 out.append(piece)
-    return "".join(out), (j + 1 if j < n else n)
+    closed = j < n
+    return "".join(out), (j + 1 if closed else n), closed
 
 
-def _scan_backtick(text: str, pos: int, in_dquote: bool = False) -> tuple[str, int]:
-    """Scan from inside `...` at pos to closing `; return (unescaped_body, next_pos)."""
-    out, j, n = [], pos, len(text)
+def scan_backtick(text: str, pos: int, in_dquote: bool = False) -> tuple[str, int, bool, bool]:
+    """Scan inside `...` from pos; return (body, next_pos, closed, had_escaped_backtick)."""
+    out, j, n, had_esc = [], pos, len(text), False
     unesc = '$`\\"' if in_dquote else "$`\\"
     while j < n and text[j] != "`":
         if text[j] == "\\" and j + 1 < n:
             nxt = text[j + 1]
-            if nxt in unesc:
+            if nxt == "`":
+                had_esc = True
+                out.append("`")
+            elif nxt in unesc:
                 out.append(nxt)
             elif nxt != "\n":
                 out.append(text[j : j + 2])
@@ -91,7 +118,8 @@ def _scan_backtick(text: str, pos: int, in_dquote: bool = False) -> tuple[str, i
         else:
             out.append(text[j])
             j += 1
-    return "".join(out), (j + 1 if j < n else n)
+    closed = j < n
+    return "".join(out), (j + 1 if closed else n), closed, had_esc
 
 
 def _read_dquote(text: str, pos: int, subs: list[str] | None = None) -> tuple[str, int]:
@@ -105,13 +133,17 @@ def _read_dquote(text: str, pos: int, subs: list[str] | None = None) -> tuple[st
             out.append(c if c in '"\\$`\n' else text[j : j + 2])
             j += 2
         elif text.startswith("$(", j):
-            body, nxt = _scan_paren(text, j + 2)
+            body, nxt = scan_paren(text, j + 2)
             if subs is not None:
                 subs.append(body)
             out.append(text[j:nxt])
             j = nxt
         elif text[j] == "`":
-            body, nxt = _scan_backtick(text, j + 1, in_dquote=True)
+            body, nxt, closed, had_esc = scan_backtick(text, j + 1, in_dquote=True)
+            if not closed:
+                raise ComplexShellSyntaxError("unterminated backtick")
+            if had_esc:
+                raise ComplexShellSyntaxError("escaped backtick inside backtick substitution")
             if subs is not None:
                 subs.append(body)
             out.append(text[j:nxt])
@@ -119,82 +151,66 @@ def _read_dquote(text: str, pos: int, subs: list[str] | None = None) -> tuple[st
         else:
             out.append(text[j])
             j += 1
-    return "".join(out), (j + 1 if j < n else n)
+    if j >= n:
+        raise ComplexShellSyntaxError("unterminated double quote")
+    return "".join(out), j + 1
 
 
-def _scan_paren(text: str, pos: int) -> tuple[str, int]:
-    """Scan from inside $( / <( / >( at pos to its matching ); return (body, next_pos)."""
-    j, n, st = pos, len(text), CaseStack("cmd")
-    wbuf, wquoted, last_raw = [], False, ""
-
-    def flush() -> None:
-        nonlocal wquoted
-        if wbuf or wquoted:
-            st.on_word("".join(wbuf), wquoted)
-            wbuf.clear()
-            wquoted = False
-
+def scan_paren(text: str, pos: int) -> tuple[str, int]:
+    """Scan balanced substitution starting after $( / <( / >( at pos."""
+    j, n, depth, word_start = pos, len(text), 1, True
     while j < n:
         c = text[j]
         if text.startswith("\\\n", j):
             j += 2
         elif c == "\\" and j + 1 < n:
-            wquoted, last_raw = True, ""
+            word_start = False
             j += 2
         elif text.startswith("$'", j):
-            _, j = read_ansic(text, j + 2)
-            wquoted, last_raw = True, ""
+            _, j, closed = read_ansic(text, j + 2)
+            if not closed:
+                raise ComplexShellSyntaxError("unterminated ANSI-C string")
+            word_start = False
         elif c == "'":
             end = text.find("'", j + 1)
-            j = n if end == -1 else end + 1
-            wquoted, last_raw = True, ""
+            if end == -1:
+                raise ComplexShellSyntaxError("unterminated single quote")
+            j, word_start = end + 1, False
         elif c == '"':
             _, j = _read_dquote(text, j + 1)
-            wquoted, last_raw = True, ""
+            word_start = False
         elif c == "`":
-            _, j = _scan_backtick(text, j + 1)
-            wquoted, last_raw = True, ""
-        elif c == "#" and not wbuf and not wquoted:
+            _, j, closed, had_esc = scan_backtick(text, j + 1)
+            if not closed:
+                raise ComplexShellSyntaxError("unterminated backtick")
+            if had_esc:
+                raise ComplexShellSyntaxError("escaped backtick inside backtick substitution")
+            word_start = False
+        elif c == "#" and word_start:
             while j < n and text[j] != "\n":
                 j += 1
-            last_raw = ""
+            word_start = True
         elif text.startswith(("$(", "<(", ">("), j):
-            assign_pfx = not wquoted and bool(ASSIGN_PREFIX.match("".join(wbuf)))
-            flush()
-            st.push_cmd(assign_pfx)
-            last_raw = ""
+            depth += 1
+            word_start = True
             j += 2
         elif c == "(":
-            extglob = len(last_raw) == 1 and last_raw in "@?*+!"
-            flush()
-            st.on_open_paren(extglob)
-            last_raw = ""
+            depth += 1
+            word_start = True
             j += 1
         elif c == ")":
-            flush()
-            last_raw = ""
-            if st.on_close_paren(0):
+            depth -= 1
+            if depth == 0:
                 return text[pos:j], j + 1
+            word_start = False
             j += 1
-        elif c in " \t\r":
-            flush()
-            last_raw = ""
-            j += 1
-        elif c in ";|&\n":
-            flush()
-            op = next((o for o in MULTI_OPS if text.startswith(o, j)), c)
-            st.on_op(op)
-            last_raw = ""
-            j += len(op)
-        elif c in "<>":
-            flush()
-            last_raw = ""
+        elif c in " \t\r\n;|&<>":
+            word_start = True
             j += 1
         else:
-            wbuf.append(c)
-            last_raw = c
+            word_start = False
             j += 1
-    return text[pos:n], n
+    raise ComplexShellSyntaxError("unterminated substitution")
 
 
 def tokenize_shell(text: str) -> list[tuple[str, bool, list[str]]]:
@@ -222,7 +238,7 @@ def tokenize_shell(text: str) -> list[tuple[str, bool, list[str]]]:
             tokens.append(("\n", True, []))
             i += 1
         elif text.startswith(("<(", ">("), i):
-            body, nxt = _scan_paren(text, i + 2)
+            body, nxt = scan_paren(text, i + 2)
             subs.append(body)
             buf.append(text[i:nxt])
             in_word, unquoted_digits, i = True, False, nxt
@@ -243,25 +259,32 @@ def tokenize_shell(text: str) -> list[tuple[str, bool, list[str]]]:
             buf.append(exp if not exp.startswith("~") else text[i:j])
             in_word, unquoted_digits, i = True, False, j
         elif text.startswith("$'", i):
-            s, i = read_ansic(text, i + 2)
+            s, i, closed = read_ansic(text, i + 2)
+            if not closed:
+                raise ComplexShellSyntaxError("unterminated ANSI-C string")
             buf.append(s)
             in_word, unquoted_digits = True, False
         elif ch == "'":
             end = text.find("'", i + 1)
-            buf.append(text[i + 1 :] if end == -1 else text[i + 1 : end])
-            in_word, unquoted_digits = True, False
-            i = n if end == -1 else end + 1
+            if end == -1:
+                raise ComplexShellSyntaxError("unterminated single quote")
+            buf.append(text[i + 1 : end])
+            in_word, unquoted_digits, i = True, False, end + 1
         elif ch == '"':
             s, i = _read_dquote(text, i + 1, subs)
             buf.append(s)
             in_word, unquoted_digits = True, False
         elif text.startswith("$(", i):
-            body, i = _scan_paren(text, i + 2)
+            body, i = scan_paren(text, i + 2)
             subs.append(body)
             buf.append(f"$({body})")
             in_word, unquoted_digits = True, False
         elif ch == "`":
-            body, i = _scan_backtick(text, i + 1)
+            body, i, closed, had_esc = scan_backtick(text, i + 1)
+            if not closed:
+                raise ComplexShellSyntaxError("unterminated backtick")
+            if had_esc:
+                raise ComplexShellSyntaxError("escaped backtick inside backtick substitution")
             subs.append(body)
             buf.append(f"`{body}`")
             in_word, unquoted_digits = True, False

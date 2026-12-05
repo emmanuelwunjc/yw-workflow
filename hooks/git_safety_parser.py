@@ -10,9 +10,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from git_safety_shell import (  # noqa: E402
-    resolve_dir, strip_heredocs_and_comments, tokenize_shell, unwrap_command,
-)
+from git_safety_lex import ComplexShellSyntaxError, tokenize_shell  # noqa: E402
+from git_safety_scan import scan_and_strip  # noqa: E402
+from git_safety_shell import may_contain_git, resolve_dir, unwrap_command  # noqa: E402
 
 SHELL_RUNNERS = frozenset({"bash", "sh", "zsh"})
 GIT_GLOBAL_VAL_FLAGS = frozenset({
@@ -218,11 +218,20 @@ def _shell_c_script(args: list[str]):
     return args[i] if (saw_c and i < len(args)) else None
 
 
-def _walk(text: str, cwd: str | None, cwd_why: str, alias_cache: dict, depth: int = 0) -> list[dict]:
+def _walk(
+    text: str, cwd: str | None, cwd_why: str, alias_cache: dict, depth: int = 0, strip: bool = True,
+) -> list[dict]:
     """Walk a shell command string and collect normalized git command records."""
     if depth > 4 or not text.strip():
         return []
-    cleaned = strip_heredocs_and_comments(text)
+    if strip:
+        cleaned, reason, git_check, ansic_sub = scan_and_strip(text)
+        if reason:
+            if may_contain_git(git_check, ansic_sub):
+                raise ComplexShellSyntaxError(reason)
+            return []
+    else:
+        cleaned = text
     out, subshells, seg, seg_subs, skip_next = [], [], [], [], False
     for tok, is_op, subs in tokenize_shell(cleaned) + [("\n", True, [])]:
         seg_subs.extend(subs)
@@ -237,7 +246,7 @@ def _walk(text: str, cwd: str | None, cwd_why: str, alias_cache: dict, depth: in
             continue
         raw, raw_subs, seg, seg_subs = seg, seg_subs, [], []
         for sub in raw_subs:
-            out.extend(_walk(sub, cwd, cwd_why, alias_cache, depth + 1))
+            out.extend(_walk(sub, cwd, cwd_why, alias_cache, depth + 1, strip=False))
         if raw:
             words, cmd_cwd, cmd_why = unwrap_command(raw, cwd, cwd_why)
             if words:
@@ -245,11 +254,11 @@ def _walk(text: str, cwd: str | None, cwd_why: str, alias_cache: dict, depth: in
                 if base in ("cd", "pushd", "popd"):
                     cwd, cwd_why = _cd_target(base, words[1:], cwd, cwd_why)
                 elif base == "eval":
-                    out.extend(_walk(" ".join(words[1:]), cmd_cwd, cmd_why, alias_cache, depth + 1))
+                    out.extend(_walk(" ".join(words[1:]), cmd_cwd, cmd_why, alias_cache, depth + 1, strip=True))
                 elif base in SHELL_RUNNERS:
                     script = _shell_c_script(words[1:])
                     if script:
-                        out.extend(_walk(script, cmd_cwd, cmd_why, alias_cache, depth + 1))
+                        out.extend(_walk(script, cmd_cwd, cmd_why, alias_cache, depth + 1, strip=True))
                 elif base == "git":
                     out.extend(_parse_git(words[1:], cmd_cwd, cmd_why, alias_cache, depth))
         if tok == "(":
@@ -265,7 +274,14 @@ def parse_command(cmd: str, start_cwd: str) -> dict:
         cwd, cwd_why = os.path.normpath(start_cwd), ""
     else:
         cwd, cwd_why = None, f"working directory does not exist: `{start_cwd}`"
-    return {"commands": _walk(cmd, cwd, cwd_why, {})}
+    try:
+        return {"commands": _walk(cmd, cwd, cwd_why, {}, strip=True)}
+    except (ComplexShellSyntaxError, ValueError) as exc:
+        msg = (
+            f"CLAUDE.md: git-safety-guard cannot safely verify git commands combined with "
+            f"complex shell syntax ({exc}). Simplify the shell expression or run the git command separately."
+        )
+        return {"commands": [], "block_reason": msg}
 
 
 def main() -> None:
