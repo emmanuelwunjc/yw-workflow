@@ -11,8 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_safety_shell import (  # noqa: E402
-    OPERATORS, extract_subshells, resolve_dir,
-    strip_heredocs_and_comments, tokenize_shell, unwrap_command,
+    resolve_dir, strip_heredocs_and_comments, tokenize_shell, unwrap_command,
 )
 
 SHELL_RUNNERS = frozenset({"bash", "sh", "zsh"})
@@ -32,16 +31,30 @@ BUILTIN_GIT_CMDS = frozenset({
 })
 
 
-def _cd_target(name: str, args: list[str], cwd: str | None):
+def _cd_target(name: str, args: list[str], cwd: str | None, cwd_why: str):
     """Resolve cd/pushd/popd into (new_cwd, reason_if_none)."""
     if name == "popd":
         return None, "`popd` leaves the shell in an unknown directory"
     if name == "cd":
-        rest = [a for a in args if a not in ("--", "-L", "-P", "-e", "-@")]
+        rest, past_dd = [], False
+        for a in args:
+            if not past_dd and a == "--":
+                past_dd = True
+            elif not past_dd and len(a) >= 2 and a[0] == "-" and set(a[1:]) <= {"L", "P", "e", "@"}:
+                continue
+            else:
+                rest.append(a)
         if len(rest) != 1:
             return None, "cannot resolve `cd` with missing or extra arguments"
         return resolve_dir(rest[0], cwd)
-    rest = [a for a in args if a not in ("--", "-n")]
+    rest, past_dd = [], False
+    for a in args:
+        if not past_dd and a == "--":
+            past_dd = True
+        elif not past_dd and a == "-n":
+            return cwd, cwd_why
+        else:
+            rest.append(a)
     if len(rest) != 1 or rest[0].startswith("+") or (rest[0].startswith("-") and rest[0][1:].isdigit()):
         return None, "cannot resolve `pushd` target"
     return resolve_dir(rest[0], cwd)
@@ -190,12 +203,12 @@ def _shell_c_script(args: list[str]):
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "--" or not a.startswith("-"):
+        if a in ("--", "-") or not a.startswith(("-", "+")):
             return None
-        if a in ("-o", "+o"):
+        if a in ("-o", "+o", "-O", "+O"):
             i += 2
             continue
-        if a == "-c" or (not a.startswith("--") and "c" in a[1:]):
+        if a == "-c" or (a.startswith("-") and not a.startswith("--") and "c" in a[1:]):
             return args[i + 1] if i + 1 < len(args) else None
         i += 1
     return None
@@ -206,30 +219,27 @@ def _walk(text: str, cwd: str | None, cwd_why: str, alias_cache: dict, depth: in
     if depth > 4 or not text.strip():
         return []
     cleaned = strip_heredocs_and_comments(text)
-    out = []
-    for sub in extract_subshells(cleaned):
-        out.extend(_walk(sub, cwd, cwd_why, alias_cache, depth + 1))
-
-    subshells, seg, skip_next = [], [], False
-    for tok in tokenize_shell(cleaned) + ["\n"]:
+    out, subshells, seg, seg_subs, skip_next = [], [], [], [], False
+    for tok, is_op, subs in tokenize_shell(cleaned) + [("\n", True, [])]:
+        seg_subs.extend(subs)
         if skip_next:
             skip_next = False
             continue
-        if not (tok and set(tok) <= OPERATORS):
+        if not is_op:
             seg.append(tok)
             continue
         if "<" in tok or ">" in tok:
-            if seg and seg[-1].isdigit():
-                seg.pop()
             skip_next = True
             continue
-        raw, seg = seg, []
+        raw, raw_subs, seg, seg_subs = seg, seg_subs, [], []
+        for sub in raw_subs:
+            out.extend(_walk(sub, cwd, cwd_why, alias_cache, depth + 1))
         if raw:
             words, cmd_cwd, cmd_why = unwrap_command(raw, cwd, cwd_why)
             if words:
                 base = os.path.basename(words[0])
                 if base in ("cd", "pushd", "popd"):
-                    cwd, cwd_why = _cd_target(base, words[1:], cwd)
+                    cwd, cwd_why = _cd_target(base, words[1:], cwd, cwd_why)
                 elif base == "eval":
                     out.extend(_walk(" ".join(words[1:]), cmd_cwd, cmd_why, alias_cache, depth + 1))
                 elif base in SHELL_RUNNERS:
@@ -238,11 +248,10 @@ def _walk(text: str, cwd: str | None, cwd_why: str, alias_cache: dict, depth: in
                         out.extend(_walk(script, cmd_cwd, cmd_why, alias_cache, depth + 1))
                 elif base == "git":
                     out.extend(_parse_git(words[1:], cmd_cwd, cmd_why, alias_cache, depth))
-        for c in tok:
-            if c == "(":
-                subshells.append((cwd, cwd_why))
-            elif c == ")" and subshells:
-                cwd, cwd_why = subshells.pop()
+        if tok == "(":
+            subshells.append((cwd, cwd_why))
+        elif tok == ")" and subshells:
+            cwd, cwd_why = subshells.pop()
     return out
 
 
