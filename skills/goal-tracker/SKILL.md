@@ -260,6 +260,10 @@ Each `--sync` run puts the whole tracker in order:
 - It closes each layer whose issues are all closed, and reopens it if not.
   A layer with no issues closes at once: the script asks whether all its
   issues are closed, and that is true of an empty layer.
+- It leaves any issue with an exempt label or a `slice:` label in another
+  tracker's map unmoved and prints a warning naming the issue and the label.
+  Sibling tracker maps beside `--config` (and any `--other-config` paths) are
+  checked automatically. Exempt tickets also drop out of `--counts` and `--order`.
 - Then it checks the top issue body (step 3). It cuts an old bar block, and it
   refuses a body with other text or with no ELI5 line. It never writes bars.
 
@@ -299,11 +303,11 @@ After it syncs, each `--sync` run lists each open issue of the repo with no
 
     #581 has no slice: label (Cut scripts/person_match_eval.py below the module size limit)
 
-It skips the top issue, each layer, and each issue with a `tracker` label. Add other labels to skip, e.g. maps that are no work item, as an
-`exempt:` list at the end of the map file:
+It skips the top issue, each layer, and each issue with a `tracker` label. Add other labels to skip as an `exempt:` list at the end of the map file (exact names or `*` wildcards, case-insensitive). Exempt tickets are left unmoved by `--sync`, excluded from `--counts` and `--order`, and skipped here:
 
     exempt:
       - "wayfinder:map"
+      - "slice:v2-*"
 
 The list is a warning, and the exit code stays 0. With `--strict` the exit
 code is 1 while the list has a line. Run it with `--strict` in a CI step or a
