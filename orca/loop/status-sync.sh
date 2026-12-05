@@ -92,25 +92,42 @@ prs=$(gh pr list -R "$repo" --state all --limit 100000 --json number,headRefName
 rows=$(jq -nr --arg root "${root%/}" --arg only "$*" \
   --slurpfile ps <(printf '%s' "$ps_json") --slurpfile d <(printf '%s' "$workers") \
   --slurpfile mail <(printf '%s' "$mail") --slurpfile prs <(printf '%s' "$prs") '
-  $mail[0].result.messages as $m | ($only | split(" ") | map(select(. != ""))) as $only
-  | def dpath: (.resource.worktreeId // .projection.workspace.id // "") | split("::")[1] // "";
-    def did: (.payload // "{}") | fromjson | .dispatchId // empty;
-    def nostop: (.payload // "{}") | fromjson | has("stopReason") | not;
-  $ps[0].result.worktrees[]
+  def dpath: (.resource.worktreeId // .projection.workspace.id // "") | split("::")[1] // "";
+  def pjson: (.payload // "{}") | if type == "string" then (try fromjson catch {}) else . end | if type == "object" then . else {} end;
+  ($only | split(" ") | map(select(. != ""))) as $only
+  | (reduce ($prs[0] // [])[] as $pr ({}; if ($pr.headRefName // "") != "" then .[$pr.headRefName] += [$pr.state] else . end)) as $prs_by_branch
+  | (reduce ($d[0] // [])[] as $w ({}; ($w | dpath) as $wp | if $wp != "" then .[$wp] += [$w] else . end)) as $d_by_path
+  # Index newest worker message once per handle and per dispatchId in inbox order (#355).
+  | (reduce ($mail[0].result.messages // [])[] as $msg (
+      {i: 0, h: {}, d: {}};
+      .i += 1
+      | if ($msg.type | IN("worker_done", "question", "escalation", "status")) then
+          ($msg | pjson) as $p
+          | if ($p | has("stopReason") | not) then
+              {i: .i, msg: $msg, did: $p.dispatchId, outcome: $p.outcome} as $entry
+              | ($msg.from_handle // null) as $fh
+              | ($p.dispatchId // null) as $fd
+              | (if ($fh | type) == "string" and (.h | has($fh) | not) then .h[$fh] = $entry else . end)
+              | (if ($fd | type) == "string" and $fd != "" and (.d | has($fd) | not) then .d[$fd] = $entry else . end)
+            else . end
+        else . end
+    )) as $idx
+  | $ps[0].result.worktrees[]
   | select(.path | startswith($root + "/")) | select(.path[($root | length) + 1:] | contains("/") | not)
   | (.path | split("/")[-1]) as $name
   | select(($only | length) == 0 or IN($only[]; $name))
   | .path as $p | (.workspaceStatus // "") as $old
   | [.agents[]? | recurse(.children[]?) | .state] as $states
   | ((.branch // "") | sub("^refs/heads/"; "")) as $branch
-  | [$prs[0][] | select($branch != "" and .headRefName == $branch) | .state] as $pr
-  | [$d[0][] | select(dpath == $p)] as $mine
-  | [$mine[].agentTerminalHandle] as $handles | [$mine[].dispatchId] as $ids
-  | ([$m[] | select(.type | IN("worker_done", "question", "escalation", "status"))
-       | select(nostop) | select(IN(.from_handle; $handles[]) or IN(did; $ids[]))][0] // {}) as $last
-  | ($last.type == "worker_done" and (($last.payload // "{}") | fromjson | .outcome) == "succeeded") as $fin
+  | (if $branch != "" then ($prs_by_branch[$branch] // []) else [] end) as $pr
+  | ($d_by_path[$p] // []) as $mine
+  | [$mine[].agentTerminalHandle | select(type == "string")] as $handles
+  | [$mine[].dispatchId | select(type == "string" and . != "")] as $ids
+  | ([$handles[] | $idx.h[.] // empty] + [$ids[] | $idx.d[.] // empty] | if length > 0 then min_by(.i) else null end) as $best
+  | ($best.msg // {}) as $last
+  | ($last.type == "worker_done" and $best.outcome == "succeeded") as $fin
   | (($last.body // "") | capture("\\Akind: (?<k>pr|report|review)\\b").k // "") as $kind
-  | ([$last | did][0] // $ids[0]) as $lastid
+  | ($best.did // $ids[0]) as $lastid
   | any($mine[]; .dispatchId == $lastid and .projection.outcome == "succeeded") as $settled
   | ([[$last.subject, $last.body][] // "" | capture("\\bPR #?(?<n>[0-9]+)").n][0] // "") as $prn
   | (if .botHome or .isMainWorktree then null

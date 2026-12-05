@@ -108,6 +108,11 @@ ws k-failed    in-progress b-kf     done        -
 ws k-nodone    in-progress b-knd    done        -
 # An open dispatch brings a completed workspace back to in-progress.
 ws k-reopen    completed   b-kro    done        in-progress
+# Multiple dispatches in one workspace: newest message in inbox wins across handles/ids.
+ws multi-ask   in-progress b-multi1 done        -
+ws multi-done  in-progress b-multi2 done        completed
+# Invalid or non-JSON payload does not crash jq or count as succeeded.
+ws bad-json    in-progress -        done        -
 # Outside the root, or one folder deeper: never touched.
 rows=$(jq -c --arg r "$root" '. + [{path: ($r + "-other/x"), workspaceStatus: "in-progress", branch: null, agents: []},
   {path: ($r + "/a/b"), workspaceStatus: "in-progress", branch: null, agents: []}]' <<<"$rows")
@@ -119,7 +124,8 @@ jq -n '[{number: 1, headRefName: "b-merged", state: "MERGED"}, {number: 2, headR
   {number: 9, headRefName: "b-open3", state: "OPEN"}, {number: 10, headRefName: "b-closed", state: "CLOSED"},
   {number: 11, headRefName: "b-merged5", state: "MERGED"}, {number: 12, headRefName: "b-merged6", state: "MERGED"},
   {number: 13, headRefName: "b-kpm", state: "MERGED"}, {number: 14, headRefName: "b-kf", state: "MERGED"},
-  {number: 15, headRefName: "b-knd", state: "MERGED"}, {number: 16, headRefName: "b-kro", state: "MERGED"}]' > "$FIX/prs.json"
+  {number: 15, headRefName: "b-knd", state: "MERGED"}, {number: 16, headRefName: "b-kro", state: "MERGED"},
+  {number: 17, headRefName: "b-multi1", state: "MERGED"}, {number: 18, headRefName: "b-multi2", state: "MERGED"}]' > "$FIX/prs.json"
 # Review verdicts as gh gives them: a review body starts with the decision word.
 jq -n '[{body: "PASS\n## Executive TL;DR\nThe change does what the ticket asks."}]' > "$FIX/reviews-41.json"
 jq -n '[{body: "Looks fine to me, PASS later."}, {body: ""}]' > "$FIX/reviews-42.json"
@@ -132,13 +138,16 @@ wl() { jq -n --arg p "$root/$1" --arg d "$2" --arg t "$3" --arg o "${4:-succeede
     projection: {outcome: $o, workspace: {id: ("repo::" + $p)}}}'; }
 jq -n --argjson a "$(wl nopr-done d1 t1)" --argjson b "$(wl nopr-idle d2 t2)" --argjson c "$(wl nopr-ask d3 t3)" \
   --argjson k "$(for x in k-prmerged:11 k-prnone:12 k-report:13 k-reportfail:14:failed k-review:16 k-reviewnone:17 k-reviewerr:18 k-reviewnopr:22 \
-    k-failed:21 k-nodone:19 k-reopen:20:in_progress; do IFS=: read -r w n o <<<"$x"; wl "$w" "d$n" "t$n" "$o"; done | jq -s .)" \
+    k-failed:21 k-nodone:19 k-reopen:20:in_progress \
+    multi-ask:23 multi-ask:24 multi-done:25 multi-done:26 bad-json:27; do IFS=: read -r w n o <<<"$x"; wl "$w" "d$n" "t$n" "$o"; done | jq -s .)" \
   '{result: {workers: ([$a, $b, $c] + $k), page: {hasMore: true, nextCursor: "p2"}}}' > "$FIX/wl1.json"
 jq -n --argjson a "$(wl nopr-dsp d5 t5)" '{result: {workers: [$a], page: {hasMore: false}}}' > "$FIX/wl2.json"
 # worker_done in the real shape: payload {taskId, dispatchId, outcome}, newest first.
 wd() { jq -n --arg t "$1" --arg d "$2" --arg o "$3" --arg s "$4" --arg b "$5" \
   '{type: "worker_done", from_handle: $t, subject: $s, body: $b, payload: ({taskId: "task_x", dispatchId: $d, outcome: $o} | tojson)}'; }
 jq -n --argjson w "$({
+  wd t24 d24 succeeded done "newer question follows"
+  wd t25 d25 succeeded done "I finished."
   wd t1 d1 succeeded done "I finished."; wd t2 d2 succeeded done "I finished."; wd t3 d3 succeeded done "I finished."
   wd tx d5 succeeded done "I finished."
   wd t11 d11 succeeded "PR 13 merged" "kind: pr. I opened PR 13 and it merged."
@@ -150,9 +159,16 @@ jq -n --argjson w "$({
   wd t18 d18 succeeded "review done: PR 43 adversarial PASS" "kind: review. I reviewed PR 43 at 5d6e7f8."
   wd t22 d22 succeeded "cleanup review: PASS" "kind: review. I reviewed cleanup.sh and load.sh in the bot home."
   wd t21 d21 failed "could not finish" "I could not rebase the branch."
+  wd t23 d23 succeeded done "older worker_done on first dispatch"
 } | jq -s .)" '{result: {messages: ([
   {type: "status", from_handle: "t1", payload: "{\"stopReason\":\"exited\"}"},
-  {type: "question", from_handle: "t3", subject: "q", body: "Which lane?", payload: null}] + $w)}}' > "$FIX/inbox.json"
+  {type: "status", from_handle: "t_junk1", payload: ""},
+  {type: "worker_done", payload: "not-json"},
+  {type: "question", from_handle: null, payload: "[1,2]"},
+  {type: "worker_done", from_handle: "t27", payload: "{bad-json"},
+  {type: "question", from_handle: "t24", subject: "q", body: "Which?", payload: "{\"dispatchId\":\"d24\"}"},
+  {type: "question", from_handle: "t3", subject: "q", body: "Which lane?", payload: null}] + $w + [
+  {type: "question", from_handle: "t26", subject: "q", body: "Older question", payload: "{\"dispatchId\":\"d26\"}"}])}}' > "$FIX/inbox.json"
 
 ncompleted=$(awk '$2 == "completed"' <<<"$expect" | wc -l | tr -d ' ') nset=$(awk 'NF && $2 != "-"' <<<"$expect" | wc -l | tr -d ' ')
 # Items, in the real shape of `orca bot item list --json` (open items, newest
@@ -241,4 +257,183 @@ out=$(bash "$dir/status-sync.sh" --apply 2>&1) && { echo "FAIL: a failed set exi
 grep -qx 'FAILED fail-set' <<<"$out" && tail -1 <<<"$out" | grep -qx "DONE $nset set, 1 failed" || { echo "FAIL: failed set lines: $out"; exit 1; }
 jq --arg p "$root/fail-set" '.result.worktrees |= map(select(.path != $p))' "$FIX/ps.json" > "$FIX/ps2" && mv "$FIX/ps2" "$FIX/ps.json"
 
-echo "PASS: $(grep -c . <<<"$expect") cases"
+# Empty inbox ([] and null) works cleanly without errors.
+cp "$FIX/inbox.json" "$FIX/inbox.orig.json"
+for empty_val in '[]' 'null'; do
+  jq --argjson m "$empty_val" '{result: {messages: $m}}' <<<"null" > "$FIX/inbox.json"
+  out=$(bash "$dir/status-sync.sh" 2>&1) || { echo "FAIL: empty inbox ($empty_val) exit $?: $out"; exit 1; }
+  grep -qx 'SET merged in-progress -> completed (MERGED PR)' <<<"$out" || { echo "FAIL: empty inbox ($empty_val) missed merged"; exit 1; }
+  grep -q 'SET multi-done ' <<<"$out" && { echo "FAIL: empty inbox ($empty_val) set worker workspace"; exit 1; }
+done
+mv "$FIX/inbox.orig.json" "$FIX/inbox.json"
+
+# Synthetic scale and parity test (#355): 1,500 workspaces, 1,700 dispatches, 3,450+ messages.
+scale="$work/scale"; mkdir -p "$scale/fix" "$scale/home"
+scale_root="$work/scale-ws"
+cat > "$scale/projects.json" <<J
+{"projects": {"alpha": {"repo": "o/alpha", "ws_root": "$scale_root", "labels": {"owner_wait": "needs-owner"}}}}
+J
+python3 - "$scale/fix" "$scale_root" > "$scale/expect_set.txt" <<'PY'
+import json, pathlib, sys
+
+fix = pathlib.Path(sys.argv[1])
+root = sys.argv[2]
+
+worktrees = []
+workers = []
+messages = []
+prs = []
+expected = []
+
+for i in range(1500):
+    name = f"ws-{i:04d}"
+    path = f"{root}/{name}"
+    branch = f"br-{i:04d}" if i % 5 != 0 else None
+    old = "completed" if i % 10 == 9 else "in-progress"
+    agent_state = "working" if i % 12 == 0 else "done"
+    worktrees.append({
+        "path": path,
+        "workspaceStatus": old,
+        "branch": f"refs/heads/{branch}" if branch else None,
+        "liveTerminalCount": 1,
+        "agents": [{"address": f"term_{name}", "state": agent_state, "children": []}],
+    })
+    if branch:
+        pr_state = "OPEN" if i % 7 == 1 else ("MERGED" if i % 3 == 0 else "CLOSED")
+        prs.append({"number": i + 1, "headRefName": branch, "state": pr_state})
+    else:
+        pr_state = None
+
+    has_dispatch = (i % 4 != 0)
+    if has_dispatch:
+        d1 = f"dsp-{i:04d}"
+        t1 = f"h-{i:04d}" if i % 20 != 0 else None
+        workers.append({
+            "dispatchId": d1,
+            "agentTerminalHandle": t1,
+            "resource": {"worktreeId": f"repo::{path}"},
+            "projection": {"outcome": "succeeded", "workspace": {"id": f"repo::{path}"}},
+        })
+        if i < 600:
+            d2 = f"dsp2-{i:04d}"
+            t2 = f"h2-{i:04d}"
+            workers.append({
+                "dispatchId": d2,
+                "agentTerminalHandle": t2,
+                "resource": {"worktreeId": f"repo::{path}"},
+                "projection": {"outcome": "succeeded", "workspace": {"id": f"repo::{path}"}},
+            })
+        else:
+            d2 = None
+            t2 = None
+
+        # Newest message per workspace (messages are newest-first).
+        if i % 6 == 0:
+            # Newest is a stopReason status (ignored), followed by worker_done.
+            messages.append({
+                "type": "status",
+                "from_handle": t1 or f"h-miss-{i}",
+                "payload": json.dumps({"stopReason": "exited"}),
+            })
+            messages.append({
+                "type": "worker_done",
+                "from_handle": t1 or f"h-miss-{i}",
+                "subject": "done",
+                "body": "kind: report. finished.",
+                "payload": json.dumps({"dispatchId": d1, "outcome": "succeeded"}),
+            })
+            newest_is_done = True
+            newest_kind = "report"
+        elif i % 6 == 1:
+            # Newest is a question, older is worker_done.
+            messages.append({
+                "type": "question",
+                "from_handle": t2 or t1 or f"h-miss-{i}",
+                "subject": "q",
+                "body": "question",
+                "payload": json.dumps({"dispatchId": d2 or d1}),
+            })
+            messages.append({
+                "type": "worker_done",
+                "from_handle": t1 or f"h-miss-{i}",
+                "subject": "done",
+                "body": "finished.",
+                "payload": json.dumps({"dispatchId": d1, "outcome": "succeeded"}),
+            })
+            newest_is_done = False
+            newest_kind = ""
+        else:
+            messages.append({
+                "type": "worker_done",
+                "from_handle": t1 or f"h-miss-{i}",
+                "subject": "done",
+                "body": "finished.",
+                "payload": json.dumps({"dispatchId": d1, "outcome": "succeeded"}),
+            })
+            newest_is_done = True
+            newest_kind = ""
+
+        # Extra noise messages to exceed 3,400 total messages.
+        for j in range(2):
+            messages.append({
+                "type": "handoff",
+                "from_handle": t1 or f"h-miss-{i}",
+                "subject": "handoff",
+                "body": "handoff",
+                "payload": "not-json" if (i + j) % 9 == 0 else None,
+            })
+    else:
+        newest_is_done = False
+        newest_kind = ""
+
+    # Mirror status-sync.sh rules to compute expected SET output.
+    new_pair = None
+    if agent_state != "done":
+        new_pair = ("in-progress", "agent working or waiting")
+    elif old == "completed":
+        new_pair = None
+    elif pr_state == "OPEN":
+        new_pair = ("in-review", "OPEN PR")
+    elif not has_dispatch:
+        if branch is None:
+            new_pair = ("completed", "detached")
+        elif pr_state == "MERGED":
+            new_pair = ("completed", "MERGED PR")
+    elif not newest_is_done:
+        new_pair = None
+    elif newest_kind == "report":
+        new_pair = ("completed", "kind report, settled")
+    elif branch is None:
+        new_pair = ("completed", "detached, worker_done")
+    elif pr_state == "MERGED":
+        new_pair = ("completed", "MERGED PR, worker_done")
+    elif pr_state is None:
+        new_pair = ("completed", "no PR, worker_done")
+
+    if new_pair and new_pair[0] != old:
+        expected.append(f"SET {name} {old} -> {new_pair[0]} ({new_pair[1]})")
+
+assert len(worktrees) == 1500, len(worktrees)
+assert len(workers) >= 1300, len(workers)
+assert len(messages) >= 3400, len(messages)
+
+(fix / "ps.json").write_text(json.dumps({"result": {"truncated": False, "worktrees": worktrees}}))
+(fix / "wl1.json").write_text(json.dumps({"result": {"workers": workers, "page": {"hasMore": False}}}))
+(fix / "inbox.json").write_text(json.dumps({"result": {"messages": messages}}))
+(fix / "prs.json").write_text(json.dumps(prs))
+print("\n".join(expected))
+PY
+scale_sec=$(FIX="$scale/fix" PROJECTS_JSON="$scale/projects.json" BOT_HOME="$scale/home" python3 - "$dir/status-sync.sh" "$scale/actual_set.txt" <<'PY'
+import subprocess, sys, time
+t0 = time.monotonic()
+res = subprocess.run(["bash", sys.argv[1]], capture_output=True, text=True, check=True)
+dt = time.monotonic() - t0
+sets = [ln for ln in res.stdout.splitlines() if ln.startswith("SET ")]
+open(sys.argv[2], "w").write("\n".join(sets) + ("\n" if sets else ""))
+print(f"{dt:.3f}")
+PY
+)
+diff -u "$scale/expect_set.txt" "$scale/actual_set.txt" || { echo "FAIL: scale parity diff"; exit 1; }
+python3 -c "import sys; dt = float(sys.argv[1]); assert dt < 5.0, f'scale run too slow: {dt}s'" "$scale_sec" || exit 1
+
+echo "PASS: $(grep -c . <<<"$expect") cases (scale 1500 ws in ${scale_sec}s)"
