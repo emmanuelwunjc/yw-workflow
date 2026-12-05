@@ -38,16 +38,11 @@ SPEC="$(cat "$2"; sed -e "s#~/.orca/bots/<bot>#$BOT_HOME#g" "$LOOP/worker-rules.
 ITEM=(--item "$1"); [ "$1" = - ] && ITEM=()
 if [ -n "$DRY" ]; then echo "worker-start ${ITEM[*]} (spec $(echo "$SPEC" | wc -l) lines)"; exit 0; fi
 
-# Use os.mkdir (raw mkdir(2) syscall) because GNU-compatible mkdir replacements can race on EEXIST.
+. "$LOOP/atomic-mkdir.sh"
 take_lock() { # $1 = lock dir, $2 = busy label, $3 = spec file
-  python3 -c '
-import errno, os, sys
-try:
-    os.mkdir(sys.argv[1])
-except OSError as e:
-    sys.exit(2 if e.errno == errno.EEXIST else 3)
-' "$1" 2>/dev/null
-  case $? in
+  local rc=0
+  atomic_mkdir "$1" || rc=$?
+  case $rc in
     0) echo "$3 $(date -u +%FT%TZ) pid $$" > "$1/owner" ;;
     2) echo "$2: locked by $(cat "$1/owner" 2>/dev/null) (no worker started)"; exit 1 ;;
     *) echo "$2: could not take lock (no worker started)"; exit 1 ;;
