@@ -144,6 +144,13 @@ success, which is what the first two versions of this action did. Each rule
 still scopes itself to what it reads, so a PR touching only `.py` files scans no
 prose and the review check carries the run.
 
+Changed-file collection tracks the unfiltered PR file count separately from
+non-removed paths (`status != "removed"`). An empty API response (`0` unfiltered
+files) fails the step with an error naming the empty response. A deletion-only
+PR (`> 0` unfiltered files, all removed) passes with an explicit log message
+stating that every changed file was a deletion, leaving `yw-changed.txt` empty
+so prose and attribution file scans skip cleanly.
+
 The action assumes a Linux runner. `xargs -a`, `xargs -d` and process
 substitution are what the steps are built on. Its scratch files go in
 `$RUNNER_TEMP`, which is job-scoped, so two jobs on one self-hosted runner do

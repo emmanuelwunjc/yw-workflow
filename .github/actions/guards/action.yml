@@ -50,9 +50,10 @@ runs:
         set -euo pipefail
         # The API list is authoritative and needs no fetch depth, so a shallow
         # default checkout still gives the right file set.
-        gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
-          --jq '.[] | select(.status != "removed") | .filename' > "$YW_TMP/yw-changed.txt"
-        wc -l < "$YW_TMP/yw-changed.txt" | xargs echo "changed files:"
+        python3 "$GITHUB_ACTION_PATH/collect_changed_files.py" \
+          --repo "$GITHUB_REPOSITORY" \
+          --pr "$PR" \
+          --out "$YW_TMP/yw-changed.txt"
 
     - name: Collect changed prose files
       shell: bash

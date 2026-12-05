@@ -193,6 +193,10 @@ python3 agy/sync.py --check --scope all
 
 The first three checks run in GitHub Actions (`.github/workflows/ci.yml`) on every pull request and push to `main`, alongside `.github/actions/guards/`. `claude-md-guard.py` is deliberately partial so it blocks a turn only on high-confidence matches; its known misses and false positives are documented in `hooks/tests/claude-md-guard-selftest.py`.
 
+### CI gate
+
+The reusable PR check (`.github/actions/guards/`) fetches all pages of the pull request files API and tracks the unfiltered file count separately from non-removed paths (`status != "removed"`). An empty API response (`0` unfiltered files) fails the step with an error stating that the API returned no files, so a broken lookup cannot pass silently. A deletion-only PR (`> 0` unfiltered files, all removed) succeeds, prints an explicit log message explaining that every changed file was a deletion, and writes an empty changed-files list so prose and attribution file scans skip cleanly. See [`docs/HOOKS.md#ci-guards`](docs/HOOKS.md#ci-guards) for all server-side rules.
+
 ## Layout
 
 ```text
