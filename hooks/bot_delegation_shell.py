@@ -6,11 +6,10 @@ from pathlib import Path
 
 from bot_delegation_allowlist import (
     PIPE_FILTER_CMDS, classify_read_cmd, is_allowlisted_gh,
-    is_allowlisted_script, is_safe_pipe_filter,
+    is_allowlisted_orca, is_allowlisted_script, is_safe_pipe_filter,
 )
 
 ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::-[^}]*)?\}?$")
-ORCA_WORKTREE_SUBS = frozenset({"ps", "create", "set", "rm"})
 KEYWORDS = frozenset(
     "! { } if then elif else fi while until do done case esac "
     "time nohup command exec builtin env sudo nice caffeinate timeout xargs".split()
@@ -235,8 +234,7 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
             prev_piped_allow = seg_allow
             continue
         if base == "orca" or ORCA_CMD_RE.match(cmd_word):
-            sub, sub2 = (args[0] if args else ""), (args[1] if len(args) > 1 else "")
-            if not (sub in ("bot", "orchestration") or (sub == "worktree" and sub2 in ORCA_WORKTREE_SUBS)):
+            if not is_allowlisted_orca(args):
                 all_allow, seg_allow = False, False
             prev_piped_allow = seg_allow
             continue

@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 
 ALLOWLIST_SCRIPTS = ("/skills/slack-post/post.sh", "/skills/needs-you/ask.sh")
+ORCA_WORKTREE_SUBS = frozenset({"ps", "create", "set", "rm"})
+ORCA_TERMINAL_SUBS = frozenset({"close", "list", "read", "status", "switch", "show", "wait"})
+ORCA_SKILLS_SUBS = frozenset({"get", "list"})
 GH_COORD_SUBS = {
     "issue": frozenset({"list", "view", "edit", "develop", "create", "comment", "close", "reopen", "status"}),
     "pr": frozenset({"list", "view", "checks", "diff", "status", "comment", "review", "edit", "merge", "ready", "close"}),
@@ -95,10 +98,26 @@ def is_lexical_bot_skill(raw_path, bot_dir, base_cwd, only_skills=False):
     return False
 
 
-def is_allowlisted_skill_read(raw_path, resolved, bot_dir, base_cwd):
-    """True for read-only installed/system skills, yw-workflow skill docs, and bot skills."""
+def _is_brain_system_generated_read(raw_path, resolved):
+    """True for read-only agy truncated outputs under brain/*/.system_generated/**."""
     if resolved is None:
         return False
+    norm = expand_path_text(raw_path).replace("\\", "/")
+    if norm and ".." in norm.split("/"):
+        return False
+    brain_root = (Path.home() / ".gemini" / "antigravity-cli" / "brain").resolve()
+    if not _is_under(resolved, brain_root):
+        return False
+    rel = resolved.relative_to(brain_root)
+    return len(rel.parts) >= 2 and rel.parts[1] == ".system_generated"
+
+
+def is_allowlisted_skill_read(raw_path, resolved, bot_dir, base_cwd):
+    """True for read-only installed/system skills, yw-workflow skill docs, bot skills, and brain outputs."""
+    if resolved is None:
+        return False
+    if _is_brain_system_generated_read(raw_path, resolved):
+        return True
     if any(_is_under(resolved, root) for root in _skill_install_roots()):
         return True
     if _is_orca_resource_skill(resolved):
@@ -136,6 +155,21 @@ def is_allowlisted_script(raw_arg, base_cwd, bot_dir, resolve_path):
         return True
     if is_lexical_bot_skill(raw_arg, bot_dir, base_cwd, only_skills=True):
         return res is not None and (_is_under(res, bot_dir) or _is_under(res, yw_root))
+    return False
+
+
+def is_allowlisted_orca(args):
+    """True for allowlisted orca bot/orchestration/worktree/terminal/skills subcommands."""
+    sub = args[0] if args else ""
+    sub2 = args[1] if len(args) > 1 else ""
+    if sub in ("bot", "orchestration"):
+        return True
+    if sub == "worktree":
+        return sub2 in ORCA_WORKTREE_SUBS
+    if sub == "terminal":
+        return sub2 in ORCA_TERMINAL_SUBS
+    if sub == "skills":
+        return sub2 in ORCA_SKILLS_SUBS
     return False
 
 

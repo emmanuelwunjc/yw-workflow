@@ -90,6 +90,25 @@ def check_fix1_bot_skill_reads(fx):
     })
     assert not denied, f"relative ../skills from memory should pass: {msg}"
 
+    # Read-only access to agy truncated outputs under brain/*/.system_generated/** is allowlisted.
+    sysgen_out = fx.home / ".gemini" / "antigravity-cli" / "brain" / "c1" / ".system_generated" / "steps" / "14" / "output.txt"
+    sysgen_out.parent.mkdir(parents=True, exist_ok=True)
+    sysgen_out.write_text("truncated output\n", encoding="utf-8")
+    for tool, inp in (
+        ("Read", {"file_path": str(sysgen_out)}),
+        ("read_file", {"AbsolutePath": str(sysgen_out)}),
+        ("Bash", {"command": f"cat {sysgen_out}"}),
+    ):
+        denied, msg = fx.run_guard({"session_id": "f1-ok", "cwd": str(fx.bot), "tool_name": tool, "tool_input": inp})
+        assert not denied, f"sysgen read should be allowlisted: {tool} ({msg})"
+    # Writes to .system_generated/** remain non-allowlisted; .. traversal rejected.
+    os.environ["HOME"] = str(fx.home)
+    os.environ["YW_ORCA_BOTS_DIR"] = str(fx.bots_dir)
+    bdir = bot_home(str(fx.bot))
+    assert classify_tool_call("Write", {"file_path": str(sysgen_out), "content": "x"}, bdir, str(fx.bot))[0] == "other"
+    trav_sysgen = str(fx.home / ".gemini" / "antigravity-cli" / "brain" / "c1" / ".system_generated" / ".." / ".system_generated" / "steps" / "14" / "output.txt")
+    assert classify_tool_call("Read", {"file_path": trav_sysgen}, bdir, str(fx.bot))[0] == "other"
+
     # Symlink writes into ~/code/* remain blocked by Rule 1; local skill writes are NOT allowlisted.
     for tool in ("Write", "Edit", "write_file"):
         denied, msg = fx.run_guard({
@@ -99,9 +118,6 @@ def check_fix1_bot_skill_reads(fx):
         assert denied and "Rule 1" in msg, f"symlink write through skills/ must fail Rule 1: {tool}"
 
     # Traversal, external symlink targets, and arbitrary repo reads still hit Rule 2.
-    os.environ["HOME"] = str(fx.home)
-    os.environ["YW_ORCA_BOTS_DIR"] = str(fx.bots_dir)
-    bdir = bot_home(str(fx.bot))
     for bad_path in (
         str(fx.bot / "skills" / ".." / ".." / ".." / "home" / "code" / "demo-repo" / "app.py"),
         str(fx.bot / "skills" / "grill" / ".." / ".." / "hooks" / "secret.py"),
@@ -155,6 +171,11 @@ def check_fix2_scripts_and_gh(fx):
         "gh api repos/o/r/issues",
         "gh pr list --json number | jq '.[]' | head -n 20",
         "orca bot chats --all --json | grep twenty",
+        "orca terminal close term_123", "orca terminal list --json",
+        "orca terminal read term_123", "orca terminal status",
+        "orca terminal switch term_123", "orca terminal show term_123",
+        "orca terminal wait term_123",
+        "orca skills list", "orca skills get orca-cli",
     ]
     for cmd in gh_cmds:
         denied, msg = fx.run_guard({"session_id": "f2-gh", "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
@@ -168,6 +189,8 @@ def check_fix2_scripts_and_gh(fx):
         "gh issue list; rm -rf /tmp/nonexistent",
         "gh repo clone o/r",
         "gh issue delete 1",
+        "orca terminal create --name x",
+        "orca skills install",
         "pytest",
     ]
     for idx, cmd in enumerate(bad_cmds):
