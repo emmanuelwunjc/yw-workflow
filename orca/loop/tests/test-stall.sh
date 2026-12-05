@@ -66,6 +66,20 @@ fresh; run 2 0 6 2 2099 2101 >/dev/null; check "two false clashes of two drops, 
 check "more clash numbers than explained drops: exit 2" "$(run 1 0 6 0 2099)" 2
 fresh; run 3 0 6 3 2999 >/dev/null; check "gh cannot read the number: the drop stays explained" "$(run 3 0 6 3 2999)" 0
 check "a clash that is not a number: exit 2" "$(run 3 0 6 3 '#2099')" 2
+# Guard-refused sweeps (#334): exit 1 from start-guard.sh take leaves the queue to the guard holder, never a STALL.
+fresh; out=$(bash "$HERE/stall.sh" --project alpha --guard-refused 5 0 6 0 2>&1); rc=$?
+out2=$(bash "$HERE/stall.sh" --project alpha --guard-refused 5 0 6 0 2>&1); rc2=$?
+check "two guard-refused runs in a row: no STALL, exit 0" "$rc $rc2 $(grep -c '^STALL' <<<"$out$out2")" "0 0 0"
+check "a guard-refused run logs counts, stalled=0, and guard_refused=1" "$(tail -1 "$STARTS_LOG" | grep -c ' project=alpha free=5 started=0 room=6 explained=0 stalled=0 alarm=0 guard_refused=1$')" 1
+fresh; run 5 0 6 0 >/dev/null; run --guard-refused 5 0 6 0 >/dev/null
+check "stalled, guard-refused, stalled: no STALL" "$(run 5 0 6 0)" 0
+check "stalled, guard-refused, stalled, stalled: STALL" "$(run 5 0 6 0)" 1
+fresh; out=$(bash "$HERE/stall.sh" --project alpha --guard-refused 3 0 6 3 2099 2>&1); rc=$?
+check "guard-refused with a closed clash: exit 0, no FALSE WAIT, no STALL" "$rc $(grep -c '^FALSE WAIT\|^STALL' <<<"$out")" "0 0"
+fresh; check "--guard-refused without counts: exit 2" "$(run --guard-refused)" 2
+check "--guard-refused with --cap: exit 2" "$(run --guard-refused --cap)" 2
+check "--cap with --guard-refused: exit 2" "$(run --cap --guard-refused)" 2
+check "invalid --guard-refused calls write no log line" "$([ -f "$STARTS_LOG" ] && echo written || echo none)" none
 fresh; unset STARTS_LOG; run 5 0 6 0 >/dev/null
 check "the default log is BOT_HOME/logs/starts.log" "$(grep -c ' project=alpha free=5 ' "$BOT_HOME/logs/starts.log")" 1
 exit $fail
