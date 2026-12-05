@@ -3,24 +3,15 @@
 from __future__ import annotations
 
 import os
-import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_safety_case import ASSIGN_PREFIX, CaseStack  # noqa: E402
 from git_safety_lex import MULTI_OPS, _scan_backtick, read_ansic, tokenize_shell  # noqa: E402
-
-SHELL_PREFIXES = frozenset({
-    "{", "}", "!", "then", "do", "else", "elif", "if", "while", "until",
-    "time", "command", "builtin", "exec", "nohup",
-})
-ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*\+?=")
-WRAPPER_SPECS = {
-    "timeout": (frozenset({"-s", "-k", "--signal", "--kill-after"}), 1),
-    "sudo": (frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U"}), 0),
-    "xargs": (frozenset({"-I", "-J", "-L", "-n", "-P", "-s", "-E", "-d", "-a"}), 0),
-}
+from git_safety_wrappers import (  # noqa: E402
+    ASSIGNMENT, SHELL_PREFIXES, WRAPPER_SPECS, env_opt, skip_builtin_prefix,
+)
 
 
 def _parse_heredoc_delim(text: str, pos: int):
@@ -215,29 +206,6 @@ def resolve_dir(raw_target: str, base_cwd: str | None) -> tuple[str | None, str]
     return path, ""
 
 
-ENV_LONG_OPTS = {"--split-string": "S", "--unset": "u", "--chdir": "C"}
-
-
-def _env_opt(words: list[str], i: int):
-    """Return (opt_char, value, tokens_consumed) for an env flag taking a value, or None."""
-    a, n = words[i], len(words)
-    if a.startswith("--"):
-        head, sep, rest = a.partition("=")
-        opt = ENV_LONG_OPTS.get(head)
-        if not opt:
-            return None
-        if sep:
-            return opt, rest, 1
-        return (opt, words[i + 1], 2) if i + 1 < n else (opt, None, 1)
-    if a.startswith("-") and len(a) > 1:
-        for k in range(1, len(a)):
-            if a[k] in "SuCP":
-                if k + 1 < len(a):
-                    return a[k], a[k + 1 :], 1
-                return (a[k], words[i + 1], 2) if i + 1 < n else (a[k], None, 1)
-    return None
-
-
 def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
     """Strip shell prefixes, assignments, and wrapper commands (env, timeout, sudo, xargs)."""
     i, n, splices = 0, len(words), 0
@@ -246,6 +214,10 @@ def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
         base = os.path.basename(w)
         if w in SHELL_PREFIXES or base in SHELL_PREFIXES or ASSIGNMENT.match(w):
             i += 1
+        elif base in ("exec", "command", "time", "builtin", "nohup"):
+            i, abort = skip_builtin_prefix(base, words, i + 1)
+            if abort:
+                return [], cwd, cwd_why
         elif base == "env":
             i += 1
             while i < n:
@@ -256,7 +228,7 @@ def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
                 if ASSIGNMENT.match(a):
                     i += 1
                     continue
-                opt = _env_opt(words, i)
+                opt = env_opt(words, i)
                 if opt:
                     kind, val, consume = opt
                     if kind == "S" and val is not None and splices < 8:
