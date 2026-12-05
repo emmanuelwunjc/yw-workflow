@@ -146,7 +146,7 @@ Each hook exists because a rule broke and prose was not enough. The 15 hooks wir
 | **model-rule.py** | PreToolUse, `Bash` and `Agent` | Enforces the agent, model, effort, and surface of each role from the active preset in `~/.yw-models.json` (switched with `yw-models`). |
 | **pii-env-guard.py** | PreToolUse, `Write`, `Edit`, `NotebookEdit`, `Bash` | Blocks real email addresses, GCP billing IDs, concrete GCP service accounts, private key headers, raw API tokens, and hardcoded sensitive env assignments before writes or commits. |
 | **claude-md-guard.py** | UserPromptSubmit, Stop | Blocks em-dashes, negation-then-correction, and prose questions where checkboxes are required. |
-| **handoff-freshness.py** | SessionStart (`startup`, `clear`), Stop | At session start, checks `docs/HANDOFF.md` shape. On a branch with real changes, reminds to write PR `## Handoff notes` and warns on direct `docs/HANDOFF.md` edits. On trunk or `docs/handoff-*`, warns when work piles up against an untouched `docs/HANDOFF.md`. Override: `SKIP_HANDOFF_CHECK=1`. |
+| **handoff-freshness.py** | SessionStart (`startup`, `clear`), Stop | At session start, checks the handoff file shape (`docs/HANDOFF.md` by default). On a branch with real changes, reminds to write PR `## Handoff notes` and warns on direct handoff edits. On trunk or `docs/handoff-*`, warns when work piles up against an untouched handoff. Settings: `[rules] handoff_freshness`, `[rules] handoff_shape`, and `[handoff] path`, `stray_allowlist`. Override: `SKIP_HANDOFF_CHECK=1`. |
 | **context-handoff.py** | PostToolBatch, UserPromptSubmit, Stop | Winds a session down past 30% of its model's context window (300k tokens on 1M, 60k on 200k), and requires a handoff before stopping. |
 | **bot-handover.py** | SessionStart (`startup`, `clear`), UserPromptSubmit, PostToolBatch, PreToolUse (`Bash`) | In an Orca bot Home Chat only: injects `memory/HANDOFF.md` on `SessionStart`, requests archiving and rewrite near the context limit, and guards `orca bot new-chat` until owed owner replies go out. |
 | **bot-delegation-guard.py** | PreToolUse (`*`), UserPromptSubmit | In an Orca bot main session only (subagents and CLI terminal workers run unrestricted): blocks direct writes and git writes targeting `~/code/*`, caps direct `~/code/*` reads at 2 per turn, and caps non-allowlisted tool calls at 4 per turn. |
@@ -192,6 +192,10 @@ python3 agy/sync.py --check --scope all
 ```
 
 The first three checks run in GitHub Actions (`.github/workflows/ci.yml`) on every pull request and push to `main`, alongside `.github/actions/guards/`. `claude-md-guard.py` is deliberately partial so it blocks a turn only on high-confidence matches; its known misses and false positives are documented in `hooks/tests/claude-md-guard-selftest.py`.
+
+### CI gate
+
+The reusable PR check (`.github/actions/guards/`) fetches all pages of the pull request files API and tracks the unfiltered file count separately from non-removed paths (`status != "removed"`). An empty API response (`0` unfiltered files) fails the step with an error stating that the API returned no files, so a broken lookup cannot pass silently. A deletion-only PR (`> 0` unfiltered files, all removed) succeeds, prints an explicit log message explaining that every changed file was a deletion, and writes an empty changed-files list so prose and attribution file scans skip cleanly. See [`docs/HOOKS.md#ci-guards`](docs/HOOKS.md#ci-guards) for all server-side rules.
 
 ## Layout
 

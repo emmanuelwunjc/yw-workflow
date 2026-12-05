@@ -11,7 +11,8 @@ import json
 import os
 
 from context_handoff_testkit import (
-    Env, check, context, finish, load_hook, planner_line, silent, warned)
+    MIN, T0, Env, blocked, check, context, deadline, finish, load_hook,
+    planner_line, silent, warned)
 
 _hook = load_hook()
 
@@ -229,5 +230,61 @@ for bad in (False, True, 0, -1, 200_000.5, "200000", None):
 
 check("window() handles empty cfg dict safely",
       _hook.window({}, "unknown-model"), _hook.DEFAULTS["default_window"])
+
+# --- issue #338: alternating models keep wind-down state across switches -----
+e = Env()
+check("alternating: haiku 250k warns initially",
+      warned(e.at(250_000, model="claude-haiku-4-5", now=T0)), True)
+check("alternating: opus 250k is silent",
+      silent(e.at(250_000, now=T0 + 1)), True)
+check("alternating: opus 250k keeps original noticed timestamp",
+      e.state().get("noticed"), T0)
+check("alternating: haiku 250k on switch back does not re-warn",
+      silent(e.at(250_000, model="claude-haiku-4-5", now=T0 + 2)), True)
+check("alternating: second opus/haiku cycle stays silent",
+      silent(e.at(250_000, now=T0 + 3))
+      and silent(e.at(250_000, model="claude-haiku-4-5", now=T0 + 4)), True)
+check("alternating: opus 250k stays silent past haiku grace",
+      silent(e.at(250_000, now=T0 + 15 * MIN)), True)
+check("alternating: Stop on opus below 300k is allowed",
+      silent(e.stop(T0 + 15 * MIN)), True)
+check("alternating: haiku 250k gets deadline from original T0 grace",
+      deadline(e.at(250_000, model="claude-haiku-4-5", now=T0 + 15 * MIN + 1)),
+      True)
+check("alternating: Stop on haiku blocks once, then stays allowed across switch",
+      bool(blocked(e.stop(T0 + 15 * MIN + 2)))
+      and silent(e.at(250_000, now=T0 + 15 * MIN + 3))
+      and silent(e.at(250_000, model="claude-haiku-4-5", now=T0 + 15 * MIN + 4))
+      and silent(e.stop(T0 + 15 * MIN + 5)), True)
+check("alternating: haiku 260k (next 20k step) still warns",
+      warned(e.at(260_000, model="claude-haiku-4-5", now=T0 + 15 * MIN + 6)),
+      True)
+
+e = Env()
+check("compact across models: haiku 250k warns",
+      warned(e.at(250_000, model="claude-haiku-4-5", now=T0)), True)
+check("compact across models: opus 250k silent, opus 40k clears wind-down",
+      silent(e.at(250_000, now=T0 + 1))
+      and silent(e.at(40_000, now=T0 + 2))
+      and e.state().get("noticed") is None, True)
+check("compact across models: opus 250k silent, haiku 250k warns again",
+      silent(e.at(250_000, now=T0 + 3))
+      and warned(e.at(250_000, model="claude-haiku-4-5", now=T0 + 4)), True)
+
+e = Env()
+check("partial compact across models: haiku 250k warns",
+      warned(e.at(250_000, model="claude-haiku-4-5", now=T0)), True)
+check("partial compact across models: opus 150k lowers step without ending wind-down",
+      silent(e.at(150_000, now=T0 + 1)) and e.state().get("noticed") == T0, True)
+check("partial compact across models: haiku 150k silent, haiku 160k warns",
+      silent(e.at(150_000, model="claude-haiku-4-5", now=T0 + 2))
+      and warned(e.at(160_000, model="claude-haiku-4-5", now=T0 + 3)), True)
+
+e = Env()
+check("larger-to-smaller-to-larger: opus 150k silent, haiku 150k warns once",
+      silent(e.at(150_000, now=T0))
+      and warned(e.at(150_000, model="claude-haiku-4-5", now=T0 + 1))
+      and silent(e.at(150_000, now=T0 + 2))
+      and silent(e.at(150_000, model="claude-haiku-4-5", now=T0 + 3)), True)
 
 finish("windows")

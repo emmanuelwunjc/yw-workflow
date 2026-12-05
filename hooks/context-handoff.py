@@ -52,9 +52,11 @@ cache_creation_input_tokens. Lines that sum to 0 (synthetic ones) are skipped.
 The docs say the transcript may lag the conversation, which is fine at a 100k
 granularity.
 
-State is one JSON file per session in ~/.claude/state/context-handoff/. A drop
-below the recorded step (a /compact) lowers the record, so growing back over
-the line gives the notice again. A drop below the line ends the wind-down.
+State is one JSON file per session in ~/.claude/state/context-handoff/. Steps
+are recorded per window size so alternating models do not clear another window's
+notice. A real token drop below a recorded step (a /compact) lowers that
+record, so growing back gives the notice again. Dropping below all recorded
+lines ends the wind-down.
 
 Never fails the turn: any error exits 0 with nothing printed. The one
 deliberate block is the Stop check.
@@ -98,12 +100,14 @@ HANDOFF = getattr(handoff_touch, "HANDOFF", "docs/HANDOFF.md")
 # e.g. the notice's own sleep timer, is not one (#183).
 AGENT_TASKS = ("subagent", "workflow")
 
-WRITE = ("write the handoff now: load the yw-workflow:handoff skill, then %s "
-         "on a docs/handoff-* branch, or a `## Handoff notes` section in the "
-         "PR body on any other branch, per the repo's rules. For a ticket you "
-         "did not finish, push its branch and comment on the ticket where the "
-         "work stopped. Then tell the user to start a fresh session."
-         % HANDOFF)
+WRITE = ("write the handoff now: load the yw-workflow:handoff skill. If this "
+         "session merged any PR, run the handoff pass on a docs/handoff-* "
+         "branch, whatever branch it is on. If this session merged nothing, "
+         "write %s on a docs/handoff-* branch, or a `## Handoff notes` "
+         "section in the PR body on any other branch, per the repo's rules. "
+         "For a ticket you did not finish, push its branch and comment on the "
+         "ticket where the work stopped. Then tell the user to start a fresh "
+         "session." % HANDOFF)
 # A plain folder has no branch and no PR, so its text names neither.
 WRITE_FOLDER = ("write the handoff now: load the yw-workflow:handoff skill, and "
                 "ask the user where it should live if that is not already "
@@ -144,6 +148,13 @@ def wording():
     return WRITE_FOLDER, UNSEEN_FOLDER
 
 
+def _step_for(tokens, size, cfg):
+    """Step index (>= 0) at tokens for a given window size, or -1 below first."""
+    first = size * cfg["first_percent"] // 100
+    step_size = max(1, size * cfg["step_percent"] // 100)
+    return (tokens - first) // step_size if tokens >= first else -1
+
+
 def respond(data, now):
     """The JSON object to print for this event, or None to stay silent."""
     session = data.get("session_id")
@@ -171,7 +182,6 @@ def respond(data, now):
     state = read_state(path)
     size = window(cfg, model)
     first = size * cfg["first_percent"] // 100
-    step_size = max(1, size * cfg["step_percent"] // 100)
     grace = cfg["grace_minutes"]
     fill = {"size": tokens // 1000, "first": first // 1000, "grace": grace,
             "seconds": grace * 60}
@@ -200,18 +210,31 @@ def respond(data, now):
         return {"decision": "block",
                 "reason": (DEADLINE if over else STOP) % fill + tail}
 
-    step = (tokens - first) // step_size if tokens >= first else -1
+    steps = state["steps"]
+    key = str(size)
+    prev = steps.get(key, -1)
+    step = _step_for(tokens, size, cfg)
+    dropped = False
+    for w_key in list(steps):
+        w_step = _step_for(tokens, int(w_key), cfg)
+        if w_step < steps[w_key]:
+            dropped = True
+            if w_step < 0:
+                del steps[w_key]
+            else:
+                steps[w_key] = w_step
+
     text = None
-    if step > state["step"]:
-        state = {"step": step, "noticed": now, "deadline_sent": False,
+    if step > prev:
+        steps[key] = step
+        state = {"steps": steps, "noticed": now, "deadline_sent": False,
                  "stop_blocked": False}
         fill["write"] = wording()[0]
         text = WIND_DOWN % fill
-    elif step < state["step"]:
-        state["step"] = step
-        if step < 0:
-            state["noticed"] = None  # back under the line: nothing to wind down
-    elif over and not state["deadline_sent"]:
+    elif dropped:
+        if not steps:
+            state["noticed"] = None  # back under every line: nothing to wind down
+    elif step >= 0 and over and not state["deadline_sent"]:
         state["deadline_sent"] = True
         # Without the detector the hook cannot tell, so it says nothing.
         if (handoff_touch is not None

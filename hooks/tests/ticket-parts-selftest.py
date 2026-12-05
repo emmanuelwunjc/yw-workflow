@@ -60,6 +60,41 @@ CASES = [
      "found no parts in ship-loop step 1"),
 ]
 
+# Exact list assertions for first-part, order, and mixed-diagnostic cases.
+EXACT_CASES = [
+    ("template first part is not ELI5 even when step 1 matches",
+     template(["Problem", "ELI5", "Reproduction", "Acceptance criteria", "Verification"]),
+     ship_loop(["Problem", "ELI5", "Reproduction", "Acceptance criteria", "Verification"]),
+     ["template first part must be ELI5, got: Problem"]),
+    ("template moves ELI5 after Problem",
+     template(["Problem", "ELI5", "Reproduction", "Acceptance criteria", "Verification"]),
+     ship_loop(PARTS),
+     [
+         "template first part must be ELI5, got: Problem",
+         "part order differs: template has (Problem, ELI5, Reproduction, Acceptance criteria, Verification), "
+         "ship-loop step 1 has (ELI5, Problem, Reproduction, Acceptance criteria, Verification)",
+     ]),
+    ("template and step 1 list parts in different orders",
+     template(["ELI5", "Reproduction", "Problem", "Acceptance criteria", "Verification"]),
+     ship_loop(PARTS),
+     [
+         "part order differs: template has (ELI5, Reproduction, Problem, Acceptance criteria, Verification), "
+         "ship-loop step 1 has (ELI5, Problem, Reproduction, Acceptance criteria, Verification)",
+     ]),
+    ("different order with missing part preserves missing diagnostic",
+     template(["ELI5", "Verification", "Problem", "Acceptance criteria"]),
+     ship_loop(PARTS),
+     [
+         "template lacks: Reproduction",
+         "part order differs: template has (ELI5, Verification, Problem, Acceptance criteria), "
+         "ship-loop step 1 has (ELI5, Problem, Acceptance criteria, Verification)",
+     ]),
+    ("dropped trailing part does not trigger false order error",
+     template(PARTS[:-1]),
+     ship_loop(PARTS),
+     ["template lacks: Verification"]),
+]
+
 failures = 0
 for name, tmpl, ship, want in CASES:
     got = tp.problems(tmpl, ship)
@@ -68,13 +103,19 @@ for name, tmpl, ship, want in CASES:
         failures += 1
         print("FAIL %s: want %r, got %r" % (name, want, got))
 
+for name, tmpl, ship, want_list in EXACT_CASES:
+    got = tp.problems(tmpl, ship)
+    if got != want_list:
+        failures += 1
+        print("FAIL %s: want %r, got %r" % (name, want_list, got))
+
 
 
 def check_repo_in_copy(drop, path=None):
-    """Run tools/check-repo.py in a copy of the repo, with the text `drop`
-    removed from `path` (default: the ticket template) if given. The copy gets
-    a git index, because check-repo reads exec bits from it. Return (exit
-    code, output)."""
+    """Run tools/check-repo.py in a copy of the repo, modifying `path`
+    (default: the ticket template) by removing `drop` or calling `drop(text)`
+    when callable. The copy gets a git index, because check-repo reads exec
+    bits from it. Return (exit code, output)."""
     tmp = pathlib.Path(tempfile.mkdtemp())
     try:
         files = subprocess.run(
@@ -90,7 +131,8 @@ def check_repo_in_copy(drop, path=None):
                 shutil.copy2(ROOT / rel, tmp / rel)
         if drop:
             f = tmp / (path or tp.TEMPLATE)
-            f.write_text(f.read_text().replace(drop, ""))
+            text = f.read_text()
+            f.write_text(drop(text) if callable(drop) else text.replace(drop, ""))
         # the commit and the origin/main ref make the copy look like the trunk,
         # so the version check has a trunk to compare against and passes
         for args in (["init", "-q"], ["add", "-A"],
@@ -115,6 +157,9 @@ WIRED = [
      "RESULT: repo checks pass"),
     ("check-repo fails when a template heading is dropped",
      "## Verification\n", None, 1, "template lacks: Verification"),
+    ("check-repo fails when template swaps ELI5 and Problem",
+     lambda s: s.replace("## ELI5", "## TMP").replace("## Problem", "## ELI5").replace("## TMP", "## Problem"),
+     None, 1, "template first part must be ELI5, got: Problem"),
     # orca/README.md must link every file under orca/ (issue #238).
     ("check-repo fails when orca/README.md drops a link",
      "(loop/stall.sh)", "orca/README.md", 1,
@@ -127,7 +172,7 @@ for name, drop, path, want_code, want_text in WIRED:
         print("FAIL %s: want exit %d and %r, got exit %d\n%s"
               % (name, want_code, want_text, code, out[-1500:]))
 
-total = len(CASES) + len(WIRED)
+total = len(CASES) + len(EXACT_CASES) + len(WIRED)
 print("ticket-parts: all %d checks pass" % total if not failures
       else "ticket-parts: %d FAILED" % failures)
 sys.exit(1 if failures else 0)

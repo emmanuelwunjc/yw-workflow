@@ -61,6 +61,10 @@ check("the Stop block exits 0 and keeps stderr empty", (r[0], r[2]), (0, ""))
 check("the reason repeats the instruction",
       "spawn no new subagents" in reason and "docs/HANDOFF.md" in reason
       and "## Handoff notes" in reason and "fresh session" in reason, True)
+check("the Stop block requires a handoff pass when a PR was merged",
+      "If this session merged any PR, run the handoff pass on a "
+      "docs/handoff-* branch, whatever branch it is on." in reason
+      and "If this session merged nothing" in reason, True)
 check("the Stop block names the skill with its plugin prefix",
       "load the yw-workflow:handoff skill" in reason, True)
 check("the reason lets a thread waiting on subagents stop again",
@@ -124,6 +128,15 @@ check("the Stop block after the deadline names the skill with its plugin prefix"
       "load the yw-workflow:handoff skill" in reason, True)
 check("and the deadline notice is not said a second time",
       silent(e.at(311_000, now=T0 + 16 * MIN)), True)
+
+e = Env()
+e.repo()
+e.at(310_000, now=T0)
+reason = blocked(e.stop(T0 + 15 * MIN))
+check("Stop after the deadline in a git repo requires a handoff pass on merge",
+      "If this session merged any PR, run the handoff pass on a "
+      "docs/handoff-* branch, whatever branch it is on." in reason
+      and "If this session merged nothing" in reason, True)
 
 e = Env()
 e.at(310_000, now=T0)
