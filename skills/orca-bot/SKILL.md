@@ -187,6 +187,15 @@ setup is a separate step.
   and never changes its status. Source: owner, 2026-11-24: a daily reminder
   moved 5 owner-blocked items from Needs you to Waiting, and the owner had to
   ask where they were.
+- **Look for an agent path before putting an admin-only step on the owner.**
+  When a step looks admin-only, search for an agent path to the same result
+  first. Try delete and recreate first, e.g. deleting a GitHub comment revision
+  needs an admin, so repost the clean text and delete the old comment, issue,
+  or file. Other agent paths include a different command the bot token can run,
+  or a worker on a machine that holds the access. When no path works, follow the
+  owner-step rule in [skills/need-me/SKILL.md](../need-me/SKILL.md) and list
+  the paths tried and why each failed on the `Needs you` item. Source: owner,
+  2026-11-25.
 - **Mark a finished item done in the same turn.** A PR merged or a ticket
   closed makes its item done at once. Never set it to Waiting to stop the
   "nothing is running" line. Source: owner, 2026-11-24.
