@@ -14,9 +14,7 @@ GH_COORD_SUBS = {
     "workflow": frozenset({"run", "list", "view"}),
     "label": frozenset({"list"}),
 }
-PIPE_FILTER_CMDS = frozenset(
-    "head tail wc nl grep egrep fgrep jq cut tr cat more".split()
-)
+PIPE_FILTER_CMDS = frozenset("head tail wc nl grep egrep fgrep jq cut tr cat more".split())
 
 
 def expand_path_text(raw_path):
@@ -227,9 +225,23 @@ YQ_VAL_SHORTS = frozenset({"f", "o", "p", "I", "s"})
 YQ_VAL_LONGS = frozenset({
     "--from-file", "--output-format", "--input-format", "--indent", "--split-exp", "--split-exp-file",
 })
+SORT_VAL_SHORTS = frozenset({"o", "k", "t", "T", "S"})
+SORT_VAL_LONGS = {
+    "--output": 3, "--key": 3, "--field-separator": 5, "--files0-from": 5, "--temporary-directory": 3,
+    "--buffer-size": 4, "--batch-size": 4, "--compress-program": 4, "--parallel": 3, "--random-source": 12, "--sort": 4,
+}
+UNIQ_VAL_SHORTS = frozenset({"f", "s", "w"})
+UNIQ_VAL_LONGS = {"--skip-fields": 8, "--skip-chars": 8, "--check-chars": 4}
 
 
-def _scan_posix_args(args, short_val, long_val):
+def _resolve_long(name, long_val):
+    if not isinstance(long_val, dict):
+        return name
+    hits = [f for f, n in long_val.items() if len(name) >= n and f.startswith(name)]
+    return hits[0] if len(hits) == 1 else name
+
+
+def _scan_posix_args(args, short_val, long_val, obsolete_plus=False):
     """Walk POSIX/GNU options -> (flags, positionals), stopping option parsing at '--'."""
     flags, pos, i = [], [], 0
     while i < len(args):
@@ -237,8 +249,12 @@ def _scan_posix_args(args, short_val, long_val):
         if a == "--":
             pos.extend(args[i + 1:])
             break
+        if obsolete_plus and len(a) > 1 and a[0] == "+" and a[1:].isascii() and a[1:].isdigit():
+            i += 1
+            continue
         if a.startswith("--"):
-            name, has_eq, val = a.partition("=")[0], "=" in a, a.partition("=")[2] if "=" in a else None
+            raw_name, has_eq, eq_val = a.partition("=")[0], "=" in a, a.partition("=")[2]
+            name, val = _resolve_long(raw_name, long_val), (eq_val if has_eq else None)
             if not has_eq and name in long_val and i + 1 < len(args):
                 val = args[i + 1]
                 i += 1
@@ -254,6 +270,9 @@ def _scan_posix_args(args, short_val, long_val):
                         i += 1
                     flags.append(("-" + ch, val or None, False))
                     break
+                if j + 1 < len(a) and a[j + 1] == "=":
+                    flags.append(("-" + ch, a[j + 2:] or None, False))
+                    break
                 flags.append(("-" + ch, None, False))
         else:
             pos.append(a)
@@ -261,14 +280,19 @@ def _scan_posix_args(args, short_val, long_val):
     return flags, pos
 
 
+def _yq_truthy(val):
+    return val is None or val.strip().lower() not in {"false", "0", "f"}
+
+
 def mutating_write_targets(base, args):
-    """Return write target paths for yq -i, else None."""
-    if base != "yq":
-        return None
-    flags, pos = _scan_posix_args(args, YQ_VAL_SHORTS, YQ_VAL_LONGS)
-    inplace = any(
-        name == "-i"
-        or (name in ("--inplace", "--in-place") and (val is None or val.strip().lower() not in {"false", "0", "f"}))
-        for name, val, _ in flags
-    )
-    return pos if inplace else None
+    """Return write target paths for yq -i, sort -o, or two-operand uniq, else None."""
+    if base == "yq":
+        flags, pos = _scan_posix_args(args, YQ_VAL_SHORTS, YQ_VAL_LONGS)
+        return pos if any(n in ("-i", "--inplace", "--in-place") and _yq_truthy(v) for n, v, _ in flags) else None
+    if base == "uniq":
+        _, pos = _scan_posix_args(args, UNIQ_VAL_SHORTS, UNIQ_VAL_LONGS, obsolete_plus=True)
+        return [pos[1]] if len(pos) >= 2 else None
+    if base == "sort":
+        flags, _ = _scan_posix_args(args, SORT_VAL_SHORTS, SORT_VAL_LONGS)
+        return [val for name, val, _ in flags if name in ("-o", "--output") and val] or None
+    return None

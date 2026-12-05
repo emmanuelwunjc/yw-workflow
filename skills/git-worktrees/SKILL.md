@@ -49,7 +49,8 @@ in a dispatch note. Deleting the repo takes its worktrees with it.
 Two to four concurrent worktrees is the practical ceiling before coordination costs
 more than the parallelism gains. The numbering makes exceeding it visible.
 
-Each `mattpocock-skills:implement-spec` implementer worktree counts toward the ceiling of four.
+Each implementer worktree (including `mattpocock-skills:implement-spec` if
+installed) counts toward the ceiling of four.
 
 Never rename or move a worktree while an agent is working in it.
 

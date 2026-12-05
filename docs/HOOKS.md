@@ -1,4 +1,4 @@
-# Hooks, CI gate and config
+# Hooks, CI guards, and config
 
 The detail behind the hooks table in [`README.md`](../README.md).
 
@@ -70,7 +70,7 @@ plugin path only.
 |---|---|---|
 | **git-safety-guard.sh** | PreToolUse, `git *` | Blocks commits straight to `main`, hook bypasses, and force-pushes to trunk, and warns on tree moves in a dirty working tree. |
 | **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` on a 25+ line PR with no review, looked up in the repo the command targets (`cd`, `-R`, a PR URL, `GH_REPO`) rather than the folder the session started in. A merge it finds and cannot tie to a literal PR and repo is blocked with a request for `-R owner/repo`. It reads the merge from the command text, so a command that only mentions one with a number is judged as a merge, and a merge with no number is invisible to it (#17). Override: `export SKIP_REVIEW_GATE=1;` in front of the command, announced on stderr when honored. |
-| **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs and the triage skill's AI disclaimer out of anything people read, commit messages included. Also blocks a co-author trailer at an anthropic.com address. A co-author trailer that names a person passes. It also reads the message file of a git or gh command. The file must be named after its own flag (`-F path`, `--file`, `--body-file`, `--notes-file`, or `flag=path`). The hook must also find it. It reads the file as it is before the command runs, even when the same command writes or changes it. This is a best-effort check. CI also scans some published text: see [CI gate](#ci-gate) below. |
+| **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs and the triage skill's AI disclaimer out of anything people read, commit messages included. Also blocks a co-author trailer at an anthropic.com address. A co-author trailer that names a person passes. It also reads the message file of a git or gh command. The file must be named after its own flag (`-F path`, `--file`, `--body-file`, `--notes-file`, or `flag=path`). The hook must also find it. It reads the file as it is before the command runs, even when the same command writes or changes it. This is a best-effort check. CI also scans some published text: see [CI guards](#ci-guards) below. |
 | **zsh-trap-guard.py** | PreToolUse | The Bash tool runs commands under zsh. Blocks an unbraced `$name:` before a letter zsh reads as a modifier (`$s:refs` applies `:r`, so write `${s}:refs`), and `for v in $VAR`, which zsh does not split into words. Ignores single-quoted text and quoted heredocs. Switch: `[rules] zsh_traps`. |
 | **slack-language.py** | PreToolUse | Off by default. When on, blocks an `orca slack post` in command position whose arguments, or the file `--text-file` names, hold a character in a disallowed script (default: the CJK set). Follows `cd`, `pushd`, and `popd` in the command for relative `--text-file` paths, caps file reads at 40,000 characters, ignores non-shell heredoc bodies and non-command mentions, and blocks `--text-file -`, `/dev/stdin`, and `/dev/fd/0`, because a hook cannot read stdin. Known misses: the final message of a Slack-woken turn is not a tool call, so this hook never sees it, and `orca-final-language.py` covers it only on the owner's machine. It also misses text the shell makes at run time (`$VAR`, `$(cat file)`), `sh -c`, and `orca bot reply`. Settings: `[rules] slack_language` and `[slack_language] disallowed` (a non-empty map of script names to non-empty `[first, last]` code point ranges. Empty or inverted ranges fall back to the default). |
 | **model-rule.py** | PreToolUse, `Bash` and `Agent` | Holds the agent, model, effort and surface of each role. The presets and `~/.yw-models.json` are in [Model rule](#model-rule). Blocks `orca orchestration worker-start` without `--terminal` (unless the role surface is chat and its flags match), an `orca worktree create --agent` or `orca agent launch` whose `--agent`, `--model`, `--effort` or `--surface` disagrees with its role, a bot automation edit or create that disagrees with the active preset (passing `--agent bot` or edits with no agent/model/effort flags), and a `fork` subagent. Sets the `model` of every other Agent call with `updatedInput`. In auto mode Claude Code can deny a changed call once, and the same call sent again passes. It reads a start where the shell runs it, and treats comments, quoted text and non-shell heredocs as data. Known misses: a command inside a script file, a start that another program runs (e.g. `python3 -c`, `ssh`), a shell alias, `orca terminal create --command ...`, a project automation, and Workflow tool agents. Switch: `[rules] model_rule`, in the user config only. |
@@ -82,6 +82,22 @@ plugin path only.
 | **bot-delegation-guard.py** | PreToolUse (`*`), UserPromptSubmit (plus `agy` `pre`, `PreInvocation`) | Issue #499. Enforces the 3-tier bot delegation rule in a Bot main session (`cwd` under `~/.orca/bots/<bot>/` with `bot.json`, overridable via `YW_ORCA_BOTS_DIR` or `ORCA_BOTS_DIR`). Excludes subagents (`agent_id`, `parentConversationId`, `parent_conversation_id`) and CLI terminal workers (non-bot `cwd`, `term_*` in `ORCA_TERMINAL_ID`, or `ORCA_TASK_ID`). Rule 1 blocks `Write`, `Edit`, `NotebookEdit`, `agy` edit/write tools, and mutating or git-writing shell commands (`git commit`, `push`, `add`, `checkout`, `switch`, `merge`, `rebase`, `cherry-pick`, `reset`, `clean`, `apply`, `stash`, `rm`, `mv`, `pull`, `tag`, `branch -d/-D/-m`, `rm`, `mv`, `cp`, `mkdir`, `touch`, `chmod`, `tee`, `sed -i`, `perl -i`, and `>`/`>>` redirects) targeting `~/code/*` (resolving `~`, `$HOME`, relative paths, and symlinks), while allowing read-only script invocations (`python3 ~/code/yw-workflow/tools/yw_models.py ...`, `bash ~/code/yw-workflow/orca/loop/start.sh ...`, `python3 ~/code/yw-workflow/agy/sync.py ...`). Rule 2 caps direct `~/code/*` reads (`Read`/`Grep`/`Glob`, `read_file`/`grep_search`/`find_by_name`/`list_dir`, and shell read commands) at 2 per turn and denies the 3rd, directing the bot to `invoke_subagent` with `TypeName="research"`. Rule 3 caps non-allowlisted tool calls at 4 per turn and denies the 5th. Both per-turn counters reset on `UserPromptSubmit` or a new transcript user turn, stored under `YW_HARNESS_STATE_DIR` or `~/.claude/state/bot-delegation-guard/`. Allow-listed and excluded from the 4-call cap: `orca bot *`, `orca orchestration *`, `orca worktree ps`/`create`/`set`/`rm` (including `"${ORCA_CLI_COMMAND:-orca}"`), `skills/slack-post/post.sh`, `skills/needs-you/ask.sh`, the bot's own `memory/*` and `MEMORY.md`, conversation scratch directories (`~/.gemini/antigravity-cli/brain/*/scratch/*` and `.../orca/chat-scratch/*`), and delegation/meta tools (`Agent`, `invoke_subagent`, `AskUserQuestion`, `ask_question`, `update_steps`, `exit_plan_mode`, `enter_plan_mode`, `send_message`). Off-switch: `~/.claude/.bot-delegation-guard-off` or `[rules] bot_delegation_guard = false` in `~/.handrail.toml`. |
 | **unpushed-branches.py** | SessionStart (`startup`, `clear`) | Lists each local branch that has commits no remote has, with its ahead count and last commit subject, so reviewed work left unpushed is seen. Newest first, at most 10, then a count of the rest. Leaves out `main`, `master`, the branch `origin/HEAD` names, a branch whose tip is the head of an open or merged PR or an ancestor of it, and a branch whose tip another unpushed branch contains (of two branches on one tip, the first stays). Prints nothing in a repo with no remote on GitHub. When a git read fails, prints one line that says the check could not run and why. One `gh pr list` call. When `gh` is missing, fails, or takes over 3 seconds, no branch is left out for a PR, the other rules and the cap still apply, and each line is marked "PR unknown". The 3-second limit is for `gh` only, so a hung GitHub can add about 3 seconds to session start. Each git call has its own 15-second limit. |
 | **plugin-lag.py** | SessionStart (`startup`, `clear`) | Prints one line when the installed copy of the plugin is older than its marketplace, with the two versions and the update command: `claude plugin marketplace update <marketplace> && claude plugin update <plugin>@<marketplace>`, then a restart. "Latest" is the higher of the marketplace clone's work tree and its `origin/HEAD`. The hook also starts a detached `git fetch` in the clone and does not wait for it, so a new release shows one session later. Silent when current or newer, outside a `plugins/cache` folder (e.g. `--plugin-dir`), and when a file it reads is missing or broken. Always exits 0. Added after the installed copy fell 16 versions behind on 2026-11-24. |
+| **agy-repo-bridge.py** | SessionStart (`startup`, `clear`) | Bridges repository `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, and unmirrored `.agents/skills/` into Claude Code when `CLAUDE.md` does not already import or mirror them (capping each file at 24 KB), and compares `~/.gemini/yw-harness-state/sync-state.json` hashes to report global Claude Code / `agy` drift. Always fails open. |
+
+Two companion guard scripts live in `hooks/` for non-plugin callers rather than `hooks/hooks.json`:
+
+- **no-email-send.py** (`agy` PreToolUse via `agy/hook.py` and `agy/sync_global.py`): blocks MCP mail send tools, Gmail SMTP hosts, and Gmail send commands in Bash (`gws gmail +reply`, `messages/send`) while allowing drafts, searches, and reads. Honors `[rules] no_email_send` in `.handrail.toml` (only `~/.handrail.toml` can switch it off).
+- **no-close-needs-owner.py** (`.github/actions/guards/`): blocks PR bodies that use GitHub auto-closing keywords (`close`, `fix`, `resolve`) against tickets carrying `needs-owner` or `wayfinder:grilling`.
+
+## Self-tests
+
+Run every hook self-test locally (and in CI via `.github/workflows/ci.yml`):
+
+```bash
+(for t in ./hooks/tests/*-selftest.*; do "$t" || exit 1; done)
+```
+
+Individual tests (including `./hooks/tests/no-email-send-selftest.py` and `./hooks/tests/no-close-needs-owner-selftest.py`) live in `hooks/tests/`.
 
 Wire them in one place only. Wiring the same hook here and in
 `~/.claude/settings.json` fires it twice and halves its block budget.
@@ -92,7 +108,7 @@ applying, so adding one means adding its command names to the hook in the same
 commit.
 
 
-## CI gate
+## CI guards
 
 A hook protects one machine. Anyone who skips the install, sets
 `TEAMAI_HOOKS_DISABLED=1`, or clones on a fresh laptop is unguarded, and nothing
@@ -120,13 +136,13 @@ Pin a release tag in place of `@main` so a change here cannot alter what a
 consumer's required check enforces.
 
 Then name `guards` as a required context in branch protection, or the check is
-advisory and a red run merges anyway.
+advisory and a failing run merges anyway.
 
 The action takes no inputs, so no rule can be switched off. A selector gated on
 a substring match turns one typo into a job that skips every step and reports
 success, which is what the first two versions of this action did. Each rule
 still scopes itself to what it reads, so a PR touching only `.py` files scans no
-prose and the review gate carries the run.
+prose and the review check carries the run.
 
 The action assumes a Linux runner. `xargs -a`, `xargs -d` and process
 substitution are what the steps are built on. Its scratch files go in
@@ -177,8 +193,8 @@ Three differences from the hook path, each deliberate:
   empty, fails the job. The hooks do the opposite, because a broken guard must
   never wedge a live session. A required check that passes when it could not run
   is a rubber stamp.
-- **`review-gate` skips the all-checks-green gate the hook runs first.** In CI
-  this check is one of those checks, so asking whether every check is green
+- **`review-gate` skips the all-checks-passing check the hook runs first.** In CI
+  this check is one of those checks, so asking whether every check passes
   would always find this one in progress.
 - **Attribution scanning stops at prose.** A guard, a test, or a script that
   quotes the banned footer on purpose is source. This repo's own hooks are that
@@ -186,11 +202,11 @@ Three differences from the hook path, each deliberate:
   violation of itself.
 
 There is no author filter on that verdict comment, which is how this repo's own
-flow satisfies the gate: a review runs, its verdict is posted, the gate opens.
+flow satisfies the check: a review runs, its verdict is posted, the check passes.
 Requiring a second GitHub account would make it unsatisfiable for a solo
 maintainer. Branch protection is where "somebody else must approve" belongs.
 
-`SKIP_REVIEW_GATE=1` has no effect here. Bypassing a server-side gate is a
+`SKIP_REVIEW_GATE=1` has no effect here. Bypassing a server-side check is a
 branch-protection decision, and it belongs with the people who own the branch.
 
 
