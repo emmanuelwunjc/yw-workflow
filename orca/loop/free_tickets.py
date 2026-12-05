@@ -29,15 +29,16 @@ import json, os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clash_trial  # noqa: E402
 import projects  # noqa: E402
+import taxonomy  # noqa: E402
 
 NAME, _ = projects.from_argv(sys.argv[1:])
 P = projects.project(NAME)
 R, BASE = P["repo"], P.get("base", "main")
 WORKER_CAP, PR_CAP = P["worker_cap"], P["pr_cap"]
-L = P["labels"]
+L = P.get("labels") or {}
 SHARED = set(P.get("shared_files", []))  # files whose clash is one line (a takeOrder item, a COPY line)
-SKIP, MVP, NITS = set(L.get("skip", [])), L.get("first"), L.get("last")
-SLICE = (L["work"],) if isinstance(L["work"], str) else tuple(L["work"])
+WORK = L.get("work")
+SLICE = (WORK,) if isinstance(WORK, str) else tuple(WORK or ())
 QUERY = """query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     issues(states: OPEN, first: 100, after: $endCursor) {
@@ -71,8 +72,7 @@ def issues():
 
 
 def rank(labels):
-    # 0: labels.first, 1: another work label, 2: labels.last (it wins over the others).
-    return 2 if NITS in labels else 0 if MVP and any(l.startswith(MVP) for l in labels) else 1
+    return taxonomy.ticket_rank(labels, L)
 
 
 def main():
@@ -100,22 +100,25 @@ def main():
             for path in gh("api", f"repos/{R}/compare/{BASE}...{b}", "--jq", "[.files[].filename]"):
                 busy.setdefault(path, f"#{n} branch {b}")
                 branch_files.add(path)
-        if not any(l.startswith(SLICE) for l in labels):
+        if taxonomy.is_skipped(labels, L):
+            continue
+        if SLICE and not any(l.startswith(SLICE) for l in labels):
             print(f"NO SLICE: #{n}")
-        elif not (labels & SKIP or branches or closing_pr
+        elif not (branches or closing_pr
                   or any(b["state"] == "OPEN" for b in i["blockedBy"]["nodes"])):
             free.append((rank(labels), n))
             bodies[n] = i.get("body") or ""
     print(f"WORKERS: {workers}/{WORKER_CAP}")
     for path, where in sorted(busy.items()):
         print(f"{'SHARED' if path in SHARED else 'BUSY'}: {path} {where}")
-    if any(r < 2 for r, _ in free):
-        free = [f for f in free if f[0] < 2]
+    if any(r[1] < 2 for r, _ in free):
+        free = [f for f in free if f[0][1] < 2]
+    free.sort()
     if P.get("git_dir"):
-        for line in clash_trial.lines(P["git_dir"], BASE, prs, [(n, bodies[n]) for _, n in sorted(free)],
+        for line in clash_trial.lines(P["git_dir"], BASE, prs, [(n, bodies[n]) for _, n in free],
                                       SHARED, branch_files):
             print(line)
-    for _, n in sorted(free):
+    for _, n in free:
         print(f"FREE: #{n}")
 
 

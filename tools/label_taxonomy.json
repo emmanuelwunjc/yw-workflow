@@ -1,0 +1,83 @@
+{
+  "priority": {
+    "P0": {
+      "color": "B60205",
+      "description": "Blocking incident or regression: handle immediately"
+    },
+    "P1": {
+      "color": "D93F0B",
+      "description": "High-leverage priority work for this week"
+    },
+    "P2": {
+      "color": "FBCA04",
+      "description": "Normal priority backlog work"
+    },
+    "P3": {
+      "color": "C5DEF5",
+      "description": "Low-priority, nits, or deferred: skipped by automatic patrol"
+    }
+  },
+  "type": {
+    "type:bug": {
+      "color": "D73A4A",
+      "description": "Defect, regression, or broken check"
+    },
+    "type:feature": {
+      "color": "0E8A16",
+      "description": "New capability or behavior change"
+    },
+    "type:nit": {
+      "color": "BFD4F2",
+      "description": "Review nit, small cleanup, or test hardening"
+    },
+    "type:docs": {
+      "color": "0075CA",
+      "description": "Documentation, README, or skill wording update"
+    },
+    "type:planning": {
+      "color": "D4C5F9",
+      "description": "Design, research, or planning ticket: skipped by automatic patrol"
+    }
+  },
+  "status": {
+    "needs-owner": {
+      "color": "FBCA04",
+      "description": "Waits on the owner's yes or choice: skipped by automatic patrol"
+    },
+    "tracker": {
+      "color": "5319E7",
+      "description": "Parent tracking issue: skipped by automatic patrol"
+    },
+    "blocked": {
+      "color": "5319E7",
+      "description": "Blocked on external dependency or prerequisite: skipped by automatic patrol"
+    }
+  },
+  "retired": [
+    "accessibility",
+    "good first issue",
+    "help wanted",
+    "lane"
+  ],
+  "legacy_types": [
+    "bug",
+    "enhancement",
+    "documentation",
+    "housekeeping"
+  ],
+  "area_color": "1D76DB",
+  "priority_order": [
+    "P0",
+    "P1",
+    "P2"
+  ],
+  "patrol_skip": [
+    "P3",
+    "type:planning",
+    "blocked",
+    "needs-owner",
+    "tracker",
+    "on-hold",
+    "deferred"
+  ]
+}

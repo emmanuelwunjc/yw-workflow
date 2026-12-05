@@ -53,3 +53,31 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Frontier query**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues / task list), drop any with an open blocker (`issue_dependencies_summary.blocked_by > 0`, or an open issue in the `Blocked by` line) or an assignee; first in map order wins.
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
 - **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
+
+## Label taxonomy (4-axis)
+
+Use one shared four-axis label system across repositories (canonical data in `tools/label_taxonomy.json`). Every open ticket carries one Priority, one Type, one Area (when areas are defined), and any active status guardrails.
+
+| Axis | Labels | Purpose |
+|---|---|---|
+| Priority (single) | `P0`, `P1`, `P2`, `P3` | `P0`: blocking incident or regression, handle immediately. `P1`: high-leverage priority work for this week. `P2`: normal priority backlog work. `P3`: low-priority, nits, or deferred (skipped by automatic patrol). |
+| Type (single) | `type:bug`, `type:feature`, `type:nit`, `type:docs`, `type:planning` | `type:bug`: defect or broken check. `type:feature`: new capability or behavior change. `type:nit`: review nit, small cleanup, or test hardening. `type:docs`: docs or skill wording. `type:planning`: design or research (skipped by automatic patrol). |
+| Area (single) | `area:<name>` | Repo-specific component or domain area (`1D76DB`). |
+| Status guardrails | `needs-owner`, `tracker`, `blocked` | `needs-owner`: waits on owner yes or choice. `tracker`: parent tracking issue. `blocked`: waits on an external dependency or prerequisite. |
+
+Retired GitHub defaults: `accessibility`, `good first issue`, `help wanted`, `lane`. Legacy type labels (`bug`, `enhancement`, `documentation`, `housekeeping`) are retired once migrated to `type:*` (`type:nit` splits deferred review nits out of legacy `housekeeping`).
+
+Patrol and sweep order:
+
+- Pick free tickets in `P0 > P1 > P2` order, then unprioritized tickets, then ticket number ascending.
+- Skip `P3`, `type:planning`, `blocked`, `needs-owner`, `tracker`, `on-hold`, and `deferred` automatically.
+
+Sync and audit labels with `tools/label_sync.py`:
+
+```bash
+python3 tools/label_sync.py --repo <owner/repo> --areas <csv> --prune-retired
+python3 tools/label_sync.py --repo <owner/repo> --areas <csv> --prune-retired --apply
+python3 tools/label_sync.py --repo <owner/repo> --audit --strict
+```
+
+Default mode is `--dry-run`. Pass `--project <name>` to read `repo` and optional `labels.areas` from `projects.json`, `--areas-file <json>` to read areas from JSON, and `--retire-legacy` to remove legacy type labels after migration.

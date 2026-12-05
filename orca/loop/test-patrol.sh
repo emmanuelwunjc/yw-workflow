@@ -144,5 +144,40 @@ JSON
 out_slot=$(run_precheck --project alpha --projects-json "$T/projects-cap2.json"); rc_slot=$?
 check "no double-count of linked ticket worker fires IDLE_QUEUE" "$rc_slot:$(grep -c '^IDLE_QUEUE free tickets #50 (slots=1, open_prs=0/4)$' <<<"$out_slot")" "0:1"
 
+# 8. 4-axis priority ordering (P0 > P1 > P2 > unprioritized) and automatic skips in IDLE_QUEUE
+reset_healthy
+cat > "$T/gql.json" <<'JSON'
+[{"data": {"repository": {"issues": {"nodes": [
+  {"number": 10, "labels": {"nodes": [{"name": "slice:a"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": [{"ref": {"name": "feat/w1"}}]}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 60, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P2"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 61, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 62, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P1"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 63, "labels": {"nodes": [{"name": "slice:a"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 64, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P3"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 65, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}, {"name": "type:planning"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 66, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}, {"name": "blocked"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 67, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}, {"name": "needs-owner"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 68, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}, {"name": "tracker"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}}
+]}}}}]
+JSON
+out_p4=$(run_precheck --project alpha); rc_p4=$?
+check "IDLE_QUEUE sorts P0 > P1 > P2 > unprioritized and skips P3/planning/blocked/needs-owner/tracker" \
+  "$rc_p4:$(grep -c '^IDLE_QUEUE free tickets #61, #62, #60, #63 ' <<<"$out_p4")" "0:1"
+
+# 9. Automatic skips when configured skip list is empty
+jq '.projects.alpha.labels = {"work": "type:"}' "$T/projects.json" > "$T/projects-min.json"
+cat > "$T/gql.json" <<'JSON'
+[{"data": {"repository": {"issues": {"nodes": [
+  {"number": 10, "labels": {"nodes": [{"name": "type:feature"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": [{"ref": {"name": "feat/w1"}}]}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 70, "labels": {"nodes": [{"name": "P3"}, {"name": "type:nit"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 71, "labels": {"nodes": [{"name": "P0"}, {"name": "type:planning"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 72, "labels": {"nodes": [{"name": "P0"}, {"name": "type:bug"}, {"name": "blocked"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 73, "labels": {"nodes": [{"name": "P0"}, {"name": "type:bug"}, {"name": "needs-owner"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 74, "labels": {"nodes": [{"name": "P0"}, {"name": "type:bug"}, {"name": "tracker"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}}
+]}}}}]
+JSON
+out_min=$(run_precheck --project alpha --projects-json "$T/projects-min.json"); rc_min=$?
+check "automatic skips suppress IDLE_QUEUE even with empty labels.skip" "$rc_min:$out_min" "1:HEALTHY"
+
 [ $fail = 0 ] && echo "test-patrol ok"
 exit $fail

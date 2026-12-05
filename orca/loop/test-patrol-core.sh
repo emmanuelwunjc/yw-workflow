@@ -50,6 +50,11 @@ jq '.result.items = [{"number": 107, "status": "planned", "title": "queued", "li
 out_wcap=$(run_precheck --no-github --worker-cap 1); rc_wcap=$?
 check "--no-github --worker-cap 1 suppresses IDLE_QUEUE" "$rc_wcap:$out_wcap" "1:HEALTHY"
 
+# Planned item with "blocked" label is skipped via DEFAULT_HOLD_LABELS
+jq '.result.items = [{"number": 108, "status": "planned", "title": "blocked item", "labels": ["blocked"], "links": []}]' "$T/items2.json" > "$T/tmp" && mv "$T/tmp" "$T/items2.json"
+out_blk=$(run_precheck --no-github); rc_blk=$?
+check "--no-github blocked label suppresses IDLE_QUEUE" "$rc_blk:$out_blk" "1:HEALTHY"
+
 # Dispatch state == "working" matches working agent taskTitle -> HEALTHY
 cat > "$T/ps.json" <<JSON
 {"result": {"worktrees": [
