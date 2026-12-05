@@ -22,6 +22,7 @@ sys.path.insert(0, str(HOOKS))
 
 from handoff_sent import SENT_FILE
 from handoff_shape import FENCED
+from handoff_touch import HANDOFF, is_stray_allowed, valid_handoff_path
 
 HOOK = str(HOOKS / "handoff-freshness.py")
 
@@ -980,11 +981,37 @@ def config_failures():
           "notes/other-handoff.md": "y\n"},
          ["HANDOFF SHAPE", "notes/other-handoff.md"],
          ["notes/content-handoff.md"]),
+        ("/./ and // allowlist prefixes silence matching files",
+         {"docs/HANDOFF.md": GOOD,
+          ".handrail.toml": '[handoff]\nstray_allowlist = ["/./submission/handoff/", "notes//"]\n',
+          "submission/handoff/ch1-handoff.md": "x\n",
+          "notes/extra-handoff.md": "y\n"},
+         [], ["HANDOFF SHAPE"]),
+        ("trailing-slash glob requires a segment after the slash",
+         {"docs/HANDOFF.md": GOOD,
+          ".handrail.toml": '[handoff]\nstray_allowlist = ["submission/handoff/*/"]\n',
+          "submission/handoff/ch1-handoff.md": "x\n",
+          "submission/handoff/sub/ch2-handoff.md": "y\n"},
+         ["HANDOFF SHAPE", "submission/handoff/ch1-handoff.md"],
+         ["submission/handoff/sub/ch2-handoff.md"]),
     )
     for label, files, want, forbid in stray_cases:
         with tempfile.TemporaryDirectory() as tmp:
             make_repo(tmp, files, list(files))
             check(label, run_hook(tmp), want=want, forbid=forbid)
+
+    for ok, target, pats in (
+        (True, "submission/handoff/ch1-handoff.md", ["/./submission/handoff/"]),
+        (True, "submission/handoff/ch1-handoff.md", ["submission//handoff/"]),
+        (True, "submission/handoff/sub/ch1-handoff.md", ["submission/handoff/*/"]),
+        (False, "submission/handoff/ch1-handoff.md", ["submission/handoff/*/"]),
+        (True, "submission/p1/handoff/ch1-handoff.md", ["submission/*/handoff/"]),
+        (False, "submission/p1/handoff", ["submission/*/handoff/"]),
+        (False, "submission/handoff/ch1-handoff.md", ["/", "./", "/."]),
+    ):
+        if is_stray_allowed(target, pats) is not ok:
+            failures += 1
+            print(f"FAIL is_stray_allowed({target!r}, {pats!r}) expected {ok}")
 
     with tempfile.TemporaryDirectory() as tmp:
         files = {"docs/HANDOFF.md": GOOD,
@@ -1065,6 +1092,43 @@ def config_failures():
         make_repo(tmp, files, list(files))
         check("unsafe handoff.path falls back to docs/HANDOFF.md",
               run_hook(tmp), want=["HANDOFF SHAPE", "docs/HANDOFF.md has no `## Start here` line"])
+
+    for raw, want_path in (
+        ("notes/./HANDOFF.md", "notes/HANDOFF.md"),
+        ("notes//HANDOFF.md", "notes/HANDOFF.md"),
+        ("./notes/./HANDOFF.md", "notes/HANDOFF.md"),
+        (".", HANDOFF),
+        ("./.", HANDOFF),
+        ("notes/.", HANDOFF),
+        ("notes/./", HANDOFF),
+        ("/notes/HANDOFF.md", HANDOFF),
+        ("notes/../HANDOFF.md", HANDOFF),
+    ):
+        got_path = valid_handoff_path(raw)
+        if got_path != want_path:
+            failures += 1
+            print(f"FAIL valid_handoff_path({raw!r}) = {got_path!r}, want {want_path!r}")
+
+    for raw in ("notes/./HANDOFF.md", "notes//HANDOFF.md"):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"notes/HANDOFF.md": GOOD,
+                     ".handrail.toml": f'[handoff]\npath = "{raw}"\n'}
+            make_repo(tmp, files, list(files))
+            check(f"normalized handoff.path {raw!r} is silent on Stop",
+                  run_hook(tmp), forbid=["HANDOFF"])
+            check(f"normalized handoff.path {raw!r} is silent at SessionStart",
+                  run_hook(tmp, event="SessionStart"), event="SessionStart",
+                  forbid=["HANDOFF"])
+
+    for raw in (".", "./.", "notes/.", "notes/./"):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"docs/HANDOFF.md": NO_BLOCK,
+                     ".handrail.toml": f'[handoff]\npath = "{raw}"\n'}
+            make_repo(tmp, files, list(files))
+            check(f"directory dot handoff.path {raw!r} falls back to docs/HANDOFF.md",
+                  run_hook(tmp),
+                  want=["HANDOFF SHAPE", "docs/HANDOFF.md has no `## Start here` line"],
+                  forbid=["cannot read"])
 
     # 3. Separate handoff_freshness vs handoff_shape [rules] toggles and ratchet.
     with tempfile.TemporaryDirectory() as tmp_root:

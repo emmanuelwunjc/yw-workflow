@@ -20,6 +20,7 @@ repo, since there is no history to ask.
 git runs in the process's working directory, which is the session's.
 """
 import fnmatch
+import posixpath
 import re
 import subprocess
 import sys
@@ -78,7 +79,13 @@ def valid_handoff_path(raw) -> str:
     if (not _SAFE_PATH.fullmatch(p) or p.startswith("/")
             or p.endswith("/") or ".." in p.split("/")):
         return HANDOFF
-    return p
+    if p.split("/")[-1] == ".":
+        return HANDOFF
+    norm = posixpath.normpath(p)
+    if (not norm or norm == "." or norm.startswith("/")
+            or ".." in norm.split("/")):
+        return HANDOFF
+    return norm
 
 
 def _match_glob(path: str, pat: str) -> bool:
@@ -100,15 +107,24 @@ def _match_glob(path: str, pat: str) -> bool:
     return dp[0]
 
 
+def _normalize_allow_pat(raw: str) -> str:
+    """Normalize a stray_allowlist pattern while preserving any trailing slash."""
+    pat = raw.strip()
+    trailing = pat.endswith("/")
+    while pat.startswith("/") or pat.startswith("./"):
+        pat = pat[1:] if pat.startswith("/") else pat[2:]
+    segs = [s for s in pat.split("/") if s not in ("", ".")]
+    if not segs:
+        return ""
+    return "/".join(segs) + ("/" if trailing else "")
+
+
 def is_stray_allowed(path: str, allowlist) -> bool:
     """True when a repo-relative path matches any entry in stray_allowlist."""
     for raw in allowlist or ():
         if not isinstance(raw, str):
             continue
-        pat = raw.strip()
-        while pat.startswith("./"):
-            pat = pat[2:]
-        pat = pat.lstrip("/")
+        pat = _normalize_allow_pat(raw)
         if not pat:
             continue
         has_glob = any(c in pat for c in "*?[")
@@ -119,7 +135,7 @@ def is_stray_allowed(path: str, allowlist) -> bool:
                 return True
         else:
             if pat.endswith("/"):
-                pat += "**"
+                pat += "*/**"
             if _match_glob(path, pat):
                 return True
     return False
