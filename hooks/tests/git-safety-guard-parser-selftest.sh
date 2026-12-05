@@ -114,6 +114,94 @@ EOF
   ok 'denied "$out"' "malformed parser payload fails closed: $payload"
 done
 
+echo "=== Round 3 B1: ANSI-C NUL truncation and post-quote concatenation ==="
+for c in \
+  'git commit $'\''--no-verify\x00junk'\'' -m x' \
+  'git $'\''commit\x00junk'\'' --no-verify -m x' \
+  'git $'\''commit\x0junk'\'' --no-verify -m x' \
+  'git $'\''commit\0junk'\'' --no-verify -m x' \
+  'git $'\''commit\00junk'\'' --no-verify -m x' \
+  'git $'\''commit\000junk'\'' --no-verify -m x' \
+  'git $'\''commit\400junk'\'' --no-verify -m x' \
+  'git $'\''commit\u0000junk'\'' --no-verify -m x' \
+  'git $'\''commit\U00000000junk'\'' --no-verify -m x' \
+  'git $'\''commit\c@junk'\'' --no-verify -m x' \
+  'git $'\''commit\c`junk'\'' --no-verify -m x' \
+  'git $'\''com\x00'\''mit --no-verify -m x' \
+  'git $'\''com\x00\'\''ignored'\''mit --no-verify -m x' \
+  'git $'\''com\x00\\ignored'\''mit --no-verify -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok 'denied "$out"' "ANSI-C NUL truncation blocked: $c"
+done
+
+out="$(run_hook 'git $'\''commit\^@junk'\'' --no-verify -m x' "$FEATURE_REPO")"
+ok '! denied "$out"' "literal backslash-caret-at does not truncate at NUL"
+
+out="$(run_hook 'git commit -m $'\''ok\x00--no-verify'\''' "$FEATURE_REPO")"
+ok '! denied "$out"' "ANSI-C NUL inside commit message on feature branch allowed"
+
+echo "=== Round 3 B2: case inside functions, time -p, and coproc substitutions ==="
+for c in \
+  'echo "$(f() { case a in a) git commit --no-verify -m x;; esac; }; f)"' \
+  'cat <(f() { case a in a) git commit --no-verify -m x;; esac; }; f)' \
+  'tee >(f() { case a in a) git commit --no-verify -m x;; esac; }; f)' \
+  'echo "$(f() case a in a) git commit --no-verify -m x;; esac; f)"' \
+  'echo "$(function f { case a in a) git commit --no-verify -m x;; esac; }; f)"' \
+  'echo "$(function f() { case a in a) git commit --no-verify -m x;; esac; }; f)"' \
+  'echo "$(function f case a in a) git commit --no-verify -m x;; esac; f)"' \
+  'echo "$(time -p case a in a) git commit --no-verify -m x;; esac)"' \
+  'echo "$(time -- case a in a) git commit --no-verify -m x;; esac)"' \
+  'echo "$(! time -p case a in a) git commit --no-verify -m x;; esac)"' \
+  'echo "$(coproc case a in a) git commit --no-verify -m x;; esac)"' \
+  'echo "$(coproc MYNAME case a in a) git commit --no-verify -m x;; esac)"' \
+  'echo "$(coproc MYNAME { case a in a) git commit --no-verify -m x;; esac; })"'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok 'denied "$out"' "case in function/time/coproc substitution blocked: $c"
+done
+
+for c in \
+  'echo "$(echo case)" && git commit -m x' \
+  'echo "$(case a in esac; echo ok)" && git commit -m x' \
+  'echo "$(case a in "esac") echo ok;; esac)" && git commit -m x' \
+  'echo "$(case a in (esac) echo ok;; esac)" && git commit -m x' \
+  'echo "$(case a in a|esac) echo ok;; esac)" && git commit -m x' \
+  'echo "$(x=(1 2); echo $((1+2)); ((1)))" && git commit -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok '! denied "$out"' "safe case/paren edge case allowed: $c"
+done
+
+echo "=== Round 3 Nit 1: exec, command, builtin, nohup, and time flags ==="
+for c in \
+  'exec -c git commit --no-verify -m x' \
+  'exec -l git commit --no-verify -m x' \
+  'exec -a foo git commit --no-verify -m x' \
+  'exec -afoo git commit --no-verify -m x' \
+  'exec -cl git commit --no-verify -m x' \
+  'exec -la foo git commit --no-verify -m x' \
+  'exec -cla foo git commit --no-verify -m x' \
+  'exec -- git commit --no-verify -m x' \
+  'command -p git commit --no-verify -m x' \
+  'command -- git commit --no-verify -m x' \
+  'command -p -- git commit --no-verify -m x' \
+  'builtin -- command -p git commit --no-verify -m x' \
+  'nohup -- git commit --no-verify -m x' \
+  'time -p git commit --no-verify -m x' \
+  'time -- git commit --no-verify -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok 'denied "$out"' "wrapper flag bypass blocked: $c"
+done
+
+for c in \
+  'command -v git commit --no-verify -m x' \
+  'command -V git commit --no-verify -m x' \
+  'command -pv git commit --no-verify -m x' \
+  'command -pV git commit --no-verify -m x' \
+  'exec -a' \
+  'exec -z git commit --no-verify -m x'; do
+  out="$(run_hook "$c" "$FEATURE_REPO")"
+  ok '! denied "$out"' "non-executing lookup or invalid wrapper option allowed: $c"
+done
+
 echo
 echo "PARSER SELFTEST RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

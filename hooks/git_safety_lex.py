@@ -29,44 +29,48 @@ def _safe_chr(cp: int) -> str:
 
 def read_ansic(text: str, pos: int) -> tuple[str, int]:
     """Read $'...' starting after $' and return (decoded_text, next_pos)."""
-    out, j, n = [], pos, len(text)
+    out, j, n, nul_seen = [], pos, len(text), False
     while j < n and text[j] != "'":
         if text[j] == "\\" and j + 1 < n:
             esc = text[j + 1]
             if esc in ANSIC_ESCAPES:
-                out.append(ANSIC_ESCAPES[esc])
-                j += 2
+                piece, j = ANSIC_ESCAPES[esc], j + 2
             elif esc in OCTDIGITS:
                 k = j + 1
                 while k < min(n, j + 4) and text[k] in OCTDIGITS:
                     k += 1
-                out.append(chr(int(text[j + 1 : k], 8) & 0xFF))
-                j = k
+                piece, j = chr(int(text[j + 1 : k], 8) & 0xFF), k
             elif esc in ("x", "u", "U"):
                 limit = 2 if esc == "x" else (4 if esc == "u" else 8)
                 k = j + 2
                 while k < min(n, j + 2 + limit) and text[k] in HEXDIGITS:
                     k += 1
                 if k > j + 2:
-                    out.append(_safe_chr(int(text[j + 2 : k], 16)))
-                    j = k
+                    piece, j = _safe_chr(int(text[j + 2 : k], 16)), k
                 else:
-                    out.append(text[j : j + 2])
-                    j += 2
+                    piece, j = text[j : j + 2], j + 2
             elif esc == "c" and j + 2 < n and text[j + 2] != "'":
                 if text[j + 2 : j + 4] == "\\\\":
-                    out.append("\x1c")
-                    j += 4
+                    piece, j = "\x1c", j + 4
                 else:
                     ch = text[j + 2]
-                    out.append(chr(ord(ch.upper()) ^ 0x40) if ord(ch) < 128 else ch)
+                    if ch == "?":
+                        piece = "\x7f"
+                    elif ord(ch) < 128:
+                        piece = chr(ord(ch) & 0x1F)
+                    else:
+                        piece = ch
                     j += 3
             else:
-                out.append(text[j : j + 2])
-                j += 2
+                piece, j = text[j : j + 2], j + 2
         else:
-            out.append(text[j])
-            j += 1
+            piece, j = text[j], j + 1
+        if not nul_seen:
+            if "\x00" in piece:
+                out.append(piece.split("\x00", 1)[0])
+                nul_seen = True
+            else:
+                out.append(piece)
     return "".join(out), (j + 1 if j < n else n)
 
 
