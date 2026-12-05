@@ -19,9 +19,11 @@ skill describes. shape_problems() returns one string per problem:
     block has no Start here block or an empty one.
   - its first 40 lines still carry the old "end of a session" preamble
   - a file named like a handoff is tracked outside docs/
-  - a read that fails (docs/HANDOFF.md or git ls-files) gets a warning that names that read and says which check did
-    not run (issue #145). It never warns for the problem the check would
-    have looked for, and it never passes silently.
+  - a read that fails (an unreadable docs/HANDOFF.md, an unsearchable mode-600
+    docs/ folder, or git ls-files) gets a warning that names that read and
+    says which check did not run (issues #145 and #177). It never warns for
+    the problem the check would have looked for. Only a missing
+    docs/HANDOFF.md (or missing/non-directory docs/) is treated as absent.
 
 path_problems() returns one string per dead pointer (issue #201): a path in
 backticks in docs/HANDOFF.md or an active docs/adr/*.md file that is not on disk,
@@ -230,13 +232,14 @@ def shape_problems(top: str) -> list[str]:
     problems = []
     lines = None
     handoff = os.path.join(top, HANDOFF)
-    if os.path.isfile(handoff):
-        try:
-            with open(handoff, encoding="utf-8", errors="replace") as fh:
-                lines = fh.read().splitlines()
-        except OSError as exc:
-            problems.append(f"cannot read {HANDOFF} at {handoff} ({exc.strerror}), "
-                            f"so its shape checks did not run. Fix its permissions.")
+    try:
+        with open(handoff, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as exc:
+        problems.append(f"cannot read {HANDOFF} at {handoff} ({exc.strerror}), "
+                        f"so its shape checks did not run. Fix its permissions.")
     if lines is not None:
         if not any(ln.strip() == START_HERE for ln in lines):
             problems.append(
