@@ -269,6 +269,8 @@ ok 'denied_asks_literal_c "$out"' "quoted tilde cd does not expand home and deni
 out="$(GIT_SAFETY_PYTHON=/usr/bin/false run_hook 'echo hi' "$FEATURE_REPO")"
 ok 'denied "$out"' "parser failure fails closed"
 
+bash "$DIR/git-safety-guard-parser-selftest.sh" || fail=$((fail+1))
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

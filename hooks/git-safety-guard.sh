@@ -42,7 +42,7 @@ note() {
 if ! parsed="$(printf '%s' "$input" | "$PY" "$HOOK_DIR/git_safety_parser.py")"; then
   deny "CLAUDE.md: git-safety-guard parser failed; refusing to run command unchecked."
 fi
-if ! cmd_count="$(printf '%s' "$parsed" | jq '.commands | length' 2>/dev/null)"; then
+if ! cmd_count="$(printf '%s' "$parsed" | jq -e 'if (.commands | type) == "array" then (.commands | length) else error("bad") end' 2>/dev/null)"; then
   deny "CLAUDE.md: git-safety-guard received invalid parser output; refusing to run command unchecked."
 fi
 [ "$cmd_count" -eq 0 ] && exit 0

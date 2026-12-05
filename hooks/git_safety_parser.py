@@ -200,18 +200,22 @@ def _parse_git(args: list[str], cwd: str | None, cwd_why: str, alias_cache: dict
 
 def _shell_c_script(args: list[str]):
     """Return the script string passed to bash/sh/zsh -c, or None."""
-    i = 0
+    i, saw_c = 0, False
     while i < len(args):
         a = args[i]
-        if a in ("--", "-") or not a.startswith(("-", "+")):
-            return None
-        if a in ("-o", "+o", "-O", "+O"):
+        if a in ("--", "-"):
+            i += 1
+            break
+        if not a.startswith(("-", "+")) or a == "+":
+            break
+        is_short = not a.startswith("--") and len(a) >= 2
+        if a[0] == "-" and is_short and "c" in a[1:]:
+            saw_c = True
+        if a in ("--rcfile", "--init-file") or (is_short and a[-1] in "oO"):
             i += 2
             continue
-        if a == "-c" or (a.startswith("-") and not a.startswith("--") and "c" in a[1:]):
-            return args[i + 1] if i + 1 < len(args) else None
         i += 1
-    return None
+    return args[i] if (saw_c and i < len(args)) else None
 
 
 def _walk(text: str, cwd: str | None, cwd_why: str, alias_cache: dict, depth: int = 0) -> list[dict]:
