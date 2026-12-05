@@ -106,6 +106,18 @@ runs:
         fi
         exit "$status"
 
+    - name: no-close-needs-owner
+      shell: bash
+      env:
+        # Through the environment, never string interpolation: a PR body is
+        # attacker-controlled text and inlining it into the script is an
+        # injection.
+        PR_BODY: ${{ github.event.pull_request.body }}
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        "$YW_HOOKS/no-close-needs-owner.py"
+
     - name: review-gate
       shell: bash
       env:

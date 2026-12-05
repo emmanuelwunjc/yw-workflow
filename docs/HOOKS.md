@@ -106,6 +106,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  issues: read
 jobs:
   guards:
     runs-on: ubuntu-latest
@@ -135,6 +136,7 @@ not overwrite each other's file lists.
 |---|---|---|
 | `claude-md` | changed `.md` and `.txt` files | an em-dash or a negation-then-correction in prose, with code fences exempt |
 | `no-ai-attribution` | the PR body, changed prose files, and the messages git wrote on the PR's commits (from the API, at most 250) | a generation footer, a session URL (which includes a `Claude-Session:` trailer), the triage skill's AI disclaimer, or a co-author trailer at an anthropic.com address |
+| `no-close-needs-owner` | the PR body (outside fenced code blocks and inline code) and each closed ticket's labels via the GitHub API | a GitHub auto-closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) targeting `#n`, `owner/repo#n`, or an issue URL whose ticket carries `needs-owner` or `wayfinder:grilling` (write `Refs #n` instead), or a failed issue lookup |
 | `review-gate` | the PR's files, reviews, and comments | a 25+ line code diff with no approval and no verdict, read from PR comments and from the bodies of `COMMENTED` reviews (what `gh pr review --comment` makes). A verdict the author posted themselves counts |
 
 When it runs: on each PR event in the `types` list above. A push to the PR

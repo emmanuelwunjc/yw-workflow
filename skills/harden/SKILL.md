@@ -82,6 +82,37 @@ jobs:
 Adapt the install/run lines to the detected stack (npm/pnpm/yarn install +
 scripts for Node, etc.). Put it at `.github/workflows/ci.yml`.
 
+### Guards job (`emmanuelwunjc/yw-workflow/.github/actions/guards`)
+
+Ask the owner before adding a new workflow file to a repo, because a new
+workflow spends GitHub Actions minutes. Once approved (or when adding the job
+into an existing pull request workflow), wire the shared guards composite action
+so `claude-md`, `no-ai-attribution`, `no-close-needs-owner`, and `review-gate`
+run server-side on every PR:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+jobs:
+  guards:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: emmanuelwunjc/yw-workflow/.github/actions/guards@main
+```
+
+Pin a release tag in place of `@main` when the repo wants immutable check
+behavior, and keep `edited` in `types` so PR body edits re-run the body
+checks. Add `"guards"` to `required_status_checks.contexts` in Step 5 so the
+`guards` check blocks merges on GitHub.
+
 ## Step 3: Write pre-commit config
 
 Local, fast feedback. Never treat this as the enforcement mechanism by
