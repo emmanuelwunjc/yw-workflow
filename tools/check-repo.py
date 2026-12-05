@@ -14,8 +14,9 @@ Checks, each one because something actually broke:
      since json.loads keeps the last and drops the rest without a word.
   3. Hook scripts are executable IN THE GIT INDEX. A hook that loses its exec
      bit fails silently at the exact moment it should block something.
-  3b. Every file in hooks/ with "selftest" in its name matches the glob CI
-     runs, read from ci.yml. A self-test outside it never runs in CI.
+  3b. Every file in hooks/ with "selftest" in its name lives directly in
+     hooks/tests/ and matches the glob CI runs, read from ci.yml. A self-test
+     outside it never runs in CI.
   4. Every command in hooks.json resolves to a file that exists.
   5. On a branch, the plugin version is ahead of `main`'s version. On trunk
      (or with no trunk to compare), it is at or ahead of the last tag, if
@@ -352,16 +353,18 @@ for line in listing:
 # context-handoff-selftest-<topic>.py held 130 cases that ran locally and
 # never in CI).
 # The glob is read from ci.yml, so this check and CI cannot disagree.
-print("every self-test matches the CI glob")
+print("every self-test lives in hooks/tests/ and matches the CI glob")
 ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-ci_glob = re.search(r"for t in \./(hooks/\S+);", ci)
-check("ci.yml has the self-test loop 'for t in ./hooks/<glob>;'", bool(ci_glob))
+ci_glob = re.search(r"for t in \./(hooks/tests/\S+);", ci)
+check("ci.yml has the self-test loop 'for t in ./hooks/tests/<glob>;'", bool(ci_glob))
 if ci_glob:
     for line in listing:
         path = line.split("\t", 1)[-1]
         if "selftest" in path.split("/")[-1]:
+            in_tests = path.startswith("hooks/tests/") and "/" not in path[len("hooks/tests/"):]
+            check("%s lives directly in hooks/tests/" % path, in_tests)
             check("%s matches CI glob %s" % (path, ci_glob.group(1)),
-                  fnmatch.fnmatch(path, ci_glob.group(1)))
+                  in_tests and fnmatch.fnmatch(path, ci_glob.group(1)))
 
 # 4. every wired command points at something real
 print("hooks.json commands resolve")
