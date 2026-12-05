@@ -2,6 +2,9 @@
 # Test start-guard.sh on a temp locks folder. No network. Usage: bash test-start-guard.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+REAL_RM=$(command -v rm)
+REAL_TOUCH=$(command -v touch)
+ago_ts() { date -v-"$1"M +%Y%m%d%H%M 2>/dev/null || date -d "$1 minutes ago" +%Y%m%d%H%M; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export START_LOCKS="$T/locks"
 # The cases below without a session run as a shell outside Orca. The #363 cases set one per call.
@@ -14,9 +17,9 @@ check "take with no locks folder yet: taken" "$(g take)" 0
 check "a second take while held: refused" "$(g take)" 1
 check "release" "$(g release)" 0
 check "take after release: taken" "$(g take)" 0
-touch -t "$(date -v-11M +%Y%m%d%H%M)" "$START_LOCKS/sweep-start/owner"
+touch -t "$(ago_ts 11)" "$START_LOCKS/sweep-start/owner"
 check "a guard over 10 minutes old is dropped: taken" "$(g take)" 0
-touch -t "$(date -v-9M +%Y%m%d%H%M)" "$START_LOCKS/sweep-start/owner"
+touch -t "$(ago_ts 9)" "$START_LOCKS/sweep-start/owner"
 check "a guard under 10 minutes old holds: refused" "$(g take)" 1
 g release >/dev/null
 check "no or a wrong argument: exit 2" "$(g; g wait)" "$(printf '2\n2')"
@@ -36,7 +39,7 @@ done
 # and dropped their queues. A refused take leaves its queue to the holder, whose release then says so.
 G=$START_LOCKS/sweep-start
 as() { local who=$1; shift; ORCA_AGENT_SESSION_ID=$who bash "$HERE/start-guard.sh" "$@" >/dev/null 2>&1; echo $?; }
-old() { touch -t "$(date -v-11M +%Y%m%d%H%M)" "$@"; }
+old() { touch -t "$(ago_ts 11)" "$@"; }
 check "queue: sweep A takes" "$(as A take)" 0
 check "queue: the guard names its owner" "$(cat "$G/owner")" A
 check "queue: sweep B is refused, exit 1" "$(as B take)" 1
@@ -58,7 +61,7 @@ mkdir -p "$G"; chmod 500 "$G"
 check "queue: the mark cannot be written, the guard is still held: exit 1" "$(as B take)" 1
 chmod 700 "$G"; rmdir "$G"
 fake=$T/fakebin; mkdir -p "$fake"
-printf '#!/bin/bash\n/bin/rm -rf "%s"; exec /usr/bin/touch "$@"\n' "$G" > "$fake/touch"; chmod +x "$fake/touch"
+printf '#!/bin/bash\n"%s" -rf "%s"; exec "%s" "$@"\n' "$REAL_RM" "$G" "$REAL_TOUCH" > "$fake/touch"; chmod +x "$fake/touch"
 mkdir "$G"; echo A > "$G/owner"
 check "queue: the guard is released before the mark is written: taken, exit 0" "$(PATH=$fake:$PATH as B take)" 0
 check "queue: and B owns it" "$(cat "$G/owner" 2>/dev/null)" B
@@ -79,14 +82,14 @@ check "a guard with no owner file and the mark of that refused take: release fre
 # Round 2 review: a mark written just before the holder's release must not be lost. A fake rm runs a take of B
 # first, as a release that removed the mark before its rmdir would meet it.
 fakerm=$T/fakerm; mkdir -p "$fakerm"
-printf '#!/bin/bash\nORCA_AGENT_SESSION_ID=B bash "%s" take >/dev/null 2>&1; exec /bin/rm "$@"\n' "$HERE/start-guard.sh" > "$fakerm/rm"; chmod +x "$fakerm/rm"
+printf '#!/bin/bash\nORCA_AGENT_SESSION_ID=B bash "%s" take >/dev/null 2>&1; exec "%s" "$@"\n' "$HERE/start-guard.sh" "$REAL_RM" > "$fakerm/rm"; chmod +x "$fakerm/rm"
 as A take >/dev/null
 check "a mark written during the release: QUEUED, exit 3" "$(PATH=$fakerm:$PATH as A release)" 3
 check "a mark written during the release: the guard is free" "$([ -d "$G" ] && echo held)" ""
 # Round 3 review: a take of C whose mark lands inside the loop, between its test for a mark and its rm of one.
 # The stub runs the take only on an rm that names the mark, and logs its exit code. Each logged take must
 # have got the guard (0), or the release must exit 3, so no refused take loses its queue.
-printf '#!/bin/bash\ncase "$*" in *queued*) ORCA_AGENT_SESSION_ID=C bash "%s" take >/dev/null 2>&1; echo $? >> "%s/clog" ;; esac\nexec /bin/rm "$@"\n' "$HERE/start-guard.sh" "$T" > "$fakerm/rm"
+printf '#!/bin/bash\ncase "$*" in *queued*) ORCA_AGENT_SESSION_ID=C bash "%s" take >/dev/null 2>&1; echo $? >> "%s/clog" ;; esac\nexec "%s" "$@"\n' "$HERE/start-guard.sh" "$T" "$REAL_RM" > "$fakerm/rm"
 for pre in none B; do
   rm -f "$T/clog"; as A take >/dev/null; [ $pre = B ] && as B take >/dev/null
   rc=$(PATH=$fakerm:$PATH as A release)
@@ -95,7 +98,7 @@ for pre in none B; do
   as C release >/dev/null
 done
 # A fake rm that writes a new mark each time it removes something, N times: the loop needs more rmdirs.
-marks() { rm -f "$T/n"; printf '#!/bin/bash\n/bin/rm "$@"; n=$(cat "%s/n" 2>/dev/null || echo 0); [ "$n" -lt %s ] && { echo $((n+1)) > "%s/n"; /usr/bin/touch "%s/queued"; }; exit 0\n' "$T" "$1" "$T" "$G" > "$fakerm/rm"; }
+marks() { rm -f "$T/n"; printf '#!/bin/bash\n"%s" "$@"; n=$(cat "%s/n" 2>/dev/null || echo 0); [ "$n" -lt %s ] && { echo $((n+1)) > "%s/n"; "%s" "%s/queued"; }; exit 0\n' "$REAL_RM" "$T" "$1" "$T" "$REAL_TOUCH" "$G" > "$fakerm/rm"; }
 marks 2; as A take >/dev/null; as B take >/dev/null
 check "two more marks during the release: the loop frees the guard, exit 3" "$(PATH=$fakerm:$PATH as A release; [ -d "$G" ] && echo held)" 3
 marks 3; as A take >/dev/null

@@ -168,7 +168,7 @@ want "2 DEAD tickets free their slots" \
   "$(printf 'DEAD: #104 ticket-104\nDEAD: #105 ticket-105\nLIVE: 0 ()\nSLOTS: 4')"
 # Cutover (2026-11-25): a ticket another bot started under 3 hours ago has its start lock in that bot's home.
 # It keeps its slot here too, or a sweep right after the cutover reads it as DEAD and may unlink its branch.
-mkdir -p "$T/homes/other/locks/104" "$T/homes/stale/locks/105"; touch -t "$(date -v-4H +%Y%m%d%H%M)" "$T/homes/stale/locks/105"
+mkdir -p "$T/homes/other/locks/104" "$T/homes/stale/locks/105"; touch -t "$(date -v-4H +%Y%m%d%H%M 2>/dev/null || date -d '4 hours ago' +%Y%m%d%H%M)" "$T/homes/stale/locks/105"
 want "a fresh start lock in another bot home keeps its ticket, a stale one does not" \
   "$(BOT_HOMES=$T/homes GQL=$T/gql-w6.json START_LOCKS=$T/held6 python3 -I "$D/slots.py" | grep '^DEAD\|^SLOTS')" \
   "$(printf 'DEAD: #105 ticket-105\nSLOTS: 3')"
@@ -195,7 +195,7 @@ ws d refs/heads/ticket-20 "Ticket 20" done | jq -c '.terminalVerdict = "none"' |
 want "DEAD: a done agent with no live terminal does not keep it" "$(PS=$T/ps-crash.json dead)" "DEAD: #20 ticket-20"
 mkdir "$T/locks/20"
 want "DEAD: a start lock under 3 hours old keeps it" "$(dead)" ""
-touch -t "$(date -v-4H +%Y%m%d%H%M)" "$T/locks/20"
+touch -t "$(date -v-4H +%Y%m%d%H%M 2>/dev/null || date -d '4 hours ago' +%Y%m%d%H%M)" "$T/locks/20"
 want "DEAD: a start lock over 3 hours old does not" "$(dead)" "DEAD: #20 ticket-20"
 # Review BLOCK 1 (2026-11-24): a missing locks folder must not read as "every lock is gone" (8 DEAD, SLOTS 8).
 out=$(GQL=$T/gql-w8.json START_LOCKS=$T/no/such python3 -I "$D/slots.py" 2>&1) && { echo "FAIL: a missing locks folder must exit nonzero"; fail=1; }

@@ -106,7 +106,7 @@ ORCA
 START_LOCKS="$T/locks" bash "$HERE/start.sh" 7 "$T/spec" 652 280 >/dev/null 2>>"$T/err"
 check "a working agent on #652 stops the start" "$( [ -f "$T/starts" ] && echo started || echo none)" none
 # A "worked by" older than 3 hours with no "done": stale, unless an agent (working or done) still names #652.
-old=$(date -u -v-4H +%FT%TZ)
+old=$(date -u -v-4H +%FT%TZ 2>/dev/null || date -u -d '4 hours ago' +%FT%TZ)
 echo "$old Ticket #652 worked by razorbill, since then" > "$T/comments"
 ps_agent() { # $1 = agent state, or "" for an empty ps
   if [ -n "$1" ]; then a='{"path":"/w/x","agents":[{"state":"'$1'","prompt":"Task: fix #652 now"}]}'; else a=; fi
