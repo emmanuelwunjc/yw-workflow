@@ -91,6 +91,8 @@ def check_rule1(fx):
         "bash -c 'rm ~/code/demo-repo/app.py'",
         'echo "`rm ~/code/demo-repo/app.py`"',
         'orca bot item list "`rm ~/code/demo-repo/app.py`"',
+        "orca agent launch --worktree id:w1 > ~/code/demo-repo/pwn.py",
+        "orca worktree list $(rm ~/code/demo-repo/app.py)", "orca worktree show w1 > ~/code/demo-repo/pwn.py",
         "git -C~/code/demo-repo commit -m msg",
         "git --work-tree=~/code/demo-repo commit -m msg",
         "cd ~/code/demo-repo && python3 -c \"open('app.py', 'w').write('x')\"",
@@ -198,6 +200,9 @@ def check_allowlist_and_offswitch(fx):
         ("Bash", {"command": "orca worktree create --name w1"}),
         ("Bash", {"command": "orca worktree set --name w1 --status ready"}),
         ("Bash", {"command": "orca worktree rm --name w1"}),
+        ("Bash", {"command": "orca worktree list --json"}),
+        ("Bash", {"command": "orca worktree show w1"}),
+        ("Bash", {"command": "orca agent launch --agent antigravity --model gemini-4-hydrogen --effort high --surface terminal --worktree id:w1 --json"}),
         ("Bash", {"command": '"${ORCA_CLI_COMMAND:-orca}" bot chats --all --json'}),
         ("Bash", {"command": "bash ~/.claude/skills/slack-post/post.sh --channel c --text hi"}),
         ("Bash", {"command": "~/code/yw-workflow/skills/needs-you/ask.sh --item 1"}),
@@ -207,20 +212,18 @@ def check_allowlist_and_offswitch(fx):
         ("write_file", {"Path": str(scratch_orca), "Content": "ok"}),
         ("Agent", {"subagent_type": "research"}),
         ("invoke_subagent", {"TypeName": "research"}),
-        ("AskUserQuestion", {}),
-        ("ask_question", {}),
-        ("update_steps", {}),
-        ("exit_plan_mode", {}),
-        ("enter_plan_mode", {}),
-        ("send_message", {}),
+        *[(t, {}) for t in ("AskUserQuestion", "ask_question", "update_steps", "exit_plan_mode", "enter_plan_mode", "send_message")],
     ]
     for tool, inp in allow_calls:
         denied, msg = fx.run_guard({"session_id": sid, "cwd": str(fx.bot), "tool_name": tool, "tool_input": inp})
         assert not denied, f"allow-listed {tool} denied: {msg}"
-    # Excluded from 4-call cap: 4 regular calls still succeed.
+    # Excluded from 4-call cap: 4 regular calls still succeed, then non-launch orca agent hits Rule 3.
     for i in range(4):
         denied, _ = fx.run_guard({"session_id": sid, "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": f"echo {i}"}})
         assert not denied
+    for cmd in ("orca agent status", "orca agent list"):
+        denied, msg = fx.run_guard({"session_id": sid, "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
+        assert denied and "Rule 3" in msg, f"non-launch {cmd} must not be allowlisted"
     # Tripped bot can still delegate.
     for tool in ("invoke_subagent", "ask_question", "send_message"):
         denied, _ = fx.run_guard({"session_id": sid, "cwd": str(fx.bot), "tool_name": tool, "tool_input": {}})
