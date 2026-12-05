@@ -1,0 +1,34 @@
+{
+  "presets": {
+    "quiet": {
+      "worker_cap": 4,
+      "pr_cap": 4
+    },
+    "normal": {
+      "worker_cap": 8,
+      "pr_cap": 6
+    },
+    "sprint": {
+      "worker_cap": 12,
+      "pr_cap": 10
+    }
+  },
+  "ceilings": {
+    "worker_cap": {
+      "min": 1,
+      "max": 24
+    },
+    "pr_cap": {
+      "min": 1,
+      "max": 20
+    },
+    "live_agent_cap": {
+      "min": 1,
+      "max": 32
+    },
+    "live_terminal_max": {
+      "min": 1,
+      "max": 100
+    }
+  }
+}

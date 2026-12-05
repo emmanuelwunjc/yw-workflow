@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 """GitHub and Dev Loop checks for patrol_check.py (read-only)."""
-import json
-import os
-import re
-import subprocess
-import sys
+import json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -211,7 +207,11 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
     try:
         proj_name, _ = projects.from_argv(["--project", args.project] if args.project else [])
         proj = projects.project(proj_name)
-    except SystemExit as exc:
+        raw_w, raw_p = projects.dig(proj, "worker_cap", f"project {proj_name}"), projects.dig(proj, "pr_cap", f"project {proj_name}")
+        if isinstance(raw_w, bool) or isinstance(raw_p, bool):
+            raise ValueError("cap must be an integer")
+        worker_cap, pr_cap = int(raw_w), int(raw_p)
+    except (SystemExit, TypeError, ValueError) as exc:
         raise err_cls(f"projects.json error: {exc}")
     repo = proj.get("repo") or ""
     if "/" not in repo:
@@ -271,9 +271,8 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
     ws_root = (proj.get("ws_root") or "").rstrip("/")
     live = sum(1 for w, b in idx["live_non_review"]
                if b not in taken_branches and (not ws_root or (w.get("path") or "").startswith(ws_root + "/")))
-    slots = int(proj.get("worker_cap", 8)) - taken_held - live
+    slots = worker_cap - taken_held - live
     open_non_draft = sum(1 for p in open_prs if not p.get("isDraft"))
-    pr_cap = int(proj.get("pr_cap", 6))
 
     free_set = set(free_tickets)
     planned = []
