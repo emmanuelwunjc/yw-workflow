@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from git_safety_lex import read_ansic, tokenize_shell  # noqa: E402
+from git_safety_case import ASSIGN_PREFIX, CaseStack  # noqa: E402
+from git_safety_lex import MULTI_OPS, _scan_backtick, read_ansic, tokenize_shell  # noqa: E402
 
 SHELL_PREFIXES = frozenset({
     "{", "}", "!", "then", "do", "else", "elif", "if", "while", "until",
@@ -51,14 +52,23 @@ def _parse_heredoc_delim(text: str, pos: int):
 
 def strip_heredocs_and_comments(text: str) -> str:
     """Remove heredoc bodies and shell # comments while keeping newlines."""
-    out, stack, pending = [], ["cmd"], []
+    out, st, pending = [], CaseStack("cmd"), []
+    wbuf, wquoted, last_raw = [], False, ""
     i, n = 0, len(text)
+
+    def flush() -> None:
+        nonlocal wquoted
+        if wbuf or wquoted:
+            st.on_word("".join(wbuf), wquoted)
+            wbuf.clear()
+            wquoted = False
+
     while i < n:
-        ctx, ch = stack[-1], text[i]
+        ctx, ch = st.top_kind(), text[i]
         if ctx == "squote":
             out.append(ch)
             if ch == "'":
-                stack.pop()
+                st.frames.pop()
             i += 1
         elif ctx == "dquote":
             if ch == "\\" and i + 1 < n:
@@ -66,46 +76,72 @@ def strip_heredocs_and_comments(text: str) -> str:
                 i += 2
             elif ch == '"':
                 out.append(ch)
-                stack.pop()
+                st.frames.pop()
                 i += 1
             elif text.startswith("$(", i):
                 out.append("$(")
-                stack.append("cmd")
+                st.push_cmd()
                 i += 2
+            elif ch == "`":
+                _, j = _scan_backtick(text, i + 1, in_dquote=True)
+                out.append(text[i:j])
+                i = j
             else:
                 out.append(ch)
                 i += 1
+        elif text.startswith("\\\n", i):
+            out.append("\\\n")
+            i += 2
         elif ch == "\\" and i + 1 < n:
             out.append(text[i : i + 2])
+            wquoted, last_raw = True, ""
             i += 2
         elif text.startswith("$'", i):
             _, j = read_ansic(text, i + 2)
             out.append(text[i:j])
+            wquoted, last_raw = True, ""
             i = j
         elif ch == "'":
             out.append(ch)
-            stack.append("squote")
+            wquoted, last_raw = True, ""
+            st.frames.append(["squote", False])
             i += 1
         elif ch == '"':
             out.append(ch)
-            stack.append("dquote")
+            wquoted, last_raw = True, ""
+            st.frames.append(["dquote", False])
             i += 1
-        elif text.startswith("$(", i):
-            out.append("$(")
-            stack.append("cmd")
+        elif ch == "`":
+            _, j = _scan_backtick(text, i + 1, in_dquote=False)
+            out.append(text[i:j])
+            wquoted, last_raw = True, ""
+            i = j
+        elif text.startswith(("$(", "<(", ">("), i):
+            assign_pfx = not wquoted and bool(ASSIGN_PREFIX.match("".join(wbuf)))
+            flush()
+            out.append(text[i : i + 2])
+            st.push_cmd(assign_pfx)
+            last_raw = ""
             i += 2
         elif ch == "(":
+            extglob = last_raw in "@?*+!"
+            flush()
             out.append(ch)
-            stack.append("cmd")
+            st.on_open_paren(extglob)
+            last_raw = ""
             i += 1
-        elif ch == ")" and len(stack) > 1:
+        elif ch == ")":
+            flush()
             out.append(ch)
-            stack.pop()
+            st.on_close_paren(min_frames=1)
+            last_raw = ""
             i += 1
-        elif ch == "#" and (i == 0 or text[i - 1] in " \t\r\n;&|()"):
+        elif ch == "#" and not wbuf and not wquoted:
             while i < n and text[i] != "\n":
                 i += 1
+            last_raw = ""
         elif text.startswith("<<", i) and not text.startswith("<<<", i):
+            flush()
             out.append("<<")
             j = i + 2
             strip_tabs = j < n and text[j] == "-"
@@ -120,9 +156,13 @@ def strip_heredocs_and_comments(text: str) -> str:
             out.append(text[start_tag:j])
             if tag:
                 pending.append((tag, strip_tabs))
+            last_raw = ""
             i = j
         elif ch == "\n":
+            flush()
+            st.on_op("\n")
             out.append(ch)
+            last_raw = ""
             i += 1
             while pending and i < n:
                 tag, strip_tabs = pending.pop(0)
@@ -133,8 +173,27 @@ def strip_heredocs_and_comments(text: str) -> str:
                     cand = line.rstrip("\r").lstrip("\t") if strip_tabs else line.rstrip("\r")
                     if cand == tag:
                         break
+        elif ch in " \t\r":
+            flush()
+            out.append(ch)
+            last_raw = ""
+            i += 1
+        elif ch in ";|&":
+            flush()
+            op = next((o for o in MULTI_OPS if text.startswith(o, i)), ch)
+            st.on_op(op)
+            out.append(op)
+            last_raw = ""
+            i += len(op)
+        elif ch in "<>":
+            flush()
+            out.append(ch)
+            last_raw = ""
+            i += 1
         else:
             out.append(ch)
+            wbuf.append(ch)
+            last_raw = ch
             i += 1
     return "".join(out)
 
@@ -156,15 +215,26 @@ def resolve_dir(raw_target: str, base_cwd: str | None) -> tuple[str | None, str]
     return path, ""
 
 
-def _env_split_payload(words: list[str], i: int):
-    """Return (payload, tokens_consumed) for env -S/--split-string, or None."""
+ENV_LONG_OPTS = {"--split-string": "S", "--unset": "u", "--chdir": "C"}
+
+
+def _env_opt(words: list[str], i: int):
+    """Return (opt_char, value, tokens_consumed) for an env flag taking a value, or None."""
     a, n = words[i], len(words)
-    if (a in ("-S", "--split-string") or (a.startswith("-") and not a.startswith("--") and a.endswith("S"))) and i + 1 < n:
-        return words[i + 1], 2
-    if a.startswith("-S") and len(a) > 2:
-        return a[2:], 1
-    if a.startswith("--split-string="):
-        return a[len("--split-string="):], 1
+    if a.startswith("--"):
+        head, sep, rest = a.partition("=")
+        opt = ENV_LONG_OPTS.get(head)
+        if not opt:
+            return None
+        if sep:
+            return opt, rest, 1
+        return (opt, words[i + 1], 2) if i + 1 < n else (opt, None, 1)
+    if a.startswith("-") and len(a) > 1:
+        for k in range(1, len(a)):
+            if a[k] in "SuCP":
+                if k + 1 < len(a):
+                    return a[k], a[k + 1 :], 1
+                return (a[k], words[i + 1], 2) if i + 1 < n else (a[k], None, 1)
     return None
 
 
@@ -183,25 +253,21 @@ def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
                 if a == "--":
                     i += 1
                     break
-                split_info = _env_split_payload(words, i) if splices < 8 else None
-                if split_info:
-                    payload, consume = split_info
-                    extra = [t[0] for t in tokenize_shell(payload) if t[0] != "\n"]
-                    words = words[:i] + extra + words[i + consume :]
-                    n, splices = len(words), splices + 1
-                elif ASSIGNMENT.match(a) or a in ("-i", "-0", "--null"):
+                if ASSIGNMENT.match(a):
                     i += 1
-                elif a in ("-u", "--unset"):
-                    i += 2
-                elif a in ("-C", "--chdir") and i + 1 < n:
-                    cwd, cwd_why = resolve_dir(words[i + 1], cwd)
-                    i += 2
-                elif a.startswith("-C") and len(a) > 2:
-                    cwd, cwd_why = resolve_dir(a[2:], cwd)
-                    i += 1
-                elif a.startswith("--chdir="):
-                    cwd, cwd_why = resolve_dir(a[len("--chdir="):], cwd)
-                    i += 1
+                    continue
+                opt = _env_opt(words, i)
+                if opt:
+                    kind, val, consume = opt
+                    if kind == "S" and val is not None and splices < 8:
+                        extra = [t[0] for t in tokenize_shell(val) if t[0] != "\n"]
+                        words = words[:i] + extra + words[i + consume :]
+                        n, splices = len(words), splices + 1
+                    elif kind == "C":
+                        cwd, cwd_why = resolve_dir(val or "", cwd)
+                        i += consume
+                    else:
+                        i += consume
                 elif a.startswith("-"):
                     i += 1
                 else:

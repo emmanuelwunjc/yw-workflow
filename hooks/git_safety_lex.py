@@ -3,12 +3,28 @@
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from git_safety_case import ASSIGN_PREFIX, CaseStack  # noqa: E402
 
 MULTI_OPS = (
     "<<<", "<<-", "&>>", ";;&",
     "&&", "||", "|&", ">>", "<<", "<&", ">&", "<>", ">|", "&>", ";;", ";&",
 )
-ANSIC_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"'}
+ANSIC_ESCAPES = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+    "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\",
+    "'": "'", '"': '"', "?": "?",
+}
+HEXDIGITS = frozenset("0123456789abcdefABCDEF")
+OCTDIGITS = frozenset("01234567")
+
+
+def _safe_chr(cp: int) -> str:
+    """Return chr(cp) when valid Unicode scalar, else U+FFFD."""
+    return chr(cp) if (0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF)) else "\ufffd"
 
 
 def read_ansic(text: str, pos: int) -> tuple[str, int]:
@@ -16,20 +32,60 @@ def read_ansic(text: str, pos: int) -> tuple[str, int]:
     out, j, n = [], pos, len(text)
     while j < n and text[j] != "'":
         if text[j] == "\\" and j + 1 < n:
-            out.append(ANSIC_ESCAPES.get(text[j + 1], text[j + 1]))
-            j += 2
+            esc = text[j + 1]
+            if esc in ANSIC_ESCAPES:
+                out.append(ANSIC_ESCAPES[esc])
+                j += 2
+            elif esc in OCTDIGITS:
+                k = j + 1
+                while k < min(n, j + 4) and text[k] in OCTDIGITS:
+                    k += 1
+                out.append(chr(int(text[j + 1 : k], 8) & 0xFF))
+                j = k
+            elif esc in ("x", "u", "U"):
+                limit = 2 if esc == "x" else (4 if esc == "u" else 8)
+                k = j + 2
+                while k < min(n, j + 2 + limit) and text[k] in HEXDIGITS:
+                    k += 1
+                if k > j + 2:
+                    out.append(_safe_chr(int(text[j + 2 : k], 16)))
+                    j = k
+                else:
+                    out.append(text[j : j + 2])
+                    j += 2
+            elif esc == "c" and j + 2 < n and text[j + 2] != "'":
+                if text[j + 2 : j + 4] == "\\\\":
+                    out.append("\x1c")
+                    j += 4
+                else:
+                    ch = text[j + 2]
+                    out.append(chr(ord(ch.upper()) ^ 0x40) if ord(ch) < 128 else ch)
+                    j += 3
+            else:
+                out.append(text[j : j + 2])
+                j += 2
         else:
             out.append(text[j])
             j += 1
     return "".join(out), (j + 1 if j < n else n)
 
 
-def _scan_backtick(text: str, pos: int) -> tuple[str, int]:
-    """Scan from inside `...` at pos to closing `; return (body, next_pos)."""
-    j, n = pos, len(text)
+def _scan_backtick(text: str, pos: int, in_dquote: bool = False) -> tuple[str, int]:
+    """Scan from inside `...` at pos to closing `; return (unescaped_body, next_pos)."""
+    out, j, n = [], pos, len(text)
+    unesc = '$`\\"' if in_dquote else "$`\\"
     while j < n and text[j] != "`":
-        j += 2 if text[j] == "\\" and j + 1 < n else 1
-    return text[pos:j], (j + 1 if j < n else n)
+        if text[j] == "\\" and j + 1 < n:
+            nxt = text[j + 1]
+            if nxt in unesc:
+                out.append(nxt)
+            elif nxt != "\n":
+                out.append(text[j : j + 2])
+            j += 2
+        else:
+            out.append(text[j])
+            j += 1
+    return "".join(out), (j + 1 if j < n else n)
 
 
 def _read_dquote(text: str, pos: int, subs: list[str] | None = None) -> tuple[str, int]:
@@ -49,7 +105,7 @@ def _read_dquote(text: str, pos: int, subs: list[str] | None = None) -> tuple[st
             out.append(text[j:nxt])
             j = nxt
         elif text[j] == "`":
-            body, nxt = _scan_backtick(text, j + 1)
+            body, nxt = _scan_backtick(text, j + 1, in_dquote=True)
             if subs is not None:
                 subs.append(body)
             out.append(text[j:nxt])
@@ -62,29 +118,77 @@ def _read_dquote(text: str, pos: int, subs: list[str] | None = None) -> tuple[st
 
 def _scan_paren(text: str, pos: int) -> tuple[str, int]:
     """Scan from inside $( / <( / >( at pos to its matching ); return (body, next_pos)."""
-    j, n, depth = pos, len(text), 1
-    while j < n and depth > 0:
+    j, n, st = pos, len(text), CaseStack("cmd")
+    wbuf, wquoted, last_raw = [], False, ""
+
+    def flush() -> None:
+        nonlocal wquoted
+        if wbuf or wquoted:
+            st.on_word("".join(wbuf), wquoted)
+            wbuf.clear()
+            wquoted = False
+
+    while j < n:
         c = text[j]
-        if c == "\\" and j + 1 < n:
+        if text.startswith("\\\n", j):
+            j += 2
+        elif c == "\\" and j + 1 < n:
+            wquoted, last_raw = True, ""
             j += 2
         elif text.startswith("$'", j):
             _, j = read_ansic(text, j + 2)
+            wquoted, last_raw = True, ""
         elif c == "'":
             end = text.find("'", j + 1)
             j = n if end == -1 else end + 1
+            wquoted, last_raw = True, ""
         elif c == '"':
             _, j = _read_dquote(text, j + 1)
+            wquoted, last_raw = True, ""
         elif c == "`":
             _, j = _scan_backtick(text, j + 1)
-        elif text.startswith("$(", j):
-            depth += 1
+            wquoted, last_raw = True, ""
+        elif c == "#" and not wbuf and not wquoted:
+            while j < n and text[j] != "\n":
+                j += 1
+            last_raw = ""
+        elif text.startswith(("$(", "<(", ">("), j):
+            assign_pfx = not wquoted and bool(ASSIGN_PREFIX.match("".join(wbuf)))
+            flush()
+            st.push_cmd(assign_pfx)
+            last_raw = ""
             j += 2
-        elif c in ("(", ")"):
-            depth += 1 if c == "(" else -1
+        elif c == "(":
+            extglob = last_raw in "@?*+!"
+            flush()
+            st.on_open_paren(extglob)
+            last_raw = ""
+            j += 1
+        elif c == ")":
+            flush()
+            last_raw = ""
+            if st.on_close_paren(0):
+                return text[pos:j], j + 1
+            j += 1
+        elif c in " \t\r":
+            flush()
+            last_raw = ""
+            j += 1
+        elif c in ";|&\n":
+            flush()
+            op = next((o for o in MULTI_OPS if text.startswith(o, j)), c)
+            st.on_op(op)
+            last_raw = ""
+            j += len(op)
+        elif c in "<>":
+            flush()
+            last_raw = ""
             j += 1
         else:
+            wbuf.append(c)
+            last_raw = c
             j += 1
-    return text[pos : (j - 1 if depth == 0 else n)], j
+    return text[pos:n], n
 
 
 def tokenize_shell(text: str) -> list[tuple[str, bool, list[str]]]:
