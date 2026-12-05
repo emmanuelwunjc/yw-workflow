@@ -50,17 +50,12 @@ def check_fix1_bot_skill_reads(fx):
     (fx.bot / ".claude" / "skills" / "twenty-cleanup" / "SKILL.md").write_text("# Clean\n", encoding="utf-8")
 
     cc_sk = fx.home / ".claude" / "skills" / "inst"
-    cc_sk.mkdir(parents=True)
-    (cc_sk / "SKILL.md").write_text("# Inst\n", encoding="utf-8")
     ag_sk = fx.home / ".agents" / "skills" / "ag"
-    ag_sk.mkdir(parents=True)
-    (ag_sk / "SKILL.md").write_text("# Ag\n", encoding="utf-8")
     pl_sk = fx.home / ".claude" / "plugins" / "cache" / "p"
-    pl_sk.mkdir(parents=True)
-    (pl_sk / "SKILL.md").write_text("# Pl\n", encoding="utf-8")
     bi_sk = fx.home / ".gemini" / "antigravity-cli" / "builtin" / "skills" / "b"
-    bi_sk.mkdir(parents=True)
-    (bi_sk / "SKILL.md").write_text("# Bi\n", encoding="utf-8")
+    for sk_dir in (cc_sk, ag_sk, pl_sk, bi_sk):
+        sk_dir.mkdir(parents=True)
+        (sk_dir / "SKILL.md").write_text(f"# {sk_dir.name}\n", encoding="utf-8")
 
     (fx.bot / "skills" / "grill").symlink_to(yw / "skills" / "grill")
     (fx.bot / ".agents" / "skills" / "grill").symlink_to(fx.bot / "skills" / "grill")
@@ -75,10 +70,7 @@ def check_fix1_bot_skill_reads(fx):
         ("Read", {"file_path": str(fx.bot / ".claude" / "skills" / "twenty-cleanup" / "SKILL.md")}),
         ("Read", {"file_path": str(fx.bot / "skills" / "grill" / "SKILL.md")}),
         ("Read", {"file_path": str(fx.bot / "skills" / "inst-link" / "SKILL.md")}),
-        ("Read", {"file_path": str(cc_sk / "SKILL.md")}),
-        ("Read", {"file_path": str(ag_sk / "SKILL.md")}),
-        ("Read", {"file_path": str(pl_sk / "SKILL.md")}),
-        ("Read", {"file_path": str(bi_sk / "SKILL.md")}),
+        *[("Read", {"file_path": str(d / "SKILL.md")}) for d in (cc_sk, ag_sk, pl_sk, bi_sk)],
         ("Read", {"file_path": "/Applications/Orca.app/Contents/Resources/skills/orca-cli/SKILL.md"}),
         ("Read", {"file_path": str(yw / "skills" / "grill" / "SKILL.md")}),
         ("Read", {"file_path": str(yw / "orca" / "loop" / "SKILL.md")}),
@@ -128,9 +120,7 @@ def check_fix1_bot_skill_reads(fx):
     for bad_path in (
         str(fx.bot / "skills" / ".." / ".." / ".." / "home" / "code" / "demo-repo" / "app.py"),
         str(fx.bot / "skills" / "grill" / ".." / ".." / "hooks" / "secret.py"),
-        str(fx.bot / "skills" / "evil-link" / "app.py"),
-        str(fx.bot / "skills" / "evil-yw" / "secret.py"),
-        str(yw / "hooks" / "secret.py"),
+        str(fx.bot / "skills" / "evil-link" / "app.py"), str(fx.bot / "skills" / "evil-yw" / "secret.py"), str(yw / "hooks" / "secret.py"),
     ):
         cat, _ = classify_tool_call("Read", {"file_path": bad_path}, bdir, str(fx.bot))
         assert cat == "repo_read", f"expected repo_read for {bad_path}, got {cat}"
@@ -175,7 +165,7 @@ def check_fix2_scripts_and_gh(fx):
         denied, msg = fx.run_guard({"session_id": "f2-gh", "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
         assert not denied, f"gh command should be allowlisted: {cmd} ({msg})"
 
-    # Non-allowlisted / traversal / chained / unsafe-pipe / unclosed-procsub commands cap at 4 (Rule 3).
+    # Non-allowlisted / traversal / chained / unsafe-pipe / unclosed-procsub / read-only sort&uniq cap at 4 (Rule 3).
     bad_cmds = [
         "bash skills/../../code/demo-repo/evil.sh", "python3 -c 'print(1)'",
         "skills/loop.sh && pytest", "gh issue list; rm -rf /tmp/nonexistent",
@@ -183,10 +173,12 @@ def check_fix2_scripts_and_gh(fx):
         "orca skills install", "pytest",
         "gh issue list <(echo '(nested)' && pytest)", "gh issue list <(echo hi", "gh issue list >(cat",
         "gh issue list | awk 'BEGIN { system(\"echo hi\") }'", "gh issue list | sed 'w /tmp/out.txt'",
-        "gh issue list | sort -o /tmp/out.txt", "gh issue list | sort",
-        "gh issue list | yq -i '.a=1' /tmp/out.yaml",
-        "gh issue list | uniq - /tmp/out.txt", "gh issue list | uniq",
-        "gh issue list | rg x", "gh issue list | less",
+        "gh issue list | sort -o /tmp/out.txt", "gh issue list | sort", "gh issue list | yq -i '.a=1' /tmp/out.yaml",
+        "gh issue list | uniq - /tmp/out.txt", "gh issue list | uniq", "gh issue list | rg x", "gh issue list | less",
+        "uniq -cf 1 ~/code/demo-repo/app.py", "uniq -cs 2 ~/code/demo-repo/app.py", "uniq -w 5 ~/code/demo-repo/app.py",
+        "uniq +10 ~/code/demo-repo/app.py", "uniq --skip-f 1 ~/code/demo-repo/app.py", "uniq --skip-c 2 ~/code/demo-repo/app.py",
+        "uniq --check-c 5 ~/code/demo-repo/app.py", "sort -k 1 ~/code/demo-repo/app.py",
+        "sort -t o ~/code/demo-repo/app.py", "sort -to ~/code/demo-repo/app.py",
     ]
     for idx, cmd in enumerate(bad_cmds):
         sid = f"f2-bad-{idx}"
@@ -196,17 +188,30 @@ def check_fix2_scripts_and_gh(fx):
         denied, msg = fx.run_guard({"session_id": sid, "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
         assert denied and "Rule 3" in msg, f"expected Rule 3 cap for {cmd}"
 
-    # Process substitution and yq -i/--inplace= targeting ~/code/* hit Rule 1 deny_write.
+    # Process substitution, sort -o/--out, 2-arg uniq, and yq -i/--inplace= targeting ~/code/* hit Rule 1 deny_write.
     for cmd in (
         "gh issue list <(rm ~/code/demo-repo/app.py)", "gh issue list >(tee ~/code/demo-repo/pwn.py)",
+        "gh issue list <(echo $((1 + 2)); rm ~/code/demo-repo/app.py)", "gh issue list <(echo $((1 + 2))>~/code/demo-repo/pwn.py)",
         "orca bot item list <(rm ~/code/demo-repo/app.py)", "gh issue list <(rm ~/code/demo-repo/app.py",
-        "cp <(echo pwned) ~/code/demo-repo/app.py", "yq -i '.a=1' <(echo) ~/code/demo-repo/pwn.yaml",
-        "tee >(cat) ~/code/demo-repo/pwn.py", "rm -f <(echo hi) ~/code/demo-repo/app.py",
+        "cp <(echo pwned) ~/code/demo-repo/app.py", "sort <(echo pwned) -o ~/code/demo-repo/pwn.py",
+        "yq -i '.a=1' <(echo) ~/code/demo-repo/pwn.yaml", "tee >(cat) ~/code/demo-repo/pwn.py",
+        "rm -f <(echo hi) ~/code/demo-repo/app.py", "gh issue list | sort -o~/code/demo-repo/pwn.py",
+        "sort -o ~/code/demo-repo/pwn.py in.txt", "sort -uo ~/code/demo-repo/pwn.py", "sort -ro~/code/demo-repo/pwn.py",
+        "sort --out=~/code/demo-repo/pwn.py in.txt", "sort --out ~/code/demo-repo/pwn.py in.txt",
+        "sort --o=~/code/demo-repo/pwn.py in.txt", "sort --output ~/code/demo-repo/pwn.py in.txt",
         "gh issue list | yq -i '.a=1' ~/code/demo-repo/pwn.yaml", "yq eval -i '.a=1' ~/code/demo-repo/pwn.yaml",
         "yq --inplace=true '.a=1' ~/code/demo-repo/pwn.yaml", "gh issue list | yq --inplace=true '.a=1' ~/code/demo-repo/pwn.yaml",
         "yq --in-place=1 '.a=1' ~/code/demo-repo/pwn.yaml", "yq --inplace=false -i '.a=1' ~/code/demo-repo/pwn.yaml",
         "yq --inplace=false --inplace=true '.a=1' ~/code/demo-repo/pwn.yaml", "yq --inplace=false --in-place '.a=1' ~/code/demo-repo/pwn.yaml",
         "yq -i --inplace=false '.a=1' ~/code/demo-repo/pwn.yaml", "yq -ei '.a=1' ~/code/demo-repo/pwn.yaml",
+        "yq -i=false -i '.a=1' ~/code/demo-repo/pwn.yaml", "gh issue list | uniq - ~/code/demo-repo/pwn.py",
+        "gh issue list | uniq /dev/stdin ~/code/demo-repo/pwn.py", "uniq -cf 1 - ~/code/demo-repo/pwn.py",
+        "uniq -cf1 - ~/code/demo-repo/pwn.py", "uniq -if 1 /dev/stdin ~/code/demo-repo/pwn.py",
+        "uniq -cs 2 - ~/code/demo-repo/pwn.py", "uniq -w 5 - ~/code/demo-repo/pwn.py",
+        "uniq --skip-fields 1 - ~/code/demo-repo/pwn.py", "uniq --skip-f 1 - ~/code/demo-repo/pwn.py",
+        "uniq --skip-c 2 - ~/code/demo-repo/pwn.py", "uniq --check-c 5 - ~/code/demo-repo/pwn.py",
+        "uniq +10 in.txt ~/code/demo-repo/pwn.py", "uniq -- +2 ~/code/demo-repo/pwn.py",
+        "uniq -- -a ~/code/demo-repo/pwn.py", "uniq -f 1 -s 2 -w 3 -- - ~/code/demo-repo/pwn.py",
     ):
         denied, msg = fx.run_guard({"session_id": "f2-r1", "cwd": str(fx.bot), "tool_name": "Bash", "tool_input": {"command": cmd}})
         assert denied and "Rule 1" in msg, f"expected Rule 1 deny for {cmd}, got {denied}: {msg}"
@@ -215,7 +220,9 @@ def check_fix2_scripts_and_gh(fx):
     for idx, cmd in enumerate((
         "gh issue list | cat ~/code/demo-repo/app.py", "gh issue list | head -n 5 ~/code/demo-repo/app.py",
         "gh issue list <(cat ~/code/demo-repo/app.py)", "cat <(echo hi) ~/code/demo-repo/app.py",
+        "gh issue list <(echo $((1 + 2)); cat ~/code/demo-repo/app.py)",
         "yq --inplace=false '.a=1' ~/code/demo-repo/pwn.yaml", "yq -oini '.a=1' ~/code/demo-repo/pwn.yaml",
+        "yq -i=false '.a=1' ~/code/demo-repo/app.py", "yq -i=0 '.a=1' ~/code/demo-repo/app.py",
     )):
         sid = f"f2-pr-{idx}"
         for _ in range(2):
