@@ -34,6 +34,8 @@
 # One guard for all projects of the bot: the starts share one machine. It lives in $BOT_HOME/locks
 # (START_LOCKS moves it, for tests).
 [ -n "${START_LOCKS:-}" ] || [ -n "${BOT_HOME:-}" ] || { echo "BOT_HOME is not set: export the bot's home folder" >&2; exit 2; }
+LOOP=$(cd "$(dirname "$0")" && pwd)
+. "$LOOP/atomic-mkdir.sh"
 L=${START_LOCKS:-$BOT_HOME/locks}/sweep-start
 case "${1:-}" in --project) shift; shift ;; --project=*) shift ;; esac
 ME=${ORCA_AGENT_SESSION_ID:-}
@@ -43,7 +45,13 @@ case "${1:-}" in
     f=$L/owner; [ -e "$f" ] || f=$L
     [ -n "$(find "$f" -maxdepth 0 -mmin +10 2>/dev/null)" ] && rm -rf "$L"
     for _ in 1 2 3; do
-      if mkdir "$L" 2>/dev/null; then printf '%s\n' "$ME" > "$L/owner"; exit 0; fi
+      rc=0
+      atomic_mkdir "$L" || rc=$?
+      case $rc in
+        0) printf '%s\n' "$ME" > "$L/owner"; exit 0 ;;
+        2) ;;
+        *) echo "ERROR: could not take lock $L" >&2; exit 1 ;;
+      esac
       f=$L/owner; [ -e "$f" ] || f=$L
       since=$(date -r "$f" +%H:%M 2>/dev/null)
       if [ -n "$ME" ] && [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ]; then
