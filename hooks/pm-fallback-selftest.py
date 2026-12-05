@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Self-test for the Orca detection snippet in skills/pm/SKILL.md.
+"""Self-test for skills/pm/SKILL.md Orca detection and terminal worker launch rules.
 
 Extracts the bash snippet under "### 1. Pick the path, and say it" and runs
 it in temporary git checkouts, verifying it prints "fallback" when no orca
 binary is on PATH and handles workspace and runtime checks as documented.
+Also checks that skills/pm/SKILL.md starts Orca workers in a CLI terminal
+using yw-models flags and never opens a chat with worker-start --agent.
 
 Run: ./hooks/pm-fallback-selftest.py
 """
@@ -65,13 +67,44 @@ def run_snippet(bash_bin, snippet, cwd, env):
     )
 
 
+def check_terminal_worker_rules(text):
+    """Verify skills/pm/SKILL.md uses terminal-only worker-start and yw-models flags."""
+    errors = []
+    if re.search(r"worker-start\b[^\n]*--agent\b", text):
+        errors.append("found chat-opening worker-start --agent")
+    if "--agent claude" in text:
+        errors.append("found hardcoded --agent claude")
+    for token in ("yw-models flags worker", "yw-models flags reviewer",
+                  "outcome.handle", "term_", "--surface terminal"):
+        if token not in text:
+            errors.append("missing %r" % token)
+
+    blocks = re.findall(r"```bash\n(.*?)\n[ \t]*```", text, re.DOTALL)
+    worker_cmds = []
+    for block in blocks:
+        flat = block.replace("\\\n", " ")
+        for line in flat.splitlines():
+            if "orchestration worker-start" in line:
+                worker_cmds.append(line.strip())
+    if not worker_cmds:
+        errors.append("no orchestration worker-start command in bash blocks")
+    for cmd in worker_cmds:
+        if "--terminal" not in cmd:
+            errors.append("worker-start missing --terminal: %s" % cmd)
+        for bad in ("--agent", "--model", "--effort"):
+            if bad in cmd:
+                errors.append("worker-start combines %s with --terminal: %s" % (bad, cmd))
+    return errors
+
+
 def main():
     bash_bin = shutil.which("bash")
     if not bash_bin:
         print("FAIL: bash not found on PATH")
         return 1
 
-    snippet = extract_snippet(SKILL_MD.read_text())
+    skill_text = SKILL_MD.read_text()
+    snippet = extract_snippet(skill_text)
 
     with tempfile.TemporaryDirectory() as tmp_str:
         tmp = pathlib.Path(tmp_str).resolve()
@@ -118,7 +151,13 @@ def main():
                 print("FAIL %s: rc=%d want=%r got=%r stderr=%r"
                       % (name, res.returncode, want, got, res.stderr))
 
-    print("pm-fallback: all %d checks pass" % len(cases) if not failures
+    doc_errors = check_terminal_worker_rules(skill_text)
+    for err in doc_errors:
+        failures += 1
+        print("FAIL doc check: %s" % err)
+
+    total = len(cases) + 1
+    print("pm-fallback: all %d checks pass" % total if not failures
           else "pm-fallback: %d FAILED" % failures)
     return 1 if failures else 0
 

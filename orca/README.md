@@ -31,6 +31,7 @@ Free work check:
 
 Sweep:
 
+- [`loop/atomic-mkdir.sh`](loop/atomic-mkdir.sh): atomic lock directory creation via Python `os.mkdir`.
 - [`loop/start-guard.sh`](loop/start-guard.sh): one sweep at a time starts workers.
 - [`loop/start.sh`](loop/start.sh): starts one worker or reviewer, behind a lock per ticket or PR.
 - [`loop/close_done.py`](loop/close_done.py): closes the terminal of a finished worker, soon after its `worker_done`.
