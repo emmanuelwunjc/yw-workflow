@@ -84,8 +84,8 @@ from their `.bak-<date>` copies.
 Self-tests:
 
 ```bash
-./hooks/agy-harness-selftest.py
-./hooks/agy-sync-selftest.py
+./hooks/tests/agy-harness-selftest.py
+./hooks/tests/agy-sync-selftest.py
 ```
 
 ## Profiles

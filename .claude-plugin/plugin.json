@@ -1,7 +1,7 @@
 {
   "name": "yw-workflow",
   "version": "1.40.1",
-  "description": "Yiming's engineering workflow: skills for planning, reviewing and shipping, with hooks that enforce the rules rather than restating them.",
+  "description": "Engineering workflow and multi-agent orchestration platform for Claude Code, Antigravity CLI, and Orca: 17 skills, 15 runtime hooks, 4 role agents, and autonomous work loops.",
   "author": {
     "name": "Yiming Wang"
   },
