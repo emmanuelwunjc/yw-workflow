@@ -530,6 +530,109 @@ def session_start_failures():
             failures += 1
             print(f"FAIL SessionStart, {label}, printed (exit {got.returncode}):"
                   f"\n{got.stdout}{got.stderr}")
+    return failures + session_start_did_not_run_failures()
+
+
+def run_plugin_copy_hook(repo_files, tracked, setup_plugin, event="SessionStart"):
+    """Copy the hook bundle into a temp plugin folder, customize SKILL.md via
+    setup_plugin(skill_path), and run handoff-freshness.py in a temp repo."""
+    with tempfile.TemporaryDirectory() as tmp:
+        hooks = pathlib.Path(tmp, "plugin", "hooks")
+        hooks.mkdir(parents=True)
+        for name in ("handoff-freshness.py", "handoff_shape.py", "handoff_touch.py",
+                     "handoff_sent.py"):
+            shutil.copy(pathlib.Path(HOOK).with_name(name), hooks / name)
+        skill_dir = pathlib.Path(tmp, "plugin", "skills", "handoff")
+        skill_dir.mkdir(parents=True)
+        skill_path = skill_dir / "SKILL.md"
+        skill_path.write_text(SKILL.read_text())
+        repo = pathlib.Path(tmp, "repo")
+        repo.mkdir()
+        make_repo(repo, repo_files, tracked)
+        env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
+        restore = setup_plugin(skill_path)
+        try:
+            got = subprocess.run([sys.executable, str(hooks / "handoff-freshness.py")],
+                                 input=json.dumps({"hook_event_name": event}),
+                                 cwd=repo, env=env, capture_output=True, text=True)
+        finally:
+            if restore:
+                restore()
+        return got, str(skill_path)
+
+
+def session_start_did_not_run_failures():
+    """Issue #139: a check-did-not-run warning alone on SessionStart omits
+    FIRST_TASK and reshape help; pairing it with a real shape problem keeps
+    FIRST_TASK."""
+    failures = 0
+    no_block = "cannot read the plugin's `## Start here` block at "
+    no_migrate = [FIRST_TASK, "migrate docs/HANDOFF.md", "block to paste"]
+
+    def assert_session_start(label, got, want, forbid):
+        nonlocal failures
+        try:
+            out = json.loads(got.stdout)["hookSpecificOutput"]
+        except Exception:
+            out = {}
+        text = out.get("additionalContext", "")
+        missing = [w for w in want if w not in text]
+        present = [f for f in forbid if f in text]
+        if (out.get("hookEventName") != "SessionStart" or got.returncode != 0
+                or got.stderr or missing or present):
+            failures += 1
+            print(f"FAIL SessionStart did-not-run, {label}: exit={got.returncode} "
+                  f"missing={missing} unwanted={present}"
+                  f"\n--- stdout ---\n{got.stdout}\n--- stderr ---\n{got.stderr}")
+
+    def chmod_skill(p):
+        p.chmod(0o000)
+        return lambda: p.chmod(0o644)
+
+    # Unreadable plugin SKILL.md (chmod 000) on a valid repo vs with OLD_PREAMBLE
+    if os.geteuid() != 0:
+        got, skill = run_plugin_copy_hook({"docs/HANDOFF.md": GOOD}, ["docs/HANDOFF.md"], chmod_skill)
+        assert_session_start("chmod 000 plugin on GOOD", got, [no_block, skill], no_migrate)
+
+        got, skill = run_plugin_copy_hook({"docs/HANDOFF.md": OLD_PREAMBLE}, ["docs/HANDOFF.md"], chmod_skill)
+        assert_session_start("chmod 000 plugin paired with OLD_PREAMBLE", got,
+                             [no_block, skill, "end of a session", "block to paste", FIRST_TASK], [])
+
+    # Missing plugin SKILL.md on a valid repo (runs even as root)
+    got, skill = run_plugin_copy_hook({"docs/HANDOFF.md": GOOD}, ["docs/HANDOFF.md"], lambda p: p.unlink())
+    assert_session_start("missing plugin SKILL.md on GOOD", got, [no_block, skill], no_migrate)
+
+    # Unreadable docs/HANDOFF.md alone vs paired with a stray tracked handoff
+    if os.geteuid() != 0:
+        for label, files, want, forbid in (
+                ("chmod 000 handoff alone", {"docs/HANDOFF.md": GOOD},
+                 ["cannot read docs/HANDOFF.md at "], no_migrate),
+                ("chmod 000 handoff paired with stray file",
+                 {"docs/HANDOFF.md": GOOD, "AGENT_HANDOFF.md": "x\n"},
+                 ["cannot read docs/HANDOFF.md at ", "AGENT_HANDOFF.md", "block to paste", FIRST_TASK], [])):
+            with tempfile.TemporaryDirectory() as tmp:
+                make_repo(tmp, files, list(files))
+                target = pathlib.Path(tmp, "docs", "HANDOFF.md")
+                target.chmod(0o000)
+                try:
+                    got = run_hook(tmp, event="SessionStart")
+                finally:
+                    target.chmod(0o644)
+            assert_session_start(label, got, want, forbid)
+
+    # Failed git ls-files alone vs paired with NO_BLOCK
+    for label, content, want, forbid in (
+            ("corrupt git index on GOOD", GOOD,
+             ["git cannot list the tracked files"], no_migrate),
+            ("corrupt git index paired with NO_BLOCK", NO_BLOCK,
+             ["git cannot list the tracked files", "has no `## Start here` line",
+              "block to paste", FIRST_TASK], [])):
+        with tempfile.TemporaryDirectory() as tmp:
+            make_repo(tmp, {"docs/HANDOFF.md": content}, ["docs/HANDOFF.md"])
+            pathlib.Path(tmp, ".git", "index").write_bytes(b"junk")
+            got = run_hook(tmp, event="SessionStart")
+        assert_session_start(label, got, want, forbid)
+
     return failures
 
 
