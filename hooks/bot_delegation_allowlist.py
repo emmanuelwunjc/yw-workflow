@@ -157,28 +157,11 @@ def is_allowlisted_orca(args):
 
 def is_allowlisted_gh(args):
     """True for gh coordination subcommands (issue, pr, run, workflow, label list, api)."""
-    pos, i = [], 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            pos.extend(args[i + 1:])
-            break
-        if a in ("-R", "--repo", "--hostname") and i + 1 < len(args):
-            i += 2
-            continue
-        if a.startswith("-"):
-            i += 1
-            continue
-        pos.append(a)
-        i += 1
+    _, pos = _scan_posix_args(args, {"R"}, {"--repo", "--hostname"})
     if not pos:
         return False
     sub = pos[0]
-    if sub == "api":
-        return True
-    if sub in GH_COORD_SUBS and len(pos) >= 2:
-        return pos[1] in GH_COORD_SUBS[sub]
-    return False
+    return sub == "api" or (sub in GH_COORD_SUBS and len(pos) >= 2 and pos[1] in GH_COORD_SUBS[sub])
 
 
 def is_safe_pipe_filter(args, seg_cwd, bot_dir, resolve_path, is_read_allowlisted):
@@ -240,55 +223,66 @@ def classify_read_cmd(args, seg_cwd, bot_dir, resolve_path, is_read_allow, out_a
     return "other"
 
 
-def _yq_inplace(args):
-    for a in args:
+YQ_VAL_SHORTS = frozenset({"f", "o", "p", "I", "s"})
+YQ_VAL_LONGS = frozenset({
+    "--from-file", "--output-format", "--input-format", "--indent", "--split-exp", "--split-exp-file",
+})
+SORT_VAL_SHORTS = frozenset({"o", "k", "t", "T", "S"})
+SORT_VAL_LONGS = frozenset({"--output", "--key", "--field-separator", "--temporary-directory", "--buffer-size"})
+UNIQ_VAL_SHORTS = frozenset({"f", "s", "w"})
+UNIQ_VAL_LONGS = frozenset({"--skip-fields", "--skip-chars", "--check-chars"})
+
+
+def _scan_posix_args(args, short_val, long_val, obsolete_plus=False):
+    """Walk POSIX/GNU options -> (flags, positionals), stopping option parsing at '--'."""
+    flags, pos, i = [], [], 0
+    while i < len(args):
+        a = args[i]
         if a == "--":
-            return False
-        if a in ("-i", "--inplace", "--in-place"):
-            return True
-        if a.startswith(("--inplace=", "--in-place=", "-i=")):
-            return a.split("=", 1)[1].strip().lower() not in ("false", "0")
-        if a.startswith("-") and not a.startswith("--") and "i" in a[1:]:
-            return True
-    return False
+            pos.extend(args[i + 1:])
+            break
+        if obsolete_plus and len(a) > 1 and a[0] == "+" and a[1:].isdigit():
+            i += 1
+            continue
+        if a.startswith("--"):
+            name, has_eq, val = a.partition("=")[0], "=" in a, a.partition("=")[2] if "=" in a else None
+            if not has_eq and name in long_val and i + 1 < len(args):
+                val = args[i + 1]
+                i += 1
+            flags.append((name, val, True))
+        elif a.startswith("-") and a != "-":
+            for j in range(1, len(a)):
+                ch = a[j]
+                if ch in short_val:
+                    rest = a[j + 1:]
+                    val = rest[1:] if rest.startswith("=") else rest
+                    if not val and i + 1 < len(args):
+                        val = args[i + 1]
+                        i += 1
+                    flags.append(("-" + ch, val or None, False))
+                    break
+                flags.append(("-" + ch, None, False))
+        else:
+            pos.append(a)
+        i += 1
+    return flags, pos
 
 
 def mutating_write_targets(base, args):
     """Return write target paths for yq -i, sort -o, or two-operand uniq, else None."""
     if base == "yq":
-        return [x for x in args if not x.startswith("-")] if _yq_inplace(args) else None
+        flags, pos = _scan_posix_args(args, YQ_VAL_SHORTS, YQ_VAL_LONGS)
+        inplace = any(
+            name == "-i"
+            or (name in ("--inplace", "--in-place") and (val is None or val.strip().lower() not in {"false", "0", "f"}))
+            for name, val, _ in flags
+        )
+        return pos if inplace else None
     if base == "uniq":
-        pos, i = [], 0
-        while i < len(args):
-            a = args[i]
-            if a == "--":
-                pos.extend(args[i + 1:])
-                break
-            if a in ("-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars") and i + 1 < len(args):
-                i += 2
-            elif a == "-" or not a.startswith("-"):
-                pos.append(a)
-                i += 1
-            else:
-                i += 1
+        _, pos = _scan_posix_args(args, UNIQ_VAL_SHORTS, UNIQ_VAL_LONGS, obsolete_plus=True)
         return [pos[1]] if len(pos) >= 2 else None
-    if base != "sort":
-        return None
-    targets, i = [], 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            break
-        if a in ("-o", "--output") and i + 1 < len(args):
-            targets.append(args[i + 1])
-            i += 2
-        elif a.startswith("--output="):
-            targets.append(a.split("=", 1)[1])
-            i += 1
-        elif a.startswith("-") and not a.startswith("--") and "o" in a[1:]:
-            after = a.split("o", 1)[1]
-            targets.append(after if after else (args[i + 1] if i + 1 < len(args) else ""))
-            i += 1 if after else 2
-        else:
-            i += 1
-    return [t for t in targets if t] or None
+    if base == "sort":
+        flags, _ = _scan_posix_args(args, SORT_VAL_SHORTS, SORT_VAL_LONGS)
+        targets = [val for name, val, _ in flags if name in ("-o", "--output") and val]
+        return targets or None
+    return None
