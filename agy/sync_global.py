@@ -1236,10 +1236,16 @@ def plan_global(
         cur_h = sha256_json(existing_settings[k]) if has_cur else None
         bk = base_keys.get(k) or {}
         if not has_cur:
-            new_settings[k] = want_val
-            settings_changed = True
-            next_base_keys[k] = {"cc_hash": want_h, "agy_hash": want_h}
-            continue
+            if cur_settings is not None and (
+                want_val is False or (isinstance(want_val, bool) and bk.get("agy_hash") is not None)
+            ):
+                # agy omits default-false boolean keys when saving settings.json.
+                cur_h = sha256_json(False)
+            else:
+                new_settings[k] = want_val
+                settings_changed = True
+                next_base_keys[k] = {"cc_hash": want_h, "agy_hash": want_h}
+                continue
         c = classify_3way(want_h, cur_h, bk.get("cc_hash"), bk.get("agy_hash"), semantic_equal=(want_h == cur_h))
         if c == "conflict" and (want_preset is not None or profile == "core-bot") and (not bk or bk.get("cc_hash") != want_h):
             c = "ff_cc_to_agy"
