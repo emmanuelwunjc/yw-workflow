@@ -16,15 +16,54 @@ A group is {"title": layer title, "tickets": [(number, "open" or "closed"), ...]
 in the order of the layer's sub-issues on GitHub. counts() and start_order() read
 only the groups, never the body. Pure functions only.
 """
+import fnmatch
+
 # The markers of the old bar block, kept only so shape() can find and cut it.
 START, END = "<!-- tracker-progress:start -->", "<!-- tracker-progress:end -->"
 ELI5, GOAL = "ELI5:", "Goal:"
 GUIDE = "docs/tracker.md"  # the repo doc for agents: done means, order, how to add work, recount
+# Labels of issues that serve the work but are no work item, so no tracker lists them.
+# "lane" left this list when lane issues retired (#228, from twenty #672).
+DEFAULT_EXEMPT = ("tracker",)
 
 
-def group(title, kids):
-    """A group from a layer's sub-issues, each a dict with number and state."""
-    return {"title": title, "tickets": [(k["number"], k["state"]) for k in kids]}
+def exempt_labels(labels, exempt=()):
+    """Sorted labels matching DEFAULT_EXEMPT or exempt (case-insensitive, * globs)."""
+    patterns = [p.lower() for p in (*DEFAULT_EXEMPT, *exempt)]
+    matched = []
+    for label in labels:
+        low = label.lower()
+        if any(fnmatch.fnmatchcase(low, pat) if "*" in pat else low == pat for pat in patterns):
+            matched.append(label)
+    return sorted(matched)
+
+
+def skip_warning(item, exempt=(), other_slices=()):
+    """Warning when item has an exempt label or a slice in another tracker's map."""
+    labels = item.get("labels", ())
+    bad_exempt = exempt_labels(labels, exempt)
+    other_set = {s.lower() for s in other_slices}
+    slices = sorted(n.lower() for n in labels if n.lower().startswith("slice:"))
+    bad_other = [s for s in slices if s in other_set]
+    if not bad_exempt and not bad_other:
+        return ""
+    num = item["number"]
+    if bad_other and bad_exempt:
+        return (f"#{num} skipped: {', '.join(bad_other)} is in another tracker's map "
+                f"(exempt: {', '.join(bad_exempt)}).")
+    if bad_other:
+        return f"#{num} skipped: {', '.join(bad_other)} is in another tracker's map."
+    exempt_low = {b.lower() for b in bad_exempt}
+    extra_slices = [s for s in slices if s not in exempt_low]
+    extra = f" (not moving {', '.join(extra_slices)})" if extra_slices else ""
+    return f"#{num} skipped: {', '.join(bad_exempt)} is exempt{extra}."
+
+
+def group(title, kids, exempt=()):
+    """A group from a layer's sub-issues, skipping any with an exempt label."""
+    tickets = [(k["number"], k["state"]) for k in kids
+               if not exempt_labels(k.get("labels", ()), exempt)]
+    return {"title": title, "tickets": tickets}
 
 
 def closed(item):
