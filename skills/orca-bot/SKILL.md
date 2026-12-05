@@ -73,6 +73,23 @@ the wrong language on 2026-11-23.
 - **Send every edit to a worker.** That includes a small edit in the bot's own
   `skills/` folder. The bot does reads, status and digests itself. Its context
   is for coordinating. Source: owner, 2026-11-23.
+- **Follow the 3-tier delegation thresholds (`bot-delegation-guard.py`).**
+  - **Bot main session:** Orchestration dispatch, memory and item management,
+    owner and Slack replies, and at most 2 quick direct `~/code/*` lookups per
+    turn (non-allowlisted tool calls are capped at 4 per turn; `orca bot *`,
+    `orca orchestration *`, `orca worktree ps`/`create`/`set`/`rm`,
+    `skills/slack-post/post.sh`, `skills/needs-you/ask.sh`, bot `memory/*`,
+    `MEMORY.md`, conversation scratch directories, and delegation/meta tools
+    are always allowed).
+  - **`research` subagent (`invoke_subagent` with `TypeName="research"`):**
+    Read-only repo investigations over 2 files, reading files or logs over 150
+    lines, or cross-file root-cause and design analysis returning a short
+    structured summary (in Claude Code, start `research` subagent with
+    `model: "sonnet"`).
+  - **CLI terminal worker or owning PM bot:** Any repo or skill edit (direct
+    `~/code/*` writes and git writes are blocked in a bot main session),
+    repo/label/CI setup, running tests, fixing PRs, or multi-step workflows
+    over 3 sequential steps. Source: owner decision, 2026-12-05 (issue #499).
 - **Start each worker and reviewer from the active model preset, in a CLI terminal.**
   Run `yw-models flags worker` (or `yw-models flags reviewer`) first as its own
   step. Make the terminal next: pass the printed literal `--agent`, `--model`,

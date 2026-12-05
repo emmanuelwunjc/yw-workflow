@@ -619,9 +619,9 @@ with tempfile.TemporaryDirectory() as tmp_str:
             "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
         }, env_extra=orca_env)
         assert pre_ch is not None and pre_ch["decision"] == "deny" and "Reply-first guard:" in pre_ch["reason"], repr((cmd, pre_ch))
-    for cmd in NEW_CHAT_NOMATCH_CASES:
+    for idx_n, cmd in enumerate(NEW_CHAT_NOMATCH_CASES):
         pre_ok = hook("pre", {
-            "conversationId": "b2_nomatch", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+            "conversationId": f"b2_nomatch_{idx_n}", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
             "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
         }, env_extra=orca_env)
         assert pre_ok is None, repr((cmd, pre_ok))

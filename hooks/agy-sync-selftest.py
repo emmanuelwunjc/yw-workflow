@@ -964,7 +964,14 @@ def main():
         assert 'policy_doc = "POLICY.md"' in hr_after
         assert "negation = false" in hr_after
         assert "[context_handoff]\nfirst_percent = 25" in hr_after
-        for active_key in ("no_email_send", "pii_env_guard", "model_rule", "context_handoff", "bot_handover"):
+        for active_key in (
+            "no_email_send",
+            "pii_env_guard",
+            "model_rule",
+            "context_handoff",
+            "bot_handover",
+            "bot_delegation_guard",
+        ):
             assert f"{active_key} = true" in hr_after, f"{active_key} must be enabled in ~/.handrail.toml"
         for off_key in (
             "em_dash",

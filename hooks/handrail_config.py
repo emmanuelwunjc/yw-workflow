@@ -68,6 +68,7 @@ DEFAULTS = {
     "git_safety": True,
     "context_handoff": True,
     "bot_handover": True,
+    "bot_delegation_guard": True,
     "zsh_traps": True,
     # Off by default, the owner's call on 2026-11-24: a team writing Slack in
     # more than one language would otherwise be blocked on every post.

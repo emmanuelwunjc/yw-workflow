@@ -380,6 +380,30 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
     return guards
 
 
+def _bot_delegation_payload(data, call):
+    """Build a normalized PreToolUse payload for hooks/bot-delegation-guard.py."""
+    args = call.get("args") or {}
+    session_cwd = data.get("cwd") or os.getcwd()
+    payload = {
+        "session_id": data.get("conversationId", "nosession"),
+        "cwd": session_cwd,
+        "hook_event_name": "PreToolUse",
+        "tool_name": call.get("name", ""),
+        "tool_input": args,
+    }
+    if args.get("Cwd"):
+        payload["tool_cwd"] = args["Cwd"]
+    if isinstance(data.get("transcriptPath"), str) and data["transcriptPath"]:
+        payload["transcript_path"] = data["transcriptPath"]
+    agent_id = data.get("agent_id") or data.get("agentId")
+    if agent_id:
+        payload["agent_id"] = agent_id
+    for key in ("parentConversationId", "parent_conversation_id"):
+        if data.get(key):
+            payload[key] = data[key]
+    return payload
+
+
 def pre(data):
     """Deny, or say nothing. Never return 'allow' (that would skip agy prompts)."""
     try:
@@ -390,20 +414,33 @@ def pre(data):
             return {"decision": "deny", "reason": "BLOCKED: toolCall must be a JSON object."}
         if isinstance(call, dict) and call.get("args") is not None and not isinstance(call.get("args"), dict):
             return {"decision": "deny", "reason": "BLOCKED: toolCall.args must be a JSON object."}
-        calls = claude_calls(data)
-        if not calls:
-            return None
         p = load_config()
         hooks_dir = p.get("hooks")
         if hooks_dir and not hooks_dir.is_dir():
             raise FileNotFoundError(f"hooks directory missing: {hooks_dir}")
+        policy_cache = {}
+        if isinstance(call, dict) and call.get("name") and hooks_dir:
+            bdg = hooks_dir / "bot-delegation-guard.py"
+            if bdg.is_file():
+                bdg_payload = _bot_delegation_payload(data, call)
+                cwd_key = bdg_payload["cwd"]
+                policy_cache[cwd_key] = _load_policy(p, cwd=cwd_key)
+                hc, policy = policy_cache[cwd_key]
+                if _rule_enabled(hc, policy, "bot_delegation_guard", True):
+                    reason, warning = run_guard(bdg, bdg_payload, env_extra=_context_env(p))
+                    if warning:
+                        print(f"[hook warning] {warning}", file=sys.stderr)
+                    if reason:
+                        return {"decision": "deny", "reason": reason}
+        calls = claude_calls(data)
+        if not calls:
+            return None
         if _is_agy_model_rule_call(data):
             model_rule = (hooks_dir / "model-rule.py") if hooks_dir else None
             if model_rule and model_rule.is_file():
                 reason = run_agy_model_rule(model_rule, data)
                 if reason:
                     return {"decision": "deny", "reason": reason}
-        policy_cache = {}
         for payload in calls:
             cwd_key = payload["cwd"]
             if cwd_key not in policy_cache:
@@ -683,31 +720,49 @@ def _is_turn_start(data):
 
 
 def _run_invocation(data, claude_event):
-    """Run context-handoff.py and bot-handover.py; return agy injectSteps payload."""
+    """Run context-handoff.py, bot-handover.py, and turn-reset hooks; return injectSteps."""
     if not isinstance(data, dict):
         return {}
     session_id = data.get("conversationId")
-    transcript = data.get("transcriptPath")
-    if not session_id or not isinstance(transcript, str) or not transcript or not os.path.isfile(transcript):
+    if not session_id:
         return {}
     p = load_config()
     hooks_dir = p.get("hooks")
     if not hooks_dir or not hooks_dir.is_dir():
         return {}
     cwd = data.get("cwd") or ""
+    transcript = data.get("transcriptPath")
+    has_transcript = isinstance(transcript, str) and bool(transcript) and os.path.isfile(transcript)
     payload = {
         "session_id": session_id,
-        "transcript_path": transcript,
         "hook_event_name": claude_event,
         "cwd": cwd,
     }
+    if has_transcript:
+        payload["transcript_path"] = transcript
     if isinstance(data.get("modelName"), str) and data["modelName"] and data["modelName"] != "auto":
         payload["model_name"] = data["modelName"]
     agent_id = data.get("agent_id") or data.get("agentId")
     if agent_id:
         payload["agent_id"] = agent_id
+    for key in ("parentConversationId", "parent_conversation_id"):
+        if data.get(key):
+            payload[key] = data[key]
 
     env_extra = _context_env(p)
+    if claude_event == "UserPromptSubmit":
+        hc, policy = _load_policy(p, cwd=cwd or None)
+        if _rule_enabled(hc, policy, "bot_delegation_guard", True):
+            bdg = hooks_dir / "bot-delegation-guard.py"
+            if bdg.is_file():
+                try:
+                    _run_context_hook(bdg, payload, cwd, env_extra=env_extra)
+                except Exception as err:
+                    print(f"agy invocation bot-delegation-guard.py failed: {err}", file=sys.stderr)
+
+    if not has_transcript:
+        return {}
+
     messages = []
     for name in ("context-handoff.py", "bot-handover.py"):
         script = hooks_dir / name
