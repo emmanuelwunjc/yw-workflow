@@ -196,6 +196,15 @@ setup is a separate step.
   owner-step rule in [skills/need-me/SKILL.md](../need-me/SKILL.md) and list
   the paths tried and why each failed on the `Needs you` item. Source: owner,
   2026-11-25.
+- **A change that cuts bot oversight goes to the owner.** Any change that cuts
+  a bot's view of an agent, a repo, or a queue goes to the owner as a
+  `Needs you` decision. Examples: removing or turning off a status plugin, a
+  hook that reports agent state, a watch on a channel, or access to a
+  state-reading tool. Put the decision on a `Needs you` item with three lines:
+  what the change fixes, what the bot can no longer see after it, and an option
+  that keeps the view (for example, fix the bug in the plugin). The bot never
+  approves such a change itself, even when it fixes a real bug.
+  Source: (owner, 2026-11-25).
 - **Mark a finished item done in the same turn.** A PR merged or a ticket
   closed makes its item done at once. Never set it to Waiting to stop the
   "nothing is running" line. Source: owner, 2026-11-24.
