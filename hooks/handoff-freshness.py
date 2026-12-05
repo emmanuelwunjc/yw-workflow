@@ -62,10 +62,12 @@ lists.
 
 The same script runs on SessionStart (issue #117), for a new session or a
 /clear only. There it runs only the shape check, offline, and never the
-branch checks. A problem goes out as additionalContext with one more step:
-run a `gh pr list` command that finds an open PR changing the file, and with
-none, migrate the file as the first task, before taking a ticket. So an old repo migrates when a session opens in it,
-and the session does not follow the old block for its whole first turn.
+branch checks. A real shape problem goes out as additionalContext with one
+more step: run a `gh pr list` command that finds an open PR changing the file,
+and with none, migrate the file as the first task, before taking a ticket. So
+an old repo migrates when a session opens in it, and the session does not
+follow the old block for its whole first turn. A check that did not run (e.g.
+an unreadable plugin skill) omits the reshape help and first-task step.
 
 Escape hatch: SKIP_HANDOFF_CHECK=1 in the environment, for all of it.
 """
@@ -80,7 +82,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from handoff_touch import HANDOFF, git, touched_since
-    from handoff_shape import START_HERE, path_problems, shape_problems
+    from handoff_shape import START_HERE, path_problems, shape_checks
     from handoff_sent import send_once
 except Exception:  # a missing or broken helper: no check, and never a crash
     sys.exit(0)
@@ -190,21 +192,24 @@ def main() -> None:
     if not top:
         sys.exit(0)
 
-    problems = shape_problems(top)
-    shape = [f"HANDOFF SHAPE: {problem}\n{SHAPE_HELP}\n"
-             f"Deliberate skip: SKIP_HANDOFF_CHECK=1\n\n"
-             for problem in problems]
+    problems, skipped = shape_checks(top)
+    shape_items = [
+        (p, f"HANDOFF SHAPE: {p}\n{help_line}"
+            f"Deliberate skip: SKIP_HANDOFF_CHECK=1\n\n")
+        for group, help_line in ((problems, SHAPE_HELP + "\n"), (skipped, ""))
+        for p in group
+    ]
     # A dead pointer (issue #201) is one line: no block help, no migrate order.
     dead = path_problems(top)
     paths = "".join(f"HANDOFF PATH: {p}\n" for p in dead)
     if dead:
         paths += "Deliberate skip: SKIP_HANDOFF_CHECK=1\n\n"
     if event == "SessionStart":
-        if shape or dead:
+        if shape_items or dead:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": event,
-                "additionalContext": paths + "".join(shape)
-                + (FIRST_TASK if shape else "")}}))
+                "additionalContext": paths + "".join(w for _, w in shape_items)
+                + (FIRST_TASK if problems else "")}}))
         sys.exit(0)
     # Stop. A warning reaches the model only as JSON on stdout (issue #125):
     # Claude never sees stderr from a hook that exits 0. While a Stop hook
@@ -212,7 +217,7 @@ def main() -> None:
     if data.get("stop_hook_active"):
         sys.exit(0)
     keyed = [(f"SHAPE/{p.splitlines()[0]}", w)
-             for p, w in zip(problems, shape)] + branch_warning()
+             for p, w in shape_items] + branch_warning()
     if dead:
         keyed.insert(0, ("PATH/" + "|".join(dead), paths))
     send_once(str(data.get("session_id") or ""), keyed)
