@@ -87,16 +87,24 @@ def state_dir():
 
 
 def read_state(path):
-    """step: the last step a notice was given for (-1: none). noticed: when.
+    """steps: {window_str: last_step} notified. noticed: when.
     deadline_sent / stop_blocked: each said once per notice."""
-    state = {"step": -1, "noticed": None, "deadline_sent": False,
+    state = {"steps": {}, "noticed": None, "deadline_sent": False,
              "stop_blocked": False}
     try:
         saved = json.loads(path.read_text())
-        if isinstance(saved.get("step"), int):
-            state["step"] = saved["step"]
-        if isinstance(saved.get("noticed"), (int, float)):
-            state["noticed"] = saved["noticed"]
+        raw_steps = saved.get("steps")
+        if isinstance(raw_steps, dict):
+            state["steps"] = {
+                k: v for k, v in raw_steps.items()
+                if isinstance(k, str) and k.isdigit() and int(k) > 0
+                and _nonneg_int(v)
+            }
+        noticed = saved.get("noticed")
+        if isinstance(noticed, (int, float)) and not isinstance(noticed, bool):
+            state["noticed"] = noticed
+        if state["noticed"] is None:
+            state["steps"] = {}
         state["deadline_sent"] = saved.get("deadline_sent") is True
         state["stop_blocked"] = saved.get("stop_blocked") is True
     except (OSError, ValueError, AttributeError):

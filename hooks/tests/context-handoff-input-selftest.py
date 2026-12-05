@@ -81,6 +81,11 @@ check("an unreadable state file is treated as no state", warned(e.at(310_000)), 
 (state_dir / "s1").write_text('["a list"]')
 check("a state file of the wrong shape is treated as no state",
       warned(e.at(310_000)), True)
+(state_dir / "s1").write_text(json.dumps({
+    "noticed": None,
+    "steps": {"1000000": 99, "bad": 1, "0": 1, "200000": True}}))
+check("state with noticed=None or malformed steps entries still warns at 310k",
+      warned(e.at(310_000)), True)
 
 # --- output shape ---------------------------------------------------------
 e = Env()
