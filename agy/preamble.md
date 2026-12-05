@@ -15,6 +15,6 @@ the yw-workflow repo.
   `no-ai-attribution`, `git-safety-guard`, `no-email-send`,
   `require-code-review`, `slack-language`, `github-pause`, `zsh-trap-guard`,
   `model-rule` and `pii-env-guard` when present, repo `.claude/settings.json`
-  hooks, `context-handoff`, `bot-handover`, and Stop guards (`claude-md-guard`,
+  hooks, `context-handoff`, `bot-handover`, `bot-delegation-guard`, and Stop guards (`claude-md-guard`,
   `orca-final-language`, `issue-first-guard`, `handoff-freshness`, and
   `ste-guard` when active). Follow any other rule yourself.
