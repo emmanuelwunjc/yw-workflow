@@ -120,5 +120,25 @@ check "A takes again while A holds it: exit 1" "$(as A take)" 1
 check "and leaves no mark" "$(ls "$G")" owner
 check "and A's release exits 0" "$(as A release)" 0
 check "no BOT_HOME and no START_LOCKS: exit 2" "$(env -u START_LOCKS -u BOT_HOME bash "$HERE/start-guard.sh" take >/dev/null 2>&1; echo $?)" 2
+# Atomic os.mkdir regression (#483): a racy mkdir in PATH (exiting 0 on existing dirs) cannot grant two takes,
+# and 8 concurrent session takers still yield one winner and a queued mark.
+REAL_MKDIR=$(command -v mkdir)
+racymkdir=$T/racymkdir; mkdir -p "$racymkdir"
+printf '#!/bin/bash\nexec "%s" -p "$@"\n' "$REAL_MKDIR" > "$racymkdir/mkdir"; chmod +x "$racymkdir/mkdir"
+mkdir -p "$START_LOCKS"
+for i in 1 2 3 4 5 6 7 8; do (PATH="$racymkdir:$PATH" as "S$i" take > "$T/srace-$i") & done; wait
+check "racy mkdir in PATH: 8 session takers at once, one wins" "$(cat "$T"/srace-* | grep -c '^0$'):$(cat "$T"/srace-* | grep -c '^1$')" "1:7"
+check "racy mkdir in PATH: losers leave queued mark" "$([ -e "$G/queued" ] && echo queued || echo none)" queued
+winner=$(cat "$G/owner" 2>/dev/null)
+check "racy mkdir in PATH: winner release exits 3 (QUEUED)" "$(as "$winner" release)" 3
+# Error paths offline: python3 fails, or lock parent is not a directory (ENOTDIR, independent of uid).
+pyfail=$T/pyfail; mkdir -p "$pyfail"
+printf '#!/bin/bash\nexit 1\n' > "$pyfail/python3"; chmod +x "$pyfail/python3"
+PATH="$pyfail:$PATH" bash "$HERE/start-guard.sh" take > "$T/out" 2> "$T/err"; rc=$?
+check "python3 fails on take: exit 1, ERROR on stderr, no held message" "$rc:$(grep -c '^ERROR:' "$T/err"):$(grep -c 'held by another sweep' "$T/out")" "1:1:0"
+check "python3 fails on take: leaves no guard" "$([ -d "$G" ] && echo held || echo none)" none
+touch "$T/notdir"
+START_LOCKS="$T/notdir" bash "$HERE/start-guard.sh" take > "$T/out" 2> "$T/err"; rc=$?
+check "non-EEXIST os.mkdir error (ENOTDIR): exit 1, ERROR on stderr, no held message" "$rc:$(grep -c '^ERROR:' "$T/err"):$(grep -c 'held by another sweep' "$T/out")" "1:1:0"
 [ $fail = 0 ] && echo "test-start-guard ok"
 exit $fail
