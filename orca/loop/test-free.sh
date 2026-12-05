@@ -168,7 +168,7 @@ want "2 DEAD tickets free their slots" \
   "$(printf 'DEAD: #104 ticket-104\nDEAD: #105 ticket-105\nLIVE: 0 ()\nSLOTS: 4')"
 # Cutover (2026-11-25): a ticket another bot started under 3 hours ago has its start lock in that bot's home.
 # It keeps its slot here too, or a sweep right after the cutover reads it as DEAD and may unlink its branch.
-mkdir -p "$T/homes/other/locks/104" "$T/homes/stale/locks/105"; touch -t "$(date -v-4H +%Y%m%d%H%M)" "$T/homes/stale/locks/105"
+mkdir -p "$T/homes/other/locks/104" "$T/homes/stale/locks/105"; touch -t "$(date -v-4H +%Y%m%d%H%M 2>/dev/null || date -d '4 hours ago' +%Y%m%d%H%M)" "$T/homes/stale/locks/105"
 want "a fresh start lock in another bot home keeps its ticket, a stale one does not" \
   "$(BOT_HOMES=$T/homes GQL=$T/gql-w6.json START_LOCKS=$T/held6 python3 -I "$D/slots.py" | grep '^DEAD\|^SLOTS')" \
   "$(printf 'DEAD: #105 ticket-105\nSLOTS: 3')"
@@ -195,7 +195,7 @@ ws d refs/heads/ticket-20 "Ticket 20" done | jq -c '.terminalVerdict = "none"' |
 want "DEAD: a done agent with no live terminal does not keep it" "$(PS=$T/ps-crash.json dead)" "DEAD: #20 ticket-20"
 mkdir "$T/locks/20"
 want "DEAD: a start lock under 3 hours old keeps it" "$(dead)" ""
-touch -t "$(date -v-4H +%Y%m%d%H%M)" "$T/locks/20"
+touch -t "$(date -v-4H +%Y%m%d%H%M 2>/dev/null || date -d '4 hours ago' +%Y%m%d%H%M)" "$T/locks/20"
 want "DEAD: a start lock over 3 hours old does not" "$(dead)" "DEAD: #20 ticket-20"
 # Review BLOCK 1 (2026-11-24): a missing locks folder must not read as "every lock is gone" (8 DEAD, SLOTS 8).
 out=$(GQL=$T/gql-w8.json START_LOCKS=$T/no/such python3 -I "$D/slots.py" 2>&1) && { echo "FAIL: a missing locks folder must exit nonzero"; fail=1; }
@@ -347,5 +347,25 @@ g checkout -q main; src 9 7 1; g commit -qam moved; g checkout -qb p64; src 9 7 
 g update-ref refs/pull/64/head HEAD; pr 64 "$(g rev-parse HEAD)" | jq -s . > "$T/prs-moved.json"
 want "trial: the base branch is fetched again, so a stale clone reads the new main" "$(marks "$(trial "$T/prs-moved.json")")" \
   "$(printf 'CLASH: #30 PR #64 pkg/foo.py\nTRIAL-CLEAN: #5 pkg/foo.py PR #64\nTRIAL-CLEAN: #10 pkg/foo.py PR #64')"
+
+# 4-axis taxonomy: P0 > P1 > P2 > unprioritized (mvp < other < nits), and skip P3, type:planning, blocked, needs-owner, tracker.
+jq '.projects.alpha.labels = {"work": "type:", "skip": []}' "$T/alpha.json" > "$T/tax.json"
+{ iss 200 P2,type:feature
+  iss 201 P0,type:bug
+  iss 202 P1,type:feature
+  iss 203 type:docs
+  iss 204 P3,type:nit
+  iss 205 P0,type:planning
+  iss 206 P0,type:bug,blocked
+  iss 207 P0,type:bug,needs-owner
+  iss 208 P0,type:feature,tracker
+} | page | jq -s . > "$T/gql-tax.json"
+want "4-axis priority order P0 > P1 > P2 > unprioritized and skips P3/planning/blocked/needs-owner/tracker" \
+  "$(PROJECTS_JSON=$T/tax.json GQL=$T/gql-tax.json PRS=$T/prs.json lines FREE)" \
+  "$(printf 'FREE: #201\nFREE: #202\nFREE: #200\nFREE: #203')"
+jq '.projects.alpha.labels.priority = ["P1", "P0"]' "$T/tax.json" > "$T/tax-custom.json"
+want "4-axis custom labels.priority overrides order" \
+  "$(PROJECTS_JSON=$T/tax-custom.json GQL=$T/gql-tax.json PRS=$T/prs.json lines FREE)" \
+  "$(printf 'FREE: #202\nFREE: #201\nFREE: #200\nFREE: #203')"
 [ $fail = 0 ] && echo "test-free ok"
 exit $fail
