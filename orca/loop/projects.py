@@ -108,6 +108,26 @@ def show(v):
     return str(v)
 
 
+def label_areas(proj):
+    """Return configured area names from project's labels.areas (list or CSV)."""
+    raw = (proj.get("labels") or {}).get("areas") or []
+    if isinstance(raw, str):
+        return [x.strip() for x in raw.split(",") if x.strip()]
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    fail(f"labels.areas must be a list or string, got {type(raw).__name__}")
+
+
+def label_priority(proj):
+    """Return optional priority order override from project's labels.priority."""
+    raw = (proj.get("labels") or {}).get("priority")
+    if not raw:
+        return None
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    fail(f"labels.priority must be a list, got {type(raw).__name__}")
+
+
 def main(argv):
     cmd = argv[0] if argv else ""
     if cmd == "name" and len(argv) <= 2:

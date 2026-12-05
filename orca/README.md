@@ -18,6 +18,7 @@ Projects:
 
 - [`loop/projects.json`](loop/projects.json): one entry per repo (repo, workspace root, labels, caps, rules).
 - [`loop/projects.py`](loop/projects.py): reads it for the Python scripts.
+- [`loop/taxonomy.py`](loop/taxonomy.py): shared 4-axis label priority ordering and patrol-skip helpers.
 - [`loop/project.sh`](loop/project.sh): reads it for the shell scripts, and takes `--project` and `--all-projects`.
 
 Free work check:
