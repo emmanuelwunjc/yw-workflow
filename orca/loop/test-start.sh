@@ -35,11 +35,14 @@ export PROJECTS_JSON=$T/alpha.json
 fail=0
 
 race() { # $1 = script. Prints how many workers started.
-  rm -rf "$T/locks" "$T/starts"
-  START_LOCKS="$T/locks" bash "$1" 7 "$T/spec" 652 280 >/dev/null 2>>"$T/err" &
-  START_LOCKS="$T/locks" bash "$1" 7 "$T/spec" 652 280 >/dev/null 2>>"$T/err" &
+  rm -rf "$T/locks" "$T/starts" "$T/r1" "$T/r2"
+  START_LOCKS="$T/locks" bash "$1" 7 "$T/spec" 652 280 >"$T/r1" 2>>"$T/err" &
+  START_LOCKS="$T/locks" bash "$1" 7 "$T/spec" 652 280 >"$T/r2" 2>>"$T/err" &
   wait
-  wc -l < "$T/starts" 2>/dev/null | tr -d ' ' || echo 0
+  local n
+  n=$(wc -l < "$T/starts" 2>/dev/null | tr -d ' ' || echo 0)
+  [ "$n" = 1 ] || { echo "race diag: r1=$(cat "$T/r1") | r2=$(cat "$T/r2") | locks=$(ls -la "$T/locks" 2>&1)" >&2; }
+  echo "$n"
 }
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want $3, got $2"; fail=1; fi; }
 
@@ -49,11 +52,14 @@ check "two parallel starts: one worker" "$(race "$HERE/start.sh")" 1
 # see "no-reviewer" on PR 701 start one adversarial reviewer.
 cp "$T/spec" "$T/adversarial.txt"
 prace() { # $1 = script, $2 = spec (default adversarial.txt), $3 = PR (default 701). Prints how many workers started.
-  rm -rf "$T/locks" "$T/starts"
-  START_LOCKS="$T/locks" bash "$1" - "$T/${2:-adversarial.txt}" pr-${3:-701} >/dev/null 2>>"$T/err" &
-  START_LOCKS="$T/locks" bash "$1" - "$T/${2:-adversarial.txt}" pr-${3:-701} >/dev/null 2>>"$T/err" &
+  rm -rf "$T/locks" "$T/starts" "$T/r1" "$T/r2"
+  START_LOCKS="$T/locks" bash "$1" - "$T/${2:-adversarial.txt}" pr-${3:-701} >"$T/r1" 2>>"$T/err" &
+  START_LOCKS="$T/locks" bash "$1" - "$T/${2:-adversarial.txt}" pr-${3:-701} >"$T/r2" 2>>"$T/err" &
   wait
-  wc -l < "$T/starts" 2>/dev/null | tr -d ' ' || echo 0
+  local n
+  n=$(wc -l < "$T/starts" 2>/dev/null | tr -d ' ' || echo 0)
+  [ "$n" = 1 ] || { echo "prace diag: r1=$(cat "$T/r1") | r2=$(cat "$T/r2") | locks=$(ls -la "$T/locks" 2>&1)" >&2; }
+  echo "$n"
 }
 check "two parallel reviewer starts on one PR: one worker" "$(prace "$HERE/start.sh")" 1
 # Sweep step 7.2 "conflict": two sweeps that both see "WAIT 774 conflict" start one conflict worker.
