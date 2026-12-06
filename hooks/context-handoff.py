@@ -135,16 +135,23 @@ STOP = (
     "for them. Otherwise %(write)s")
 UNSEEN = (" This check sees only %s. If the handoff notes are already in the "
           "PR body, say so and stop again." % HANDOFF)
+UNSEEN_MERGED = " This check sees only %s." % HANDOFF
 UNSEEN_FOLDER = (" This check sees only %s in a git repo, and this folder is "
                  "not a git repo. If you have written the handoff somewhere, "
                  "say where and stop again." % HANDOFF)
 
 
-def wording():
+def wording(transcript_path=None):
     """(where to write, what the check cannot see) for this folder. Without
     the helper there is no way to tell, and the repo wording is used."""
     if handoff_touch is None or handoff_touch.in_repo():
-        return WRITE, UNSEEN
+        merged = (
+            handoff_touch is not None
+            and bool(transcript_path)
+            and getattr(handoff_touch, "session_merged_pr",
+                        lambda _p: False)(transcript_path)
+        )
+        return WRITE, (UNSEEN_MERGED if merged else UNSEEN)
     return WRITE_FOLDER, UNSEEN_FOLDER
 
 
@@ -206,7 +213,7 @@ def respond(data, now):
         state["stop_blocked"] = True
         state["deadline_sent"] = state["deadline_sent"] or over
         write_state(path, state, now)
-        fill["write"], tail = wording()
+        fill["write"], tail = wording(transcript_path)
         return {"decision": "block",
                 "reason": (DEADLINE if over else STOP) % fill + tail}
 
@@ -229,7 +236,7 @@ def respond(data, now):
         steps[key] = step
         state = {"steps": steps, "noticed": now, "deadline_sent": False,
                  "stop_blocked": False}
-        fill["write"] = wording()[0]
+        fill["write"] = wording(transcript_path)[0]
         text = WIND_DOWN % fill
     elif dropped:
         if not steps:
@@ -240,7 +247,7 @@ def respond(data, now):
         if (handoff_touch is not None
                 and not handoff_touch.touched_since("@%d" % noticed,
                                                     all_refs=True)):
-            fill["write"], tail = wording()
+            fill["write"], tail = wording(transcript_path)
             text = DEADLINE % fill + tail
     else:
         return None

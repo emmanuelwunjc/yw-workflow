@@ -547,7 +547,7 @@ def run_plugin_copy_hook(repo_files, tracked, setup_plugin, event="SessionStart"
         hooks = pathlib.Path(tmp, "plugin", "hooks")
         hooks.mkdir(parents=True)
         for name in ("handoff-freshness.py", "handoff_shape.py", "handoff_touch.py",
-                     "handoff_sent.py"):
+                     "handoff_merge.py", "handoff_sent.py"):
             shutil.copy(pathlib.Path(HOOK).with_name(name), hooks / name)
         skill_dir = pathlib.Path(tmp, "plugin", "skills", "handoff")
         skill_dir.mkdir(parents=True)
@@ -1412,6 +1412,193 @@ def build(tmp, first, steps):
     return cwd
 
 
+def merge_handoff_failures():
+    """Issue #67: Stop blocks when the transcript ran a real gh pr merge Bash
+    call and no docs/handoff-* branch was created after it."""
+    failures = 0
+
+    def bash_ev(cmd, call_id="t1", sidechain=False):
+        return {"type": "assistant", "isSidechain": sidechain,
+                "message": {"role": "assistant", "content": [{
+                    "type": "tool_use", "id": call_id, "name": "Bash",
+                    "input": {"command": cmd}}]}}
+
+    def err_ev(call_id="t1"):
+        return {"type": "user", "message": {"role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": call_id,
+            "content": "error", "is_error": True}]}}
+
+    def run_tr(events, event="Stop", env_extra=None, extra=None, home_cfg=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp, "repo")
+            repo.mkdir()
+            make_repo(repo, {"docs/HANDOFF.md": GOOD}, ["docs/HANDOFF.md"])
+            git(repo, "commit", "-q", "-m", "init")
+            if home_cfg:
+                pathlib.Path(tmp, ".handrail.toml").write_text(home_cfg)
+            tr = pathlib.Path(tmp, "transcript.jsonl")
+            tr.write_bytes(b"\n".join(
+                e if isinstance(e, bytes) else json.dumps(e).encode("utf-8")
+                for e in events
+            ) + b"\n")
+            payload_extra = {"transcript_path": str(tr), **(extra or {})}
+            env = {"HOME": tmp, **(env_extra or {})}
+            return run_hook(repo, env_extra=env, event=event, extra=payload_extra)
+
+    def block_reason(got):
+        try:
+            body = json.loads(got.stdout)
+        except ValueError:
+            return ""
+        return body.get("reason", "") if got.returncode == 0 and body.get("decision") == "block" else ""
+
+    # 1. Real gh pr merge calls without a later docs/handoff-* branch block Stop.
+    for label, cmd in (
+        ("squash with pr number", "gh pr merge 65 --squash"),
+        ("numberless current-branch merge", "gh pr merge --squash --delete-branch"),
+        ("repo flag before pr", "gh -R emmanuelwunjc/yw-workflow pr merge 65"),
+        ("GH_REPO env prefix", "GH_REPO=o/r gh pr merge 65"),
+        ("env wrapper", "env GH_REPO=o/r gh pr merge 65 --squash"),
+        ("chained after cd", "cd /tmp && gh pr merge 65 --squash"),
+        ("chained after pr checks", "gh pr checks 65 --watch && gh pr merge 65"),
+        ("bash -c subshell", "bash -c 'gh pr merge 65 --squash'"),
+        ("merge URL", "gh pr merge https://github.com/o/r/pull/65 --squash"),
+    ):
+        got = run_tr([bash_ev(cmd)])
+        reason = block_reason(got)
+        if not reason or got.stderr or "docs/handoff-*" not in reason or "yw-workflow:handoff" not in reason:
+            failures += 1
+            print(f"FAIL merge block ({label}): exit={got.returncode} stdout={got.stdout!r} stderr={got.stderr!r}")
+
+    # Antigravity PLANNER_RESPONSE run_command also blocks, including JSON-quoted CommandLine.
+    for label, events in (
+        ("plain CommandLine", [{"type": "PLANNER_RESPONSE", "content": "merging",
+                                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "gh pr merge 65 --squash"}}]}]),
+        ("JSON-quoted CommandLine", [{"type": "PLANNER_RESPONSE", "content": "merging",
+                                      "tool_calls": [{"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}}]}]),
+        ("prior read_file ERROR before successful merge", [
+            {"type": "PLANNER_RESPONSE", "content": "merging", "tool_calls": [
+                {"name": "read_file", "args": {"Path": json.dumps("missing.md")}},
+                {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+            ]},
+            {"type": "GENERIC", "status": "ERROR", "error": "file does not exist"},
+            {"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 0.\n\nCommand output:\nCommand exited with code 1.\n"},
+        ]),
+    ):
+        got = run_tr(events)
+        if not block_reason(got):
+            failures += 1
+            print(f"FAIL agy PLANNER_RESPONSE merge ({label}) did not block: {got.stdout!r}")
+
+    # Antigravity JSON-quoted handoff branch creation and GENERIC failures allow Stop.
+    for label, events in (
+        ("JSON-quoted merge then handoff branch", [
+            {"type": "PLANNER_RESPONSE", "content": "merging", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 0.\n"},
+            {"type": "PLANNER_RESPONSE", "content": "handoff", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": json.dumps("git checkout -b docs/handoff-1205")}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "Created At: t3\nCompleted At: t4\nCommand exited with code 0.\n"},
+        ]),
+        ("GENERIC ERROR on merge after DONE read_file", [
+            {"type": "PLANNER_RESPONSE", "content": "merging", "tool_calls": [
+                {"name": "read_file", "args": {"Path": json.dumps("a.md")}},
+                {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "ok"},
+            {"type": "GENERIC", "status": "ERROR", "error": "blocked"},
+        ]),
+        ("GENERIC nonzero exit code on merge", [
+            {"type": "PLANNER_RESPONSE", "content": "merging", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 1.\n"},
+        ]),
+    ):
+        got = run_tr(events)
+        if block_reason(got) or got.returncode != 0 or got.stderr:
+            failures += 1
+            print(f"FAIL agy non-blocking ({label}): exit={got.returncode} stdout={got.stdout!r} stderr={got.stderr!r}")
+
+    # Invalid UTF-8 line beside valid merge call still blocks cleanly.
+    got = run_tr([b"\xff\xfe{not json", bash_ev("gh pr merge 65 --squash")])
+    if not block_reason(got) or got.stderr:
+        failures += 1
+        print(f"FAIL merge with invalid UTF-8 line: stdout={got.stdout!r} stderr={got.stderr!r}")
+
+    # stop_hook_active, SKIP_HANDOFF_CHECK=1, SessionStart, and handrail off do not block.
+    for label, kw in (
+        ("stop_hook_active", {"extra": {"stop_hook_active": True}}),
+        ("SKIP_HANDOFF_CHECK=1", {"env_extra": {"SKIP_HANDOFF_CHECK": "1"}}),
+        ("SessionStart", {"event": "SessionStart"}),
+        ("handoff_freshness=false", {"home_cfg": "[rules]\nhandoff_freshness = false\n"}),
+    ):
+        got = run_tr([bash_ev("gh pr merge 65 --squash")], **kw)
+        if block_reason(got) or got.returncode != 0 or got.stderr:
+            failures += 1
+            print(f"FAIL escape/guard ({label}): exit={got.returncode} stdout={got.stdout!r} stderr={got.stderr!r}")
+
+    # 2. Merged PR followed by docs/handoff-* branch creation allows Stop.
+    for label, events in (
+        ("checkout -b", [bash_ev("gh pr merge 65 --squash", "t1"), bash_ev("git checkout -b docs/handoff-1205", "t2")]),
+        ("switch --no-track -c", [bash_ev("gh pr merge 65 --squash", "t1"), bash_ev("git switch --no-track -c docs/handoff-1205 origin/main", "t2")]),
+        ("git branch", [bash_ev("gh pr merge 65 --squash", "t1"), bash_ev("git branch docs/handoff-1205", "t2")]),
+        ("git worktree add -b", [bash_ev("gh pr merge 65 --squash", "t1"), bash_ev("git worktree add .worktrees/h -b docs/handoff-1205", "t2")]),
+        ("git -C checkout -B", [bash_ev("gh pr merge 65 --squash", "t1"), bash_ev("git -C /tmp/r checkout -B docs/handoff-1205", "t2")]),
+        ("same Bash command chained", [bash_ev("gh pr merge 65 --squash && git checkout -b docs/handoff-1205", "t1")]),
+    ):
+        got = run_tr(events)
+        if block_reason(got) or got.returncode != 0 or got.stderr:
+            failures += 1
+            print(f"FAIL later handoff branch ({label}) blocked: stdout={got.stdout!r} stderr={got.stderr!r}")
+
+    # 3. Handoff branch before merge, failed branch creation, second merge, or wrong branch still block.
+    for label, events in (
+        ("handoff branch before merge", [bash_ev("git checkout -b docs/handoff-old", "t1"), bash_ev("gh pr merge 65", "t2")]),
+        ("second merge after handoff branch", [bash_ev("gh pr merge 65", "t1"), bash_ev("git checkout -b docs/handoff-1", "t2"), bash_ev("gh pr merge 66", "t3")]),
+        ("failed handoff branch creation", [bash_ev("gh pr merge 65", "t1"), bash_ev("git checkout -b docs/handoff-1", "t2"), err_ev("t2")]),
+        ("missing hyphen docs/handoffish", [bash_ev("gh pr merge 65", "t1"), bash_ev("git checkout -b docs/handoffish", "t2")]),
+        ("feature branch", [bash_ev("gh pr merge 65", "t1"), bash_ev("git checkout -b feat/other", "t2")]),
+        ("branch delete", [bash_ev("gh pr merge 65", "t1"), bash_ev("git branch -D docs/handoff-1", "t2")]),
+        ("start-point is docs/handoff-*", [bash_ev("gh pr merge 65", "t1"), bash_ev("git branch feat/x docs/handoff-old", "t2")]),
+        ("redirect to docs/handoff-*", [bash_ev("gh pr merge 65", "t1"), bash_ev("git branch > docs/handoff-1", "t2")]),
+        ("echoed branch command", [bash_ev("gh pr merge 65", "t1"), bash_ev('echo "git checkout -b docs/handoff-1"', "t2")]),
+    ):
+        got = run_tr(events)
+        if not block_reason(got):
+            failures += 1
+            print(f"FAIL expected block ({label}): stdout={got.stdout!r}")
+
+    # 4. Prose mentions, quoted strings, heredocs, failed merges, sidechains, non-merges allow Stop.
+    for label, events in (
+        ("assistant prose text", [{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Run gh pr merge 65 --squash"}]}}]),
+        ("user prose text", [{"type": "user", "message": {"role": "user", "content": "Please run gh pr merge 65"}}]),
+        ("Write tool content", [{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "a.md", "content": "gh pr merge 65"}}]}}]),
+        ("sidechain Bash", [bash_ev("gh pr merge 65 --squash", sidechain=True)]),
+        ("failed gh pr merge", [bash_ev("gh pr merge 65 --squash", "t1"), err_ev("t1")]),
+        ("echo quoted", [bash_ev('echo "gh pr merge 65 --squash"')]),
+        ("git commit message", [bash_ev('git commit -m "fix: block after gh pr merge"')]),
+        ("gh pr create body", [bash_ev('gh pr create --body "After gh pr merge 65, run pass"')]),
+        ("gh issue comment body", [bash_ev('gh issue comment 67 --body "gh pr merge 65"')]),
+        ("grep pattern", [bash_ev('grep "gh pr merge" hooks/handoff-freshness.py')]),
+        ("python3 -c", [bash_ev("python3 -c 'print(\"gh pr merge 65\")'")]),
+        ("shell comment", [bash_ev("# gh pr merge 65 --squash")]),
+        ("heredoc body", [bash_ev("cat <<'EOF'\ngh pr merge 65 --squash\nEOF")]),
+        ("gh pr view", [bash_ev("gh pr view 65")]),
+        ("gh pr merge --help", [bash_ev("gh pr merge --help")]),
+        ("gh pr merge -R o/r -h", [bash_ev("gh pr merge -R o/r -h")]),
+        ("git merge", [bash_ev("git merge origin/main")]),
+    ):
+        got = run_tr(events)
+        if block_reason(got) or got.returncode != 0 or got.stderr:
+            failures += 1
+            print(f"FAIL false positive ({label}): exit={got.returncode} stdout={got.stdout!r} stderr={got.stderr!r}")
+
+    return failures
+
+
 def main():
     failures = 0
     for name, files, tracked, want, forbid in CASES:
@@ -1550,7 +1737,7 @@ def main():
             hooks = pathlib.Path(tmp, "plugin", "hooks")
             hooks.mkdir(parents=True)
             for name in ("handoff-freshness.py", "handoff_shape.py", "handoff_touch.py",
-                         "handoff_sent.py"):
+                         "handoff_merge.py", "handoff_sent.py"):
                 shutil.copy(pathlib.Path(HOOK).with_name(name), hooks / name)
             skill_dir = pathlib.Path(tmp, "plugin", "skills", "handoff")
             if skill_text is not None:
@@ -1591,6 +1778,7 @@ def main():
     failures += stop_channel_failures()
     failures += stop_once_failures()
     failures += config_failures()
+    failures += merge_handoff_failures()
 
     # the block takes tickets, and names no lane issue or lane script (#228)
     for word in ("lane", "Held by"):
