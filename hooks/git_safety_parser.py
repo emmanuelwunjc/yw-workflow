@@ -12,7 +12,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_safety_lex import ComplexShellSyntaxError, tokenize_shell  # noqa: E402
 from git_safety_scan import scan_and_strip  # noqa: E402
-from git_safety_shell import may_contain_git, resolve_dir, unwrap_command  # noqa: E402
+from git_safety_shell import (  # noqa: E402
+    cd_target, may_contain_git, resolve_dir, shell_c_script, unwrap_command,
+)
+from git_safety_wrappers import advance_blocks  # noqa: E402
 
 SHELL_RUNNERS = frozenset({"bash", "sh", "zsh"})
 GIT_GLOBAL_VAL_FLAGS = frozenset({
@@ -29,35 +32,6 @@ BUILTIN_GIT_CMDS = frozenset({
     "commit", "push", "status", "reset", "clean",
     "checkout", "restore", "switch", "pull", "stash",
 })
-
-
-def _cd_target(name: str, args: list[str], cwd: str | None, cwd_why: str):
-    """Resolve cd/pushd/popd into (new_cwd, reason_if_none)."""
-    if name == "popd":
-        return None, "`popd` leaves the shell in an unknown directory"
-    if name == "cd":
-        rest, past_dd = [], False
-        for a in args:
-            if not past_dd and a == "--":
-                past_dd = True
-            elif not past_dd and len(a) >= 2 and a[0] == "-" and set(a[1:]) <= {"L", "P", "e", "@"}:
-                continue
-            else:
-                rest.append(a)
-        if len(rest) != 1:
-            return None, "cannot resolve `cd` with missing or extra arguments"
-        return resolve_dir(rest[0], cwd)
-    rest, past_dd = [], False
-    for a in args:
-        if not past_dd and a == "--":
-            past_dd = True
-        elif not past_dd and a == "-n":
-            return cwd, cwd_why
-        else:
-            rest.append(a)
-    if len(rest) != 1 or rest[0].startswith("+") or (rest[0].startswith("-") and rest[0][1:].isdigit()):
-        return None, "cannot resolve `pushd` target"
-    return resolve_dir(rest[0], cwd)
 
 
 def _git_aliases(repo_dir: str, cache: dict) -> dict:
@@ -198,31 +172,20 @@ def _parse_git(args: list[str], cwd: str | None, cwd_why: str, alias_cache: dict
     return [_classify_git(subcmd, sub_args, git_dir, git_why, core_hooks_path)] if subcmd else []
 
 
-def _shell_c_script(args: list[str]):
-    """Return the script string passed to bash/sh/zsh -c, or None."""
-    i, saw_c = 0, False
-    while i < len(args):
-        a = args[i]
-        if a in ("--", "-"):
-            i += 1
-            break
-        if not a.startswith(("-", "+")) or a == "+":
-            break
-        is_short = not a.startswith("--") and len(a) >= 2
-        if a[0] == "-" and is_short and "c" in a[1:]:
-            saw_c = True
-        if a in ("--rcfile", "--init-file") or (is_short and a[-1] in "oO"):
-            i += 2
-            continue
-        i += 1
-    return args[i] if (saw_c and i < len(args)) else None
-
-
 def _walk(
     text: str, cwd: str | None, cwd_why: str, alias_cache: dict, depth: int = 0, strip: bool = True,
 ) -> list[dict]:
     """Walk a shell command string and collect normalized git command records."""
-    if depth > 4 or not text.strip():
+    if not text.strip():
+        return []
+    if depth > 4:
+        if strip:
+            _, _, git_check, ansic_sub = scan_and_strip(text)
+            bad = may_contain_git(git_check, ansic_sub)
+        else:
+            bad = may_contain_git(text)
+        if bad:
+            raise ComplexShellSyntaxError("nesting depth limit exceeded")
         return []
     if strip:
         cleaned, reason, git_check, ansic_sub = scan_and_strip(text)
@@ -233,6 +196,8 @@ def _walk(
     else:
         cleaned = text
     out, subshells, seg, seg_subs, skip_next = [], [], [], [], False
+    blocks, flow_state = [], {"pending_func": False, "func_paren": False}
+    after_and = after_or = cd_in_and_chain = cd_in_list = in_pipe = False
     for tok, is_op, subs in tokenize_shell(cleaned) + [("\n", True, [])]:
         seg_subs.extend(subs)
         if skip_next:
@@ -245,6 +210,7 @@ def _walk(
             skip_next = True
             continue
         raw, raw_subs, seg, seg_subs = seg, seg_subs, [], []
+        is_cond = advance_blocks(raw, tok, blocks, flow_state)
         for sub in raw_subs:
             out.extend(_walk(sub, cwd, cwd_why, alias_cache, depth + 1, strip=False))
         if raw:
@@ -252,19 +218,40 @@ def _walk(
             if words:
                 base = os.path.basename(words[0])
                 if base in ("cd", "pushd", "popd"):
-                    cwd, cwd_why = _cd_target(base, words[1:], cwd, cwd_why)
+                    if is_cond or after_or or in_pipe or tok in ("|", "|&", "&"):
+                        cwd, cwd_why = None, "conditional directory change"
+                    else:
+                        cwd, cwd_why = cd_target(base, words[1:], cwd, cwd_why)
+                        cd_in_list = True
+                        if after_and:
+                            cd_in_and_chain = True
                 elif base == "eval":
                     out.extend(_walk(" ".join(words[1:]), cmd_cwd, cmd_why, alias_cache, depth + 1, strip=True))
                 elif base in SHELL_RUNNERS:
-                    script = _shell_c_script(words[1:])
+                    script = shell_c_script(words[1:])
                     if script:
                         out.extend(_walk(script, cmd_cwd, cmd_why, alias_cache, depth + 1, strip=True))
                 elif base == "git":
                     out.extend(_parse_git(words[1:], cmd_cwd, cmd_why, alias_cache, depth))
         if tok == "(":
-            subshells.append((cwd, cwd_why))
+            subshells.append((cwd, cwd_why, after_and, after_or, cd_in_and_chain, cd_in_list, in_pipe))
+            after_and = after_or = cd_in_and_chain = cd_in_list = in_pipe = False
         elif tok == ")" and subshells:
-            cwd, cwd_why = subshells.pop()
+            cwd, cwd_why, after_and, after_or, cd_in_and_chain, cd_in_list, in_pipe = subshells.pop()
+        elif tok in ("|", "|&"):
+            in_pipe = True
+        elif tok == "&&":
+            after_and = True
+            in_pipe = False
+        elif tok == "||":
+            if cd_in_list or cd_in_and_chain:
+                cwd, cwd_why = None, "conditional directory change"
+            after_or = True
+            after_and = cd_in_and_chain = cd_in_list = in_pipe = False
+        elif tok in (";", "\n", "&", ";;", ";&", ";;&"):
+            if cd_in_and_chain:
+                cwd, cwd_why = None, "conditional directory change"
+            after_and = after_or = cd_in_and_chain = cd_in_list = in_pipe = False
     return out
 
 

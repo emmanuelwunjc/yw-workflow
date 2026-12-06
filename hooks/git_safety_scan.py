@@ -10,48 +10,14 @@ from git_safety_lex import (  # noqa: E402
     ComplexShellSyntaxError, advance_logical, logical_prefix,
     read_ansic, scan_backtick, scan_paren,
 )
+from git_safety_wrappers import join_heredoc_continuations, parse_heredoc_delim  # noqa: E402
 
 COMPLEX_SUB_WORDS = frozenset({"case", "for", "select", "coproc", "function"})
 
 
-def _parse_heredoc_delim(text: str, pos: int) -> tuple[str, bool, bool, int]:
-    """Read a heredoc delimiter word; return (tag, quoted, bad_delim, next_pos)."""
-    n, chars, quoted, bad = len(text), [], False, False
-    while pos < n:
-        if text.startswith("\\\n", pos):
-            pos += 2
-            continue
-        ch = text[pos]
-        if ch in " \t\r\n;&|()<>":
-            break
-        if logical_prefix(text, pos, 2) in ("$'", "$(") or ch == "`":
-            bad = True
-        if ch in ("'", '"'):
-            q, quoted, pos = ch, True, pos + 1
-            while pos < n and text[pos] != q:
-                if q == '"' and text.startswith("\\\n", pos):
-                    pos += 2
-                elif q == '"' and text[pos] == "\\" and pos + 1 < n:
-                    chars.append(text[pos + 1])
-                    pos += 2
-                else:
-                    chars.append(text[pos])
-                    pos += 1
-            bad = bad or (pos >= n)
-            pos = pos + 1 if pos < n else n
-        elif ch == "\\" and pos + 1 < n:
-            quoted, pos = True, pos + 2
-            chars.append(text[pos - 1])
-        else:
-            chars.append(ch)
-            pos += 1
-    tag = "".join(chars)
-    return (tag if (tag or quoted) else ""), quoted, (bad or (quoted and not tag)), pos
-
-
-def _scan_param(text: str, j: int, inside_sub: bool) -> tuple[int, str | None]:
-    """Scan ${...} starting after ${; return (end_pos, complex_reason_or_none)."""
-    n, depth, reason = len(text), 1, None
+def _scan_param(text: str, j: int, inside_sub: bool) -> tuple[int, str | None, bool]:
+    """Scan ${...} starting after ${; return (end_pos, complex_reason, saw_ansic)."""
+    n, depth, reason, saw_ansic = len(text), 1, None, False
     while j < n:
         if text.startswith("\\\n", j):
             j += 2
@@ -61,7 +27,7 @@ def _scan_param(text: str, j: int, inside_sub: bool) -> tuple[int, str | None]:
             depth -= 1
             j += 1
             if depth == 0:
-                return j, reason
+                return j, reason, saw_ansic
         elif ch in "\\'\"`{" or logical_prefix(text, j, 2) in ("$(", "${", "$'"):
             reason = reason or "complex parameter expansion"
             if ch == "\\":
@@ -69,25 +35,31 @@ def _scan_param(text: str, j: int, inside_sub: bool) -> tuple[int, str | None]:
             elif ch == "'":
                 end = text.find("'", j + 1)
                 if end == -1:
-                    return n, "unterminated single quote"
+                    return n, "unterminated single quote", saw_ansic
                 j = end + 1
             elif ch == '"':
                 j += 1
                 while j < n and text[j] != '"':
                     j += 2 if (text.startswith("\\\n", j) or (text[j] == "\\" and j + 1 < n)) else 1
                 if j >= n:
-                    return n, "unterminated double quote"
+                    return n, "unterminated double quote", saw_ansic
                 j += 1
             elif ch == "`":
-                _, j, closed, _ = scan_backtick(text, j + 1, False)
+                bt_body, j, closed, _ = scan_backtick(text, j + 1, False)
+                if "$'" in bt_body:
+                    saw_ansic = True
                 if not closed:
-                    return n, "unterminated backtick"
+                    return n, "unterminated backtick", saw_ansic
             elif logical_prefix(text, j, 2) == "$(":
                 try:
-                    _, j = scan_paren(text, advance_logical(text, j, 2))
+                    sub_body, j = scan_paren(text, advance_logical(text, j, 2))
+                    if "$'" in sub_body or "`" in sub_body:
+                        _, _, _, sub_ansic = scan_and_strip(sub_body, "sub")
+                        saw_ansic = saw_ansic or sub_ansic
                 except ComplexShellSyntaxError:
-                    return n, reason
+                    return n, reason, (saw_ansic or ("$'" in text[j:]))
             elif logical_prefix(text, j, 2) == "$'":
+                saw_ansic = True
                 _, j, _ = read_ansic(text, advance_logical(text, j, 2))
             else:
                 depth += 1
@@ -96,7 +68,7 @@ def _scan_param(text: str, j: int, inside_sub: bool) -> tuple[int, str | None]:
             if inside_sub and ch in "()":
                 reason = reason or "parenthesis in parameter expansion inside substitution"
             j += 1
-    return n, (reason or "unterminated parameter expansion")
+    return n, (reason or "unterminated parameter expansion"), saw_ansic
 
 
 def scan_and_strip(
@@ -125,7 +97,7 @@ def scan_and_strip(
         wquoted = False
 
     def scan_expansion(pos: int, p3: str, in_dq: bool) -> int | None:
-        nonlocal wquoted
+        nonlocal wquoted, has_ansic
         if p3 == "$((":
             note("arithmetic expansion '$((...))'")
             out.append("$((")
@@ -142,9 +114,11 @@ def scan_and_strip(
             wquoted = False
             return advance_logical(text, pos, 2)
         if p3.startswith("${"):
-            end, preason = _scan_param(text, advance_logical(text, pos, 2), in_sub())
+            end, preason, saw_ansic = _scan_param(text, advance_logical(text, pos, 2), in_sub())
             if preason:
                 note(preason, sub_complex=in_sub() or "sub" in preason)
+            if saw_ansic and (in_sub() or preason):
+                has_ansic = True
             out.append(text[pos:end])
             wquoted = wquoted or (not in_dq)
             return end
@@ -156,12 +130,16 @@ def scan_and_strip(
                 note("unterminated backtick")
             elif had_esc:
                 note("escaped backtick inside backtick substitution")
-            elif not in_sub():
+                if "$'" in bt_body:
+                    has_ansic = True
+            else:
                 _, bt_reason, _, bt_ansic = scan_and_strip(bt_body, "sub", in_backtick=True)
-                if bt_reason:
+                if not in_sub() and bt_reason:
                     note(bt_reason)
                 if bt_ansic:
-                    note("ANSI-C string inside backtick substitution")
+                    if not in_sub():
+                        note("ANSI-C string inside backtick substitution")
+                    has_ansic = True
             out.append(text[pos:nxt])
             wquoted = wquoted or (not in_dq)
             return nxt
@@ -237,7 +215,7 @@ def scan_and_strip(
                     frames[-1][1] -= 1
                 elif len(frames) > 1:
                     frames.pop()
-                    wquoted = frames[-1][0] == "sub"
+                    wquoted = frames[-1][0] != "dquote"
                 else:
                     note("unbalanced ')' inside substitution")
             i += 1
@@ -253,7 +231,7 @@ def scan_and_strip(
             j = advance_logical(text, j, 1) if strip_tabs else j
             while j < n and (text[j] in " \t" or text.startswith("\\\n", j)):
                 j += 2 if text.startswith("\\\n", j) else 1
-            tag, quoted_delim, bad_delim, j = _parse_heredoc_delim(text, j)
+            tag, quoted_delim, bad_delim, j = parse_heredoc_delim(text, j)
             if bad_delim:
                 note("complex heredoc delimiter", sub_complex=(ctx == "sub"))
             pending.append((tag, strip_tabs, quoted_delim)) if tag else (note("malformed heredoc inside substitution") if ctx == "sub" else None)
@@ -274,12 +252,13 @@ def scan_and_strip(
                         found = True
                         break
                     body.append(line)
+                joined = join_heredoc_continuations(body)
                 if not found:
                     note("unterminated heredoc")
-                    unsafe_parts.extend(body)
-                elif not quoted_delim and any("$(" in ln or "`" in ln for ln in body):
+                    unsafe_parts.append(joined)
+                elif not quoted_delim and ("$(" in joined or "`" in joined):
                     note("command substitution inside unquoted heredoc")
-                    unsafe_parts.extend(body)
+                    unsafe_parts.append(joined)
         elif ch in " \t\r;|&<>":
             flush_word()
             out.append(ch)
