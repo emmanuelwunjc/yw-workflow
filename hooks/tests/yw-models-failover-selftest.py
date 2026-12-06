@@ -74,6 +74,14 @@ def main():
               r.returncode == 0 and "nothing to change" in r.stdout and json.loads(state_file.read_text()) == {"preset": "claude"},
               r.stdout + r.stderr)
 
+        # agy-claude runs on antigravity: failover worker is an idempotent no-op.
+        state_file.write_text(json.dumps({"preset": "agy-claude"}))
+        r_ac = run("failover", "worker")
+        check("agy-claude worker failover is idempotent no-op",
+              r_ac.returncode == 0 and "nothing to change" in r_ac.stdout
+              and json.loads(state_file.read_text()) == {"preset": "agy-claude"},
+              r_ac.stdout + r_ac.stderr)
+
         # Direct helper checks for failover_spec / apply_failover.
         st = {"preset": "claude", "previous_preset": "claude", "until": "2099-01-01"}
         eff = yw_models.resolve(catalog, st)

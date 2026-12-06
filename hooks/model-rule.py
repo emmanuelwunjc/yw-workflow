@@ -490,7 +490,7 @@ def evaluate(payload, home=None, effective=None, on=None, agy_mode=False):
         return {"decision": "allow"}
     if kind == "claude_agent":
         spec = yw_models.subagent_spec(effective, data.get("subagent_type") or "")
-        want = yw_models.model_family(spec["model"], spec["agent"])
+        want = yw_models.model_family(spec["model"], spec["agent"], effective)
         if data.get("subagent_type") == "fork":
             return {
                 "decision": "deny",

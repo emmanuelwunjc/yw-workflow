@@ -84,12 +84,40 @@ def main():
         r = run("show")
         check("show default exits 0", r.returncode == 0, r.stderr)
         check("show default lists claude", "Active preset: claude" in r.stdout, r.stdout)
+        show_hdr = next((ln for ln in r.stdout.splitlines() if ln.startswith("ROLE ")), "")
+        check("show header has QUOTA column",
+              all(col in show_hdr for col in ("ROLE", "AGENT", "MODEL", "EFFORT", "SURFACE", "QUOTA")),
+              show_hdr)
+        quota_col = show_hdr.find("QUOTA")
         for role in ("cli", "orchestrator", "bot", "plan", "grill", "worker", "reviewer", "subagent", "automation"):
-            check("show lists role " + role, re.search(r"^%s\b" % role, r.stdout, re.M) is not None, r.stdout)
+            m_role = re.search(r"^%s\b.*$" % role, r.stdout, re.M)
+            check("show lists role " + role, m_role is not None, r.stdout)
+            if m_role and quota_col >= 0:
+                check("show aligns QUOTA for " + role,
+                      m_role.group(0)[quota_col:].strip() == "anthropic", m_role.group(0))
 
         rj = run("show", "--json")
         data = json.loads(rj.stdout) if rj.returncode == 0 else {}
         check("show --json default is claude", data.get("preset") == "claude", rj.stdout)
+        check("show --json default roles carry quota anthropic",
+              all(data.get("roles", {}).get(rn, {}).get("quota") == "anthropic"
+                  for rn in ("cli", "orchestrator", "bot", "plan", "grill", "worker", "reviewer", "subagent", "automation")),
+              data.get("roles"))
+        raw_cat = yw_models.load_catalog()
+        raw_eff = yw_models.resolve(raw_cat, {})
+        check("resolve() keeps FIELDS unchanged on roles",
+              tuple(raw_eff["roles"]["worker"].keys()) == yw_models.FIELDS,
+              list(raw_eff["roles"]["worker"].keys()))
+        check("catalog agent_quotas maps antigravity and claude",
+              raw_cat.get("agent_quotas") == {"antigravity": "agy", "claude": "anthropic"},
+              raw_cat.get("agent_quotas"))
+        check("claude preset description names Anthropic subscription",
+              "Anthropic subscription" in raw_cat["presets"]["claude"]["description"],
+              raw_cat["presets"]["claude"]["description"])
+        check("role_quota helper reads agent_quotas",
+              yw_models.role_quota({"agent": "antigravity"}, raw_cat) == "agy"
+              and yw_models.role_quota({"agent": "claude"}, raw_cat) == "anthropic",
+              raw_cat.get("agent_quotas"))
 
         # 2. flags subcommand (including cli and orchestrator)
         rf = run("flags", "worker")
@@ -146,6 +174,10 @@ def main():
         check("agy-week keeps subagent on claude sonnet",
               show_agy["roles"]["subagent"]["agent"] == "claude" and show_agy["roles"]["subagent"]["model"] == "sonnet",
               show_agy["roles"]["subagent"])
+        check("agy-week show --json reports mixed quotas (agy worker, anthropic subagent)",
+              show_agy["roles"]["worker"].get("quota") == "agy"
+              and show_agy["roles"]["subagent"].get("quota") == "anthropic",
+              show_agy["roles"])
         check("agy-week keeps Plan subagent on claude opus",
               yw_models.subagent_spec(show_agy, "Plan")["model"] == "opus",
               show_agy["subagent_types"])
@@ -190,19 +222,22 @@ def main():
         for role_name in ("bot", "automation"):
             check("agy-3tier Tier 1 " + role_name,
                   show_3t["roles"][role_name] == {
-                      "agent": "antigravity", "model": "gemini-pro-orchestrator-neon", "effort": "", "surface": "chat"
+                      "agent": "antigravity", "model": "gemini-pro-orchestrator-neon", "effort": "", "surface": "chat",
+                      "quota": "agy",
                   },
                   show_3t["roles"][role_name])
         for role_name in ("plan", "grill", "orchestrator"):
             check("agy-3tier Tier 2 " + role_name,
                   show_3t["roles"][role_name] == {
-                      "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"
+                      "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal",
+                      "quota": "agy",
                   },
                   show_3t["roles"][role_name])
         for role_name in ("worker", "reviewer", "cli", "subagent"):
             check("agy-3tier Tier 3 " + role_name,
                   show_3t["roles"][role_name] == {
-                      "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal"
+                      "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal",
+                      "quota": "agy",
                   },
                   show_3t["roles"][role_name])
         check("agy-3tier Plan subagent uses Tier 2 neon high terminal",
@@ -210,6 +245,103 @@ def main():
                   "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"
               },
               yw_models.subagent_spec(show_3t, "Plan"))
+
+        # 3d. agy-claude preset: Claude models in Antigravity (agy quota), display_models dicts, agy_subagent_models
+        if log.exists():
+            log.unlink()
+        for bak_f in agy_cfg_early.parent.glob("settings.json.bak-*"):
+            bak_f.unlink()
+        agy_cfg_early.write_text(json.dumps({
+            "model": "Gemini 4 Hydrogen (High)",
+            "useG1Credits": True,
+            "vertexAi": {"project": "sample-proj", "location": "us-central1"},
+        }, indent=2) + "\n", encoding="utf-8")
+        rac = run("use", "agy-claude")
+        check("use agy-claude exits 0", rac.returncode == 0, rac.stdout + rac.stderr)
+        check("agy-claude edits runsIn=new automation with agentSetup to bot default",
+              (log.read_text().splitlines() if log.exists() else []) == ["automations edit a-beta-new --agent bot"],
+              log.read_text() if log.exists() else "")
+        got_ac_cfg = json.loads(agy_cfg_early.read_text())
+        check("agy-claude syncs agy settings to Claude Opus 5.5 (High) and preserves keys",
+              got_ac_cfg.get("model") == "Claude Opus 5.5 (High)"
+              and got_ac_cfg.get("useG1Credits") is True
+              and got_ac_cfg.get("vertexAi") == {"project": "sample-proj", "location": "us-central1"},
+              got_ac_cfg)
+        show_ac_txt = run("show").stdout
+        ac_hdr = next((ln for ln in show_ac_txt.splitlines() if ln.startswith("ROLE ")), "")
+        ac_qcol = ac_hdr.find("QUOTA")
+        check("agy-claude show prints QUOTA column", ac_qcol > 0, show_ac_txt)
+        for rn in ("cli", "orchestrator", "bot", "plan", "grill", "worker", "reviewer", "subagent", "automation"):
+            m_ac = re.search(r"^%s\b.*$" % rn, show_ac_txt, re.M)
+            check("agy-claude show aligns QUOTA for " + rn,
+                  m_ac is not None and ac_qcol > 0 and m_ac.group(0)[ac_qcol:].strip() == "agy",
+                  m_ac.group(0) if m_ac else show_ac_txt)
+        show_ac = json.loads(run("show", "--json").stdout)
+        check("agy-claude automations_follow_bot is true and bots is empty",
+              show_ac.get("automations_follow_bot") is True and show_ac.get("bots") == {},
+              show_ac)
+        for role_name in ("bot", "automation"):
+            check("agy-claude chat " + role_name,
+                  show_ac["roles"][role_name] == {
+                      "agent": "antigravity", "model": "claude-opus-5-5-high", "effort": "", "surface": "chat",
+                      "quota": "agy",
+                  },
+                  show_ac["roles"][role_name])
+        for role_name in ("cli", "orchestrator", "plan", "grill"):
+            check("agy-claude opus terminal " + role_name,
+                  show_ac["roles"][role_name] == {
+                      "agent": "antigravity", "model": "claude-opus-5-5-high", "effort": "", "surface": "terminal",
+                      "quota": "agy",
+                  },
+                  show_ac["roles"][role_name])
+        for role_name in ("worker", "reviewer", "subagent"):
+            check("agy-claude sonnet terminal " + role_name,
+                  show_ac["roles"][role_name] == {
+                      "agent": "antigravity", "model": "claude-sonnet-5-5-high", "effort": "", "surface": "terminal",
+                      "quota": "agy",
+                  },
+                  show_ac["roles"][role_name])
+        check("agy-claude Plan subagent uses claude-opus-5-5-high terminal",
+              yw_models.subagent_spec(show_ac, "Plan") == {
+                  "agent": "antigravity", "model": "claude-opus-5-5-high", "effort": "", "surface": "terminal"
+              },
+              yw_models.subagent_spec(show_ac, "Plan"))
+        check("flags worker in agy-claude",
+              run("flags", "worker").stdout.splitlines() == [
+                  "--agent", "antigravity", "--model", "claude-sonnet-5-5-high", "--surface", "terminal"])
+        check("flags cli in agy-claude",
+              run("flags", "cli").stdout.splitlines() == [
+                  "--agent", "antigravity", "--model", "claude-opus-5-5-high", "--surface", "terminal"])
+        check("model_family resolves antigravity claude-opus-5-5-high to opus",
+              yw_models.model_family("claude-opus-5-5-high", "antigravity", raw_cat) == "opus",
+              yw_models.model_family("claude-opus-5-5-high", "antigravity", raw_cat))
+        check("model_family resolves antigravity claude-sonnet-5-5-high to sonnet",
+              yw_models.model_family("claude-sonnet-5-5-high", "antigravity", raw_cat) == "sonnet",
+              yw_models.model_family("claude-sonnet-5-5-high", "antigravity", raw_cat))
+        agy_disp = raw_cat["cli_targets"]["antigravity"]["display_models"]
+        check("all antigravity display_models entries are dicts",
+              all(isinstance(v, dict) for v in agy_disp.values()),
+              agy_disp)
+        for fam, title in (("opus", "Claude Opus 5.5"), ("sonnet", "Claude Sonnet 5.5")):
+            base_id = "claude-%s-5-5" % fam
+            check("display_models base %s" % base_id,
+                  agy_disp.get(base_id) == {
+                      "low": "%s (Low)" % title,
+                      "medium": "%s (Medium)" % title,
+                      "high": "%s (High)" % title,
+                  },
+                  agy_disp.get(base_id))
+            for lvl, lbl in (("low", "Low"), ("medium", "Medium"), ("high", "High")):
+                mid = "%s-%s" % (base_id, lvl)
+                check("display_models %s" % mid,
+                      agy_disp.get(mid) == {"": "%s (%s)" % (title, lbl)},
+                      agy_disp.get(mid))
+                check("agy_subagent_models %s" % mid,
+                      raw_cat.get("agy_subagent_models", {}).get(mid) == ["inherit", "pro"],
+                      raw_cat.get("agy_subagent_models", {}).get(mid))
+            check("agy_subagent_models %s" % base_id,
+                  raw_cat.get("agy_subagent_models", {}).get(base_id) == ["inherit", "pro"],
+                  raw_cat.get("agy_subagent_models", {}).get(base_id))
         agy_cfg_early.unlink()
         for bak_f in agy_cfg_early.parent.glob("settings.json.bak-*"):
             bak_f.unlink()

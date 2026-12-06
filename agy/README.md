@@ -46,7 +46,7 @@ Flags:
 | `--dry-run` | | Print planned actions without writing files. |
 | `--apply` | | Apply safe changes and update `~/.gemini/yw-harness-state/sync-state.json`. |
 | `--profile` | `core-bot`, `dev-loop` | Select the Core Bot Kit profile or full Dev Loop profile (default `dev-loop`). |
-| `--preset` | `claude`, `agy-week`, `agy-3tier` | Select a model preset from `tools/models.json` (defaults to `agy-3tier` under `core-bot`). |
+| `--preset` | `claude`, `agy-claude`, `agy-week`, `agy-3tier` | Select a model preset from `tools/models.json` (defaults to `agy-3tier` under `core-bot`). |
 | `--skills` | comma-separated names | Override starter skill selection (defaults to `orca-bot,needs-you,eli5,need-me,handoff,grill` under `core-bot`). |
 | `--bot` | `<name>` | Target one local Orca bot under `~/.orca/bots/` by name or id. |
 | `--bot-home` | `<path>` | Wire one bot home directory non-destructively without touching `SOUL.md` or `MEMORY.md`. |

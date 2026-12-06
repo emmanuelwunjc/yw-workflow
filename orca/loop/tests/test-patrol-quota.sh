@@ -164,6 +164,20 @@ jq --arg p "$T/ws/w1" '.result.worktrees[0] = {"path": $p, "branch": "refs/heads
 out=$(run_precheck --project alpha); rc=$?
 check "working replacement in workspace suppresses old QUOTA_LIMIT" "$rc:$out" "1:HEALTHY"
 
+# 8b. Idle/done antigravity terminal running a Claude model stays idle (no QUOTA_LIMIT)
+reset_healthy
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "linkedItems": [{"provider": "github", "type": "issue", "number": 10}],
+   "preview": "You've hit your limit · resets 11pm (America/New_York)",
+   "agents": [{"agentType": "antigravity", "model": "claude-sonnet-5-5-high", "state": "idle", "address": "term_agy_c1", "dispatchId": "d1",
+               "taskTitle": "active item", "prompt": "work #10"}]}
+]}}
+JSON
+out=$(run_precheck --project alpha); rc=$?
+check "antigravity agent hosting Claude model emits zero QUOTA_LIMIT" "$(grep -c '^QUOTA_LIMIT' <<<"$out")" "0"
+
 # 9. Bounded timeout fallback when terminal read times out
 reset_healthy
 cat > "$T/ps.json" <<JSON
