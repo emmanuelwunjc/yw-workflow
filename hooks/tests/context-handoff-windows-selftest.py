@@ -79,6 +79,10 @@ check("display_to_id maps Claude Opus 5.5 (High) to claude-opus-5-5-high",
       _disp_to_id.get("Claude Opus 5.5 (High)"), "claude-opus-5-5-high")
 check("display_to_id maps Claude Sonnet 5.5 (High) to claude-sonnet-5-5-high",
       _disp_to_id.get("Claude Sonnet 5.5 (High)"), "claude-sonnet-5-5-high")
+check("user windows override for claude-opus applies to claude-opus-5-5 and Claude Opus 5.5 (High)",
+      _hook.window({"windows": {"claude-opus": 200_000}}, "claude-opus-5-5") == 200_000
+      and _hook.window({"windows": {"claude-opus": 200_000}}, "Claude Opus 5.5 (High)") == 200_000,
+      True)
 check("window(DEFAULTS, 'gemini-flash-worker-agy') resolves to 1M",
       _hook.window(_hook.DEFAULTS, "gemini-flash-worker-agy"), 1_000_000)
 for unk_model in ("unknown-agy-model", "gpt-x"):
