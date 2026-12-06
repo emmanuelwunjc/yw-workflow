@@ -154,7 +154,9 @@ def _match_item(s, items):
                 pr_num = (lk.get("pr") or {}).get("number") if isinstance(lk.get("pr"), dict) else None
                 if pr_num == s["pr"] or (lk.get("ref") or "").endswith(f"#{s['pr']}"):
                     return it.get("number")
-            if s["issue"] and lk.get("kind") == "url" and f"/issues/{s['issue']}" in (lk.get("url") or lk.get("ref") or ""):
+            if s["issue"] and lk.get("kind") == "url" and re.search(
+                rf"/issues/{re.escape(str(s['issue']))}(?!\d)", lk.get("url") or lk.get("ref") or ""
+            ):
                 return it.get("number")
     return None
 

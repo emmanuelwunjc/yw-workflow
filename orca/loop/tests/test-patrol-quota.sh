@@ -195,7 +195,36 @@ out=$(run_precheck --project alpha); rc=$?
 check "pane/agentWait fallback detects quota without term_ handle" \
   "$rc:$(grep -c '^QUOTA_LIMIT item #1 ticket #10 branch feat/w1 .* term pane_fallback_1' <<<"$out")" "0:1"
 
-# 11. slots.py: live terminalVerdict with quota banner emits QUOTA_LIMIT: (not DEAD:) and holds slot
+# 11. Issue URL prefix non-collision: /issues/10 matches item #2 and leaves #1 unmatched
+reset_healthy
+echo '[]' > "$T/prs.json"
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "linkedItems": [{"provider": "github", "type": "issue", "number": 10}],
+   "preview": "You've hit your limit · resets 11pm (America/New_York)",
+   "agents": [{"agentType": "claude", "state": "idle", "address": "term_q1", "dispatchId": "d_other",
+               "taskTitle": "other title", "prompt": "work #10"}]}
+]}}
+JSON
+cat > "$T/items.json" <<'JSON'
+{"result": {"items": [
+  {"number": 1, "status": "in_progress", "title": "item hundred",
+   "links": [{"kind": "url", "url": "https://github.com/o/r/issues/100"}]},
+  {"number": 2, "status": "in_progress", "title": "item ten",
+   "links": [{"kind": "url", "url": "https://github.com/o/r/issues/10"}]}
+]}}
+JSON
+cat > "$T/term/term_q1.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_q1", "source": "screen", "status": "running",
+  "tail": ["You've hit your limit · resets 11pm (America/New_York)"]}}}
+JSON
+out=$(run_precheck --project alpha); rc=$?
+check "issue URL /issues/10 matches #2 and leaves #1 DEAD_WORKER" \
+  "$rc:$(grep -c '^QUOTA_LIMIT item #2 ticket #10 ' <<<"$out"):$(grep -c '^QUOTA_LIMIT item #1 ' <<<"$out"):$(grep -c '^DEAD_WORKER item #1:' <<<"$out"):$(grep -c '^DEAD_WORKER item #2:' <<<"$out")" \
+  "0:1:0:1:0"
+
+# 12. slots.py: live terminalVerdict with quota banner emits QUOTA_LIMIT: (not DEAD:) and holds slot
 reset_healthy
 cat > "$T/prs.json" <<'JSON'
 []
@@ -221,7 +250,7 @@ out=$(python3 -I "$HERE/slots.py" --project alpha); rc=$?
 check "slots.py emits QUOTA_LIMIT (not DEAD) and holds slot" \
   "$rc:$(grep -c '^QUOTA_LIMIT: #20 ticket-20 ' <<<"$out"):$(grep -c '^DEAD:' <<<"$out"):$(grep -c '^SLOTS: 3$' <<<"$out")" "0:1:0:1"
 
-# 12. Stock macOS /usr/bin/python3 -I compatibility
+# 13. Stock macOS /usr/bin/python3 -I compatibility
 if [ -x /usr/bin/python3 ]; then
   out_py=$(/usr/bin/python3 -I "$HERE/slots.py" --project alpha); rc_py=$?
   check "/usr/bin/python3 -I slots.py QUOTA_LIMIT" "$rc_py:$(grep -c '^QUOTA_LIMIT: #20 ticket-20 ' <<<"$out_py")" "0:1"
