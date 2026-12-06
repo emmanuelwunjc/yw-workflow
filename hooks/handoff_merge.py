@@ -21,6 +21,7 @@ _GIT_VAL = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-pref
 _BRANCH_SKIP = {"-d", "-D", "--delete", "-l", "--list", "-a", "--all", "-r", "--remotes", "--show-current", "--edit-description", "--unset-upstream"}
 _BRANCH_MOVE = {"-m", "-M", "--move", "-c", "-C", "--copy"}
 _BRANCH_VAL = {"-u", "--set-upstream-to", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--format", "--sort", "--abbrev"}
+_AGY_EXIT_CODE = re.compile(r"^Command exited with code (\d+)\.", re.MULTILINE)
 
 
 def _skip_heredocs(cmd: str, i: int, heredocs: list) -> int:
@@ -45,9 +46,8 @@ def _split_shell_segments(command: str):
         if in_word:
             if not skip_redir:
                 seg.append("".join(cur))
-            skip_redir = False
             cur.clear()
-            in_word = False
+            in_word = skip_redir = False
 
     while i < n:
         ch = command[i]
@@ -84,22 +84,20 @@ def _split_shell_segments(command: str):
             nl = command.find("\n", i + 1)
             i = (n if nl == -1 else nl) - 1
         elif ch == "\\":
-            if i + 1 >= n:
-                break
-            if command[i + 1] != "\n":
-                cur.append(command[i + 1])
-                in_word = True
             i += 1
+            if i >= n:
+                break
+            if command[i] != "\n":
+                cur.append(command[i])
+                in_word = True
         elif ch in ("'", '"'):
             quote, in_word = ch, True
         else:
             cur.append(ch)
             in_word = True
         i += 1
-    if quote is not None:
-        return None
     flush()
-    return segments + ([seg] if seg else [])
+    return None if quote is not None else segments + ([seg] if seg else [])
 
 
 def _strip_shell_prefixes(seg: list):
@@ -133,10 +131,9 @@ def _is_gh_pr_merge(exe: str, args: list) -> bool:
             return False
         if a in ("-R", "--repo"):
             i += 2
-        elif a.startswith("-"):
-            i += 1
         else:
-            pos.append(a)
+            if not a.startswith("-"):
+                pos.append(a)
             i += 1
     if pos != ["pr", "merge"]:
         return False
@@ -174,11 +171,8 @@ def _creates_handoff_branch(exe: str, args: list, prefix: str = "docs/handoff-")
         return False
     sub, rest = args[i], args[i + 1:]
     if sub in ("checkout", "switch"):
-        return _flagged_branch(
-            rest, ("-b", "-B", "-c", "-C", "--create", "--force-create"),
-            {"--orphan", "--conflict", "-U", "--unified", "--pathspec-from-file"},
-            prefix,
-        )
+        return _flagged_branch(rest, ("-b", "-B", "-c", "-C", "--create", "--force-create"),
+                               {"--orphan", "--conflict", "-U", "--unified", "--pathspec-from-file"}, prefix)
     if sub == "worktree" and rest and rest[0] == "add":
         return _flagged_branch(rest[1:], ("-b", "-B"), {"--reason"}, prefix)
     if sub != "branch" or any(a in _BRANCH_SKIP for a in rest):
@@ -186,12 +180,11 @@ def _creates_handoff_branch(exe: str, args: list, prefix: str = "docs/handoff-")
     move = any(a in _BRANCH_MOVE for a in rest)
     pos, j = [], 0
     while j < len(rest):
-        a = rest[j]
-        if a in _BRANCH_VAL:
+        if rest[j] in _BRANCH_VAL:
             j += 2
         else:
-            if not a.startswith("-"):
-                pos.append(a)
+            if not rest[j].startswith("-"):
+                pos.append(rest[j])
             j += 1
     target = pos[1] if move and len(pos) >= 2 else (pos[0] if pos else "")
     return target.startswith(prefix)
@@ -215,9 +208,7 @@ def _shell_c_script(exe: str, args: list):
 
 
 def _scan_command(cmd: str, state: list, prefix: str, depth: int = 0) -> None:
-    if depth >= 2 or not isinstance(cmd, str):
-        return
-    if ("gh" not in cmd or "merge" not in cmd) and prefix not in cmd:
+    if depth >= 2 or not isinstance(cmd, str) or (("gh" not in cmd or "merge" not in cmd) and prefix not in cmd):
         return
     for seg in _split_shell_segments(cmd) or ():
         parsed = _strip_shell_prefixes(seg)
@@ -233,8 +224,28 @@ def _scan_command(cmd: str, state: list, prefix: str, depth: int = 0) -> None:
             state[1] = False
 
 
+def _unwrap_agy_command(cmd: str) -> str:
+    """Unwrap JSON-string-encoded CommandLine values from compact agy transcripts."""
+    if len(cmd) >= 2 and cmd[0] == '"' and cmd[-1] == '"':
+        try:
+            decoded = json.loads(cmd)
+            return decoded if isinstance(decoded, str) else cmd
+        except ValueError:
+            return cmd
+    return cmd
+
+
+def _agy_generic_failed(entry: dict) -> bool:
+    """True when an Antigravity GENERIC step reports an error or nonzero exit code."""
+    if entry.get("status") == "ERROR":
+        return True
+    content = entry.get("content")
+    m = _AGY_EXIT_CODE.search(content.split("\n\nCommand output:", 1)[0]) if isinstance(content, str) else None
+    return bool(m and int(m.group(1)) != 0)
+
+
 def _transcript_shell_calls(transcript_path: str):
-    calls, failed = [], set()
+    calls, failed, pending_agy = [], set(), []
     try:
         with open(transcript_path, "rb") as fh:
             for raw in fh:
@@ -244,29 +255,32 @@ def _transcript_shell_calls(transcript_path: str):
                     continue
                 if not isinstance(entry, dict) or entry.get("isSidechain"):
                     continue
-                if entry.get("type") == "PLANNER_RESPONSE":
-                    for tc in entry.get("tool_calls") or ():
-                        args = (tc.get("args") or tc.get("arguments")) if isinstance(tc, dict) else None
-                        if isinstance(args, dict) and tc.get("name") == "run_command":
-                            cmd = args.get("CommandLine") or args.get("command")
+                etype = entry.get("type")
+                if etype in ("USER_INPUT", "PLANNER_RESPONSE"):
+                    pending_agy.clear()
+                    for tc in (entry.get("tool_calls") or ()) if etype == "PLANNER_RESPONSE" else ():
+                        if isinstance(tc, dict):
+                            args = tc.get("args") or tc.get("arguments")
+                            cmd = args.get("CommandLine") or args.get("command") if isinstance(args, dict) and tc.get("name") == "run_command" else None
+                            key = (tc.get("id") or ("agy", len(calls))) if isinstance(cmd, str) else None
+                            if key is not None:
+                                calls.append((key, _unwrap_agy_command(cmd)))
+                            pending_agy.append(key)
+                elif etype == "GENERIC" and pending_agy:
+                    key = pending_agy.pop(0)
+                    if key is not None and _agy_generic_failed(entry):
+                        failed.add(key)
+                elif isinstance(entry.get("message"), dict) and isinstance(entry["message"].get("content"), list):
+                    msg = entry["message"]
+                    role = msg.get("role") or etype
+                    for b in (x for x in msg["content"] if isinstance(x, dict)):
+                        btype, inp, name = b.get("type"), b.get("input"), b.get("name")
+                        if role == "assistant" and btype == "tool_use" and isinstance(inp, dict):
+                            cmd = inp.get("command") if name == "Bash" else (
+                                inp.get("CommandLine") or inp.get("command") if name == "run_command" else None)
                             if isinstance(cmd, str):
-                                calls.append((tc.get("id"), cmd))
-                    continue
-                msg = entry.get("message")
-                if not isinstance(msg, dict) or not isinstance(msg.get("content"), list):
-                    continue
-                role = msg.get("role") or entry.get("type")
-                for b in msg["content"]:
-                    if not isinstance(b, dict):
-                        continue
-                    if role == "assistant" and b.get("type") == "tool_use" and isinstance(b.get("input"), dict):
-                        inp, name = b["input"], b.get("name")
-                        cmd = inp.get("command") if name == "Bash" else (
-                            inp.get("CommandLine") or inp.get("command") if name == "run_command" else None)
-                        if isinstance(cmd, str):
-                            calls.append((b.get("id"), cmd))
-                    elif role == "user" and b.get("type") == "tool_result" and b.get("is_error") is True:
-                        if b.get("tool_use_id"):
+                                calls.append((b.get("id"), cmd))
+                        elif role == "user" and btype == "tool_result" and b.get("is_error") is True and b.get("tool_use_id"):
                             failed.add(b["tool_use_id"])
     except OSError:
         return [], set()

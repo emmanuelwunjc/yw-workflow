@@ -1470,12 +1470,57 @@ def merge_handoff_failures():
             failures += 1
             print(f"FAIL merge block ({label}): exit={got.returncode} stdout={got.stdout!r} stderr={got.stderr!r}")
 
-    # Antigravity PLANNER_RESPONSE run_command also blocks.
-    got = run_tr([{"type": "PLANNER_RESPONSE", "content": "merging",
-                   "tool_calls": [{"name": "run_command", "args": {"CommandLine": "gh pr merge 65 --squash"}}]}])
-    if not block_reason(got):
-        failures += 1
-        print(f"FAIL agy PLANNER_RESPONSE merge did not block: {got.stdout!r}")
+    # Antigravity PLANNER_RESPONSE run_command also blocks, including JSON-quoted CommandLine.
+    for label, events in (
+        ("plain CommandLine", [{"type": "PLANNER_RESPONSE", "content": "merging",
+                                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "gh pr merge 65 --squash"}}]}]),
+        ("JSON-quoted CommandLine", [{"type": "PLANNER_RESPONSE", "content": "merging",
+                                      "tool_calls": [{"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}}]}]),
+        ("prior read_file ERROR before successful merge", [
+            {"type": "PLANNER_RESPONSE", "content": "merging", "tool_calls": [
+                {"name": "read_file", "args": {"Path": json.dumps("missing.md")}},
+                {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+            ]},
+            {"type": "GENERIC", "status": "ERROR", "error": "file does not exist"},
+            {"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 0.\n\nCommand output:\nCommand exited with code 1.\n"},
+        ]),
+    ):
+        got = run_tr(events)
+        if not block_reason(got):
+            failures += 1
+            print(f"FAIL agy PLANNER_RESPONSE merge ({label}) did not block: {got.stdout!r}")
+
+    # Antigravity JSON-quoted handoff branch creation and GENERIC failures allow Stop.
+    for label, events in (
+        ("JSON-quoted merge then handoff branch", [
+            {"type": "PLANNER_RESPONSE", "content": "merging", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 0.\n"},
+            {"type": "PLANNER_RESPONSE", "content": "handoff", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": json.dumps("git checkout -b docs/handoff-1205")}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "Created At: t3\nCompleted At: t4\nCommand exited with code 0.\n"},
+        ]),
+        ("GENERIC ERROR on merge after DONE read_file", [
+            {"type": "PLANNER_RESPONSE", "content": "merging", "tool_calls": [
+                {"name": "read_file", "args": {"Path": json.dumps("a.md")}},
+                {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "ok"},
+            {"type": "GENERIC", "status": "ERROR", "error": "blocked"},
+        ]),
+        ("GENERIC nonzero exit code on merge", [
+            {"type": "PLANNER_RESPONSE", "content": "merging", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 1.\n"},
+        ]),
+    ):
+        got = run_tr(events)
+        if block_reason(got) or got.returncode != 0 or got.stderr:
+            failures += 1
+            print(f"FAIL agy non-blocking ({label}): exit={got.returncode} stdout={got.stdout!r} stderr={got.stderr!r}")
 
     # Invalid UTF-8 line beside valid merge call still blocks cleanly.
     got = run_tr([b"\xff\xfe{not json", bash_ev("gh pr merge 65 --squash")])

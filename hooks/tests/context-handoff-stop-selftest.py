@@ -211,6 +211,34 @@ reason = blocked(e.stop(T0 + 1))
 check("agy PLANNER_RESPONSE run_command merge omits the PR-body exit",
       bool(reason) and "already in the PR body" not in reason, True)
 
+e = merged_env(
+    user_line(),
+    json.dumps({
+        "type": "PLANNER_RESPONSE", "input_tokens": 1000, "cache_read_tokens": 309_000,
+        "tool_calls": [{"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65")}}],
+    }),
+    json.dumps({"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 0.\n"}),
+)
+reason = blocked(e.stop(T0 + 1))
+check("agy JSON-quoted CommandLine merge omits the PR-body exit",
+      bool(reason) and "already in the PR body" not in reason, True)
+
+for label, gen in (
+    ("GENERIC ERROR", {"type": "GENERIC", "status": "ERROR", "error": "blocked"}),
+    ("GENERIC exit 1", {"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 1.\n"}),
+):
+    e = merged_env(
+        user_line(),
+        json.dumps({
+            "type": "PLANNER_RESPONSE", "input_tokens": 1000, "cache_read_tokens": 309_000,
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65")}}],
+        }),
+        json.dumps(gen),
+    )
+    reason = blocked(e.stop(T0 + 1))
+    check("agy failed merge (%s) keeps the PR-body exit" % label,
+          bool(reason) and "already in the PR body" in reason, True)
+
 for label, lines in (
     ("quoted echo", (user_line(), bash_line('echo "gh pr merge 65"'))),
     ("non-merge gh pr view", (user_line(), bash_line("gh pr view 65"))),
