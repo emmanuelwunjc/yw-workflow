@@ -129,8 +129,11 @@ def _load_agy_catalog_info():
 
     agy_default = _agy_default_window()
     if agy_default is not None:
+        builtin_prefixes = tuple(k.lower() for k in DEFAULTS["windows"])
         for mid in agy_models:
-            windows.setdefault(mid.lower(), agy_default)
+            low = mid.lower()
+            if not low.startswith(builtin_prefixes):
+                windows.setdefault(low, agy_default)
         for prefix in AGY_MODEL_PREFIXES:
             windows.setdefault(prefix.lower(), agy_default)
     return windows, display_to_id

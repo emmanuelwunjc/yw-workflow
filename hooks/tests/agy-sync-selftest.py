@@ -1133,6 +1133,24 @@ def main():
         parsed_rules = sync_global._parse_handrail_rules(complex_toml, cb_handrail)
         assert parsed_rules == {"negation": False}, parsed_rules
 
+        # --preset agy-claude sets preset and syncs settings.json to Claude Opus 5.5 (High).
+        run_sync(
+            [
+                "--apply", "--profile", "core-bot", "--preset", "agy-claude",
+                "--bot", "demo-named-bot", "--config", str(cb_conf_path),
+            ],
+            cb_env, check_code=0,
+        )
+        assert json.loads((cb_home / ".yw-models.json").read_text(encoding="utf-8"))["preset"] == "agy-claude"
+        assert json.loads(cb_settings.read_text(encoding="utf-8"))["model"] == "Claude Opus 5.5 (High)"
+        run_sync(
+            [
+                "--check", "--profile", "core-bot", "--preset", "agy-claude",
+                "--bot", "demo-named-bot", "--config", str(cb_conf_path),
+            ],
+            cb_env, check_code=0,
+        )
+
     # ------------------------------------------------------------------
     # 8. --skills validation: reject empty, '.', '..', or path separators (exit 3, zero writes).
     # ------------------------------------------------------------------

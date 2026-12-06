@@ -21,11 +21,20 @@ yw-models reset
 
 Each preset maps nine roles (`cli`, `orchestrator`, `bot`, `plan`, `grill`,
 `worker`, `reviewer`, `subagent`, `automation`) to `agent`, `model`, `effort`
-and `surface`:
+and `surface`, and `yw-models show` prints a `QUOTA` column (`agy` or
+`anthropic`) from `agent_quotas` in `tools/models.json`:
 
-- `claude`: bots on Opus chat, `cli`, `orchestrator`, `plan` and `grill` on
-  Opus terminal, `worker`, `reviewer` and `subagent` on Sonnet terminal, and
-  bot automations follow their bot (`--agent bot`).
+- `claude`: real Claude Code using the Anthropic subscription. Bots run on Opus
+  chat, `cli`, `orchestrator`, `plan` and `grill` run on Opus terminal,
+  `worker`, `reviewer` and `subagent` run on Sonnet terminal, and bot
+  automations follow their bot (`--agent bot`).
+- `agy-claude`: Claude models inside Antigravity using `agy` quota. `bot` and
+  `automation` run Antigravity `claude-opus-5-5-high` in chat (bot automations
+  follow their bot), `cli`, `orchestrator`, `plan`, `grill` (and `Plan`
+  subagents) run Antigravity `claude-opus-5-5-high` in terminal, and
+  `worker`, `reviewer` and `subagent` run Antigravity `claude-sonnet-5-5-high`
+  in terminal. Syncs `~/.gemini/antigravity-cli/settings.json` to
+  `Claude Opus 5.5 (High)`.
 - `agy-week`: `bot` and `automation` run Antigravity
   `gemini-pro-orchestrator-neon` in chat (bot automations follow their bot),
   `worker` and `reviewer` run Antigravity `gemini-4-hydrogen` at `high` effort
