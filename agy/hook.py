@@ -902,13 +902,23 @@ def stop(data):
 
             hooks_dir = p.get("hooks")
             if hooks_dir:
+                has_transcript = (
+                    isinstance(transcript_path, str)
+                    and bool(transcript_path)
+                    and os.path.isfile(transcript_path)
+                )
                 hf = hooks_dir / "handoff-freshness.py"
                 if hf.is_file() and (
                     _rule_enabled(hc, policy, "handoff_freshness", True)
                     or _rule_enabled(hc, policy, "handoff_shape", True)
                 ):
+                    hf_payload = (
+                        dict(stop_payload, transcript_path=transcript_path)
+                        if has_transcript
+                        else stop_payload
+                    )
                     try:
-                        blk, advisory = _run_stop_script(hf, [], stop_payload, cwd)
+                        blk, advisory = _run_stop_script(hf, [], hf_payload, cwd)
                         if advisory:
                             print(f"[handoff-freshness] {advisory.strip()}", file=sys.stderr)
                         if blk:
@@ -920,9 +930,7 @@ def stop(data):
                 if (
                     ch.is_file()
                     and _rule_enabled(hc, policy, "context_handoff", True)
-                    and isinstance(transcript_path, str)
-                    and transcript_path
-                    and os.path.isfile(transcript_path)
+                    and has_transcript
                 ):
                     ch_payload = dict(stop_payload, transcript_path=transcript_path)
                     if isinstance(data.get("modelName"), str) and data["modelName"] and data["modelName"] != "auto":

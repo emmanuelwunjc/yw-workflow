@@ -29,6 +29,10 @@ try:
     import handrail_config
 except Exception:  # missing or broken config module falls back to defaults
     handrail_config = None
+try:
+    from handoff_merge import merge_status
+except Exception:  # missing or broken helper fails open
+    merge_status = None
 
 HANDOFF = "docs/HANDOFF.md"
 _SAFE_PATH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
@@ -167,3 +171,27 @@ def handoff_policy():
 
 def in_repo() -> bool:
     return bool(git("rev-parse", "--show-toplevel").strip())
+
+
+def session_merged_pr(transcript_path, branch_prefix: str = "docs/handoff-") -> bool:
+    """True when the session transcript ran a non-failed `gh pr merge` call."""
+    return bool(merge_status and merge_status(transcript_path, branch_prefix)[0])
+
+
+def unhanded_off_merge(transcript_path, branch_prefix: str = "docs/handoff-") -> bool:
+    """True when `gh pr merge` ran with no later docs/handoff-* branch made."""
+    return bool(merge_status and merge_status(transcript_path, branch_prefix)[1])
+
+
+def merge_block_reason(handoff_path: str = HANDOFF,
+                       branch_prefix: str = "docs/handoff-") -> str:
+    """Stop block reason when a session merged a PR without a handoff pass."""
+    return (
+        f"BLOCKED: this session ran `gh pr merge` and has not created a "
+        f"`{branch_prefix}*` branch after the merge.\n\n"
+        f"Run the handoff pass now on a `{branch_prefix}*` branch "
+        f"(load the yw-workflow:handoff skill): send each line of the merged "
+        f"PR's `## Handoff notes` to its home and rewrite `## Now` and "
+        f"`## Next` in `{handoff_path}`.\n"
+        f"Deliberate skip: SKIP_HANDOFF_CHECK=1"
+    )
