@@ -65,6 +65,29 @@ def user_line():
     return json.dumps({"type": "user", "message": {"role": "user", "content": "x"}})
 
 
+def bash_line(command, call_id="t1", sidechain=False):
+    """One assistant transcript line invoking the Bash tool."""
+    return json.dumps({
+        "type": "assistant",
+        "isSidechain": sidechain,
+        "message": {"role": "assistant", "content": [{
+            "type": "tool_use", "id": call_id, "name": "Bash",
+            "input": {"command": command},
+        }]},
+    })
+
+
+def tool_error_line(call_id="t1"):
+    """One user tool_result line marking call_id as failed."""
+    return json.dumps({
+        "type": "user",
+        "message": {"role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": call_id,
+            "content": "failed", "is_error": True,
+        }]},
+    })
+
+
 def planner_line(tokens, model="gemini-flash-worker-agy", sidechain=False, nested=False):
     """One Antigravity PLANNER_RESPONSE transcript line summing to tokens."""
     in_tok = 1000 if tokens >= 1000 else tokens

@@ -786,6 +786,55 @@ with tempfile.TemporaryDirectory() as tmp_str:
     finally:
         (tmp / ".handrail.toml").unlink()
 
+    # 5e. End-to-end Antigravity Stop merge detection with JSON-quoted CommandLine and GENERIC outcomes (#67).
+    def _agy_merge_stop(cid, steps):
+        m_tr = tmp / f"{cid}.jsonl"
+        m_tr.write_text("".join(json.dumps(s) + "\n" for s in steps), encoding="utf-8")
+        return hook_raw("stop", {
+            "conversationId": cid, "cwd": str(repo),
+            "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(m_tr),
+        })
+
+    # Real compact transcript.jsonl encodes CommandLine as a JSON string and omits tool_call id.
+    m_out, m_err = _agy_merge_stop("hf-agy-merge-block", [
+        {"type": "USER_INPUT", "content": "merge the PR"},
+        {"type": "PLANNER_RESPONSE", "content": "Merging.", "tool_calls": [
+            {"name": "read_file", "args": {"Path": json.dumps(str(repo / "README.md"))}},
+            {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+        ]},
+        {"type": "GENERIC", "status": "ERROR", "error": "file does not exist"},
+        {"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 0.\n"},
+    ])
+    assert m_out.get("decision") == "continue" and "docs/handoff-*" in m_out.get("reason", ""), (m_out, m_err)
+
+    # Failed run_command (GENERIC ERROR or nonzero exit code) does not block Stop.
+    for cid_suffix, gen_step in (
+        ("err", {"type": "GENERIC", "status": "ERROR", "error": "blocked"}),
+        ("exit1", {"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 1.\n"}),
+    ):
+        f_out, f_err = _agy_merge_stop(f"hf-agy-merge-{cid_suffix}", [
+            {"type": "USER_INPUT", "content": "merge the PR"},
+            {"type": "PLANNER_RESPONSE", "content": "Merging.", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+            ]},
+            gen_step,
+        ])
+        assert f_out == {"decision": ""}, (cid_suffix, f_out, f_err)
+
+    # Merge followed by JSON-quoted handoff branch creation allows Stop.
+    ok_out, ok_err = _agy_merge_stop("hf-agy-merge-handoff", [
+        {"type": "USER_INPUT", "content": "merge and hand off"},
+        {"type": "PLANNER_RESPONSE", "content": "Merging.", "tool_calls": [
+            {"name": "run_command", "args": {"CommandLine": json.dumps("gh pr merge 65 --squash")}},
+        ]},
+        {"type": "GENERIC", "status": "DONE", "content": "Created At: t1\nCompleted At: t2\nCommand exited with code 0.\n"},
+        {"type": "PLANNER_RESPONSE", "content": "Starting handoff.", "tool_calls": [
+            {"name": "run_command", "args": {"CommandLine": json.dumps("git checkout -b docs/handoff-1205")}},
+        ]},
+        {"type": "GENERIC", "status": "DONE", "content": "Created At: t3\nCompleted At: t4\nCommand exited with code 0.\n"},
+    ])
+    assert ok_out == {"decision": ""}, (ok_out, ok_err)
+
     # Stop fails open on invalid JSON stdin and on missing claude-md-guard.py.
     assert hook("stop", "{not json") == {"decision": ""}
     (tmp / "plugin" / "paths.json").write_text(json.dumps(
