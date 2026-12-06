@@ -151,28 +151,57 @@ action="$(printf '%s' "$plan" | jq -r '.action // empty' 2>/dev/null || true)"
 if [ "$action" = "deny" ]; then
   reason="$(printf '%s' "$plan" | jq -r '.reason')"
   deny "$reason"
-elif [ "$action" = "parsed" ]; then
-  count="$(printf '%s' "$plan" | jq -r '.commands | length')"
-  [ "$count" -eq 0 ] && exit 0
+fi
+
+if [ "$action" = "parsed" ] || [ "$action" = "fallback" ]; then
   while IFS= read -r entry; do
     c_cmd="$(printf '%s' "$entry" | jq -r '.check_cmd')"
     n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
     while IFS= read -r d; do
       check_denies "$d" "$c_cmd" "$n_cmd"
     done < <(printf '%s' "$entry" | jq -r '.dirs[]')
-  done < <(printf '%s' "$plan" | jq -c '.commands[]')
+  done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
+fi
+
+if [ "$action" = "parsed" ]; then
   while IFS= read -r entry; do
     n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
     while IFS= read -r d; do
       check_notes "$d" "$cmd" "$n_cmd"
     done < <(printf '%s' "$entry" | jq -r '.dirs[]')
-  done < <(printf '%s' "$plan" | jq -c '.commands[]')
+  done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
   exit 0
 fi
 
-resolved_dir="$(printf '%s' "$plan" | jq -r '.resolved_dir // empty' 2>/dev/null || true)"
-[ -z "$resolved_dir" ] && resolved_dir="$(target_dir "$cmd" "$start_dir")"
 norm_fallback="$(printf '%s' "$cmd" | sed -E 's/git +(-C +[^ ]+ +|-c +[^ ]+ +)+/git /g')"
-check_denies "$resolved_dir" "$cmd" "$norm_fallback"
-check_notes "$resolved_dir" "$cmd" "$norm_fallback"
+tdir="$(target_dir "$cmd" "$start_dir")"
+fb_dirs=()
+while IFS= read -r d; do
+  [ -n "$d" ] && fb_dirs+=("$d")
+done < <(printf '%s' "$plan" | jq -r '.fallback_dirs[]? // empty' 2>/dev/null || true)
+
+if [ "${#fb_dirs[@]}" -eq 0 ]; then
+  fb_dirs=("$tdir")
+elif [ "$tdir" != "$start_dir" ]; then
+  seen=0
+  for d in "${fb_dirs[@]}"; do
+    [ "$d" = "$tdir" ] && seen=1 && break
+  done
+  [ "$seen" -eq 0 ] && fb_dirs+=("$tdir")
+fi
+
+for d in "${fb_dirs[@]}"; do
+  check_denies "$d" "$cmd" "$norm_fallback"
+done
+
+while IFS= read -r entry; do
+  n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
+  while IFS= read -r d; do
+    check_notes "$d" "$cmd" "$n_cmd"
+  done < <(printf '%s' "$entry" | jq -r '.dirs[]')
+done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
+
+for d in "${fb_dirs[@]}"; do
+  check_notes "$d" "$cmd" "$norm_fallback"
+done
 exit 0

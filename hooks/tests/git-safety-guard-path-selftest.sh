@@ -136,15 +136,15 @@ out="$(run_hook "echo ';' && cd \"$MAIN_SP\" && git commit -m x" "$FEAT_SP")"
 ok 'denied "$out"' 'quoted semicolon does not split echo from cd main'
 out="$(run_hook "echo '&&' && git commit -m x" "$MAIN_SP")"
 ok 'denied "$out"' 'quoted && does not mask commit on main'
-out="$(run_hook "(cd \"$FEAT_SP\" && git status) && git commit -m x" "$MAIN_SP")"
+out="$(run_hook "(true; cd $WT_DIR && git status) && git commit -m x" "$MAIN_SP")"
 ok 'denied "$out"' 'subshell cd to feature does not leak to outer main'
-out="$(run_hook "cd \"$FEAT_SP\" | git commit -m x" "$MAIN_SP")"
+out="$(run_hook "cd $WT_DIR | git commit -m x" "$MAIN_SP")"
 ok 'denied "$out"' 'pipeline cd to feature does not leak to git commit'
-out="$(run_hook "if true; then cd \"$FEAT_SP\"; fi; git commit -m x" "$MAIN_SP")"
+out="$(run_hook "if true; then true; cd $WT_DIR; fi; git commit -m x" "$MAIN_SP")"
 ok 'denied "$out"' 'conditional if cd to feature does not mask main'
-out="$(run_hook "test -d \"$FEAT_SP\" && cd \"$FEAT_SP\"; git commit -m x" "$MAIN_SP")"
+out="$(run_hook "test -d $WT_DIR && cd $WT_DIR; git commit -m x" "$MAIN_SP")"
 ok 'denied "$out"' 'conditional && ; cd to feature does not mask main'
-out="$(run_hook "git -C \"$MAIN_SP\" commit -m x && git -C \"$FEAT_SP\" commit -m y" "$FEAT_SP")"
+out="$(run_hook "git -C $MAIN_HOME commit -m x && git -C $WT_DIR commit -m y" "$FEAT_SP")"
 ok 'denied "$out"' 'compound command checks all resolved git directories'
 out="$(run_hook "bash -c \"git -C $MAIN_HOME commit -m x\"" "$FEAT_SP")"
 ok 'denied "$out"' 'bash -c fallback preserves origin/main guard floor'
@@ -153,6 +153,87 @@ out="$(run_hook "eval \"git commit $nv -m x\"" "$FEAT_SP")"
 ok 'denied "$out"' 'eval fallback preserves --no-verify guard floor'
 out="$(run_hook 'echo "$(git commit -m x)"' "$MAIN_SP")"
 ok 'denied "$out"' 'command substitution fallback preserves main guard floor'
+
+echo "=== Blocking 1: fd redirections and process substitutions ==="
+for c in \
+  '2>/dev/null git commit -m x' \
+  '1>>/tmp/log_15 git commit -m x' \
+  '&>/dev/null git commit -m x' \
+  '2>&- git commit -m x'
+do
+  out="$(run_hook "$c" "$MAIN_SP")"
+  ok 'denied "$out"' "fd redir before git on main is denied: $c"
+done
+out="$(run_hook '2>&1 git commit --no-verify -m x' "$FEAT_SP")"
+ok 'denied "$out"' '2>&1 before git --no-verify is denied'
+out="$(run_hook "cat <(git -C \"$MAIN_SP\" commit -m x)" "$FEAT_SP")"
+ok 'denied "$out"' 'process substitution <(git -C main commit) is denied'
+out="$(run_hook "cat >(git -C \"$MAIN_SP\" commit -m x)" "$FEAT_SP")"
+ok 'denied "$out"' 'process substitution >(git -C main commit) is denied'
+out="$(run_hook "cat <(cd \"$MAIN_SP\" && git status) && git commit -m x" "$FEAT_SP")"
+ok '! denied "$out"' 'process substitution cd main does not leak to outer feature'
+out="$(run_hook 'echo "2>1" && git commit -m x' "$FEAT_SP")"
+ok '! denied "$out"' 'quoted 2>1 is preserved on feature'
+
+echo "=== Blocking 2: wrapper options and safety floor ==="
+for c in \
+  'command -p git commit -m x' \
+  'exec -a g git commit -m x' \
+  'time -p git commit -m x' \
+  'env -u HOME git commit -m x' \
+  'nice -n 5 git commit -m x' \
+  'env -S git commit -m x' \
+  'sudo git commit -m x' \
+  'timeout 5 git commit -m x' \
+  'echo x | xargs git commit -m x'
+do
+  out="$(run_hook "$c" "$MAIN_SP")"
+  ok 'denied "$out"' "wrapper before git on main is denied: $c"
+done
+out="$(run_hook 'command -p git commit --no-verify -m x' "$FEAT_SP")"
+ok 'denied "$out"' 'command -p git --no-verify is denied'
+out="$(run_hook "env -C\"$MAIN_SP\" git commit -m x" "$FEAT_SP")"
+ok 'denied "$out"' 'attached env -C main is denied'
+out="$(run_hook "env --chdir=\"$MAIN_SP\" git commit -m x" "$FEAT_SP")"
+ok 'denied "$out"' 'env --chdir=main is denied'
+out="$(run_hook "env -C \"$FEAT_SP\" git commit -m x" "$MAIN_SP")"
+ok '! denied "$out"' 'env -C feature from main is allowed'
+
+echo "=== Blocking 3: conditional || after succeeding cd/pushd ==="
+out="$(run_hook "cd \"$MAIN_SP\" || cd \"$FEAT_SP\"; git commit -m x" "$FEAT_SP")"
+ok 'denied "$out"' 'cd main || cd feat; git commit is denied'
+out="$(run_hook "cd \"$MAIN_SP\" || cd \"$FEAT_SP\" && git commit -m x" "$FEAT_SP")"
+ok 'denied "$out"' 'cd main || cd feat && git commit is denied'
+out="$(run_hook "cd \"$MAIN_SP\" && true || cd \"$FEAT_SP\"; git commit -m x" "$FEAT_SP")"
+ok 'denied "$out"' 'cd main && true || cd feat; git commit is denied'
+out="$(run_hook "cd \"$FEAT_SP\" && git commit -m x" "$MAIN_SP")"
+ok '! denied "$out"' 'cd feature && git commit from main stays allowed'
+
+echo "=== Blocking 4: fallback preserves cd/pushd and earlier git -C ==="
+out="$(run_hook "cd \"$MAIN_SP\" && eval \"git commit -m x\"" "$FEAT_SP")"
+ok 'denied "$out"' 'cd main && eval git commit is denied'
+out="$(run_hook 'cd ~/on-main && bash -c "git commit -m x"' "$FEAT_SP")"
+ok 'denied "$out"' 'cd ~/on-main && bash -c git commit is denied'
+out="$(run_hook "pushd \"$MAIN_SP\" && bash -c \"git commit -m x\"" "$FEAT_SP")"
+ok 'denied "$out"' 'pushd main && bash -c git commit is denied'
+out="$(run_hook "git -C \"$MAIN_SP\" commit -m x && echo \"\$(true)\" && git -C \"$FEAT_SP\" status" "$FEAT_SP")"
+ok 'denied "$out"' 'earlier git -C main commit with later subshell and status is denied'
+out="$(run_hook "cd \"$FEAT_SP\" && git commit -m \"\$(date)\"" "$MAIN_SP")"
+ok '! denied "$out"' 'cd feature && git commit with $(date) from main stays allowed'
+
+echo "=== Nits: pushd -- -dir and missing -C dirty-tree silence ==="
+DASH_MAIN="$MAIN_SP/-dir"
+git init -q -b main "$DASH_MAIN"
+git -C "$DASH_MAIN" config user.email test@example.com
+git -C "$DASH_MAIN" config user.name test
+git -C "$DASH_MAIN" commit -q --allow-empty -m init
+out="$(run_hook 'pushd -- -dir && git commit -m x' "$MAIN_SP")"
+ok 'denied "$out"' 'pushd -- -dir resolves literal path on main'
+rm -f "${TMPDIR:-/tmp}/claude-git-status-seen-selftest-p"
+echo dirty > "$FEAT_SP/dirty.txt"
+out="$(run_hook 'git -C /tmp/no_such_dir_15_xyz checkout -b b2' "$FEAT_SP")"
+ok '! has_note "$out"' 'missing -C checkout does not emit dirty-tree note for session dir'
+rm -f "$FEAT_SP/dirty.txt"
 
 rm -rf "$SCRATCH"
 echo
