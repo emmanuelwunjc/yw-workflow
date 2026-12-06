@@ -17,23 +17,25 @@ set -uo pipefail
 input="$(cat)"
 cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
 sid="$(printf '%s' "$input" | jq -r '.session_id // "nosession"')"
+event_cwd="$(printf '%s' "$input" | jq -r '.cwd // empty')"
 [ -z "$cmd" ] && exit 0
+case "$cmd" in *git*) ;; *) exit 0 ;; esac
 
-# The directory a command actually operates on isn't always $PWD: `git -C
-# <dir> ...` and a leading `cd <dir> &&`/`cd <dir>;` both redirect it. Without
-# this, checking $PWD's branch lets `git -C <other-repo-on-main> commit` slip
-# straight past rule 2 -- the hook would be judging the wrong repo entirely.
-# Last `-C`/`cd` wins, matching git's own "last flag wins" precedent; this is
-# a heuristic over the raw string, not a real shell parse, so it can still
-# miss more exotic constructions (it's the same class of gap noted in rule 5's
-# comment below, not a claim of full coverage).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="${GIT_SAFETY_PYTHON:-python3}"
+start_dir="${event_cwd:-$PWD}"
+marker="${TMPDIR:-/tmp}/claude-git-status-seen-${sid}"
+
+# Fallback directory heuristic (origin/main floor) used only when complex or
+# ambiguous shell syntax appears alongside git.
 target_dir() {
-  local text="$1" dir="$PWD" hit
+  local text="$1" base="$2" dir hit
+  dir="$base"
   hit="$(printf '%s' "$text" | grep -oE '(^|[;&]) *cd +[^ ;&]+' | tail -1 | sed -E 's/^[;&]* *cd +//')"
   [ -n "$hit" ] && dir="$hit"
   hit="$(printf '%s' "$text" | grep -oE -- '-C +[^ ;&]+' | tail -1 | sed -E 's/^-C +//')"
   [ -n "$hit" ] && dir="$hit"
-  ( cd "$PWD" 2>/dev/null && cd "$dir" 2>/dev/null && pwd ) 2>/dev/null || printf '%s' "$PWD"
+  ( cd "$base" 2>/dev/null && cd "$dir" 2>/dev/null && pwd ) 2>/dev/null || printf '%s' "$base"
 }
 
 # A git alias can hide any command inside a name the rules below never
@@ -41,32 +43,17 @@ target_dir() {
 # Expand known aliases into the string the rules actually match against, so
 # `git cm` is judged as what it really runs, not as a name.
 expand_aliases() {
-  local text="$1" name value key
+  local dir="$1" text="$2" name value key
   local expanded="$text"
   while read -r name value; do
     [ -z "$name" ] && continue
     key="${name#alias.}"
     if printf '%s' "$expanded" | grep -Eq "(^|[^A-Za-z0-9_-])git +$key(\$|[^A-Za-z0-9_-])"; then
-      # Prefixed with "git " so the existing "git +(commit|push)...--no-verify"
-      # style regexes match inside this appended expansion the same way they
-      # would against the flag written out literally.
       expanded="$expanded ## alias:$key expands to: git $value"
     fi
-  done < <(git -C "$resolved_dir" config --get-regexp '^alias\.' 2>/dev/null)
+  done < <(git -C "$dir" config --get-regexp '^alias\.' 2>/dev/null)
   printf '%s' "$expanded"
 }
-
-resolved_dir="$(target_dir "$cmd")"
-branch="$(git -C "$resolved_dir" branch --show-current 2>/dev/null || true)"
-check_cmd="$(expand_aliases "$cmd")"
-# `git -C <dir> commit` and `git -c k=v commit` put a global flag between
-# "git" and the subcommand, so a plain `git +commit\b` regex never matches
-# against check_cmd as-is. norm_cmd strips those known flag forms so the
-# subcommand-adjacency checks in rules 1 and 2 still fire; check_cmd itself
-# is kept unstripped since rule 1's core.hooksPath check needs to see the
-# `-c core.hooksPath=...` flag it's specifically looking for.
-norm_cmd="$(printf '%s' "$check_cmd" | sed -E 's/git +(-C +[^ ]+ +|-c +[^ ]+ +)+/git /g')"
-marker="${TMPDIR:-/tmp}/claude-git-status-seen-${sid}"
 
 deny() {
   jq -n --arg reason "$1" \
@@ -79,99 +66,142 @@ note() {
   exit 0
 }
 
-# Remember that a status check happened this session, for rule 4 below.
-if printf '%s' "$cmd" | grep -Eq '(^|[;&|]) *git +status\b'; then
-  touch "$marker" 2>/dev/null || true
-fi
+check_denies() {
+  local dir="$1" c_raw="$2" n_raw="$3" branch c_cmd n_cmd
+  branch="$(git -C "$dir" branch --show-current 2>/dev/null || true)"
+  c_cmd="$(expand_aliases "$dir" "$c_raw")"
+  n_cmd="$(expand_aliases "$dir" "$n_raw" | sed -E 's/git +(-C +[^ ]+ +|-c +[^ ]+ +)+/git /g')"
 
-# 1. Never skip hooks/signing on commit or push (CLAUDE.md: "never skip
-#    hooks... or bypass signing... unless the user has explicitly requested").
-#    Checked against check_cmd (alias-expanded) so `git cm` aliased to
-#    `commit --no-verify` can't hide the flag behind a name.
-if printf '%s' "$norm_cmd" | grep -Eq 'git +(commit|push)[^;&|]*--no-verify\b'; then
-  deny "CLAUDE.md: never skip hooks (--no-verify) unless explicitly requested by the user. Ask first if you believe this case warrants it."
-fi
-if printf '%s' "$norm_cmd" | grep -Eq 'git +commit[^;&|]*--no-gpg-sign\b'; then
-  deny "CLAUDE.md: never bypass commit signing (--no-gpg-sign) unless explicitly requested by the user."
-fi
-# core.hooksPath is the config-level equivalent of --no-verify: it disables
-# git's local hooks just as effectively, without ever writing that flag.
-# Checked against check_cmd (pre-flag-stripping) since norm_cmd would have
-# already erased the very -c core.hooksPath=... flag this looks for.
-if printf '%s' "$check_cmd" | grep -Eq 'core\.hooksPath' && printf '%s' "$norm_cmd" | grep -Eq 'git +(commit|push)\b'; then
-  deny "CLAUDE.md: setting core.hooksPath disables local git hooks the same way --no-verify does. Same rule applies: don't, unless the user explicitly asked for it."
-fi
-
-# 2. No direct commits to main/master (CLAUDE.md: trunk-based development:
-#    short-lived branches, not commits straight to trunk). branch is resolved
-#    from the command's actual target dir (see target_dir above), not
-#    blindly from the hook's own $PWD.
-if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
-  if printf '%s' "$norm_cmd" | grep -Eq 'git +commit\b'; then
-    deny "CLAUDE.md: trunk-based workflow. Branch off ($branch) before committing instead of committing directly to it. Create a short-lived feature/fix branch first."
+  # 1. Never skip hooks/signing on commit or push.
+  if printf '%s' "$n_cmd" | grep -Eq 'git +(commit|push)[^;&|]*--no-verify\b'; then
+    deny "CLAUDE.md: never skip hooks (--no-verify) unless explicitly requested by the user. Ask first if you believe this case warrants it."
   fi
-fi
+  if printf '%s' "$n_cmd" | grep -Eq 'git +commit[^;&|]*--no-gpg-sign\b'; then
+    deny "CLAUDE.md: never bypass commit signing (--no-gpg-sign) unless explicitly requested by the user."
+  fi
+  if printf '%s' "$c_cmd" | grep -Eq 'core\.hooksPath' && printf '%s' "$n_cmd" | grep -Eq 'git +(commit|push)\b'; then
+    deny "CLAUDE.md: setting core.hooksPath disables local git hooks the same way --no-verify does. Same rule applies: don't, unless the user explicitly asked for it."
+  fi
 
-# 3. Force-push to main/master needs explicit user confirmation, not a
-#    silently-approved hook (CLAUDE.md: hard-to-reverse + affects shared
-#    state → confirm first). The target is whatever branch the push command
-#    actually names, not just the locally checked-out branch -- pushing some
-#    other feature branch while sitting on main must not trip this.
-if printf '%s' "$cmd" | grep -Eq 'git +push\b'; then
-  push_line="$(printf '%s' "$cmd" | grep -oE 'git +push[^;&|]*')"
-  read -r -a words <<< "$push_line"
-  # A refspec's own leading "+" means force, same as --force/-f -- git's own
-  # convention for "push, no matter what's there." Missing this let
-  # `git push origin +main` force-push with no --force flag anywhere.
-  has_plus_refspec=0
-  for w in "${words[@]:2}"; do
-    case "$w" in +*) has_plus_refspec=1 ;; esac
-  done
-  is_force=0
-  if printf '%s' "$cmd" | grep -Eq -- '--force-with-lease\b|--force\b|(^| )-f( |$)'; then is_force=1; fi
-  if [ "$is_force" -eq 1 ] || [ "$has_plus_refspec" -eq 1 ]; then
-    target=""
-    remote_seen=0
-    for w in "${words[@]:2}"; do
-      case "$w" in
-        -*) continue ;;
-      esac
-      if [ "$remote_seen" -eq 0 ]; then remote_seen=1; continue; fi
-      target="${w#+}"
-      target="${target##*:}"
-      # `main:refs/heads/main` and `main:main` both mean the same destination
-      # as plain `main` -- strip the refs/heads/ prefix so a fully-qualified
-      # ref path still compares equal instead of silently missing the check.
-      target="${target#refs/heads/}"
-      break
-    done
-    [ -z "$target" ] && target="$branch"
-    if [ "$target" = "main" ] || [ "$target" = "master" ]; then
-      deny "CLAUDE.md: force-pushing $target is hard to reverse and affects shared state. Confirm explicitly with the user before running this, don't just execute it."
+  # 2. No direct commits to main/master (trunk-based development).
+  if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+    if printf '%s' "$n_cmd" | grep -Eq 'git +commit\b'; then
+      deny "CLAUDE.md: trunk-based workflow. Branch off ($branch) before committing instead of committing directly to it. Create a short-lived feature/fix branch first."
     fi
   fi
-fi
 
-# 4. Destructive, working-tree-discarding commands should follow a git
-#    status check in the same session (CLAUDE.md: "run git status before any
-#    command that could discard uncommitted work").
-if printf '%s' "$cmd" | grep -Eq 'git +reset +--hard\b|git +clean +-[a-zA-Z]*f|git +checkout +--( |$)|git +checkout +\.( |$)|git +restore\b'; then
-  if [ ! -f "$marker" ]; then
-    note "CLAUDE.md reminder: run 'git status' before a destructive command like this one ($cmd), and stash/commit anything uncommitted first."
+  # 3. Force-push to main/master needs explicit user confirmation.
+  if printf '%s' "$n_cmd" | grep -Eq 'git +push\b'; then
+    local push_src push_line has_plus_refspec is_force target remote_seen w
+    local -a words
+    push_src="$(printf '%s' "$n_cmd" | sed 's/ ## alias:.*//')"
+    push_line="$(printf '%s' "$push_src" | grep -oE 'git +push[^;&|]*')"
+    read -r -a words <<< "$push_line"
+    has_plus_refspec=0
+    for w in "${words[@]:2}"; do
+      case "$w" in +*) has_plus_refspec=1 ;; esac
+    done
+    is_force=0
+    if printf '%s' "$push_src" | grep -Eq -- '--force-with-lease\b|--force\b|(^| )-f( |$)'; then is_force=1; fi
+    if [ "$is_force" -eq 1 ] || [ "$has_plus_refspec" -eq 1 ]; then
+      target=""
+      remote_seen=0
+      for w in "${words[@]:2}"; do
+        case "$w" in -*) continue ;; esac
+        if [ "$remote_seen" -eq 0 ]; then remote_seen=1; continue; fi
+        target="${w#+}"
+        target="${target##*:}"
+        target="${target#refs/heads/}"
+        break
+      done
+      [ -z "$target" ] && target="$branch"
+      if [ "$target" = "main" ] || [ "$target" = "master" ]; then
+        deny "CLAUDE.md: force-pushing $target is hard to reverse and affects shared state. Confirm explicitly with the user before running this, don't just execute it."
+      fi
+    fi
   fi
-fi
+}
 
-# 5. Never move the working tree while another session is active there.
-#    (CLAUDE.md: "Concurrent and multi-agent work" -- never share one working
-#    directory.) File ownership does not prevent this: checkout/pull/stash
-#    move the WHOLE tree regardless of who owns which file. Added 2026-08-02
-#    after two agents and the maintainer interleaved work in one checkout.
-if printf '%s' "$cmd" | grep -Eq 'git +(checkout|switch)\b|git +pull\b|git +stash\b'; then
-  # Uncommitted work you did not create means someone else is in this tree.
-  dirty="$(git status --porcelain 2>/dev/null | head -1)"
-  if [ -n "$dirty" ] && [ ! -f "$marker" ]; then
-    note "CLAUDE.md: this working tree has uncommitted changes. If they are not yours, another session is active here -- do not move the tree. Use 'git worktree add <path> -b <branch>' instead. Run 'git status' to confirm before proceeding."
+check_notes() {
+  local dir="$1" raw="$2" n_cmd="$3" dirty
+  # Remember that a status check happened this session, for rule 4 below.
+  if printf '%s' "$n_cmd" | grep -Eq '(^|[;&|]) *git +status\b'; then
+    touch "$marker" 2>/dev/null || true
   fi
+
+  # 4. Destructive, working-tree-discarding commands should follow a git status check.
+  if printf '%s' "$n_cmd" | grep -Eq 'git +reset +--hard\b|git +clean +-[a-zA-Z]*f|git +checkout +--( |$)|git +checkout +\.( |$)|git +restore\b'; then
+    if [ ! -f "$marker" ]; then
+      note "CLAUDE.md reminder: run 'git status' before a destructive command like this one ($raw), and stash/commit anything uncommitted first."
+    fi
+  fi
+
+  # 5. Never move the working tree while another session is active there.
+  if printf '%s' "$n_cmd" | grep -Eq 'git +(checkout|switch)\b|git +pull\b|git +stash\b'; then
+    dirty="$(git -C "$dir" status --porcelain 2>/dev/null | head -1)"
+    if [ -n "$dirty" ] && [ ! -f "$marker" ]; then
+      note "CLAUDE.md: this working tree has uncommitted changes. If they are not yours, another session is active here -- do not move the tree. Use 'git worktree add <path> -b <branch>' instead. Run 'git status' to confirm before proceeding."
+    fi
+  fi
+}
+
+plan="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/git_safety_path.py" 2>/dev/null || true)"
+action="$(printf '%s' "$plan" | jq -r '.action // empty' 2>/dev/null || true)"
+
+if [ "$action" = "deny" ]; then
+  reason="$(printf '%s' "$plan" | jq -r '.reason')"
+  deny "$reason"
 fi
 
+if [ "$action" = "parsed" ] || [ "$action" = "fallback" ]; then
+  while IFS= read -r entry; do
+    c_cmd="$(printf '%s' "$entry" | jq -r '.check_cmd')"
+    n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
+    while IFS= read -r d; do
+      check_denies "$d" "$c_cmd" "$n_cmd"
+    done < <(printf '%s' "$entry" | jq -r '.dirs[]')
+  done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
+fi
+
+if [ "$action" = "parsed" ]; then
+  while IFS= read -r entry; do
+    n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
+    while IFS= read -r d; do
+      check_notes "$d" "$cmd" "$n_cmd"
+    done < <(printf '%s' "$entry" | jq -r '.dirs[]')
+  done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
+  exit 0
+fi
+
+norm_fallback="$(printf '%s' "$cmd" | sed -E 's/git +(-C +[^ ]+ +|-c +[^ ]+ +)+/git /g')"
+tdir="$(target_dir "$cmd" "$start_dir")"
+fb_dirs=()
+while IFS= read -r d; do
+  [ -n "$d" ] && fb_dirs+=("$d")
+done < <(printf '%s' "$plan" | jq -r '.fallback_dirs[]? // empty' 2>/dev/null || true)
+
+if [ "${#fb_dirs[@]}" -eq 0 ]; then
+  fb_dirs=("$tdir")
+elif [ "$tdir" != "$start_dir" ]; then
+  seen=0
+  for d in "${fb_dirs[@]}"; do
+    [ "$d" = "$tdir" ] && seen=1 && break
+  done
+  [ "$seen" -eq 0 ] && fb_dirs+=("$tdir")
+fi
+
+for d in "${fb_dirs[@]}"; do
+  check_denies "$d" "$cmd" "$norm_fallback"
+done
+
+while IFS= read -r entry; do
+  n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
+  while IFS= read -r d; do
+    check_notes "$d" "$cmd" "$n_cmd"
+  done < <(printf '%s' "$entry" | jq -r '.dirs[]')
+done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
+
+for d in "${fb_dirs[@]}"; do
+  check_notes "$d" "$cmd" "$norm_fallback"
+done
 exit 0

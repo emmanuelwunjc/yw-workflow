@@ -98,6 +98,9 @@ out="$( ( cd "$FEATURE_REPO" && jq -n --arg cmd 'git checkout -b other' '{tool_i
 ok 'printf "%s" "$out" | jq -e ".systemMessage | strings | test(\"uncommitted changes\")" >/dev/null 2>&1' "checkout in a dirty tree without prior git status emits a warning"
 rm -f "$FEATURE_REPO/dirty.txt" "${TMPDIR:-/tmp}/claude-git-status-seen-selftest-dirty"
 
+echo "=== Companion path-helper self-test ==="
+ok 'bash "$DIR/git-safety-guard-path-selftest.sh"' "companion path-helper selftest passes"
+
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
