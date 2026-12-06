@@ -8,7 +8,10 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from git_safety_lex import ComplexShellSyntaxError, read_ansic, tokenize_shell  # noqa: E402
+from git_safety_lex import (  # noqa: E402
+    ComplexShellSyntaxError, advance_logical, logical_prefix,
+    read_ansic, scan_backtick, scan_paren, tokenize_shell,
+)
 from git_safety_scan import scan_and_strip  # noqa: E402
 from git_safety_wrappers import (  # noqa: E402
     ASSIGNMENT, SHELL_PREFIXES, WRAPPER_SPECS, env_opt, skip_builtin_prefix,
@@ -23,6 +26,21 @@ def _normalize_for_git(text: str) -> str:
     while i < n:
         if text.startswith("\\\n", i):
             i += 2
+            continue
+        p2 = logical_prefix(text, i, 2)
+        if p2 == "$(" or (not in_dq and p2 in ("<(", ">(")):
+            try:
+                body, nxt = scan_paren(text, advance_logical(text, i, 2))
+                out.append(f"{p2}{_normalize_for_git(body)})")
+                i = nxt
+            except ComplexShellSyntaxError:
+                out.append(p2)
+                in_dq = False
+                i = advance_logical(text, i, 2)
+        elif text[i] == "`":
+            bt_body, nxt, closed, _ = scan_backtick(text, i + 1, in_dquote=in_dq)
+            out.append(f"`{_normalize_for_git(bt_body)}{'`' if closed else ''}")
+            i = nxt
         elif in_dq:
             if text[i] == "\\" and i + 1 < n:
                 c = text[i + 1]
@@ -34,8 +52,8 @@ def _normalize_for_git(text: str) -> str:
             else:
                 out.append(text[i])
                 i += 1
-        elif text.startswith("$'", i):
-            s, i, _ = read_ansic(text, i + 2)
+        elif p2 == "$'":
+            s, i, _ = read_ansic(text, advance_logical(text, i, 2))
             out.append(s)
         elif text[i] == "'":
             end = text.find("'", i + 1)
@@ -85,6 +103,14 @@ def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
         base = os.path.basename(w)
         if w in SHELL_PREFIXES or base in SHELL_PREFIXES or ASSIGNMENT.match(w):
             i += 1
+        elif base == "function":
+            i += 1
+            if i < n:
+                i += 1
+            if i < n and words[i] == "()":
+                i += 1
+            if i < n and words[i] in ("{", "("):
+                i += 1
         elif base == "coproc":
             i += 1
             if i + 1 < n and words[i + 1] in ("{", "(", "if", "while", "until", "for", "select", "case"):
@@ -136,3 +162,52 @@ def unwrap_command(words: list[str], cwd: str | None, cwd_why: str):
         else:
             break
     return words[i:], cwd, cwd_why
+
+
+def cd_target(name: str, args: list[str], cwd: str | None, cwd_why: str):
+    """Resolve cd/pushd/popd into (new_cwd, reason_if_none)."""
+    if name == "popd":
+        return None, "`popd` leaves the shell in an unknown directory"
+    if name == "cd":
+        rest, past_dd = [], False
+        for a in args:
+            if not past_dd and a == "--":
+                past_dd = True
+            elif not past_dd and len(a) >= 2 and a[0] == "-" and set(a[1:]) <= {"L", "P", "e", "@"}:
+                continue
+            else:
+                rest.append(a)
+        if len(rest) != 1:
+            return None, "cannot resolve `cd` with missing or extra arguments"
+        return resolve_dir(rest[0], cwd)
+    rest, past_dd = [], False
+    for a in args:
+        if not past_dd and a == "--":
+            past_dd = True
+        elif not past_dd and a == "-n":
+            return cwd, cwd_why
+        else:
+            rest.append(a)
+    if len(rest) != 1 or rest[0].startswith("+") or (rest[0].startswith("-") and rest[0][1:].isdigit()):
+        return None, "cannot resolve `pushd` target"
+    return resolve_dir(rest[0], cwd)
+
+
+def shell_c_script(args: list[str]):
+    """Return the script string passed to bash/sh/zsh -c, or None."""
+    i, saw_c = 0, False
+    while i < len(args):
+        a = args[i]
+        if a in ("--", "-"):
+            i += 1
+            break
+        if not a.startswith(("-", "+")) or a == "+":
+            break
+        is_short = not a.startswith("--") and len(a) >= 2
+        if a[0] == "-" and is_short and "c" in a[1:]:
+            saw_c = True
+        if a in ("--rcfile", "--init-file") or (is_short and a[-1] in "oO"):
+            i += 2
+            continue
+        i += 1
+    return args[i] if (saw_c and i < len(args)) else None

@@ -274,6 +274,7 @@ out="$(GIT_SAFETY_PYTHON=/usr/bin/false run_hook 'echo hi' "$FEATURE_REPO")"
 ok 'denied "$out"' "parser failure fails closed"
 
 bash "$DIR/git-safety-guard-parser-selftest.sh" || fail=$((fail+1))
+bash "$DIR/git-safety-guard-r7-selftest.sh" || fail=$((fail+1))
 
 echo
 echo "RESULT: $pass passed, $fail failed"
