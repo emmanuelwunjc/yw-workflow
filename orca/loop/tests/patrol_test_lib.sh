@@ -2,7 +2,7 @@
 # Shared fake-CLI test harness for test-patrol.sh and test-patrol-core.sh.
 # Sourced with HERE set to the orca/loop directory.
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/home" "$T/ws"
+mkdir -p "$T/bin" "$T/home" "$T/ws" "$T/term"
 echo '{"name": "Test Bot"}' > "$T/home/bot.json"
 export BOT_HOME="$T/home"
 export PATROL_NOW="2026-12-01T12:00:00Z"
@@ -37,6 +37,28 @@ case "$1 $2" in
   "bot item")
     [ "$3" = "list" ] || { echo "MUTATION: orca $*" >&2; exit 99; }
     if [[ " $* " == *" --cursor c2 "* ]]; then cat "$T/items2.json"; else cat "$T/items.json"; fi ;;
+  "terminal read")  # read-only: one canned reply per handle in $T/term/<handle>.json (a missing file fails)
+    h=""; for a in "$@"; do [ "$p" = "--terminal" ] && h=$a; p=$a; done
+    [[ " $* " == *" --limit 40 "* ]] && f="$T/term/$h.limit.json" || f="$T/term/$h.json"
+    [ -n "${TERM_SLEEP:-}" ] && sleep "$TERM_SLEEP"
+    [ -f "$f" ] && cat "$f" || { echo "no terminal $h" >&2; exit 1; } ;;
+  "agent launch")
+    [ "${ALLOW_FAILOVER_MUTATIONS:-0}" = 1 ] || { echo "MUTATION: orca $*" >&2; exit 99; }
+    [ -n "${LAUNCH_FAIL:-}" ] && { echo "launch failed" >&2; exit 1; }
+    [ -f "$T/launch.json" ] && cat "$T/launch.json" || echo '{"result":{"launch":{"outcome":{"kind":"terminal","handle":"term_new"}}}}' ;;
+  "terminal close"|"terminal send")
+    [ "${ALLOW_FAILOVER_MUTATIONS:-0}" = 1 ] || { echo "MUTATION: orca $*" >&2; exit 99; }
+    echo '{"ok":true,"result":{}}' ;;
+  "orchestration worker-stop")
+    [ "${ALLOW_FAILOVER_MUTATIONS:-0}" = 1 ] || { echo "MUTATION: orca $*" >&2; exit 99; }
+    echo '{"ok":true,"result":{"processAction":"closed_agent_terminal"}}' ;;
+  "orchestration worker-show")
+    [ "${ALLOW_FAILOVER_MUTATIONS:-0}" = 1 ] || { echo "MUTATION: orca $*" >&2; exit 99; }
+    [ -f "$T/worker-show.json" ] && cat "$T/worker-show.json" || echo '{"ok":true,"result":{}}' ;;
+  "orchestration worker-start")
+    [ "${ALLOW_FAILOVER_MUTATIONS:-0}" = 1 ] || { echo "MUTATION: orca $*" >&2; exit 99; }
+    [ -n "${START_FAIL:-}" ] && { echo "worker-start error" >&2; exit 1; }
+    echo "dispatchId=${NEXT_DISPATCH:-d_new} workspace=id::$T/ws/w1" ;;
   *) echo "MUTATION/UNKNOWN: orca $*" >&2; exit 99 ;;
 esac
 FAKE
@@ -54,6 +76,7 @@ case "$1 $2" in
   "issue view") cat "$T/issue-view.json" ;;
   "api graphql") cat "$T/gql.json" ;;
   "api repos/"*)
+    if [[ " $* " == *".files"* ]]; then echo "[]"; exit 0; fi
     case "$2" in
       *compare/h0...h1*) echo "[$(c h1 '"h0"')]" ;;
       *compare/hM...h1m*) echo "[$(c m1 '"m0"'),$(c h1m '"hM","m1"')]" ;;
@@ -81,7 +104,7 @@ check() {
 
 reset_healthy() {
   : > "$T/orca.log"; : > "$T/gh.log"
-  unset ORCA_FAIL GH_FAIL ORCA_SLEEP GH_SLEEP NO_GH_ALLOWED
+  unset ORCA_FAIL GH_FAIL ORCA_SLEEP GH_SLEEP NO_GH_ALLOWED TERM_SLEEP; rm -f "$T"/term/*
   cat > "$T/ps.json" <<JSON
 {"result": {"truncated": false, "worktrees": [
   {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
