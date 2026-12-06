@@ -337,6 +337,10 @@ function, or line number, it belongs in Agent-facing specifics instead.
        README, or style guide)? Round 1 only: is the premise sound? Should
        this exist at all? Can each self-check this change adds or touches
        fail?
+    10. Does each command in the change or its smoke test that changes state
+        outside the repo (such as a registry, cloud resource, or app config)
+        name its undo command, and was the undo run once? A missing undo is
+        BLOCKING.
 
     Start with one decision line: BLOCK n if you found a blocking finding,
     else REVIEW n if a call only a person can make is open, else PASS.
