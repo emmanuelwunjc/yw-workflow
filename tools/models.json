@@ -11,6 +11,9 @@
     "subagent",
     "automation"
   ],
+  "failover_presets": {
+    "claude": "agy-week"
+  },
   "efforts": [
     "low",
     "medium",

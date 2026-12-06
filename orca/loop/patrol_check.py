@@ -17,7 +17,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import patrol_gh  # noqa: E402
+import patrol_gh, patrol_quota  # noqa: E402
 
 DEFAULT_HOLD_LABELS = {"on-hold", "deferred", "needs-owner", "blocked"}
 REVIEW_PR_RE = re.compile(r"\b(?:review(?: of)?|fix round of) pr #?(\d+)\b", re.I)
@@ -198,7 +198,8 @@ def item_targets(item, default_repo="", project_name=""):
 
 def item_has_working_agent(item, idx, default_repo="", project_name=""):
     issues, prs, ambig = item_targets(item, default_repo, project_name)
-    if (any(n in idx["working_issues"] for tr, n, _ in issues if not default_repo or tr == default_repo)
+    if (item.get("number") in idx.get("quota_items", ())
+            or any(n in idx["working_issues"] for tr, n, _ in issues if not default_repo or tr == default_repo)
             or any(n in idx["working_prs"] for tr, n, _ in prs if not default_repo or tr == default_repo)
             or any(n in idx["working_issues"] or n in idx["working_prs"] for _, n in ambig)):
         return True
@@ -280,9 +281,10 @@ def main(argv):
                 os.environ[env] = getattr(args, attr)
         now_ts = parse_ts(args.now or os.environ.get("PATROL_NOW")) or time.time()
         timeout_secs = int(os.environ.get("PATROL_CALL_SECS") or os.environ.get("LOOP_CALL_SECS") or "20")
-        idx = index_worktrees(read_worktrees(timeout_secs))
-        items = read_bot_items(resolve_bot_name(args.bot), timeout_secs)
-        findings = run_core_bot(args, items, idx, now_ts) if args.no_github else patrol_gh.run_dev_loop(
+        worktrees = read_worktrees(timeout_secs)
+        idx, items = index_worktrees(worktrees), read_bot_items(resolve_bot_name(args.bot), timeout_secs)
+        findings = patrol_quota.claim(patrol_quota.scan(worktrees, timeout_secs), items, idx)
+        findings += run_core_bot(args, items, idx, now_ts) if args.no_github else patrol_gh.run_dev_loop(
             args, items, idx, now_ts, timeout_secs, globals())
     except PrecheckError as exc:
         print(f"PRECHECK ERROR: {exc}")

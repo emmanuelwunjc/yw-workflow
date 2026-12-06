@@ -1,0 +1,144 @@
+#!/bin/bash
+# Offline tests for in-place failover helper (orca/loop/failover.py). Zero network.
+# Usage: bash test-failover.sh
+set -u
+TESTS=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd "$TESTS/.." && pwd)
+# shellcheck source=patrol_test_lib.sh
+. "$TESTS/patrol_test_lib.sh"
+
+export ALLOW_FAILOVER_MUTATIONS=1
+export HOME="$T/user-home"
+export SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=60
+mkdir -p "$HOME" "$T/home/locks"
+
+# Real git worktree for git status/branch/log checks
+W="$T/ws/w1"
+mkdir -p "$W"
+git -C "$W" init -q -b feat/w1
+git -C "$W" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit --allow-empty -qm "initial commit"
+echo "uncommitted work" > "$W/wip.txt"
+
+setup_failover_env() {
+  : > "$T/orca.log"
+  rm -rf "$T/home/locks" "$T/home/failover" "$T/home/closing" "$T/home/logs" "$T"/term/* "$T/launch.json" "$T/worker-show.json"
+  mkdir -p "$T/home/locks"
+  echo '{"preset": "claude"}' > "$HOME/.yw-models.json"
+  cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$W", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "agents": [{"agentType": "claude", "state": "done", "address": "term_old", "dispatchId": "d_old",
+               "taskTitle": "Finish #10", "prompt": "Work #10", "lastAssistantMessage": "Stopped at limit"}]}
+]}}
+JSON
+  cat > "$T/worker-show.json" <<'JSON'
+{"ok": true, "result": {"dispatch": {"spec": "Original spec for ticket #10"}}}
+JSON
+  cat > "$T/term/term_new.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_new", "source": "screen", "status": "running", "tail": ["> "]}}}
+JSON
+}
+
+# 1. End-to-end failover: flip config first, capture git state, settle old, relaunch, retry Enter, log UTC+ET
+setup_failover_env
+# Simulate brief initially unsent, then sent after Enter retry
+cat > "$T/bin/orca" <<'FAKE'
+#!/bin/bash
+echo "$*" >> "$T/orca.log"
+case "$1 $2" in
+  "worktree ps") cat "$T/ps.json" ;;
+  "orchestration worker-show")
+    if [[ " $* " == *" d_old "* ]]; then cat "$T/worker-show.json"; else echo '{"ok":true,"result":{}}'; fi ;;
+  "orchestration worker-stop") echo '{"ok":true,"result":{"processAction":"closed_agent_terminal"}}' ;;
+  "terminal close") echo '{"ok":true,"result":{}}' ;;
+  "agent launch")
+    # Record active worker config at launch time to verify failover flipped ~/.yw-models.json first
+    cat "$HOME/.yw-models.json" > "$T/models-at-launch.json"
+    [ -f "$T/launch.json" ] && cat "$T/launch.json" || echo '{"result":{"launch":{"outcome":{"kind":"terminal","handle":"term_new"}}}}' ;;
+  "orchestration worker-start") echo "dispatchId=d_new workspace=id::$T/ws/w1" ;;
+  "terminal read")
+    c=$(grep -c '^terminal read ' "$T/orca.log")
+    if [ "${FORCE_UNSENT:-0}" = 1 ] || [ "$c" -eq 1 ]; then
+      echo '{"result":{"terminal":{"handle":"term_new","source":"screen","status":"running","tail":["> RESUME: continue"]}}}'
+    else
+      echo '{"result":{"terminal":{"handle":"term_new","source":"screen","status":"running","tail":["> "]}}}'
+    fi ;;
+  "terminal send") echo '{"ok":true,"result":{}}' ;;
+  *) echo "UNKNOWN: orca $*" >&2; exit 99 ;;
+esac
+FAKE
+chmod +x "$T/bin/orca"
+
+out=$(python3 -I "$HERE/failover.py" --worktree "$W" --item 10 2>&1); rc=$?
+check "failover exits 0" "$rc" "0"
+check "failover prints dispatchId and terminal" "$(grep -c '^dispatchId=d_new$' <<<"$out"):$(grep -c '^terminal=term_new$' <<<"$out")" "1:1"
+check "failover retries Enter when brief initially unsent" "$(grep -c '^brief: unsent in term_new, sent Enter again (1)$' <<<"$out"):$(grep -c '^brief: sent$' <<<"$out")" "1:1"
+check "config flipped to antigravity BEFORE agent launch" \
+  "$(jq -r '.overrides.worker.agent' "$T/models-at-launch.json")" "antigravity"
+check "agent launch uses flags from yw_models.py (no hardcoded claude)" \
+  "$(grep -c '^agent launch --worktree path:'"$W"' --agent antigravity ' "$T/orca.log")" "1"
+check "old terminal closed individually (never --all)" \
+  "$(grep -c '^terminal close --terminal term_old --json$' "$T/orca.log"):$(grep -c -- '--all' "$T/orca.log")" "1:0"
+check "worker-stop settled old dispatch" "$(grep -c '^orchestration worker-stop --dispatch d_old --json$' "$T/orca.log")" "1"
+check "worker-start used --spec-file and --item 10" \
+  "$(grep -c '^orchestration worker-start --terminal term_new --spec-file .*w1\.txt --item 10$' "$T/orca.log")" "1"
+spec_txt=$(cat "$T/home/failover/w1.txt")
+check "resume spec captures branch, dirty file, prior spec, and BOT_HOME rules" \
+  "$(grep -c 'Branch: feat/w1' <<<"$spec_txt"):$(grep -c 'wip.txt' <<<"$spec_txt"):$(grep -c 'Original spec for ticket #10' <<<"$spec_txt"):$(grep -c 'Stopped at limit' <<<"$spec_txt")" "1:1:1:1"
+check "close_done watcher registered" "$([ -f "$T/home/closing/d_new" ] && echo 1 || echo 0)" "1"
+check "failover.log records UTC and ET timestamps" \
+  "$(grep -cE 'Z [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (EST|EDT) path=.* item=10 old=term_old new=term_new dispatch=d_new brief=sent' "$T/home/logs/failover.log")" "1"
+check "lock released after completion" "$([ -d "$T/home/locks/failover-w1" ] && echo held || echo free)" "free"
+
+# 2. Idempotency: non-Claude agent already working -> ALREADY_RELAUNCHED, zero mutations
+rm -f "$T/home/closing/"*
+: > "$T/orca.log"
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$W", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "agents": [{"agentType": "antigravity", "state": "working", "address": "term_new", "dispatchId": "d_new"}]}
+]}}
+JSON
+out_idem=$(python3 -I "$HERE/failover.py" --worktree "$W" 2>&1); rc_idem=$?
+check "ALREADY_RELAUNCHED exits 0 with zero mutations" \
+  "$rc_idem:$out_idem:$(grep -cE '^(agent launch|terminal close|orchestration worker-(stop|start))' "$T/orca.log")" "0:ALREADY_RELAUNCHED:0"
+
+# 3. Per-worktree lock busy -> exits 1
+setup_failover_env
+mkdir -p "$T/home/locks/failover-w1"
+out_busy=$(python3 -I "$HERE/failover.py" --worktree "$W" 2>&1); rc_busy=$?
+check "fresh lock blocks concurrent failover" "$rc_busy:$(grep -c 'BUSY:' <<<"$out_busy")" "1:1"
+rmdir "$T/home/locks/failover-w1"
+
+# 4. Brief remains unsent -> exit 3
+setup_failover_env
+out_unsent=$(FORCE_UNSENT=1 SUBMIT_TRIES=1 python3 -I "$HERE/failover.py" --worktree "$W" 2>&1); rc_unsent=$?
+check "unsent brief exits 3" "$rc_unsent:$(grep -c '^brief: unsent$' <<<"$out_unsent")" "3:1"
+
+# 5. Launch returns non-terminal -> exit 1 and keeps resume spec intact; rerun reuses spec
+setup_failover_env
+echo '{"result":{"launch":{"outcome":{"kind":"chat","handle":"chat_1"}}}}' > "$T/launch.json"
+out_chat=$(python3 -I "$HERE/failover.py" --worktree "$W" 2>&1); rc_chat=$?
+check "non-terminal launch fails cleanly and preserves spec" \
+  "$rc_chat:$([ -s "$T/home/failover/w1.txt" ] && echo 1 || echo 0)" "1:1"
+
+# 6. Rerun after step 5/6 failure (old terminal gone, existing resume spec preserved)
+rm -f "$T/launch.json"
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$W", "branch": "refs/heads/feat/w1", "displayName": "W1", "agents": []}
+]}}
+JSON
+out_rerun=$(python3 -I "$HERE/failover.py" --worktree "$W" --item 10 2>&1); rc_rerun=$?
+check "rerun after failed launch succeeds and preserves original task" \
+  "$rc_rerun:$(grep -c 'Original spec for ticket #10' "$T/home/failover/w1.txt")" "0:1"
+
+# 7. Stock macOS /usr/bin/python3 -I compatibility
+if [ -x /usr/bin/python3 ]; then
+  setup_failover_env
+  out_sys=$(/usr/bin/python3 -I "$HERE/failover.py" --worktree "$W" --item 10 2>&1); rc_sys=$?
+  check "/usr/bin/python3 -I failover.py exits 0" "$rc_sys:$(grep -c '^brief: sent$' <<<"$out_sys")" "0:1"
+fi
+
+[ $fail = 0 ] && echo "test-failover ok"
+exit $fail

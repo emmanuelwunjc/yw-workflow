@@ -145,6 +145,24 @@ def resolve(catalog=None, state=None, today=None):
     }
 
 
+def failover_spec(catalog, effective, role):
+    """Spec to run `role` on after its current agent hits a usage limit, or None."""
+    current = effective["roles"][role]
+    target = (catalog.get("failover_presets") or {}).get(current["agent"])
+    if not target:
+        return None
+    spec = validate_role(catalog["presets"][target]["roles"][role], role, catalog.get("efforts") or None)
+    return None if spec == current else spec
+
+
+def apply_failover(catalog, state, role):
+    """Set overrides[role] to the failover spec. Returns it, or None when nothing applies."""
+    spec = failover_spec(catalog, resolve(catalog, state), role)
+    if spec is not None:
+        state["overrides"] = dict(state.get("overrides") or {}, **{role: spec})
+    return spec
+
+
 def load_effective(home=None, today=None, strict=False):
     catalog = load_catalog()
     try:
