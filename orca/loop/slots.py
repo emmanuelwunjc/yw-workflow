@@ -62,7 +62,11 @@ def live(worktrees, taken):
 
 def dead(worktrees, taken, own):
     # Prints a DEAD line per dead branch. Returns the tickets with no held branch: they free their slot.
+    # A branch whose Claude terminal stopped at a usage limit prints QUOTA_LIMIT, not DEAD, and stays held:
+    # it may hold work nobody pushed, so the sweep must not delete it. failover.py moves it to the next agent.
+    import patrol_quota
     held_tickets = set(own)
+    stopped = {s["branch"] for s in patrol_quota.scan(worktrees) if not s["review"] and s["branch"] in taken}
     for b, n in taken.items():
         on_branch = [w for w in worktrees if (w.get("branch") or "").removeprefix("refs/heads/") == b]
         held = any(w.get("terminalVerdict") == "live" for w in on_branch) or any(
@@ -70,7 +74,10 @@ def dead(worktrees, taken, own):
             for w in worktrees for a in w.get("agents") or [])
         locked = any(os.path.exists(lk) and time.time() - os.path.getmtime(lk) < LOCK_SECS
                      for lk in (os.path.join(d, n) for d in LOCK_DIRS))
-        if held or n in own or locked:
+        if b in stopped:
+            held_tickets.add(n)
+            print(f"QUOTA_LIMIT: #{n} {b} (Claude stopped at a usage limit, run failover.py)")
+        elif held or n in own or locked:
             held_tickets.add(n)
         else:
             print(f"DEAD: #{n} {b}")

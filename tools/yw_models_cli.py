@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI for yw-models: show, use, set, tier, reset, and flags.
+"""CLI for yw-models: show, use, set, tier, reset, flags, and failover.
 
 Usage:
   yw-models show [--json]
@@ -8,6 +8,7 @@ Usage:
   yw-models tier <role> <effort|-> [--no-automations] [--dry-run]
   yw-models reset [role] [--no-automations] [--dry-run]
   yw-models flags <role>
+  yw-models failover <role> [--dry-run]
 """
 import datetime
 import json
@@ -338,6 +339,26 @@ def cmd_set(args):
     return _apply_role_side_effects(role, updated_eff, apply_auto=apply_auto, dry_run=dry_run)
 
 
+def cmd_failover(args):
+    dry_run = "--dry-run" in args
+    pos = [a for a in args if a != "--dry-run"]
+    if len(pos) != 1:
+        sys.exit("usage: yw-models failover <role> [--dry-run]")
+    role, catalog = pos[0], yw_models.load_catalog()
+    if role not in catalog["roles"]:
+        sys.exit("unknown role: %s (expected one of: %s)" % (role, ", ".join(catalog["roles"])))
+    effective = yw_models.load_effective()
+    state = _load_mutable_state(catalog, effective)
+    spec = yw_models.apply_failover(catalog, state, role)
+    if spec is None:
+        print("Failover %s: already on %s, nothing to change." % (role, effective["roles"][role]["agent"]))
+        return 0
+    if not dry_run:
+        yw_models.save_state(state)
+    print("%sFailover %s -> %s." % ("[dry-run] Would run " if dry_run else "", role, yw_models.format_short(spec)))
+    return _apply_role_side_effects(role, yw_models.resolve(catalog, state), dry_run=dry_run)
+
+
 def cmd_tier(args):
     apply_auto, dry_run, pos, i = True, False, [], 0
     while i < len(args):
@@ -470,6 +491,7 @@ def main(argv=None):
         "tier": cmd_tier,
         "reset": cmd_reset,
         "flags": cmd_flags,
+        "failover": cmd_failover,
     }
     if argv[0] not in handlers:
         sys.exit("unknown command: %s\n%s" % (argv[0], __doc__.strip()))
