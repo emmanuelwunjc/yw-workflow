@@ -168,12 +168,25 @@ def _print_table(effective):
         header += " (until %s, then %s)" % (effective["until"], effective["previous_preset"])
     print(header)
     print()
-    print("%-13s %-13s %-16s %-8s %-10s" % ("ROLE", "AGENT", "MODEL", "EFFORT", "SURFACE"))
-    for name in effective["role_order"]:
-        role = effective["roles"][name]
-        mark = " *" if name in effective["overrides"] else ""
-        print("%-13s %-13s %-16s %-8s %-10s%s" % (
-            name, role["agent"], role["model"], role["effort"] or "-", role["surface"], mark))
+    headers = ("ROLE", "AGENT", "MODEL", "EFFORT", "SURFACE", "QUOTA")
+    rows = [
+        (
+            name,
+            role["agent"],
+            role["model"],
+            role["effort"] or "-",
+            role["surface"],
+            yw_models.role_quota(role, effective),
+        )
+        for name in effective["role_order"]
+        for role in (effective["roles"][name],)
+    ]
+    widths = [max(len(headers[i]), *(len(r[i]) for r in rows)) + 2 for i in range(5)]
+    fmt = " ".join("%%-%ds" % (w - 1) for w in widths) + " %s%s"
+    print(fmt % (*headers, ""))
+    for row in rows:
+        mark = " *" if row[0] in effective["overrides"] else ""
+        print(fmt % (*row, mark))
     if effective["bots"] and "bot" not in effective["overrides"]:
         print("\nBot exceptions:")
         for name, spec in effective["bots"].items():
@@ -183,9 +196,10 @@ def _print_table(effective):
         for name in effective["subagent_types"]:
             print("  %s: %s" % (name, yw_models.format_short(yw_models.subagent_spec(effective, name))))
     print("\nPresets:")
+    preset_w = max(10, *(len(n) for n in effective["presets"]))
     for name, desc in effective["presets"].items():
         marker = "*" if name == effective["preset"] else " "
-        print("  %s %-10s %s" % (marker, name, desc))
+        print("  %s %-*s %s" % (marker, preset_w, name, desc))
 
 
 def cmd_show(args):
@@ -193,7 +207,12 @@ def cmd_show(args):
         sys.exit("usage: yw-models show [--json]")
     effective = yw_models.load_effective()
     if args == ["--json"]:
-        print(json.dumps(effective, indent=2))
+        payload = dict(effective)
+        payload["roles"] = {
+            name: dict(spec, quota=yw_models.role_quota(spec, effective))
+            for name, spec in effective["roles"].items()
+        }
+        print(json.dumps(payload, indent=2))
     else:
         _print_table(effective)
     return 0

@@ -69,9 +69,20 @@ check("PLANNER_RESPONSE without model uses payload model_name: 300k winds down",
 # Direct window() and _load_agy_catalog_info() checks with env isolation.
 _, _cfg = _hook.settings()
 for agy_model in ("gemini-flash-worker-agy", "gemini-2.5-flash",
-                  "antigravity-worker", "Gemini 4 Flash (High)"):
+                  "antigravity-worker", "Gemini 4 Flash (High)",
+                  "Claude Opus 5.5 (High)", "Claude Sonnet 5.5 (High)",
+                  "claude-opus-5-5-high", "claude-sonnet-5-5-high"):
     check("window(settings, %r) resolves to 1M" % agy_model,
           _hook.window(_cfg, agy_model), 1_000_000)
+_, _disp_to_id = _hook._load_agy_catalog_info()
+check("display_to_id maps Claude Opus 5.5 (High) to claude-opus-5-5-high",
+      _disp_to_id.get("Claude Opus 5.5 (High)"), "claude-opus-5-5-high")
+check("display_to_id maps Claude Sonnet 5.5 (High) to claude-sonnet-5-5-high",
+      _disp_to_id.get("Claude Sonnet 5.5 (High)"), "claude-sonnet-5-5-high")
+check("user windows override for claude-opus applies to claude-opus-5-5 and Claude Opus 5.5 (High)",
+      _hook.window({"windows": {"claude-opus": 200_000}}, "claude-opus-5-5") == 200_000
+      and _hook.window({"windows": {"claude-opus": 200_000}}, "Claude Opus 5.5 (High)") == 200_000,
+      True)
 check("window(DEFAULTS, 'gemini-flash-worker-agy') resolves to 1M",
       _hook.window(_hook.DEFAULTS, "gemini-flash-worker-agy"), 1_000_000)
 for unk_model in ("unknown-agy-model", "gpt-x"):

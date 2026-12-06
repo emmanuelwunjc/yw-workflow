@@ -34,6 +34,8 @@ PLAN = "--model opus --surface terminal"
 AGY = "--model gemini-4-neon --effort high --surface terminal"
 AGY_HYDRO = "--model gemini-4-hydrogen --effort high --surface terminal"
 AGY_ORCH = "--model gemini-pro-orchestrator-neon"
+AGY_CLAUDE_OPUS = "--model claude-opus-5-5-high --surface terminal"
+AGY_CLAUDE_SONNET = "--model claude-sonnet-5-5-high --surface terminal"
 
 BASH = [
     # (name, expected exit, command)
@@ -114,6 +116,7 @@ BASH = [
     ("other agent blocked under claude preset", BLOCK, "orca worktree create --name x --agent codex"),
     ("wrong agent with matching model and surface", BLOCK, "orca worktree create --name w-1 --agent codex " + OK),
     ("antigravity blocked under claude preset", BLOCK, CREATE_AGY % ("x", AGY)),
+    ("antigravity claude-sonnet-5-5-high blocked under claude preset", BLOCK, CREATE_AGY % ("x", AGY_CLAUDE_SONNET)),
     ("agent in a variable", BLOCK, 'orca worktree create --name x --agent "$A"'),
     ("flags inside the prompt do not count", BLOCK,
      CREATE % ("x", '--prompt "use --model sonnet --surface terminal"')),
@@ -195,6 +198,36 @@ AGY_BASH = [
      'orca automations create --name n --bot "Repo Bot" --model sonnet'),
 ]
 
+AGY_CLAUDE_BASH = [
+    ("worker on claude-sonnet-5-5-high", ALLOW, CREATE_AGY % ("w-1", AGY_CLAUDE_SONNET)),
+    ("worker on claude-opus-5-5-high blocked", BLOCK, CREATE_AGY % ("w-1", AGY_CLAUDE_OPUS)),
+    ("worker on gemini blocked in agy-claude", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO)),
+    ("worker on claude route blocked in agy-claude", BLOCK, CREATE % ("w-1", OK)),
+    ("wrong agent with matching agy-claude flags", BLOCK, "orca worktree create --name w-1 --agent claude " + AGY_CLAUDE_SONNET),
+    ("plan on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("plan-1", AGY_CLAUDE_OPUS)),
+    ("plan on claude-sonnet-5-5-high blocked", BLOCK, CREATE_AGY % ("plan-1", AGY_CLAUDE_SONNET)),
+    ("plan on claude route blocked in agy-claude", BLOCK, CREATE % ("plan-1", PLAN)),
+    ("orchestrator on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("orchestrator-1", AGY_CLAUDE_OPUS)),
+    ("cli on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("cli-1", AGY_CLAUDE_OPUS)),
+    ("grill on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("grill-1", AGY_CLAUDE_OPUS)),
+    ("review on claude-sonnet-5-5-high", ALLOW, CREATE_AGY % ("review-1", AGY_CLAUDE_SONNET)),
+    ("loop on claude-sonnet-5-5-high", ALLOW, CREATE_AGY % ("loop-1", AGY_CLAUDE_SONNET)),
+    ("launch worker on claude-sonnet-5-5-high", ALLOW, "orca agent launch --agent antigravity " + AGY_CLAUDE_SONNET),
+    ("launch worker on claude route blocked", BLOCK, "orca agent launch --agent claude " + OK),
+    ("worker-start without terminal blocked", BLOCK,
+     "orca orchestration worker-start --agent antigravity --model claude-sonnet-5-5-high --spec x"),
+    ("repo automation on claude-opus-5-5-high allowed", ALLOW,
+     "orca automations edit bot-1 --agent antigravity --model claude-opus-5-5-high"),
+    ("repo automation --agent bot allowed", ALLOW,
+     "orca automations edit bot-1 --agent bot"),
+    ("repo automation on claude route blocked", BLOCK,
+     "orca automations edit bot-1 --agent claude --model opus"),
+    ("create repo automation on claude-opus-5-5-high allowed", ALLOW,
+     'orca automations create --name n --bot "Repo Bot" --agent antigravity --model claude-opus-5-5-high'),
+    ("create repo automation on sonnet blocked", BLOCK,
+     'orca automations create --name n --bot "Repo Bot" --model sonnet'),
+]
+
 SYNTHETIC_BOT_EXCEPTION_BASH = [
     ("repo automation on agy", ALLOW,
      "orca automations edit bot-1 --agent antigravity --model gemini-4-neon --effort high"),
@@ -244,6 +277,36 @@ SYNTHETIC_BOT_EXCEPTION_BASH = [
      "orca automations create --name n --bot bot-boss-id --model opus --prompt p"),
     ("create repo automation on agy allowed", ALLOW,
      'orca automations create --name n --bot "Repo Bot" --agent antigravity --model gemini-4-neon --effort high'),
+    ("create repo automation on sonnet blocked", BLOCK,
+     'orca automations create --name n --bot "Repo Bot" --model sonnet'),
+]
+
+AGY_CLAUDE_BASH = [
+    ("worker on claude-sonnet-5-5-high", ALLOW, CREATE_AGY % ("w-1", AGY_CLAUDE_SONNET)),
+    ("worker on claude-opus-5-5-high blocked", BLOCK, CREATE_AGY % ("w-1", AGY_CLAUDE_OPUS)),
+    ("worker on gemini blocked in agy-claude", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO)),
+    ("worker on claude route blocked in agy-claude", BLOCK, CREATE % ("w-1", OK)),
+    ("wrong agent with matching agy-claude flags", BLOCK, "orca worktree create --name w-1 --agent claude " + AGY_CLAUDE_SONNET),
+    ("plan on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("plan-1", AGY_CLAUDE_OPUS)),
+    ("plan on claude-sonnet-5-5-high blocked", BLOCK, CREATE_AGY % ("plan-1", AGY_CLAUDE_SONNET)),
+    ("plan on claude route blocked in agy-claude", BLOCK, CREATE % ("plan-1", PLAN)),
+    ("orchestrator on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("orchestrator-1", AGY_CLAUDE_OPUS)),
+    ("cli on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("cli-1", AGY_CLAUDE_OPUS)),
+    ("grill on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("grill-1", AGY_CLAUDE_OPUS)),
+    ("review on claude-sonnet-5-5-high", ALLOW, CREATE_AGY % ("review-1", AGY_CLAUDE_SONNET)),
+    ("loop on claude-sonnet-5-5-high", ALLOW, CREATE_AGY % ("loop-1", AGY_CLAUDE_SONNET)),
+    ("launch worker on claude-sonnet-5-5-high", ALLOW, "orca agent launch --agent antigravity " + AGY_CLAUDE_SONNET),
+    ("launch worker on claude route blocked", BLOCK, "orca agent launch --agent claude " + OK),
+    ("worker-start without terminal blocked", BLOCK,
+     "orca orchestration worker-start --agent antigravity --model claude-sonnet-5-5-high --spec x"),
+    ("repo automation on claude-opus-5-5-high allowed", ALLOW,
+     "orca automations edit bot-1 --agent antigravity --model claude-opus-5-5-high"),
+    ("repo automation --agent bot allowed", ALLOW,
+     "orca automations edit bot-1 --agent bot"),
+    ("repo automation on claude route blocked", BLOCK,
+     "orca automations edit bot-1 --agent claude --model opus"),
+    ("create repo automation on claude-opus-5-5-high allowed", ALLOW,
+     'orca automations create --name n --bot "Repo Bot" --agent antigravity --model claude-opus-5-5-high'),
     ("create repo automation on sonnet blocked", BLOCK,
      'orca automations create --name n --bot "Repo Bot" --model sonnet'),
 ]
@@ -382,6 +445,42 @@ def main():
             if '"model": "%s"' % model not in got.stdout:
                 failures.append("agy-week, agent %s: want %s got %s" % (kind, model, got.stdout))
 
+        # agy-claude preset via ~/.yw-models.json (Route A, cross-route rejection, Agent family, invoke_subagent)
+        extra_cases = 0
+        ywm("use", "agy-claude", "--no-automations")
+        for name, want, command in AGY_CLAUDE_BASH:
+            got = run("Bash", {"command": command})
+            if got.returncode != want or "Traceback" in got.stderr or (
+                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
+                failures.append("agy-claude, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+        for kind, model in (("Plan", "opus"), ("general-purpose", "sonnet")):
+            extra_cases += 1
+            got = run("Agent", {"prompt": "p", "subagent_type": kind})
+            out = json.loads(got.stdout)["hookSpecificOutput"] if got.stdout.strip() else None
+            if got.returncode != ALLOW or not out or out["updatedInput"].get("model") != model:
+                failures.append("agy-claude, agent %s: want %s got %s" % (kind, model, got.stdout or got.stderr))
+        extra_cases += 1
+        got_ac_fork = run("Agent", {"prompt": "p", "subagent_type": "fork"})
+        if got_ac_fork.returncode != BLOCK or '"sonnet"' not in got_ac_fork.stderr:
+            failures.append("agy-claude, agent fork: got %d %s" % (got_ac_fork.returncode, got_ac_fork.stderr))
+        for sub_name, sub_want, sub_args in (
+            ("research allows inherit", ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "inherit"}),
+            ("research allows pro", ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "pro"}),
+            ("research allows omitted Model", ALLOW, {"TypeName": "research", "Role": "R", "Prompt": "p"}),
+            ("research blocks flash", BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "flash"}),
+            ("research blocks flash_lite", BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "flash_lite"}),
+            ("Plan allows pro", ALLOW, {"TypeName": "Plan", "Role": "P", "Prompt": "p", "Model": "pro"}),
+            ("Plan allows inherit", ALLOW, {"TypeName": "Plan", "Role": "P", "Prompt": "p", "Model": "inherit"}),
+            ("Plan blocks flash", BLOCK, {"TypeName": "Plan", "Role": "P", "Prompt": "p", "Model": "flash"}),
+            ("fork blocked", BLOCK, {"TypeName": "fork", "Role": "F", "Prompt": "p"}),
+        ):
+            extra_cases += 1
+            got_sub = subprocess.run([sys.executable, HOOK], env=env, capture_output=True, text=True, cwd=tmp,
+                                     input=json.dumps({"toolCall": {"name": "invoke_subagent", "args": sub_args}}))
+            if got_sub.returncode != sub_want or "Traceback" in got_sub.stderr:
+                failures.append("agy-claude invoke_subagent %s: want %d got %d %s" % (
+                    sub_name, sub_want, got_sub.returncode, got_sub.stderr.strip()))
+
         # Expired until falls back to previous preset (claude)
         state_file = Path(tmp, ".yw-models.json")
         state_file.write_text(json.dumps({
@@ -493,7 +592,6 @@ def main():
             failures.append("--agy allow output not empty: rc=%d out=%r" % (got_agy_ok.returncode, got_agy_ok.stdout))
 
         # agy invoke_subagent enforces Model when subagent role uses antigravity
-        extra_cases = 0
         ywm("set", "subagent", "antigravity", "flash")
         for sub_name, sub_want, sub_args in (
             ("flash blocks pro", BLOCK, {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "pro"}),
@@ -599,7 +697,7 @@ def main():
 
     for line in failures:
         print("FAIL " + line)
-    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(SYNTHETIC_BOT_EXCEPTION_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 16 + len(agy_payload_cases) + 2 + extra_cases
+    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(AGY_CLAUDE_BASH) + len(SYNTHETIC_BOT_EXCEPTION_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 17 + len(agy_payload_cases) + 2 + extra_cases
     print("%d of %d cases pass" % (total - len(failures), total))
     sys.exit(1 if failures else 0)
 

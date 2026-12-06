@@ -137,6 +137,7 @@ def resolve(catalog=None, state=None, today=None):
         "role_order": role_names,
         "efforts": list(catalog.get("efforts") or []),
         "cli_targets": catalog.get("cli_targets") or {},
+        "agent_quotas": dict(catalog.get("agent_quotas") or {}),
         "agy_subagent_models": catalog.get("agy_subagent_models") or {},
         "overrides": sorted(overrides),
         "subagent_types": subagent_types,
@@ -216,11 +217,32 @@ def is_model(value, want, agent=""):
     return bool(value) and (value == want or (bool(agent) and value.startswith("%s-%s-" % (agent, want))))
 
 
-def model_family(model, agent=""):
-    if agent:
-        match = re.match(r"%s-([a-z]+)-" % re.escape(agent), model)
-        if match:
-            return match.group(1)
+def role_quota(spec, catalog=None):
+    """Return the quota label for a role spec from catalog agent_quotas."""
+    agent = (spec or {}).get("agent") or ""
+    if catalog is None:
+        catalog = load_catalog()
+    quotas = catalog.get("agent_quotas") or {}
+    return quotas.get(agent) or agent
+
+
+def model_family(model, agent="", catalog=None):
+    """Extract family slug from a model id using agent and catalog agent prefixes."""
+    prefixes = [agent] if agent else []
+    if catalog is None:
+        try:
+            catalog = load_catalog()
+        except Exception:
+            catalog = {}
+    for bucket in (catalog.get("agent_quotas") or {}, catalog.get("cli_targets") or {}):
+        for key in bucket:
+            if key not in prefixes:
+                prefixes.append(key)
+    for prefix in prefixes:
+        if prefix:
+            match = re.match(r"%s-([a-z]+)-" % re.escape(prefix), model)
+            if match:
+                return match.group(1)
     return model
 
 
@@ -249,13 +271,15 @@ def automation_uses_bot_default(effective, bot_name=""):
 
 
 def subagent_spec(effective, subagent_type=""):
+    chosen = effective["roles"]["subagent"]
     if subagent_type and subagent_type in effective["subagent_types"]:
         role_key = subagent_type.lower()
         sub_agent = effective["roles"]["subagent"]["agent"]
         if role_key in effective["roles"] and effective["roles"][role_key]["agent"] == sub_agent:
-            return effective["roles"][role_key]
-        return effective["subagent_types"][subagent_type]
-    return effective["roles"]["subagent"]
+            chosen = effective["roles"][role_key]
+        else:
+            chosen = effective["subagent_types"][subagent_type]
+    return {k: chosen[k] for k in FIELDS}
 
 
 if __name__ == "__main__":
