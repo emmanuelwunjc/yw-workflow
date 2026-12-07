@@ -28,7 +28,7 @@ JSON
   {"id": "a_new", "name": "Patrol", "agentId": "claude", "enabled": true, "bot": {"botId": "b_claude", "runsIn": "new"}},
   {"id": "a_chat", "name": "Daily Chat", "agentId": "claude", "enabled": true, "bot": {"botId": "b_claude", "runsIn": "chat"}},
   {"id": "a_qw", "name": "Quota watchdog", "agentId": "antigravity", "enabled": true,
-   "bot": {"botId": "b_claude", "runsIn": "chat", "agentSetup": {"agent": "antigravity", "launch": {"model": "gemini-pro-orchestrator-neon"}}}}
+   "bot": {"botId": "b_claude", "runsIn": "new", "agentSetup": {"agent": "antigravity", "launch": {"model": "gemini-pro-orchestrator-neon"}}}}
 ]}}
 JSON
   cat > "$T/chats/Claude Bot.json" <<'JSON'
@@ -70,11 +70,15 @@ case "$1 $2" in
     f="$T/chats/$b.json"
     [ -f "$f" ] && cat "$f" || { echo "no chats for $b" >&2; exit 1; } ;;
   "automations list") cat "$T/autos.json" ;;
-  "automations edit") echo '{"ok":true,"result":{}}' ;;
+  "automations edit")
+    [ -n "${AUTOS_EDIT_FAIL:-}" ] && { echo "automations edit failed" >&2; exit 1; }
+    echo '{"ok":true,"result":{}}' ;;
   "bot item")
     case "$3" in
       add) cat "$T/item-add.json" ;;
-      set) echo '{"ok":true,"result":{}}' ;;
+      set)
+        [ -n "${BOT_ITEM_SET_FAIL:-}" ] && { echo "bot item set failed" >&2; exit 1; }
+        echo '{"ok":true,"result":{}}' ;;
       show)
         [ -f "$T/item-show.json" ] && cat "$T/item-show.json" || { echo "not found" >&2; exit 1; } ;;
       list) cat "$T/items.json" ;;
@@ -309,6 +313,90 @@ JSON
   out_py_act=$(/usr/bin/python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_py_act=$?
   check "/usr/bin/python3 -I quota_watchdog_failover.py exits 0" "$rc_py_act:$(grep -c '^ALERT_SENT ' <<<"$out_py_act")" "0:1"
 fi
+
+# 9. B1: SKILL.md documents --runs-in new (never --runs-in chat with --agent antigravity)
+qw_create=$(sed -n '/^orca automations create --name "Quota watchdog"/,/^```$/p' "$HERE/SKILL.md" | tr '\n' ' ')
+check "SKILL.md Quota watchdog create uses --runs-in new" \
+  "$(grep -c -- '--runs-in new' <<<"$qw_create"):$(grep -c -- '--runs-in chat' <<<"$qw_create")" \
+  "1:0"
+
+# 10. B2: Failed bot item set keeps alert_item for retry and does not mark alerted_bots or print ALERT_SENT
+setup_watchdog_env
+cat > "$T/chats/Claude Bot.json" <<'JSON'
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000,
+   "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
+]}}
+JSON
+out_set_fail=$(BOT_ITEM_SET_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_set_fail=$?
+check "B2: failed item set exits 1 and omits ALERT_SENT" \
+  "$rc_set_fail:$(grep -c '^ALERT_SENT' <<<"$out_set_fail")" "1:0"
+check "B2: state preserves alert_item 501 and leaves alerted_bots empty on failure" \
+  "$(jq -r '[.alert_item, (.alerted_bots | length)] | join(":")' "$T/home/logs/quota-watchdog-state.json")" "501:0"
+: > "$T/orca.log"
+# Remove handled_chats from this test so retry also verifies B2 alert reuse (or use --force)
+out_set_retry=$(python3 -I "$HERE/quota_watchdog_failover.py" --force 2>&1); rc_set_retry=$?
+check "B2: retry reuses item 501 without adding a second item and marks alerted_bots" \
+  "$rc_set_retry:$(grep -c '^ALERT_SENT item #501' <<<"$out_set_retry"):$(grep -c '^bot item add ' "$T/orca.log"):$(grep -c '^bot item set 501 ' "$T/orca.log"):$(jq -r '.alerted_bots | join(",")' "$T/home/logs/quota-watchdog-state.json")" \
+  "0:1:0:1:Claude Bot"
+
+# 11. B3: Handled idle chat banner does not re-trip precheck or helper after owner switches back to claude
+setup_watchdog_env
+cat > "$T/chats/Claude Bot.json" <<'JSON'
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_side", "title": "Side run", "home": false, "closed": false, "lastActivityAt": 1796660000000,
+   "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
+]}}
+JSON
+python3 -I "$HERE/quota_watchdog_failover.py" >/dev/null 2>&1
+python3 -I "$HERE/../../tools/yw_models.py" use claude --no-automations >/dev/null 2>&1
+out_b3_pre=$(run_wd_precheck); rc_b3_pre=$?
+check "B3: precheck skips handled idle chat banner (HEALTHY exit 1)" "$rc_b3_pre:$out_b3_pre" "1:HEALTHY"
+out_b3_help=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_b3_help=$?
+check "B3: helper skips handled idle chat banner and leaves claude preset untouched" \
+  "$rc_b3_help:$(grep -c '^HEALTHY:' <<<"$out_b3_help"):$(jq -r '.preset + ":" + ((.overrides // {}) | length | tostring)' "$HOME/.yw-models.json")" \
+  "0:1:claude:0"
+cat > "$T/chats/Claude Bot.json" <<'JSON'
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_side", "title": "Side run", "home": false, "closed": false, "lastActivityAt": 1796665000000,
+   "lastSaid": "You've hit your limit · resets 1am (America/New_York)"}
+]}}
+JSON
+out_b3_new=$(run_wd_precheck); rc_b3_new=$?
+check "B3: newer activity on same chat re-trips precheck" \
+  "$rc_b3_new:$(grep -c '^QUOTA_BOT_CHAT .*chat=c_side' <<<"$out_b3_new")" "0:1"
+
+# 12. B5: Failed yw-models failover all or failover.py exits nonzero and reports failure in alert text
+setup_watchdog_env
+cat > "$T/chats/Claude Bot.json" <<'JSON'
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000,
+   "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
+]}}
+JSON
+out_b5_all=$(AUTOS_EDIT_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_b5_all=$?
+check "B5: failed yw-models failover all exits 1, records failure in alert, and leaves chat unhandled" \
+  "$rc_b5_all:$(grep -c 'failover all failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(jq -r '(.handled_chats // {}) | length' "$T/home/logs/quota-watchdog-state.json")" \
+  "1:1:0"
+
+setup_watchdog_env
+mkdir -p "$T/home/locks/failover-w1"
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$W1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "preview": "You've hit your limit · resets 11pm (America/New_York)",
+   "agents": [{"agentType": "claude", "state": "idle", "address": "term_w1", "dispatchId": "d_w1", "taskTitle": "Work #1"}]}
+]}}
+JSON
+cat > "$T/term/term_w1.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_w1", "source": "screen", "status": "running",
+  "tail": ["You've hit your limit · resets 11pm (America/New_York)"]}}}
+JSON
+out_b5_term=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_b5_term=$?
+check "B5: failed terminal failover.py exits 1 and states failure in alert text" \
+  "$rc_b5_term:$(grep -c 'terminal failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}')" \
+  "1:1"
+rmdir "$T/home/locks/failover-w1"
 
 [ $fail = 0 ] && echo "test-quota-watchdog ok"
 exit $fail

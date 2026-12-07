@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Read-only Quota watchdog precheck for terminal worktrees and Claude-backed bot chats.
 
-Exits 1 with HEALTHY when no quota exhaustion is detected (zero LLM tokens).
+Exits 1 with HEALTHY when no unhandled quota exhaustion is detected (zero LLM tokens).
 Exits 0 with hit lines on terminal or bot-chat quota banners, or PRECHECK ERROR on
 subprocess, timeout, truncation, or JSON parse failures. Python 3.9 stdlib only.
 """
 import argparse
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.environ.get("FAILOVER_TOOLS") or os.path.join(HERE, "..", "..", "tools")
@@ -22,6 +24,86 @@ import yw_models  # noqa: E402
 
 class PrecheckError(Exception):
     """Raised when an Orca inspection command fails or returns invalid data."""
+
+
+def resolve_state_path(state_file="", bot_home=""):
+    """Resolve quota-watchdog-state.json path from explicit args, BOT_HOME, or cwd."""
+    if state_file:
+        return state_file
+    base = bot_home or os.environ.get("BOT_HOME") or ""
+    if not base and os.path.isfile(os.path.join(os.getcwd(), "bot.json")):
+        base = os.getcwd()
+    return os.path.join(base, "logs", "quota-watchdog-state.json") if base else ""
+
+
+def load_state(path, strict=False):
+    """Load quota-watchdog-state.json; raise PrecheckError if strict and corrupt."""
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return data
+        if strict:
+            raise PrecheckError(f"invalid state JSON in {path}: expected object")
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise PrecheckError(f"cannot read state {path}: {exc}")
+    return {}
+
+
+def save_state(path, state):
+    """Atomically write quota-watchdog-state.json."""
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".quota-watchdog.", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def chat_sig(chat):
+    """Short fingerprint of chat error/output fields for activity-less fixtures."""
+    raw = "\n".join(str(chat.get(k) or "") for k in ("lastSaid", "lastError", "error"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def is_handled_chat(hit, handled_chats):
+    """True when chat hit matches an already-handled chat id + lastActivityAt."""
+    cid = hit.get("chat") or ""
+    entry = handled_chats.get(cid) if (isinstance(handled_chats, dict) and cid) else None
+    if entry is None:
+        return False
+    ts = hit.get("lastActivityAt")
+    old_ts = entry.get("lastActivityAt") if isinstance(entry, dict) else entry
+    if isinstance(ts, (int, float)) and isinstance(old_ts, (int, float)):
+        return float(ts) <= float(old_ts)
+    if isinstance(entry, dict) and ts is None and old_ts is None:
+        return bool(entry.get("sig")) and entry.get("sig") == hit.get("sig")
+    return False
+
+
+def record_handled_chats(state, chat_hits):
+    """Record handled bot chat hits (id + lastActivityAt) in state."""
+    handled = dict(state.get("handled_chats") or {})
+    for hit in chat_hits:
+        cid = hit.get("chat") or ""
+        if cid:
+            handled[cid] = {
+                "bot": hit.get("bot") or "",
+                "lastActivityAt": hit.get("lastActivityAt"),
+                "sig": hit.get("sig") or "",
+            }
+    if len(handled) > 200:
+        handled = {k: handled[k] for k in list(handled.keys())[-200:]}
+    state["handled_chats"] = handled
 
 
 def run_json(cmd, timeout_secs, check_orca=True):
@@ -50,10 +132,7 @@ def run_json(cmd, timeout_secs, check_orca=True):
 
 def read_worktrees(timeout_secs):
     """Return non-archived worktrees from `orca worktree ps --agent-wait`."""
-    ps = run_json(
-        ["orca", "worktree", "ps", "--agent-wait", "--json", "--limit", "100000"],
-        timeout_secs,
-    ).get("result")
+    ps = run_json(["orca", "worktree", "ps", "--agent-wait", "--json", "--limit", "100000"], timeout_secs).get("result")
     if not isinstance(ps, dict) or not isinstance(ps.get("worktrees"), list):
         raise PrecheckError("orca worktree ps missing result.worktrees")
     raw = ps["worktrees"]
@@ -88,22 +167,19 @@ def is_claude_backed_bot(bot, effective):
         return True
     if agent == "antigravity":
         spec = yw_models.bot_spec(effective, bot.get("name") or "")
-        if spec.get("agent") == "antigravity" and yw_models.is_third_party(spec, effective):
-            return True
+        return spec.get("agent") == "antigravity" and yw_models.is_third_party(spec, effective)
     return False
 
 
 def select_recent_chats(chats, chat_limit):
     """Return newest non-closed chats up to chat_limit, always keeping active Home Chat."""
     open_chats = [c for c in chats if isinstance(c, dict) and not c.get("closed")]
-    has_ts = any(isinstance(c.get("lastActivityAt"), (int, float)) for c in open_chats)
-    if has_ts:
-        indexed = sorted(
+    if any(isinstance(c.get("lastActivityAt"), (int, float)) for c in open_chats):
+        ordered = [c for _, c in sorted(
             enumerate(open_chats),
-            key=lambda pair: (float(pair[1].get("lastActivityAt") or 0), -pair[0]),
+            key=lambda p: (float(p[1].get("lastActivityAt") or 0), -p[0]),
             reverse=True,
-        )
-        ordered = [c for _, c in indexed]
+        )]
     else:
         ordered = open_chats
     picked = ordered[:chat_limit]
@@ -118,9 +194,7 @@ def select_recent_chats(chats, chat_limit):
 def _bot_chat_quota(chat, bot_agent):
     """Detect Anthropic or Antigravity third-party quota banner in bot chat output."""
     parts = [chat.get(k) for k in ("lastSaid", "lastError", "error") if chat.get(k)]
-    if not parts:
-        return None
-    lines = patrol_quota.tail_lines(parts)
+    lines = patrol_quota.tail_lines(parts) if parts else []
     if not lines:
         return None
     if bot_agent == "claude" and patrol_quota.is_banner(lines, patrol_quota.BANNER_RE):
@@ -130,8 +204,8 @@ def _bot_chat_quota(chat, bot_agent):
     return None
 
 
-def scan_bot_chats(bots, effective, timeout_secs, chat_limit=20):
-    """Inspect recent chats of Claude-backed bots for quota banners."""
+def scan_bot_chats(bots, effective, timeout_secs, chat_limit=20, handled_chats=None):
+    """Inspect recent chats of Claude-backed bots for unhandled quota banners."""
     hits = []
     for bot in bots:
         if not is_claude_backed_bot(bot, effective):
@@ -146,41 +220,37 @@ def scan_bot_chats(bots, effective, timeout_secs, chat_limit=20):
         for chat in select_recent_chats(res["chats"], chat_limit):
             quota = _bot_chat_quota(chat, bot_agent)
             if quota:
-                hits.append({
-                    "bot": bot_name,
-                    "agent": bot_agent,
-                    "chat": chat.get("id") or "",
-                    "home": bool(chat.get("home")),
-                    "title": (chat.get("title") or "").strip(),
-                    "quota": quota,
-                })
+                hit = {
+                    "bot": bot_name, "agent": bot_agent, "chat": chat.get("id") or "",
+                    "home": bool(chat.get("home")), "title": (chat.get("title") or "").strip(),
+                    "quota": quota, "lastActivityAt": chat.get("lastActivityAt"), "sig": chat_sig(chat),
+                }
+                if not is_handled_chat(hit, handled_chats):
+                    hits.append(hit)
     return hits
 
 
 def format_hits(stops, chat_hits):
     """Format terminal and bot-chat quota hits as plain single-line records."""
-    lines = []
-    for s in stops:
-        role = "reviewer" if s.get("review") else "worker"
-        lines.append(
-            f"QUOTA_TERMINAL role={role} branch={s.get('branch') or '-'} "
-            f"path={s.get('path') or '-'} term={s.get('term') or '-'} "
-            f"agent={s.get('agent') or '-'} quota={s.get('quota') or '-'}"
-        )
+    lines = [
+        f"QUOTA_TERMINAL role={'reviewer' if s.get('review') else 'worker'} "
+        f"branch={s.get('branch') or '-'} path={s.get('path') or '-'} "
+        f"term={s.get('term') or '-'} agent={s.get('agent') or '-'} quota={s.get('quota') or '-'}"
+        for s in stops
+    ]
     for c in chat_hits:
         title = f" title={c['title']!r}" if c.get("title") else ""
         home = "true" if c.get("home") else "false"
-        lines.append(
-            f"QUOTA_BOT_CHAT bot={c['bot']} chat={c['chat'] or '-'} home={home} "
-            f"agent={c['agent']} quota={c['quota']}{title}"
-        )
+        lines.append(f"QUOTA_BOT_CHAT bot={c['bot']} chat={c['chat'] or '-'} home={home} agent={c['agent']} quota={c['quota']}{title}")
     return lines
 
 
 def parse_args(argv):
     p = argparse.ArgumentParser(description="Read-only Quota watchdog precheck.")
-    p.add_argument("--timeout", type=int, default=0)
-    p.add_argument("--chat-limit", type=int, default=0)
+    for opt in ("--bot-home", "--state-file"):
+        p.add_argument(opt, default="")
+    for opt in ("--timeout", "--chat-limit"):
+        p.add_argument(opt, type=int, default=0)
     p.add_argument("--json", action="store_true")
     return p.parse_args(argv)
 
@@ -195,18 +265,19 @@ def main(argv):
     try:
         timeout_secs = args.timeout or int(os.environ.get("WATCHDOG_CALL_SECS") or os.environ.get("LOOP_CALL_SECS") or "20")
         chat_limit = args.chat_limit or int(os.environ.get("WATCHDOG_CHAT_LIMIT") or "20")
+        state = load_state(resolve_state_path(args.state_file, args.bot_home), strict=True)
         effective = yw_models.load_effective()
-        worktrees = read_worktrees(timeout_secs)
-        stops = patrol_quota.scan(worktrees, timeout_secs)
-        bots = read_bots(timeout_secs)
-        chat_hits = scan_bot_chats(bots, effective, timeout_secs, chat_limit=chat_limit)
+        stops = patrol_quota.scan(read_worktrees(timeout_secs), timeout_secs)
+        chat_hits = scan_bot_chats(
+            read_bots(timeout_secs), effective, timeout_secs,
+            chat_limit=chat_limit, handled_chats=state.get("handled_chats"),
+        )
     except PrecheckError as exc:
         print(f"PRECHECK ERROR: {exc}")
         return 0
     except Exception as exc:  # noqa: BLE001 - fail open on unexpected precheck error
         print(f"PRECHECK ERROR: {type(exc).__name__}: {exc}")
         return 0
-
     lines = format_hits(stops, chat_hits)
     if args.json:
         print(json.dumps({"healthy": not lines, "terminals": stops, "bot_chats": chat_hits}))

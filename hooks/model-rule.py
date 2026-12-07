@@ -293,9 +293,9 @@ def lookup_bot_name(bot_id):
 
 
 def lookup_bot_automation(ident, need_name=False):
-    """(is_bot, bot_name, auto_name). Fails closed (empty auto_name) on lookup failure."""
+    """(is_bot, bot_name, auto_name, lookup_ok). Fails closed when lookup fails."""
     if not ident:
-        return True, "", ""
+        return True, "", "", False
     try:
         out = subprocess.run(["orca", "automations", "list", "--json"], capture_output=True,
                              text=True, timeout=15, check=True).stdout
@@ -304,12 +304,12 @@ def lookup_bot_automation(ident, need_name=False):
                 auto_name = item.get("name") or ""
                 bot = item.get("bot")
                 if not bot:
-                    return False, "", auto_name
+                    return False, "", auto_name, True
                 name = lookup_bot_name(bot.get("botId", "")) if need_name else ""
-                return True, name, auto_name
+                return True, name, auto_name, True
     except Exception:
         pass
-    return True, "", ""
+    return True, "", "", False
 
 
 def matches_role(found, role, require_surface=True):
@@ -403,9 +403,12 @@ def problem(pair, args, cwd, effective):
             bot_name = bot_ref if bot_ref in effective["bots"] else (lookup_bot_name(bot_ref) if need_name else bot_ref)
         else:
             ident = found.get("--id") or positional_arg(args, AUTO_EDIT_BOOL_FLAGS)
-            is_bot, bot_name, auto_name = lookup_bot_automation(ident, need_name=need_name)
+            is_bot, bot_name, auto_name, lookup_ok = lookup_bot_automation(ident, need_name=need_name)
             if not is_bot:
                 return None
+            if not lookup_ok and effective.get("pinned_automations"):
+                return ("%s: cannot verify whether this automation is pinned: "
+                        "pass `--id <id>` or retry when `orca automations list` succeeds." % called)
             pinned = yw_models.pinned_automation_spec(effective, auto_name)
             if pinned is None and bot_agent_only:
                 return None

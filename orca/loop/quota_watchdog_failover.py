@@ -17,7 +17,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -35,34 +34,6 @@ AGENT_CANNOT = "orca bot has no edit CLI; Home Chat settings require the Orca UI
 
 def _utc_iso():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _load_state(path):
-    if not os.path.exists(path):
-        return {}
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _save_state(path, state):
-    parent = os.path.dirname(path)
-    os.makedirs(parent, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".quota-watchdog.", dir=parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(state, fh, indent=2)
-            fh.write("\n")
-        os.replace(tmp, path)
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
 
 
 def _run_cmd(cmd, timeout_secs, env=None):
@@ -130,8 +101,7 @@ def _item_is_closed(number, timeout_secs):
     except ValueError:
         return False
     item = ((data.get("result") or {}).get("item") if isinstance(data.get("result"), dict) else None) or {}
-    status = (item.get("status") or "").lower()
-    return status in ("done", "canceled")
+    return (item.get("status") or "").lower() in ("done", "canceled")
 
 
 def _extract_item_number(stdout):
@@ -166,12 +136,20 @@ def _set_needs_you(item_num, comment, timeout_secs):
         raise RuntimeError(f"failed to set Needs you on item #{item_num}: {detail[-200:]}")
 
 
-def _format_alert_comment(pending, effective, stops, chat_hits):
+def _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_rc, fo_err, failed_terminals):
     lines = [
         f"Quota watchdog triggered ({len(stops)} terminal stop(s), {len(chat_hits)} exhausted bot chat(s)).",
-        "Automated failover flipped `yw-models` roles and `runsIn=new` automations.",
-        "Switch these bots in Orca -> Bots -> <bot> -> Settings:",
     ]
+    if fo_ok and not failed_terminals:
+        lines.append("Automated failover flipped `yw-models` roles and `runsIn=new` automations.")
+    if not fo_ok:
+        lines.append(
+            f"WARNING: yw-models failover all failed (exit {fo_rc}: {fo_err}); "
+            "roles and `runsIn=new` automations may remain on Claude."
+        )
+    for path, role, trc, detail in failed_terminals:
+        lines.append(f"WARNING: terminal failover failed for {path} ({role}, exit {trc}: {detail}).")
+    lines.append("Switch these bots in Orca -> Bots -> <bot> -> Settings:")
     for bot_name in sorted(pending):
         target = yw_models.format_short(yw_models.bot_spec(effective, bot_name))
         reasons = ", ".join(dict.fromkeys(pending[bot_name]))
@@ -197,35 +175,50 @@ def main(argv):
         return 1
     timeout_secs = args.timeout or int(os.environ.get("WATCHDOG_CALL_SECS") or os.environ.get("LOOP_CALL_SECS") or "30")
     chat_limit = args.chat_limit or int(os.environ.get("WATCHDOG_CHAT_LIMIT") or "20")
+    state_path = quota_watchdog.resolve_state_path(bot_home=bot_home)
+    state = quota_watchdog.load_state(state_path, strict=False)
 
     effective = yw_models.load_effective()
     worktrees = quota_watchdog.read_worktrees(timeout_secs)
     stops = patrol_quota.scan(worktrees, timeout_secs)
     bots = quota_watchdog.read_bots(timeout_secs)
-    chat_hits = quota_watchdog.scan_bot_chats(bots, effective, timeout_secs, chat_limit=chat_limit)
+    chat_hits = quota_watchdog.scan_bot_chats(
+        bots, effective, timeout_secs, chat_limit=chat_limit,
+        handled_chats=state.get("handled_chats"),
+    )
 
     if not stops and not chat_hits and not args.force:
         print("HEALTHY: nothing to fail over")
         return 0
 
+    rc = 0
     failover_cmd = [sys.executable, "-I", os.path.join(TOOLS, "yw_models.py"), "failover", "all"]
     fo_proc = _run_cmd(failover_cmd, max(timeout_secs, 60))
     if fo_proc.stdout.strip():
         print(fo_proc.stdout.strip())
-    if fo_proc.returncode != 0:
-        print(f"Warning: yw-models failover all exited {fo_proc.returncode}: {fo_proc.stderr.strip()}", file=sys.stderr)
+    fo_ok = fo_proc.returncode == 0
+    fo_err = ""
+    if not fo_ok:
+        rc = 1
+        err_lines = (fo_proc.stderr or fo_proc.stdout).strip().splitlines()
+        fo_err = (err_lines[-1] if err_lines else f"exit {fo_proc.returncode}")[:160]
+        print(f"Warning: yw-models failover all exited {fo_proc.returncode}: {fo_err}", file=sys.stderr)
     effective = yw_models.load_effective()
 
     child_env = dict(os.environ, BOT_HOME=bot_home)
-    term_results = []
+    term_results, failed_terminals = [], []
     for stop in stops:
         role = "reviewer" if stop.get("review") else "worker"
         path = stop.get("path") or ""
         cmd = [sys.executable, "-I", os.path.join(HERE, "failover.py"), "--worktree", path, "--role", role]
         proc = _run_cmd(cmd, max(timeout_secs, 120), env=child_env)
         summary = (proc.stdout or proc.stderr).strip().splitlines()[-1:] or [""]
-        term_results.append({"path": path, "role": role, "rc": proc.returncode, "detail": summary[0][:160]})
-        print(f"TERMINAL_FAILOVER path={path} role={role} rc={proc.returncode} {summary[0][:120]}")
+        detail = summary[0][:160]
+        term_results.append({"path": path, "role": role, "rc": proc.returncode, "detail": detail})
+        print(f"TERMINAL_FAILOVER path={path} role={role} rc={proc.returncode} {detail[:120]}")
+        if proc.returncode != 0:
+            rc = 1
+            failed_terminals.append((path, role, proc.returncode, detail or f"exit {proc.returncode}"))
 
     try:
         automations = quota_watchdog.read_automations(timeout_secs)
@@ -235,11 +228,11 @@ def main(argv):
 
     pending = _pending_manual_bots(bots, automations, chat_hits, effective)
     pending_bots = sorted(pending)
-    state_path = os.path.join(bot_home, "logs", "quota-watchdog-state.json")
-    state = _load_state(state_path)
     now = _utc_iso()
     state["last_hit_at"] = now
-    state["last_failover"] = {"terminals": term_results, "bot_chats": len(chat_hits)}
+    state["last_failover"] = {"terminals": term_results, "bot_chats": len(chat_hits), "failover_all_ok": fo_ok}
+    if fo_ok and chat_hits:
+        quota_watchdog.record_handled_chats(state, chat_hits)
 
     alert_item = state.get("alert_item")
     alerted_bots = list(state.get("alerted_bots") or [])
@@ -247,12 +240,15 @@ def main(argv):
         alert_item = None
         alerted_bots = []
 
-    rc = 0
+    has_failures = (not fo_ok) or bool(failed_terminals)
     if pending_bots:
-        if alert_item and set(pending_bots) <= set(alerted_bots):
+        if alert_item and set(pending_bots) <= set(alerted_bots) and not has_failures:
             print(f"ALERT_DEDUPED item #{alert_item} bots={','.join(pending_bots)}")
         else:
-            comment = _format_alert_comment(pending, effective, stops, chat_hits)
+            comment = _format_alert_comment(
+                pending, effective, stops, chat_hits,
+                fo_ok, fo_proc.returncode, fo_err, failed_terminals,
+            )
             if not alert_item:
                 add_cmd = [
                     "orca", "bot", "item", "add",
@@ -266,25 +262,30 @@ def main(argv):
                 add_proc = _run_cmd(add_cmd, timeout_secs)
                 if add_proc.returncode != 0:
                     print(f"Warning: orca bot item add failed: {(add_proc.stderr or add_proc.stdout).strip()}", file=sys.stderr)
-                    _save_state(state_path, state)
+                    quota_watchdog.save_state(state_path, state)
                     return 1
                 alert_item = _extract_item_number(add_proc.stdout)
+                state["alert_item"] = alert_item
             try:
                 _set_needs_you(alert_item, comment, timeout_secs)
             except RuntimeError as exc:
                 print(f"Warning: {exc}", file=sys.stderr)
-                rc = 1
+                state["alert_item"] = alert_item
+                print(f"ALERT_FAILED item #{alert_item}")
+                quota_watchdog.save_state(state_path, state)
+                return 1
             alerted_bots = sorted(set(alerted_bots) | set(pending_bots))
             state["alert_item"] = alert_item
             state["alerted_bots"] = alerted_bots
             state["last_alert_at"] = now
             print(f"ALERT_SENT item #{alert_item} bots={','.join(pending_bots)}")
     else:
-        state["alert_item"] = None
-        state["alerted_bots"] = []
+        if not has_failures:
+            state["alert_item"] = None
+            state["alerted_bots"] = []
         print("ALERT_NONE")
 
-    _save_state(state_path, state)
+    quota_watchdog.save_state(state_path, state)
     return rc
 
 
