@@ -228,6 +228,26 @@ python3 "$HERE/../../tools/yw_models.py" set reviewer claude opus - terminal >/d
 rm -rf "$T/create-args" "$T/locks"; START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-701 >/dev/null 2>>"$T/err"
 check "pr-<n> start uses reviewer role flags" \
   "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal')" 1
+# Hybrid preset rotates evenly across worker pool even with $3 empty and missing $LOCKS; reviewer stays claude sonnet.
+python3 "$HERE/../../tools/yw_models.py" use hybrid --no-automations >/dev/null
+rm -rf "$T/locks"
+agents_seq=""
+for step in 1 2; do
+  rm -f "$T/create-args"
+  START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" >/dev/null 2>>"$T/err"
+  agents_seq="$agents_seq $(grep -A1 -x -- --agent "$T/create-args" | tail -1)"
+done
+rm -f "$T/create-args"
+START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-701 >/dev/null 2>>"$T/err"
+hyb_rev=$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal')
+for step in 3 4; do
+  rm -f "$T/create-args"
+  START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" >/dev/null 2>>"$T/err"
+  agents_seq="$agents_seq $(grep -A1 -x -- --agent "$T/create-args" | tail -1)"
+done
+check "hybrid preset: consecutive worker starts alternate evenly (missing LOCKS, empty \$3)" \
+  "$(echo "$agents_seq" | xargs)" "claude antigravity claude antigravity"
+check "hybrid preset: pr-<n> reviewer stays claude sonnet terminal" "$hyb_rev" 1
 rm -f "$HOME/.yw-models.json"
 # A chat came back instead of a terminal: no worker, and the ticket lock is dropped.
 echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"structured","handle":"structworker_x"}}}}' > "$T/create-out"; rm -f "$T/rm-args"

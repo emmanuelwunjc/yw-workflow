@@ -346,6 +346,157 @@ def main():
         for bak_f in agy_cfg_early.parent.glob("settings.json.bak-*"):
             bak_f.unlink()
 
+        # 3e. hybrid preset and role_pools (worker split pool, flags --seed/--pick, show, state overrides)
+        if log.exists():
+            log.unlink()
+        r_hyb = run("use", "hybrid")
+        check("use hybrid exits 0", r_hyb.returncode == 0, r_hyb.stderr)
+        show_hyb = json.loads(run("show", "--json").stdout)
+        check("hybrid resolves with worker role_pools and strict 4 FIELDS on roles",
+              show_hyb.get("preset") == "hybrid"
+              and show_hyb.get("automations_follow_bot") is True
+              and len(show_hyb.get("role_pools", {}).get("worker", [])) == 2
+              and tuple(yw_models.resolve(raw_cat, {"preset": "hybrid"})["roles"]["worker"].keys()) == yw_models.FIELDS,
+              show_hyb)
+        for role_name in ("cli", "orchestrator", "plan", "grill"):
+            check("hybrid opus terminal " + role_name,
+                  show_hyb["roles"][role_name] == {
+                      "agent": "claude", "model": "opus", "effort": "", "surface": "terminal", "quota": "anthropic",
+                  },
+                  show_hyb["roles"][role_name])
+        for role_name in ("bot", "automation"):
+            check("hybrid opus chat " + role_name,
+                  show_hyb["roles"][role_name] == {
+                      "agent": "claude", "model": "opus", "effort": "", "surface": "chat", "quota": "anthropic",
+                  },
+                  show_hyb["roles"][role_name])
+        for role_name in ("worker", "reviewer", "subagent"):
+            check("hybrid sonnet terminal " + role_name,
+                  show_hyb["roles"][role_name] == {
+                      "agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "quota": "anthropic",
+                  },
+                  show_hyb["roles"][role_name])
+        check("hybrid Plan subagent uses claude opus terminal",
+              yw_models.subagent_spec(show_hyb, "Plan") == {
+                  "agent": "claude", "model": "opus", "effort": "", "surface": "terminal",
+              },
+              yw_models.subagent_spec(show_hyb, "Plan"))
+        show_hyb_txt = run("show").stdout
+        check("hybrid show prints Role pools block with weights and quotas",
+              "Role pools:" in show_hyb_txt
+              and "weight 1" in show_hyb_txt
+              and "anthropic" in show_hyb_txt
+              and "agy" in show_hyb_txt,
+              show_hyb_txt)
+        eff_hyb = yw_models.resolve(raw_cat, {"preset": "hybrid"})
+        check("role_specs returns 2-entry pool for hybrid worker and 1-entry for reviewer",
+              len(yw_models.role_specs(eff_hyb, "worker")) == 2
+              and yw_models.role_specs(eff_hyb, "reviewer") == [eff_hyb["roles"]["reviewer"]],
+              yw_models.role_specs(eff_hyb, "worker"))
+        check("bare flags worker in hybrid stays backward-compatible",
+              run("flags", "worker").stdout.splitlines() == [
+                  "--agent", "claude", "--model", "sonnet", "--surface", "terminal",
+              ])
+        check("flags worker --seed 0 selects claude",
+              run("flags", "worker", "--seed", "0").stdout.splitlines() == [
+                  "--agent", "claude", "--model", "sonnet", "--surface", "terminal",
+              ])
+        check("flags worker --seed 1 selects antigravity",
+              run("flags", "worker", "--seed", "1").stdout.splitlines() == [
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal",
+              ])
+        check("flags worker --pick claude selects claude",
+              run("flags", "worker", "--pick", "claude").stdout.splitlines() == [
+                  "--agent", "claude", "--model", "sonnet", "--surface", "terminal",
+              ])
+        check("flags worker --pick antigravity selects antigravity",
+              run("flags", "worker", "--pick", "antigravity").stdout.splitlines() == [
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal",
+              ])
+        check("flags worker --pick unknown fails", run("flags", "worker", "--pick", "codex").returncode != 0)
+        check("pick_role_spec deterministic for string seeds",
+              yw_models.pick_role_spec(eff_hyb, "worker", seed="ticket-562")
+              == yw_models.pick_role_spec(eff_hyb, "worker", seed="ticket-562"))
+        # Weighted selection (2:1) distributes deterministically over numeric seeds 0..5
+        weighted_eff = yw_models.resolve(raw_cat, {
+            "preset": "claude",
+            "role_pools": {
+                "worker": [
+                    {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "weight": 2},
+                    {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal", "weight": 1},
+                ],
+            },
+        })
+        picks_6 = [yw_models.pick_role_spec(weighted_eff, "worker", seed=str(i))["agent"] for i in range(6)]
+        check("weighted pool 2:1 picks 4 claude and 2 antigravity across 0..5",
+              picks_6.count("claude") == 4 and picks_6.count("antigravity") == 2,
+              picks_6)
+        # Pool validation failures
+        for bad_pool in (
+            {"nope": [{"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal"}]},
+            {"worker": []},
+            {"worker": "not-a-list"},
+            {"worker": [{"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "weight": 0}]},
+            {"worker": [{"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "weight": True}]},
+            {"worker": [{"agent": "claude", "model": "sonnet", "effort": "bogus", "surface": "terminal"}]},
+        ):
+            bad_caught = False
+            try:
+                yw_models.resolve(raw_cat, {"preset": "claude", "role_pools": bad_pool})
+            except ValueError:
+                bad_caught = True
+            check("invalid role_pools rejected: %r" % (bad_pool,), bad_caught)
+        # User-state role_pools cleared on set <role>, reset, and use; explicit override supersedes role_pools
+        hyb_state = Path(tmp, ".yw-models.json")
+        hyb_state.write_text(json.dumps({
+            "preset": "hybrid",
+            "role_pools": {"worker": [
+                {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal", "weight": 1},
+            ]},
+        }))
+        check("user-state role_pools overrides preset pool",
+              run("flags", "worker", "--seed", "0").stdout.splitlines() == [
+                  "--agent", "antigravity", "--model", "gemini-4-neon", "--effort", "high", "--surface", "terminal",
+              ])
+        run("set", "worker", "claude", "haiku", "--no-automations")
+        saved_after_set = json.loads(hyb_state.read_text())
+        check("set worker clears user-state role_pools[worker] and supersedes pool",
+              "role_pools" not in saved_after_set
+              and run("flags", "worker", "--seed", "1").stdout.splitlines() == [
+                  "--agent", "claude", "--model", "haiku", "--surface", "terminal",
+              ],
+              saved_after_set)
+        hyb_state.write_text(json.dumps({
+            "preset": "hybrid",
+            "role_pools": {"worker": [
+                {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal", "weight": 1},
+            ]},
+        }))
+        run("reset", "worker", "--no-automations")
+        check("reset worker clears user-state role_pools[worker]",
+              "role_pools" not in json.loads(hyb_state.read_text()),
+              hyb_state.read_text())
+        hyb_state.write_text(json.dumps({
+            "preset": "hybrid",
+            "role_pools": {"worker": [
+                {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal", "weight": 1},
+            ]},
+        }))
+        run("reset", "--no-automations")
+        check("reset all clears user-state role_pools",
+              "role_pools" not in json.loads(hyb_state.read_text()),
+              hyb_state.read_text())
+        hyb_state.write_text(json.dumps({
+            "preset": "hybrid",
+            "role_pools": {"worker": [
+                {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal", "weight": 1},
+            ]},
+        }))
+        run("use", "hybrid", "--no-automations")
+        check("use hybrid clears user-state role_pools",
+              "role_pools" not in json.loads(hyb_state.read_text()),
+              hyb_state.read_text())
+
         # 4. use claude edits only automations with agentSetup and skips ones already on bot default
         log.unlink()
         rc = run("use", "claude")
@@ -697,6 +848,10 @@ def main():
             for spec in bucket.values():
                 if spec.get("model"):
                     model_ids.add(spec["model"])
+        for pool in (p.get("role_pools") or {}).values():
+            for spec in pool:
+                if isinstance(spec, dict) and spec.get("model"):
+                    model_ids.add(spec["model"])
     for target in (catalog.get("cli_targets") or {}).values():
         for entry in (target.get("display_models") or {}).values():
             if isinstance(entry, str) and entry:
@@ -705,10 +860,7 @@ def main():
                 for val in entry.values():
                     if val:
                         model_ids.add(val)
-    code_files = [
-        ROOT / "tools" / "yw_models.py",
-        ROOT / "tools" / "yw_models_cli.py",
-        ROOT / "tools" / "yw_models_sync.py",
+    code_files = sorted((ROOT / "tools").glob("yw_models*.py")) + [
         ROOT / "hooks" / "model-rule.py",
         ROOT / "orca" / "loop" / "start.sh",
         ROOT / "orca" / "loop" / "start-grill.sh",
