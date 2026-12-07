@@ -7,21 +7,33 @@ and capping oversized content with untrusted-note framing). Also guards
 `orca bot new-chat` on PreToolUse (`Bash`) against missing handoffs and
 pending owner replies.
 """
-import hashlib
 import json
 import os
 import re
 import stat
 from pathlib import Path
 
+from bot_handover_turn import (
+    TAIL_BYTES,
+    current_turn_info as _turn_info,
+    turn_owes_no_reply,
+    turn_requests_new_chat,
+)
+
 MAX_HANDOFF_BYTES = 16384
 SESSION_CHATS_TIMEOUT = 3
-TAIL_BYTES = 2 * 1024 * 1024
 OPERATORS = set(";&|()<>\n")
 _DELIMS = OPERATORS | set(" \t\r")
-VALUE_FLAGS = {"--bot", "--environment", "--pairing-code"}
+VALUE_FLAGS = {"--bot", "--environment", "--pairing-code", "--on", "--on-client"}
 _ENV_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
-_NEW_CHAT_REQ = re.compile(r"\b(new-chat|handover|hand over)\b", re.IGNORECASE)
+REPLY_SUBCOMMANDS = {
+    ("bot", "reply"),
+    ("orchestration", "reply"),
+    ("orchestration", "send"),
+}
+_MULTI_OPS = ("&&", "||", "|&", ";;", ">&", "<&", ">>", "<<")
+_EXIT_HIDING_AFTER = {"|", "||", "|&", ";", ";;", "&", ")"}
+_UNSAFE_BEFORE = {"|", "|&", "||"}
 
 NOTE_HEADER = (
     "[bot-handover] Prior Home Chat handover note from memory/HANDOFF.md "
@@ -122,20 +134,21 @@ def session_start_response(data, is_home_chat_fn, bot_home_fn, settings_fn):
                                    "additionalContext": context}}
 
 
-def _segment_invokes_new_chat(segment, orca_names):
+def _segment_orca_subcommand(segment, orca_names):
+    """Return `(group, action)` for an `orca` CLI segment, or None."""
     idx = 0
     while idx < len(segment) and _ENV_ASSIGN.fullmatch(segment[idx]):
         idx += 1
     if idx >= len(segment):
-        return False
+        return None
     exe = segment[idx]
     if Path(exe).name not in orca_names and exe != "${ORCA_CLI_COMMAND:-orca}":
-        return False
+        return None
     pos, i = [], idx + 1
     while i < len(segment):
         tok = segment[i]
         if tok in ("-h", "--help"):
-            return False
+            return None
         if tok in VALUE_FLAGS:
             i += 2
             continue
@@ -144,12 +157,12 @@ def _segment_invokes_new_chat(segment, orca_names):
             continue
         pos.append(tok)
         i += 1
-    return pos[:2] == ["bot", "new-chat"]
+    return tuple(pos[:2]) if len(pos) >= 2 else None
 
 
-def _split_shell_segments(command):
-    """Split a shell command into unquoted word lists per operator segment."""
-    segments, seg, cur = [], [], []
+def _split_shell_items(command):
+    """Split a shell command into `('seg', words)` and `('op', op)` items."""
+    items, seg, cur = [], [], []
     in_word, quote, i, n = False, None, 0, len(command)
     while i < n:
         ch = command[i]
@@ -166,9 +179,16 @@ def _split_shell_segments(command):
             if in_word:
                 seg.append("".join(cur))
                 cur, in_word = [], False
-            if ch in OPERATORS and seg:
-                segments.append(seg)
-                seg = []
+            if ch in OPERATORS:
+                if seg:
+                    items.append(("seg", seg))
+                    seg = []
+                two = command[i:i + 2]
+                if two in _MULTI_OPS:
+                    items.append(("op", two))
+                    i += 1
+                else:
+                    items.append(("op", ch))
         elif ch == "#" and not in_word:
             nl = command.find("\n", i + 1)
             i = n if nl == -1 else nl - 1
@@ -189,67 +209,71 @@ def _split_shell_segments(command):
         return None
     if in_word:
         seg.append("".join(cur))
-    return segments + ([seg] if seg else [])
+    if seg:
+        items.append(("seg", seg))
+    return items
+
+
+def _split_shell_segments(command):
+    """Split a shell command into unquoted word lists per operator segment."""
+    items = _split_shell_items(command)
+    return None if items is None else [val for kind, val in items if kind == "seg"]
+
+
+def _orca_subcommands(command):
+    """Return `(group, action)` pairs invoked via `orca` in `command`."""
+    if not isinstance(command, str):
+        return []
+    segments = _split_shell_segments(command)
+    if segments is None:
+        return []
+    orca_names = {"orca", Path(os.environ.get("ORCA_CLI_COMMAND") or "orca").name}
+    subs = []
+    for seg in segments:
+        sub = _segment_orca_subcommand(seg, orca_names)
+        if sub is not None:
+            subs.append(sub)
+    return subs
 
 
 def invokes_bot_new_chat(command):
     """True when a shell command segment invokes `orca bot new-chat`."""
-    if not isinstance(command, str) or "new-chat" not in command:
+    return (isinstance(command, str) and "new-chat" in command
+            and ("bot", "new-chat") in _orca_subcommands(command))
+
+
+def _exit_code_preserved(items, seg_idx):
+    """True when operators around `items[seg_idx]` cannot hide its exit code."""
+    for kind, val in items[:seg_idx]:
+        if kind == "op" and val in _UNSAFE_BEFORE:
+            return False
+    tail = items[seg_idx + 1:]
+    for offset, (kind, val) in enumerate(tail):
+        if kind == "op" and val in _EXIT_HIDING_AFTER:
+            return False
+        if kind == "op" and val == "\n" and any(k == "seg" for k, _ in tail[offset + 1:]):
+            return False
+    return True
+
+
+def invokes_reply_command(command):
+    """True when an Orca reply/send runs with its exit code unmasked."""
+    if not isinstance(command, str) or ("reply" not in command and "send" not in command):
         return False
-    segments = _split_shell_segments(command)
-    if segments is None:
+    items = _split_shell_items(command)
+    if items is None:
         return False
     orca_names = {"orca", Path(os.environ.get("ORCA_CLI_COMMAND") or "orca").name}
-    return any(_segment_invokes_new_chat(seg, orca_names) for seg in segments)
+    for idx, (kind, val) in enumerate(items):
+        if kind == "seg" and _segment_orca_subcommand(val, orca_names) in REPLY_SUBCOMMANDS:
+            if _exit_code_preserved(items, idx):
+                return True
+    return False
 
 
 def current_turn_info(transcript_path):
-    """Return (turn_key, prompt_text) for this turn, or ('session', '')."""
-    if not isinstance(transcript_path, str) or not transcript_path:
-        return "session", ""
-    try:
-        with open(transcript_path, "rb") as fh:
-            fh.seek(0, 2)
-            fh.seek(max(0, fh.tell() - TAIL_BYTES))
-            lines = fh.read().splitlines()
-    except OSError:
-        return "session", ""
-    last = None
-    for idx, raw in enumerate(lines):
-        try:
-            entry = json.loads(raw.decode("utf-8", errors="replace"))
-        except ValueError:
-            continue
-        if not isinstance(entry, dict) or entry.get("isSidechain"):
-            continue
-        etype = entry.get("type")
-        if etype == "USER_INPUT":
-            text = str(entry.get("content") or "")
-            digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:12]
-            last = ("agy:%d:%s" % (idx, digest), text)
-        elif etype == "user":
-            msg = entry.get("message")
-            if not isinstance(msg, dict):
-                continue
-            content = msg.get("content")
-            if isinstance(content, str):
-                text = content
-            elif isinstance(content, list):
-                text = "\n".join(
-                    b.get("text", "") for b in content
-                    if isinstance(b, dict) and b.get("type") == "text" and b.get("text")
-                )
-            else:
-                text = ""
-            if text.strip():
-                digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:12]
-                last = ("cc:%d:%s" % (idx, digest), text)
-    return last or ("session", "")
-
-
-def turn_requests_new_chat(prompt_text):
-    """True when the turn prompt explicitly asks for new-chat or handover."""
-    return bool(_NEW_CHAT_REQ.search(prompt_text or ""))
+    """Return `(turn_key, blocks, reply_delivered)` for the active turn."""
+    return _turn_info(transcript_path, invokes_reply_command)
 
 
 def _deny(reason):
@@ -288,8 +312,9 @@ def pre_tool_use_response(data, now, deps):
     ch_mod = deps["context_handoff"]
     if not state or ch_mod is None:
         return None
-    turn_key, prompt = current_turn_info(transcript)
-    if turn_requests_new_chat(prompt):
+    turn_key, blocks, reply_delivered = current_turn_info(transcript)
+    if (reply_delivered or turn_requests_new_chat("\n".join(blocks))
+            or turn_owes_no_reply(blocks)):
         return None
     if state_obj.get("reply_guard_turn") != turn_key:
         state_obj["reply_guard_turn"] = turn_key
