@@ -67,6 +67,7 @@ DEFAULTS = {
     "require_review": True,
     "pii_env_guard": True,
     "git_safety": True,
+    "branch_name_guard": True,
     "context_handoff": True,
     "bot_handover": True,
     "bot_delegation_guard": True,
