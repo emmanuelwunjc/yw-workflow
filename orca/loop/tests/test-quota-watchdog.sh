@@ -520,5 +520,66 @@ check "R3-B1b: next helper run without --force reuses item 501, writes owed aler
 out_r3_set_done=$(run_wd_precheck); rc_r3_set_done=$?
 check "R3-B1b: precheck returns HEALTHY after owed_alert is delivered" "$rc_r3_set_done:$out_r3_set_done" "1:HEALTHY"
 
+# 15. R4-B1: Retrying a failed bot switch alert with a new hit delivers owed_alert verbatim first, then alerts on the new hit
+setup_watchdog_env
+echo '{"preset": "agy-claude"}' > "$HOME/.yw-models.json"
+cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_agy", "name": "Gemini Bot", "agent": "antigravity"}
+]}}
+JSON
+cat > "$T/autos.json" <<'JSON'
+{"ok": true, "result": {"automations": []}}
+JSON
+cat > "$T/chats/Gemini Bot.json" <<'JSON'
+{"ok": true, "result": {"bot": "Gemini Bot", "chats": [
+  {"id": "g_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660005000,
+   "lastSaid": "Third-party quota reached. Quota resets at 4pm."}
+]}}
+JSON
+out_r4_fail=$(BOT_ITEM_ADD_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r4_fail=$?
+check "R4-B1: initial failed item add exits 1 and saves owed_alert for Gemini Bot" \
+  "$rc_r4_fail:$(jq -r '[(.owed_alert.pending_bots | join(",")), ((.owed_alert.comment // "") | contains("- Gemini Bot:"))] | join(":")' "$T/home/logs/quota-watchdog-state.json")" \
+  "1:Gemini Bot:true"
+cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_agy", "name": "Gemini Bot", "agent": "antigravity"},
+  {"id": "b_claude", "name": "Claude Bot", "agent": "claude"}
+]}}
+JSON
+cat > "$T/chats/Claude Bot.json" <<'JSON'
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660009000,
+   "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
+]}}
+JSON
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$W1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "preview": "You've hit your limit · resets 11pm (America/New_York)",
+   "agents": [{"agentType": "claude", "state": "idle", "address": "term_w1", "dispatchId": "d_w1", "taskTitle": "Work #1"}]}
+]}}
+JSON
+cat > "$T/term/term_w1.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_w1", "source": "screen", "status": "running",
+  "tail": ["You've hit your limit · resets 11pm (America/New_York)"]}}}
+JSON
+: > "$T/orca.log"
+out_r4_retry=$(CLOSE_REMOVES_AGENT=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r4_retry=$?
+check "R4-B1: retry with new hit writes owed Gemini Bot comment verbatim and leaves new hit unhandled" \
+  "$rc_r4_retry:$(grep -c '^ALERT_SENT item #501 bots=Gemini Bot$' <<<"$out_r4_retry"):$(grep -c -- '- Gemini Bot:' "$T/orca.log"):$(grep -c 'Claude Bot' "$T/orca.log"):$(jq -r '[has("owed_alert"), (.alerted_bots | join(",")), ((.handled_chats // {}) | has("c_home"))] | join(":")' "$T/home/logs/quota-watchdog-state.json"):$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json")" \
+  "0:1:2:0:false:Gemini Bot:false:1"
+out_r4_pre2=$(run_wd_precheck); rc_r4_pre2=$?
+check "R4-B1: precheck still trips on unhandled new hit after owed_alert clears" \
+  "$rc_r4_pre2:$(grep -c '^QUOTA_BOT_CHAT ' <<<"$out_r4_pre2"):$(grep -c '^QUOTA_TERMINAL ' <<<"$out_r4_pre2")" \
+  "0:1:1"
+: > "$T/orca.log"
+out_r4_next=$(CLOSE_REMOVES_AGENT=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r4_next=$?
+check "R4-B1: next run fails over W1 and alerts on Claude Bot" \
+  "$rc_r4_next:$(grep -c '^ALERT_SENT item #501 bots=Claude Bot$' <<<"$out_r4_next"):$(grep -c -- '- Claude Bot:' "$T/orca.log"):$(jq -r '[(.alerted_bots | join(",")), ((.handled_chats // {}) | has("c_home"))] | join(":")' "$T/home/logs/quota-watchdog-state.json"):$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json")" \
+  "0:1:1:Claude Bot,Gemini Bot:true:0"
+out_r4_done=$(run_wd_precheck); rc_r4_done=$?
+check "R4-B1: precheck returns HEALTHY after new hit is alerted" "$rc_r4_done:$out_r4_done" "1:HEALTHY"
+
 [ $fail = 0 ] && echo "test-quota-watchdog ok"
 exit $fail
