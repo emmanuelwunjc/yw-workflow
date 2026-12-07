@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Move a worker whose Claude terminal stopped at a usage limit to the failover agent, in the same workspace.
+"""Move an agent whose terminal stopped at a usage limit to the failover agent, in the same workspace.
 
-usage: failover.py --worktree <path> [--item <n>] [--term <handle>] [--dispatch <id>]
+usage: failover.py --worktree <path> [--item <n>] [--term <handle>] [--dispatch <id>] [--role <auto|worker|reviewer>] [--scope <all|role>]
 Needs BOT_HOME. Prints one line per step. Exit 0 done (or ALREADY_RELAUNCHED), 1 failed, 3 brief unsent.
 Order, so a failure leaves the work intact on disk:
-  1. one lock per workspace ($BOT_HOME/locks/failover-<name>), then re-read `orca worktree ps`: a non-Claude
-     agent already working there prints ALREADY_RELAUNCHED and changes nothing
-  2. `yw_models.py failover worker` flips ~/.yw-models.json first, so hooks/model-rule.py allows the launch
-  3. `yw_models.py flags worker` gives the launch flags (no agent or model id lives in this file)
+  1. one lock per workspace ($BOT_HOME/locks/failover-<name>), then re-read `orca worktree ps`: an agent
+     already working on the target failover spec prints ALREADY_RELAUNCHED and changes nothing
+  2. `yw_models.py failover <all|role> --no-automations` flips ~/.yw-models.json first, so hooks/model-rule.py allows the launch
+  3. `yw_models.py flags <role>` gives the launch flags (no agent or model id lives in this file)
   4. git state and the old task go into a resume spec ($BOT_HOME/failover/<name>.txt)
   5. the old dispatch is settled (worker-stop) and ONLY the old terminal closes, never --all
   6. `orca agent launch --worktree path:<path>` opens the new terminal, worker-start sends it the resume spec
@@ -29,6 +29,11 @@ from zoneinfo import ZoneInfo
 
 D = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.environ.get("FAILOVER_TOOLS") or os.path.join(D, "..", "..", "tools")
+for _p in (D, TOOLS):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+import patrol_quota  # noqa: E402
+import yw_models  # noqa: E402
 LOCK_SECS = 1800
 
 
@@ -115,14 +120,25 @@ def old_spec(dispatch):
     return ""
 
 
-def write_resume(path, old, dispatch):
+def write_resume(path, old, dispatch, role="worker"):
     name = os.path.basename(path.rstrip("/"))
-    with open(os.path.join(D, "worker-rules.txt"), encoding="utf-8") as fh:
-        rules = fh.read().replace("~/.orca/bots/<bot>", os.environ["BOT_HOME"])
     fallback = "\n".join(str(old.get(k)).strip() for k in ("taskTitle", "prompt") if old.get(k))[:4000]
     prior = old_spec(dispatch) or fallback or "(unavailable)"
-    text = f"""RESUME: the previous worker in this workspace stopped at an agent usage limit. Its files are on disk.
-Read them, do not start over. Check git status first, then finish the task below.
+    if role == "reviewer":
+        header = (
+            "RESUME REVIEWER: the previous reviewer in this workspace stopped at an agent usage limit.\n"
+            "Inspect existing review files on disk and existing GitHub PR reviews (`gh pr view` / `gh api`) first "
+            "so you avoid double-posting an already submitted review, then finish the task below."
+        )
+        tail = ""
+    else:
+        header = (
+            "RESUME: the previous worker in this workspace stopped at an agent usage limit. Its files are on disk.\n"
+            "Read them, do not start over. Check git status first, then finish the task below."
+        )
+        with open(os.path.join(D, "worker-rules.txt"), encoding="utf-8") as fh:
+            tail = "\n\n" + fh.read().replace("~/.orca/bots/<bot>", os.environ["BOT_HOME"])
+    text = f"""{header}
 
 Workspace: {path}
 Branch: {git(path, 'rev-parse', '--abbrev-ref', 'HEAD') or '(unavailable)'}
@@ -135,9 +151,7 @@ Last words of the previous worker:
 {str(old.get('lastAssistantMessage') or '(none)')[:1500]}
 
 Original task:
-{prior}
-
-{rules}"""
+{prior}{tail}"""
     out = os.path.join(os.environ["BOT_HOME"], "failover", name + ".txt")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8") as fh:
@@ -168,12 +182,59 @@ def relaunch(path, flags, spec, item):
     return term, did.group(1)
 
 
+def _find_stopped(agents, term="", dispatch=""):
+    if term:
+        return next((a for a in agents if a.get("address") == term), {})
+    if dispatch:
+        return next((a for a in agents if a.get("dispatchId") == dispatch), {})
+    non_working = [a for a in agents if a.get("state") != "working"]
+    for agent_type in ("claude", "antigravity"):
+        match = next((a for a in non_working if a.get("agentType") == agent_type), None)
+        if match is not None:
+            return match
+    return non_working[0] if non_working else {}
+
+
+def _resolve_role(role_arg, path, row, old):
+    if role_arg != "auto":
+        return role_arg
+    base = os.path.basename(path.rstrip("/"))
+    if base.startswith("review-"):
+        return "reviewer"
+    disp = row.get("displayName") or ""
+    if re.match(r"review\b", disp, re.I):
+        return "reviewer"
+    for text in (old.get("taskTitle"), old.get("prompt"), disp):
+        if text and patrol_quota.REVIEW_RE.search(str(text)):
+            return "reviewer"
+    return "worker"
+
+
+def _target_spec(role):
+    catalog = yw_models.load_catalog()
+    effective = yw_models.load_effective()
+    return yw_models.failover_spec(catalog, effective, role) or yw_models.pick_role_spec(effective, role)
+
+
+def _is_target_working(agent, target, term_arg=""):
+    if agent.get("state") != "working":
+        return False
+    if term_arg and agent.get("address") == term_arg:
+        return False
+    if agent.get("agentType") != target["agent"]:
+        return False
+    model = agent.get("model") or ""
+    return not model or model == target["model"]
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--worktree", required=True)
     ap.add_argument("--item", type=int)
     ap.add_argument("--term", default="")
     ap.add_argument("--dispatch", default="")
+    ap.add_argument("--role", choices=("auto", "worker", "reviewer"), default="auto")
+    ap.add_argument("--scope", choices=("all", "role"), default="all")
     args = ap.parse_args(argv)
     if not os.environ.get("BOT_HOME"):
         raise Fail("BOT_HOME is not set")
@@ -182,20 +243,23 @@ def main(argv):
         row = find_row(args.worktree)
         wpath = row.get("path") or args.worktree
         agents = agents_of(row)
-        if any(a.get("state") == "working" and a.get("agentType") != "claude" for a in agents):
+        old = _find_stopped(agents, args.term, args.dispatch)
+        role = _resolve_role(args.role, wpath, row, old)
+        target = _target_spec(role)
+        if any(_is_target_working(a, target, args.term) for a in agents):
             print("ALREADY_RELAUNCHED")
             return 0
-        old = next((a for a in agents if a.get("agentType") == "claude" and (not args.term or a.get("address") == args.term)), {})
         old_term, dispatch = args.term or old.get("address") or "", args.dispatch or old.get("dispatchId") or ""
-        print(models("failover", "worker").strip())
-        flags = [f for f in models("flags", "worker").split() if f]
+        failover_target = "all" if args.scope == "all" else role
+        print(models("failover", failover_target, "--no-automations").strip())
+        flags = [f for f in models("flags", role).split() if f]
         if not flags:
-            raise Fail("empty model flags for worker")
+            raise Fail(f"empty model flags for {role}")
         spec_file = os.path.join(os.environ["BOT_HOME"], "failover", os.path.basename(wpath.rstrip("/")) + ".txt")
         if not old and not dispatch and os.path.isfile(spec_file) and os.path.getsize(spec_file) > 0:
             spec = spec_file
         else:
-            spec = write_resume(wpath, old, dispatch)
+            spec = write_resume(wpath, old, dispatch, role=role)
         if dispatch:
             orca("orchestration", "worker-stop", "--dispatch", dispatch, check=False)
         if old_term.startswith("term_"):

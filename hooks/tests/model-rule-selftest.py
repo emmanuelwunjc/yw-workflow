@@ -463,11 +463,15 @@ def main():
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
                 failures.append("bot-exception, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
         ywm("use", "agy-week", "--no-automations")
-        # Agent tool stays on Claude in agy-week (Plan -> opus, rest -> sonnet)
-        for kind, model in (("Plan", "opus"), ("general-purpose", "sonnet")):
+        # Agent tool is allowed without Gemini rewrite when subagent/Plan use antigravity Gemini
+        for kind in ("Plan", "general-purpose"):
             got = run("Agent", {"prompt": "p", "subagent_type": kind})
-            if '"model": "%s"' % model not in got.stdout:
-                failures.append("agy-week, agent %s: want %s got %s" % (kind, model, got.stdout))
+            if got.returncode != ALLOW or got.stdout.strip():
+                failures.append("agy-week, agent %s: want allow without rewrite got %d %s" % (kind, got.returncode, got.stdout))
+        got_agy_fork = run("Agent", {"prompt": "p", "subagent_type": "fork"})
+        if got_agy_fork.returncode != BLOCK or "gemini" in got_agy_fork.stderr:
+            failures.append("agy-week, agent fork: want block without gemini model got %d %s" % (
+                got_agy_fork.returncode, got_agy_fork.stderr))
 
         # agy-claude preset via ~/.yw-models.json (Route A, cross-route rejection, Agent family, invoke_subagent)
         extra_cases = 0

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Role pool validation and deterministic weighted selection for yw-models."""
+"""Role pool validation, deterministic selection, and failover helpers for yw-models."""
 import hashlib
 import re
 
@@ -106,3 +106,66 @@ def pick_role_spec(effective, role, seed=None, agent=None, fields=FIELDS):
         if idx < cursor:
             return _strip_fields(spec, fields)
     return _strip_fields(specs[0], fields)
+
+
+def is_third_party(spec, catalog):
+    """True when spec's model starts with any catalog third_party_model_prefixes."""
+    model = (spec or {}).get("model") or ""
+    prefixes = (catalog or {}).get("third_party_model_prefixes") or ()
+    return any(model.startswith(p) for p in prefixes)
+
+
+def is_claude_family(spec, catalog):
+    """True when spec targets a Claude model family (native or third-party)."""
+    return (spec or {}).get("agent") == "claude" or is_third_party(spec, catalog)
+
+
+def role_quota(spec, catalog):
+    """Return the quota label for a role spec from catalog agent_quotas."""
+    agent = (spec or {}).get("agent") or ""
+    quotas = (catalog or {}).get("agent_quotas") or {}
+    if is_third_party(spec, catalog):
+        return quotas.get("%s:third-party" % agent) or quotas.get(agent) or agent
+    return quotas.get(agent) or agent
+
+
+def _failover_key(catalog, spec, quota=None):
+    agent = (spec or {}).get("agent") or ""
+    if is_third_party(spec, catalog):
+        return "%s:third-party" % agent if quota in (None, "third-party") else None
+    return agent if quota in (None, "anthropic") else None
+
+
+def failover_spec(catalog, effective, role, validate_role_fn, quota=None):
+    """Spec to run `role` on after its agent/quota hits a limit, or None."""
+    specs = role_specs(effective, role)
+    presets = catalog.get("failover_presets") or {}
+    target = next(
+        (presets[key] for s in specs for key in (_failover_key(catalog, s, quota),) if key and key in presets),
+        None,
+    )
+    if not target:
+        return None
+    spec = validate_role_fn(catalog["presets"][target]["roles"][role], role, catalog.get("efforts") or None)
+    if len(specs) == 1 and all(specs[0][k] == spec[k] for k in FIELDS):
+        return None
+    return spec
+
+
+def apply_failover(catalog, state, role, resolve_fn, validate_role_fn, quota=None):
+    """Set overrides[role] to the failover spec. Returns it, or None when nothing applies."""
+    spec = failover_spec(catalog, resolve_fn(catalog, state), role, validate_role_fn, quota=quota)
+    if spec is not None:
+        state["overrides"] = dict(state.get("overrides") or {}, **{role: spec})
+        clear_pool_override(state, role)
+    return spec
+
+
+def apply_failover_all(catalog, state, resolve_fn, validate_role_fn, quota=None):
+    """Set overrides for every role that has a failover spec. Returns {role: spec}."""
+    changed = {}
+    for role in catalog["roles"]:
+        spec = apply_failover(catalog, state, role, resolve_fn, validate_role_fn, quota=quota)
+        if spec is not None:
+            changed[role] = spec
+    return changed

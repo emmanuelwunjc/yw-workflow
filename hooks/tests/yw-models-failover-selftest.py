@@ -67,20 +67,34 @@ def main():
         r = run("failover")
         check("missing role fails", r.returncode != 0, r.stdout)
 
-        # Subagent role stays on claude in agy-week: failover_spec returns None (idempotent).
+        # Subagent role in agy-week is antigravity Gemini: failover subagent flips from claude sonnet to agy-week.
         state_file.write_text(json.dumps({"preset": "claude"}))
+        want_sub = catalog["presets"][target]["roles"]["subagent"]
         r = run("failover", "subagent")
-        check("subagent failover is idempotent no-op",
-              r.returncode == 0 and "nothing to change" in r.stdout and json.loads(state_file.read_text()) == {"preset": "claude"},
+        check("subagent failover flips to agy-week",
+              r.returncode == 0 and state().get("overrides", {}).get("subagent") == want_sub,
               r.stdout + r.stderr)
+        check("subagent failover second run is idempotent",
+              "nothing to change" in run("failover", "subagent").stdout)
 
-        # agy-claude runs on antigravity: failover worker is an idempotent no-op.
+        # agy-claude runs third-party Claude on antigravity: failover worker flips to agy-week Gemini,
+        # --quota anthropic is a no-op, and agy-3tier (gemini) is a no-op.
         state_file.write_text(json.dumps({"preset": "agy-claude"}))
-        r_ac = run("failover", "worker")
-        check("agy-claude worker failover is idempotent no-op",
-              r_ac.returncode == 0 and "nothing to change" in r_ac.stdout
+        r_ac_anth = run("failover", "worker", "--quota", "anthropic")
+        check("agy-claude worker failover --quota anthropic is idempotent no-op",
+              r_ac_anth.returncode == 0 and "nothing to change" in r_ac_anth.stdout
               and json.loads(state_file.read_text()) == {"preset": "agy-claude"},
+              r_ac_anth.stdout + r_ac_anth.stderr)
+        r_ac = run("failover", "worker")
+        check("agy-claude worker failover flips to agy-week Gemini",
+              r_ac.returncode == 0 and state().get("overrides", {}).get("worker") == want,
               r_ac.stdout + r_ac.stderr)
+        state_file.write_text(json.dumps({"preset": "agy-3tier"}))
+        r_3t = run("failover", "worker")
+        check("agy-3tier gemini worker failover is idempotent no-op",
+              r_3t.returncode == 0 and "nothing to change" in r_3t.stdout
+              and json.loads(state_file.read_text()) == {"preset": "agy-3tier"},
+              r_3t.stdout + r_3t.stderr)
 
         # Direct helper checks for failover_spec / apply_failover.
         st = {"preset": "claude", "previous_preset": "claude", "until": "2099-01-01"}
@@ -113,6 +127,113 @@ def main():
               f0.stdout + f0.stderr)
         check("hybrid second failover is idempotent no-op",
               "nothing to change" in run("failover", "worker").stdout)
+
+        # failover all: sets overrides for all affected roles while preserving preset, syncs CLI,
+        # updates automations with explicit --agent/--model, prints bot UI steps, and reset restores preset.
+        orca_log = Path(tmp, "orca.log")
+        fake_orca = Path(tmp, "orca")
+        bots_json = json.dumps({"ok": True, "result": {"bots": [{"id": "b1", "name": "Dev Bot", "agent": "claude"}]}})
+        autos_json = json.dumps({"ok": True, "result": {"automations": [
+            {"id": "a1", "name": "Patrol", "bot": {"botId": "b1", "runsIn": "new"}},
+            {"id": "a2", "name": "ChatJob", "bot": {"botId": "b1", "runsIn": "chat"}},
+        ]}})
+        fake_orca.write_text(
+            "#!/bin/sh\n"
+            "echo \"$*\" >> '%s'\n"
+            "case \"$1 $2\" in\n"
+            "  'bot list') echo '%s' ;;\n"
+            "  'automations list') echo '%s' ;;\n"
+            "  'automations edit') echo '{\"ok\":true,\"result\":{}}' ;;\n"
+            "  *) echo \"unexpected: $*\" >&2; exit 1 ;;\n"
+            "esac\n" % (orca_log, bots_json, autos_json)
+        )
+        fake_orca.chmod(0o755)
+        env_orca = dict(env, PATH=tmp + os.pathsep + env.get("PATH", ""))
+
+        def run_orca(*args):
+            return subprocess.run([CLI, *args], env=env_orca, capture_output=True, text=True)
+
+        agy_cfg = Path(tmp, ".gemini", "antigravity-cli", "settings.json")
+        agy_cfg.parent.mkdir(parents=True, exist_ok=True)
+        agy_cfg.write_text(json.dumps({"model": "Old"}) + "\n")
+
+        state_file.write_text(json.dumps({
+            "preset": "hybrid",
+            "role_pools": {"worker": [
+                {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "weight": 1},
+            ]},
+        }))
+        r_dry_all = run_orca("failover", "all", "--dry-run")
+        dry_edits = [ln for ln in (orca_log.read_text().splitlines() if orca_log.exists() else [])
+                     if ln.startswith("automations edit ")]
+        check("failover all --dry-run exits 0 and writes nothing",
+              r_dry_all.returncode == 0
+              and "[dry-run]" in r_dry_all.stdout
+              and not dry_edits
+              and json.loads(state_file.read_text()).get("overrides") is None,
+              r_dry_all.stdout + r_dry_all.stderr)
+
+        r_all = run_orca("failover", "all")
+        st_all = state()
+        want_all = {role: catalog["presets"][target]["roles"][role] for role in catalog["roles"]}
+        auto_spec = want_all["automation"]
+        edits = [ln for ln in (orca_log.read_text().splitlines() if orca_log.exists() else [])
+                 if ln.startswith("automations edit ")]
+        check("failover all exits 0 and sets overrides for all roles while keeping preset hybrid",
+              r_all.returncode == 0
+              and st_all.get("preset") == "hybrid"
+              and "role_pools" not in st_all
+              and st_all.get("overrides") == want_all,
+              str(st_all) + "\n" + r_all.stdout + r_all.stderr)
+        check("failover all syncs CLI settings to agy-week cli display model",
+              json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Neon (High)",
+              agy_cfg.read_text())
+        check("failover all updates runsIn=new automation with explicit agent and model (never --agent bot)",
+              edits == ["automations edit a1 --agent %s --model %s" % (auto_spec["agent"], auto_spec["model"])],
+              str(edits))
+        check("failover all prints bot UI steps",
+              "Orca bot settings (manual UI step" in r_all.stdout and "Dev Bot:" in r_all.stdout,
+              r_all.stdout)
+        check("failover all second run is idempotent no-op",
+              "nothing to change" in run_orca("failover", "all").stdout)
+        r_rst = run_orca("reset", "--no-automations")
+        check("reset after failover all restores full hybrid preset and clears overrides",
+              r_rst.returncode == 0
+              and state().get("preset") == "hybrid"
+              and "overrides" not in state()
+              and len(yw_models.load_effective(tmp)["role_pools"]["worker"]) == 2,
+              str(state()))
+
+        # --quota filtering on failover all and apply_failover_all
+        state_file.write_text(json.dumps({
+            "preset": "claude",
+            "overrides": {"reviewer": {"agent": "antigravity", "model": "claude-sonnet-5-5-high", "effort": "", "surface": "terminal"}},
+        }))
+        r_q_anth = run_orca("failover", "all", "--quota", "anthropic", "--no-automations")
+        st_qa = state()
+        check("failover all --quota anthropic flips claude roles and leaves antigravity third-party reviewer untouched",
+              r_q_anth.returncode == 0
+              and st_qa["overrides"]["worker"] == want_all["worker"]
+              and st_qa["overrides"]["reviewer"]["model"] == "claude-sonnet-5-5-high",
+              str(st_qa))
+        r_q_tp = run_orca("failover", "all", "--quota", "third-party", "--no-automations")
+        st_qt = state()
+        check("failover all --quota third-party flips antigravity third-party reviewer to agy-week",
+              r_q_tp.returncode == 0
+              and st_qt["overrides"]["reviewer"] == want_all["reviewer"],
+              str(st_qt))
+        check("invalid --quota fails",
+              run_orca("failover", "all", "--quota", "bogus", "--no-automations").returncode != 0)
+
+        st_direct = {"preset": "hybrid"}
+        changed = yw_models.apply_failover_all(catalog, st_direct)
+        check("apply_failover_all returns all roles and preserves preset",
+              set(changed) == set(catalog["roles"])
+              and st_direct["preset"] == "hybrid"
+              and st_direct["overrides"] == want_all,
+              str(changed))
+        check("apply_failover_all second call returns empty dict",
+              yw_models.apply_failover_all(catalog, st_direct) == {})
 
     if failures:
         print("\n%d failure(s)" % len(failures))

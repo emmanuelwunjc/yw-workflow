@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only detector for Claude Code usage-limit stops (patrol_check.py and slots.py).
+"""Read-only detector for Claude Code and Antigravity third-party usage-limit stops (patrol_check.py and slots.py).
 
 A worker that hits the limit sits at a prompt, so Orca lists it as idle or done and patrol sees a dead
 worker. This finds those terminals. Fast path: look for a limit phrase in the ps preview, the last
@@ -17,7 +17,7 @@ import subprocess
 import time
 
 LOOSE_RE = re.compile(
-    r"usage limit|hit your .{0,16}limit|out of (?:extra )?usage|(?:5-hour|weekly|session) limit|limit (?:reached|will reset)",
+    r"usage limit|hit your .{0,16}limit|out of (?:extra )?usage|(?:5-hour|weekly|session) limit|limit (?:reached|will reset)|third-party quota|quota reached",
     re.I,
 )
 BANNER_RE = re.compile(
@@ -25,32 +25,53 @@ BANNER_RE = re.compile(
     r".{0,60}?(?:\bresets?\b|\bwill reset\b|\blimit to reset\b|\u276f\s*1\.)",
     re.I,
 )
+AGY_THIRD_PARTY_BANNER_RE = re.compile(
+    r"third-party quota reached.{0,200}?(?:\bresets?\b|\bwill reset\b|\btry again\b)",
+    re.I,
+)
 NOISE_RE = re.compile(
     r"^\s*(?:[+@#/|*>$-]|\d+\s*[:|\u2192\t]|\d+\s{2,}|(?:diff|index|ok|not ok|PASS|FAIL|assert|def|class|import)\b)"
     r"|[\"`{};=]|\.(?:py|sh|md|json|ts|js|txt|log)\b|\bgrep\b|\btest_\w+")
 REVIEW_RE = re.compile(r"^(review of pr|fix round)|adversarial review|\breviewer\b", re.I)
+REVIEW_PR_RE = re.compile(r"\b(?:review(?: of)?|fix round of) pr #?(\d+)\b", re.I)
 FRAME = "\u2502\u2503\u2551\u2570\u256f\u256d\u256e\u2500 "
 TAIL_LINES = 20
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield from value.splitlines()
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
 
 
 def _text(value):
     if value is None:
         return ""
-    return value if isinstance(value, str) else json.dumps(value)
+    return value if isinstance(value, str) else "\n".join(_strings(value))
 
 
 def tail_lines(value):
-    rows = value if isinstance(value, list) else _text(value).splitlines()
-    out = [_text(r.get("text") if isinstance(r, dict) else r).strip(FRAME) for r in rows]
+    out = [s.strip(FRAME) for s in _strings(value)]
     return [r for r in out if r][-TAIL_LINES:]
 
 
-def is_banner(lines):
-    """True when a line of a screen tail is a usage-limit banner. Noise lines are skipped one by one."""
-    for i, line in enumerate(lines):
-        if NOISE_RE.search(line):
+def _clean_line(line, allow_gt=False):
+    return re.sub(r"^\s*>\s*", "", line, count=1) if allow_gt else line
+
+
+def is_banner(lines, banner_re=BANNER_RE, allow_gt=False):
+    """True when consecutive non-noise lines of a screen tail match banner_re."""
+    cleaned = [_clean_line(ln, allow_gt) for ln in lines]
+    for i, line in enumerate(cleaned):
+        if not line or NOISE_RE.search(line):
             continue
-        if BANNER_RE.search(" ".join(x for x in lines[i:i + 2] if not NOISE_RE.search(x))):
+        window = " ".join(x for x in cleaned[i:i + 4] if x and not NOISE_RE.search(x))
+        if banner_re.search(window):
             return True
     return False
 
@@ -65,12 +86,12 @@ def _read(handle, args, timeout_secs):
     return term if proc.returncode == 0 and isinstance(term, dict) else None
 
 
-def confirm(handle, timeout_secs):
+def confirm(handle, timeout_secs, banner_re=BANNER_RE, allow_gt=False):
     """True or False from the terminal text, or None when no read worked."""
     term = _read(handle, ["--screen"], timeout_secs)
     if term and (term.get("source") == "screen-unavailable" or term.get("status") == "exited"):
         term = _read(handle, ["--limit", "40"], timeout_secs) or term
-    return None if term is None else is_banner(tail_lines(term.get("tail")))
+    return None if term is None else is_banner(tail_lines(term.get("tail")), banner_re, allow_gt)
 
 
 def _agents(agent):
@@ -97,7 +118,7 @@ def _pr_num(w):
 
 
 def scan(worktrees, timeout_secs=None):
-    """One dict per Claude terminal stopped at a usage limit: path, branch, term, issue, dispatch, title, review."""
+    """One dict per terminal stopped at a usage limit: path, branch, term, agent, quota, issue, dispatch, title, pr, review."""
     per_read = float(os.environ.get("PATROL_READ_SECS") or min(timeout_secs or 5, 5))
     budget = time.monotonic() + float(os.environ.get("PATROL_READ_BUDGET") or 20)
     reads_left, stops, seen = int(os.environ.get("PATROL_READ_MAX") or 6), [], set()
@@ -109,33 +130,49 @@ def scan(worktrees, timeout_secs=None):
             handle = a.get("address") or w.get("terminalHandle") or ""
             pane = a.get("paneKey") or ""
             seen_key = handle or pane or f"{w.get('path', '')}:{len(stops)}"
-            if a.get("agentType") != "claude" or a.get("state") == "working" or seen_key in seen:
+            agent_type = a.get("agentType")
+            if agent_type not in ("claude", "antigravity") or a.get("state") == "working" or seen_key in seen:
                 continue
             seen.add(seen_key)
-            hot = _text(w.get("preview")) + _text(a.get("lastAssistantMessage")) + _text(a.get("agentWait"))
+            hot = "\n".join(s for src in (w.get("preview"), a.get("lastAssistantMessage"), a.get("agentWait"))
+                            for s in _strings(src))
             if not LOOSE_RE.search(hot):
                 continue
+            banner_re = AGY_THIRD_PARTY_BANNER_RE if agent_type == "antigravity" else BANNER_RE
+            allow_gt = agent_type == "antigravity"
             verdict = None
             if handle.startswith("term_") and reads_left > 0 and time.monotonic() < budget:
                 reads_left -= 1
-                verdict = confirm(handle, per_read)
+                verdict = confirm(handle, per_read, banner_re, allow_gt)
             if verdict is None:
-                verdict = is_banner(tail_lines(w.get("preview"))) or is_banner(tail_lines(a.get("agentWait")))
+                verdict = (
+                    is_banner(tail_lines(w.get("preview")), banner_re, allow_gt)
+                    or is_banner(tail_lines(a.get("agentWait")), banner_re, allow_gt)
+                    or is_banner(tail_lines(a.get("lastAssistantMessage")), banner_re, allow_gt)
+                )
             if verdict:
                 disp = w.get("displayName") or ""
                 branch = (w.get("branch") or "").replace("refs/heads/", "", 1)
                 title = _text(a.get("taskTitle")) or _text(a.get("prompt"))
+                is_review = bool(re.match(r"review\b", disp, re.I)
+                                 or branch.split("/")[-1].startswith("review")
+                                 or REVIEW_RE.search(title))
+                pr_num = _pr_num(w)
+                if pr_num is None and is_review:
+                    m_pr = REVIEW_PR_RE.search(f"{disp}\n{title}")
+                    if m_pr:
+                        pr_num = int(m_pr.group(1))
                 stops.append({
                     "path": w.get("path") or "",
                     "branch": branch,
                     "term": handle or pane,
+                    "agent": agent_type,
+                    "quota": "third-party" if agent_type == "antigravity" else "anthropic",
                     "issue": (_issues(w, a) or [None])[0],
                     "dispatch": a.get("dispatchId") or "",
                     "title": title.strip().splitlines()[0] if title.strip() else "",
-                    "pr": _pr_num(w),
-                    "review": bool(re.match(r"review\b", disp, re.I)
-                                   or branch.split("/")[-1].startswith("review")
-                                   or REVIEW_RE.search(title)),
+                    "pr": pr_num,
+                    "review": is_review,
                 })
     return stops
 
@@ -174,10 +211,13 @@ def claim(stops, items, idx):
             idx["working_texts"].extend(x for x in (s["title"],) if x)
             idx["working_issues"].update(n for n in (s["issue"],) if n)
             idx["working_prs"].update(n for n in (s["pr"],) if n)
+        elif s["pr"]:
+            idx.setdefault("reviewing_prs", set()).add(s["pr"])
         who = "".join(f"{k} #{v} " for k, v in (("item", item), ("ticket", s["issue"])) if v)
         role = "reviewer " if s["review"] else ""
         lines.append(
-            f"QUOTA_LIMIT {role}{who}branch {s['branch'] or '-'} path {s['path']} term {s['term'] or '-'}"
+            f"QUOTA_LIMIT {role}{who}branch {s['branch'] or '-'} path {s['path']} term {s['term'] or '-'} "
+            f"agent {s.get('agent') or '-'} quota {s.get('quota') or '-'}"
             + (f" title {s['title'][:70]!r}" if s["title"] else "")
         )
     return lines
