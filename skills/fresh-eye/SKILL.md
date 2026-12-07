@@ -186,9 +186,10 @@ In Orca, the coordinator starts the reviewer as an Orca worker.
   `worker_done` `--report-path`, with one line as the subject:
   `review done: PR <n> <decision>`, e.g. `review done: PR 585 BLOCK 1`. The
   coordinator acts on that line and opens the file only for the findings.
-- **Post:** the coordinator posts the verdict, as `pm` says, with
-  `gh pr comment <n> --body-file <file>`. The reviewer does not post to
-  GitHub. Before the PR exists, the verdict goes on the `Rounds:` line.
+- **Post:** the coordinator posts the verdict as a review pinned to the
+  commit the reviewer read, with the command under "Closing the loop". The
+  reviewer does not post to GitHub. Before the PR exists, the verdict goes
+  on the `Rounds:` line.
 
 ## Reading the result
 
@@ -220,16 +221,23 @@ and rejected" and "never noticed" look identical six months later, and only one
 of them is acceptable.
 
 Then post the verdict where the change lives, including what you did NOT fix and
-why. Post it with `gh pr comment <n> --body-file <file>`, first line `PASS`,
-`BLOCK` or `REVIEW`. The merge check (`hooks/require-code-review.py`) counts
-`PASS` or `BLOCK` at the start of any line, and `REVIEW` never lets a merge
-through. It reads PR comments on every plugin version. Since plugin
-1.19.28 it also reads the body of a review posted with
-`gh pr review <n> --comment`. A copy of the check older than that sees no
-review, and CI fails with "nothing has reviewed it". See `ship-loop` for
-running this repeatedly until the feedback is clean.
+why. Post it as a comment review pinned to the commit the reviewer read:
 
-**Every round's posted comment has a fixed shape**, whether it's the first round
+    gh api repos/<owner>/<repo>/pulls/<n>/reviews -f commit_id=<reviewed sha> \
+      -f event=COMMENT -F body=@<file>
+
+The merge hook reads the body of this review. A `REVIEW` needs a new `PASS`
+before a merge. When the owner's answer needs no code change, post a `PASS`
+at the same commit, with a link to the answer.
+
+A project can turn on the stricter merge check: `"review_check": true` in its
+entry of the Orca loop's `projects.json`. Then `orca/loop/merge.sh` runs
+`tools/review_verdict.py`. It merges only on a `PASS` that the Reviewer bot
+posted itself, as its GitHub App login. An author session never posts as
+that app and never uses its token. See `ship-loop` for running this
+repeatedly until the feedback is clean.
+
+**Every round's posted review has a fixed shape**, whether it's the first round
 or the fifth fix-and-re-review cycle:
 
     <ONE OR TWO WORD DECISION>
@@ -247,13 +255,17 @@ or the fifth fix-and-re-review cycle:
     failure scenario (inputs -> wrong output), and how it was verified (ran
     vs. reasoned). This is for the next agent that picks up the fix.>
 
+    Reviewer: <who, e.g. orca worker <session id> or bot:reviewer>
+
 The decision line is the first thing on the page and is exactly one or two
 words: `PASS`, `BLOCK n`, or `REVIEW n`, where n is the number of blocking
 findings. `REVIEW` is a call only a person can make, e.g. a deliberate
 tradeoff the reviewer cannot approve or reject on its own. Use the first word
 that applies: `BLOCK` when there is a blocking finding, else `REVIEW` when a
 call only a person can make is open, else `PASS`. Never bury the verdict in
-prose the reader has to extract themselves. A `REVIEW` that could have been
+prose the reader has to extract themselves. The last line names the
+reviewer. It is a record for a person, and the merge check does not read it.
+A `REVIEW` that could have been
 asked before the build cost a round. `ship-loop` step 3 asks those calls
 first.
 

@@ -1,6 +1,9 @@
 #!/bin/bash
-# Merge a reviewed PR of the project's repo: update the branch, wait for CI, squash-merge, log the override
-# on the item. Use only after an independent reviewer posted a pass.
+# Merge a reviewed PR of the project's repo: update the branch, wait for CI, squash-merge the head it read,
+# and log on the item. Use only after an independent reviewer posted a pass.
+# With "review_check": true in the project's projects.json entry, it also merges only when
+# tools/review_verdict.py finds a PASS from the Reviewer bot for the change at the head (#344).
+# The key is off when missing. Turn it on only when bot:reviewer is reachable and reviews the project's PRs.
 # Usage: merge.sh [--project <name>] [--bg] <pr> <item-number>
 # Test: bash test-merge.sh (a fake gh, no network).
 # Background: merge.sh --bg <pr> <item-number> returns at once and logs to
@@ -31,6 +34,8 @@ set -e
 PR=$1; ITEM=$2
 [ -n "$PR" ] && [ -n "$ITEM" ] || { echo "usage: merge.sh [--project <name>] <pr> <item-number>"; exit 2; }
 R=$(pget repo)
+CHECK=$(pget review_check 2>/dev/null) || CHECK=false
+case "$CHECK" in true|false) ;; *) echo "review_check must be true or false, not '$CHECK': not merged"; exit 2 ;; esac
 POLL=${MERGE_POLL_SECS:-10}
 
 head_sha() { gh pr view "$PR" -R $R --json headRefOid --jq .headRefOid; }
@@ -54,6 +59,25 @@ update_and_wait() {
   gh pr checks "$PR" -R $R --watch --fail-fast >/dev/null || { echo "CI did not pass on #$PR: not merged"; exit 1; }
 }
 
+# Read the head first, check the verdict at that head (--head), then merge only that head.
+# A push at any point makes the check or GitHub refuse (--match-head-commit), so an unchecked head never merges.
+# Return non-zero when the head moved or the merge failed, so the caller can try again.
+# Exit when the check refuses a head that stayed.
+check_and_merge() {
+  local head out
+  head=$(head_sha) && [ -n "$head" ] || { echo "could not read the head of #$PR: not merged"; exit 1; }
+  if [ "$CHECK" = true ]; then
+    REVIEWED=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R --head "$head") || {
+      [ "$(head_sha)" != "$head" ] && return 1
+      echo "$REVIEWED"; echo "the merge check refused #$PR: not merged"; exit 1; }
+  fi
+  out=$(gh pr merge "$PR" -R $R --squash --match-head-commit "$head" 2>&1) && return 0
+  echo "$out"
+  grep -qiE "not up to date|was modified" <<<"$out" || [ "$(head_sha)" != "$head" ] || {
+    echo "merge of #$PR failed: not merged"; exit 1; }
+  return 1
+}
+
 # Several merges run at once (#365, twenty PRs 1846, 1830, 1828): each merge moves the base, so the
 # others fail "not up to date" and must update and wait for CI again. In each round at least one of
 # them merges, so N merges at once need at most N tries. The sweep starts no work once more than
@@ -66,11 +90,7 @@ try=0
 while :; do
   try=$((try + 1))
   update_and_wait
-  # The merge hook does not see a same-account comment review, so the override is set here and logged.
-  out=$(SKIP_REVIEW_GATE=1 gh pr merge "$PR" -R $R --squash 2>&1) && break
-  echo "$out"
-  # Only an out-of-date head tries again. Any other failure stops here.
-  grep -qiE "not up to date|was modified" <<<"$out" || { echo "merge of #$PR failed: not merged"; exit 1; }
+  check_and_merge && break
   [ "$try" -lt "$TRIES" ] || { echo "#$PR still out of date after $TRIES tries: not merged"; exit 1; }
 done
 sync_clone() {
@@ -116,8 +136,12 @@ sync_clone() {
   fi
   echo "clone synced: $dir ($base at $(git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo unknown))"
 }
-
-orca bot item comment "$ITEM" --text "PR $PR merged (squash) after an independent comment review and a passing CI. SKIP_REVIEW_GATE=1 was set for this merge, because the hook does not see a same-account comment review." >/dev/null ||
-  echo "WARNING: merged, but the item comment failed (item $ITEM). Log the override on the item by hand."
+if [ "$CHECK" = true ]; then
+  TEXT="PR $PR merged (squash) after a Reviewer bot PASS of commit $REVIEWED and a passing CI."
+else
+  TEXT="PR $PR merged (squash) after a passing CI. The merge check is off for this project (review_check), so no verdict was read."
+fi
+orca bot item comment "$ITEM" --text "$TEXT" >/dev/null ||
+  echo "WARNING: merged, but the item comment failed (item $ITEM). Copy this line to the item by hand: $TEXT"
 sync_clone
 echo "merged #$PR"
