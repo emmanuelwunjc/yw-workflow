@@ -87,6 +87,15 @@ def _merge_windows(target, raw, warn=False):
             )
 
 
+def _collect_agy_model(role_cfg, agy_models, windows):
+    if isinstance(role_cfg, dict) and role_cfg.get("agent") == "antigravity":
+        mid = role_cfg.get("model")
+        if isinstance(mid, str) and mid:
+            agy_models.add(mid)
+            if _is_valid_window(role_cfg.get("context_window")):
+                windows.setdefault(mid.lower(), role_cfg["context_window"])
+
+
 def _load_agy_catalog_info():
     """Return (windows_map, display_to_id) from tools/models.json and agy config."""
     root = Path(__file__).resolve().parent.parent
@@ -120,12 +129,13 @@ def _load_agy_catalog_info():
                 if not isinstance(mapping, dict):
                     continue
                 for role_cfg in mapping.values():
-                    if isinstance(role_cfg, dict) and role_cfg.get("agent") == "antigravity":
-                        mid = role_cfg.get("model")
-                        if isinstance(mid, str) and mid:
-                            agy_models.add(mid)
-                            if _is_valid_window(role_cfg.get("context_window")):
-                                windows.setdefault(mid.lower(), role_cfg["context_window"])
+                    _collect_agy_model(role_cfg, agy_models, windows)
+            pools = preset.get("role_pools")
+            if isinstance(pools, dict):
+                for entries in pools.values():
+                    if isinstance(entries, list):
+                        for role_cfg in entries:
+                            _collect_agy_model(role_cfg, agy_models, windows)
 
     agy_default = _agy_default_window()
     if agy_default is not None:

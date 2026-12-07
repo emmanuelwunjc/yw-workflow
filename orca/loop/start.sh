@@ -128,7 +128,21 @@ fi
 fail() { [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1; echo "$1"; exit 1; }
 tag=${TK:-${PRN:+pr$PRN}}; wpath=
 ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
-flags_out=$(python3 -I "$LOOP/../../tools/yw_models.py" flags "$ROLE") || fail "could not read model flags for $ROLE"
+mkdir -p "$LOCKS"
+pool_seed=$(python3 -c '
+import fcntl, os, sys
+p = os.path.join(sys.argv[1], "pool-seq-" + sys.argv[2])
+with open(p, "a+", encoding="utf-8") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    raw = f.read().strip()
+    n = int(raw) if raw.isdigit() else 0
+    f.seek(0); f.truncate()
+    f.write(str(n + 1) + "\n")
+    f.flush()
+print(n)
+' "$LOCKS" "$ROLE" 2>/dev/null || echo "${TK:-$$}")
+flags_out=$(python3 -I "$LOOP/../../tools/yw_models.py" flags "$ROLE" --seed "$pool_seed") || fail "could not read model flags for $ROLE"
 ROLE_FLAGS=()
 while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done <<< "$flags_out"
 [ ${#ROLE_FLAGS[@]} -gt 0 ] || fail "empty model flags for $ROLE"

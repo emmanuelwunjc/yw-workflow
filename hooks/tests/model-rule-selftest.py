@@ -311,6 +311,29 @@ AGY_CLAUDE_BASH = [
      'orca automations create --name n --bot "Repo Bot" --model sonnet'),
 ]
 
+HYBRID_BASH = [
+    ("worker allows claude sonnet", ALLOW, CREATE % ("w-1", OK)),
+    ("worker allows agy gemini-4-hydrogen high", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO)),
+    ("worker blocks claude opus", BLOCK, CREATE % ("w-1", PLAN)),
+    ("worker blocks agy gemini-4-neon", BLOCK, CREATE_AGY % ("w-1", AGY)),
+    ("loop allows claude sonnet", ALLOW, CREATE % ("loop-1", OK)),
+    ("loop allows agy gemini-4-hydrogen high", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO)),
+    ("loop blocks claude opus", BLOCK, CREATE % ("loop-1", PLAN)),
+    ("review allows claude sonnet", ALLOW, CREATE % ("review-1", OK)),
+    ("review blocks agy gemini-4-hydrogen high", BLOCK, CREATE_AGY % ("review-1", AGY_HYDRO)),
+    ("plan requires claude opus", ALLOW, CREATE % ("plan-1", PLAN)),
+    ("plan blocks sonnet", BLOCK, CREATE % ("plan-1", OK)),
+    ("grill requires claude opus", ALLOW, CREATE % ("grill-1", PLAN)),
+    ("orchestrator requires claude opus", ALLOW, CREATE % ("orchestrator-1", PLAN)),
+    ("cli requires claude opus", ALLOW, CREATE % ("cli-1", PLAN)),
+    ("launch worker allows claude sonnet", ALLOW, "orca agent launch --agent claude " + OK),
+    ("launch worker allows agy hydrogen", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO),
+    ("launch worker blocks agy neon", BLOCK, "orca agent launch --agent antigravity " + AGY),
+    ("worker-start without terminal blocked", BLOCK, "orca orchestration worker-start --spec x"),
+    ("bot automation requires opus or bot", ALLOW, "orca automations edit bot-1 --model opus"),
+    ("bot automation blocks sonnet", BLOCK, "orca automations edit bot-1 --model sonnet"),
+]
+
 CUSTOM_BASH = [
     ("worker on the custom model and surface", ALLOW, CREATE % ("x", "--model haiku --surface chat")),
     ("worker on the default", BLOCK, CREATE % ("x", OK)),
@@ -408,6 +431,7 @@ def main():
         shutil.copy2(HOOK, iso_bots / "hooks" / "model-rule.py")
         shutil.copy2(ROOT / "hooks" / "handrail_config.py", iso_bots / "hooks" / "handrail_config.py")
         shutil.copy2(ROOT / "tools" / "yw_models.py", iso_bots / "tools" / "yw_models.py")
+        shutil.copy2(ROOT / "tools" / "yw_models_pool.py", iso_bots / "tools" / "yw_models_pool.py")
         syn_cat = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))
         syn_cat["presets"]["alt"] = json.loads(json.dumps(syn_cat["presets"]["agy-week"]))
         syn_cat["presets"]["alt"]["automations_follow_bot"] = False
@@ -480,6 +504,25 @@ def main():
             if got_sub.returncode != sub_want or "Traceback" in got_sub.stderr:
                 failures.append("agy-claude invoke_subagent %s: want %d got %d %s" % (
                     sub_name, sub_want, got_sub.returncode, got_sub.stderr.strip()))
+
+        # hybrid preset via ~/.yw-models.json (split worker pool vs strict reviewer)
+        ywm("use", "hybrid", "--no-automations")
+        for name, want, command in HYBRID_BASH:
+            extra_cases += 1
+            got = run("Bash", {"command": command})
+            if got.returncode != want or "Traceback" in got.stderr or (
+                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
+                failures.append("hybrid, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+        for msg_label, msg_cmd in (
+            ("worker create deny names both pool specs", CREATE % ("w-1", PLAN)),
+            ("worker-start deny names both pool specs", "orca orchestration worker-start --spec x"),
+        ):
+            extra_cases += 1
+            got_msg = run("Bash", {"command": msg_cmd})
+            if (got_msg.returncode != BLOCK
+                    or "--agent claude --model sonnet --surface terminal" not in got_msg.stderr
+                    or "--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal" not in got_msg.stderr):
+                failures.append("hybrid, %s: got %r" % (msg_label, got_msg.stderr))
 
         # Expired until falls back to previous preset (claude)
         state_file = Path(tmp, ".yw-models.json")
@@ -676,6 +719,7 @@ def main():
         shutil.copy2(HOOK, iso / "hooks" / "model-rule.py")
         shutil.copy2(ROOT / "hooks" / "handrail_config.py", iso / "hooks" / "handrail_config.py")
         shutil.copy2(ROOT / "tools" / "yw_models.py", iso / "tools" / "yw_models.py")
+        shutil.copy2(ROOT / "tools" / "yw_models_pool.py", iso / "tools" / "yw_models_pool.py")
         (iso / "tools" / "models.json").write_text("{corrupt catalog", encoding="utf-8")
         check_agy_deny(
             "corrupt models.json",

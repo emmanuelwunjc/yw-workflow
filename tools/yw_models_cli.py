@@ -7,7 +7,7 @@ Usage:
   yw-models set <role> <agent> <model> [effort] [surface] [--surface <chat|terminal>] [--no-automations] [--dry-run]
   yw-models tier <role> <effort|-> [--no-automations] [--dry-run]
   yw-models reset [role] [--no-automations] [--dry-run]
-  yw-models flags <role>
+  yw-models flags <role> [--seed <str>] [--pick <agent>]
   yw-models failover <role> [--dry-run]
 """
 import datetime
@@ -191,6 +191,22 @@ def _print_table(effective):
         print("\nBot exceptions:")
         for name, spec in effective["bots"].items():
             print("  %s: %s (%s)" % (name, yw_models.format_short(spec), spec["surface"]))
+    active_pools = {
+        name: entries
+        for name, entries in (effective.get("role_pools") or {}).items()
+        if name not in effective["overrides"]
+    }
+    if active_pools:
+        print("\nRole pools:")
+        for name, entries in active_pools.items():
+            for entry in entries:
+                print("  %s: %s (%s, weight %d, quota %s)" % (
+                    name,
+                    yw_models.format_short(entry),
+                    entry["surface"],
+                    entry["weight"],
+                    yw_models.role_quota(entry, effective),
+                ))
     if effective["subagent_types"]:
         print("\nSubagent type overrides:")
         for name in effective["subagent_types"]:
@@ -212,6 +228,10 @@ def cmd_show(args):
             name: dict(spec, quota=yw_models.role_quota(spec, effective))
             for name, spec in effective["roles"].items()
         }
+        payload["role_pools"] = {
+            name: [dict(entry, quota=yw_models.role_quota(entry, effective)) for entry in entries]
+            for name, entries in (effective.get("role_pools") or {}).items()
+        }
         print(json.dumps(payload, indent=2))
     else:
         _print_table(effective)
@@ -219,13 +239,37 @@ def cmd_show(args):
 
 
 def cmd_flags(args):
-    if len(args) != 1:
-        sys.exit("usage: yw-models flags <role>")
+    seed, pick, pos, i = None, None, [], 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--seed":
+            if i + 1 >= len(args):
+                sys.exit("yw-models flags: --seed needs a value")
+            seed, i = args[i + 1], i + 2
+        elif arg.startswith("--seed="):
+            seed, i = arg.split("=", 1)[1], i + 1
+        elif arg == "--pick":
+            if i + 1 >= len(args):
+                sys.exit("yw-models flags: --pick needs an agent name")
+            pick, i = args[i + 1], i + 2
+        elif arg.startswith("--pick="):
+            pick, i = arg.split("=", 1)[1], i + 1
+        elif arg.startswith("-"):
+            sys.exit("unknown flag: %s" % arg)
+        else:
+            pos.append(arg)
+            i += 1
+    if len(pos) != 1:
+        sys.exit("usage: yw-models flags <role> [--seed <str>] [--pick <agent>]")
     effective = yw_models.load_effective()
-    role = args[0]
+    role = pos[0]
     if role not in effective["roles"]:
         sys.exit("unknown role: %s (expected one of: %s)" % (role, ", ".join(effective["role_order"])))
-    for token in yw_models.role_flags(effective["roles"][role]):
+    try:
+        spec = yw_models.pick_role_spec(effective, role, seed=seed, agent=pick)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    for token in yw_models.role_flags(spec):
         print(token)
     return 0
 
@@ -349,6 +393,7 @@ def cmd_set(args):
     except ValueError as exc:
         sys.exit(str(exc))
     state["overrides"] = overrides
+    yw_models.clear_pool_override(state, role)
     updated_eff = yw_models.resolve(catalog, state)
     if dry_run:
         print("[dry-run] Would set %s -> %s (%s)." % (role, yw_models.format_short(overrides[role]), surface))
@@ -370,6 +415,8 @@ def cmd_failover(args):
     state = _load_mutable_state(catalog, effective)
     spec = yw_models.apply_failover(catalog, state, role)
     if spec is None:
+        if yw_models.clear_pool_override(state, role) and not dry_run:
+            yw_models.save_state(state)
         print("Failover %s: already on %s, nothing to change." % (role, effective["roles"][role]["agent"]))
         return 0
     if not dry_run:
@@ -412,6 +459,7 @@ def cmd_tier(args):
     spec["effort"] = effort
     overrides[role] = yw_models.validate_role(spec, role, allowed_efforts=allowed_efforts)
     state["overrides"] = overrides
+    yw_models.clear_pool_override(state, role)
     updated_eff = yw_models.resolve(catalog, state)
     label = effort or "default"
     if dry_run:
@@ -451,6 +499,8 @@ def cmd_reset(args):
 
     if role is not None:
         had_override = role in overrides
+        had_pool = yw_models.clear_pool_override(state, role)
+        had_change = had_override or had_pool
         overrides.pop(role, None)
         if overrides:
             state["overrides"] = overrides
@@ -459,15 +509,15 @@ def cmd_reset(args):
         updated_eff = yw_models.resolve(catalog, state)
         spec = updated_eff["roles"][role]
         if dry_run:
-            if had_override:
+            if had_change:
                 print("[dry-run] Would reset %s -> %s (%s) from preset %s." % (
                     role, yw_models.format_short(spec), spec["surface"], updated_eff["preset"]))
             else:
                 print("[dry-run] Role %s already matches preset %s." % (role, updated_eff["preset"]))
         else:
-            if had_override or effective["expired"]:
+            if had_change or effective["expired"]:
                 yw_models.save_state(state)
-            if had_override:
+            if had_change:
                 print("Reset %s -> %s (%s) from preset %s." % (
                     role, yw_models.format_short(spec), spec["surface"], updated_eff["preset"]))
             else:
@@ -475,19 +525,24 @@ def cmd_reset(args):
         return _apply_role_side_effects(role, updated_eff, apply_auto=apply_auto, dry_run=dry_run)
 
     cleared = sorted(overrides)
+    had_pools = yw_models.clear_pool_override(state)
     state.pop("overrides", None)
     updated_eff = yw_models.resolve(catalog, state)
     if dry_run:
         if cleared:
             print("[dry-run] Would reset overrides (%s) to preset %s." % (
                 ", ".join(cleared), updated_eff["preset"]))
+        elif had_pools:
+            print("[dry-run] Would reset role_pools to preset %s." % updated_eff["preset"])
         else:
             print("[dry-run] No overrides to reset (active preset: %s)." % updated_eff["preset"])
     else:
-        if cleared or effective["expired"]:
+        if cleared or had_pools or effective["expired"]:
             yw_models.save_state(state)
         if cleared:
             print("Reset overrides (%s) to preset %s." % (", ".join(cleared), updated_eff["preset"]))
+        elif had_pools:
+            print("Reset role_pools to preset %s." % updated_eff["preset"])
         else:
             print("No overrides to reset (active preset: %s)." % updated_eff["preset"])
 

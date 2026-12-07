@@ -12,6 +12,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+import yw_models_pool
+from yw_models_pool import clear_pool_override, pick_role_spec, role_specs
+
 DATA_FILE = Path(__file__).resolve().with_name("models.json")
 STATE_NAME = ".yw-models.json"
 FIELDS = ("agent", "model", "effort", "surface")
@@ -126,6 +132,9 @@ def resolve(catalog=None, state=None, today=None):
         k: validate_role(v, "bot:%s" % k, allowed_efforts)
         for k, v in (preset.get("bots") or {}).items()
     }
+    role_pools = yw_models_pool.resolve_role_pools(
+        preset, state, roles, validate_role, allowed_efforts, expired=expired
+    )
     return {
         "preset": active_name,
         "configured_preset": configured,
@@ -135,6 +144,7 @@ def resolve(catalog=None, state=None, today=None):
         "automations_follow_bot": bool(preset.get("automations_follow_bot", False)),
         "roles": roles,
         "role_order": role_names,
+        "role_pools": role_pools,
         "efforts": list(catalog.get("efforts") or []),
         "cli_targets": catalog.get("cli_targets") or {},
         "agent_quotas": dict(catalog.get("agent_quotas") or {}),
@@ -161,6 +171,7 @@ def apply_failover(catalog, state, role):
     spec = failover_spec(catalog, resolve(catalog, state), role)
     if spec is not None:
         state["overrides"] = dict(state.get("overrides") or {}, **{role: spec})
+        clear_pool_override(state, role)
     return spec
 
 

@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Role pool validation and deterministic weighted selection for yw-models."""
+import hashlib
+import re
+
+FIELDS = ("agent", "model", "effort", "surface")
+
+
+def validate_pool_entry(entry, name, validate_role_fn, allowed_efforts=None):
+    """Validate one pool entry (4 role fields plus positive integer weight)."""
+    if not isinstance(entry, dict):
+        raise ValueError("pool entry %s must be an object" % name)
+    base = validate_role_fn(entry, name, allowed_efforts)
+    weight = entry.get("weight", 1)
+    if not isinstance(weight, int) or isinstance(weight, bool) or weight <= 0:
+        raise ValueError("role pool %s weight must be a positive integer" % name)
+    base["weight"] = weight
+    return base
+
+
+def validate_role_pools(raw_pools, valid_roles, validate_role_fn, allowed_efforts=None):
+    """Validate a role_pools mapping {role: [entry, ...]}."""
+    if raw_pools is None:
+        return {}
+    if not isinstance(raw_pools, dict):
+        raise ValueError("role_pools must be a JSON object")
+    out = {}
+    for role, entries in raw_pools.items():
+        if role not in valid_roles:
+            raise ValueError("invalid role_pools role: %s" % role)
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("role_pools[%s] must be a non-empty list" % role)
+        out[role] = [
+            validate_pool_entry(entry, "pool:%s[%d]" % (role, idx), validate_role_fn, allowed_efforts)
+            for idx, entry in enumerate(entries)
+        ]
+    return out
+
+
+def resolve_role_pools(preset, state, valid_roles, validate_role_fn, allowed_efforts=None, expired=False):
+    """Resolve preset role_pools merged with optional non-expired state role_pools."""
+    pools = validate_role_pools(preset.get("role_pools"), valid_roles, validate_role_fn, allowed_efforts)
+    if not expired and state.get("role_pools"):
+        pools.update(validate_role_pools(state["role_pools"], valid_roles, validate_role_fn, allowed_efforts))
+    return pools
+
+
+def clear_pool_override(state, role=None):
+    """Remove role (or all roles when role is None) from state['role_pools']."""
+    raw = state.get("role_pools")
+    if not isinstance(raw, dict):
+        return state.pop("role_pools", None) is not None
+    if role is None:
+        state.pop("role_pools", None)
+        return True
+    if role not in raw:
+        return False
+    pools = dict(raw)
+    pools.pop(role, None)
+    if pools:
+        state["role_pools"] = pools
+    else:
+        state.pop("role_pools", None)
+    return True
+
+
+def role_specs(effective, role):
+    """Return pool specs for role when pooled and not overridden, else [roles[role]]."""
+    pools = effective.get("role_pools") or {}
+    if role in pools and role not in (effective.get("overrides") or ()):
+        return pools[role]
+    return [effective["roles"][role]]
+
+
+def _strip_fields(spec, fields=FIELDS):
+    return {k: spec[k] for k in fields}
+
+
+def pick_role_spec(effective, role, seed=None, agent=None, fields=FIELDS):
+    """Pick one spec from role_specs(effective, role) by agent filter or deterministic seed."""
+    specs = list(role_specs(effective, role))
+    if agent:
+        specs = [s for s in specs if s["agent"] == agent]
+        if not specs:
+            raise ValueError("no %s spec for agent %s" % (role, agent))
+    if len(specs) == 1:
+        return _strip_fields(specs[0], fields)
+    if seed is None:
+        base = effective["roles"][role]
+        for spec in specs:
+            if all(spec[k] == base[k] for k in fields):
+                return _strip_fields(spec, fields)
+        return _strip_fields(specs[0], fields)
+    weights = [s.get("weight", 1) for s in specs]
+    total = sum(weights)
+    if isinstance(seed, int) and not isinstance(seed, bool):
+        idx = seed % total
+    elif isinstance(seed, str) and re.fullmatch(r"\d+", seed):
+        idx = int(seed) % total
+    else:
+        digest = hashlib.sha256(str(seed).encode("utf-8")).digest()
+        idx = int.from_bytes(digest[:8], "big") % total
+    cursor = 0
+    for spec, weight in zip(specs, weights):
+        cursor += weight
+        if idx < cursor:
+            return _strip_fields(spec, fields)
+    return _strip_fields(specs[0], fields)

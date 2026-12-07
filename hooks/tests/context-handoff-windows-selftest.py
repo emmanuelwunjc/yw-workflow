@@ -126,6 +126,28 @@ with isolated_agy_env():
     check("models.json context_windows works without agy/harness.json",
           _hook.window(_cat_only_cfg, "gemini-flash-worker-agy"), 1_000_000)
 
+    # _load_agy_catalog_info walks role_pools for antigravity models and per-entry context_window
+    custom_cat.write_text(json.dumps({
+        "presets": {
+            "pool-test": {
+                "roles": {},
+                "role_pools": {
+                    "worker": [
+                        {"agent": "antigravity", "model": "pool-agy-default", "effort": "high", "surface": "terminal", "weight": 1},
+                        {"agent": "antigravity", "model": "pool-agy-custom", "effort": "high", "surface": "terminal", "weight": 1, "context_window": 400_000},
+                    ],
+                },
+            },
+        },
+    }))
+    os.environ["YW_MODELS_CATALOG"] = str(custom_cat)
+    os.environ["YW_AGY_DEFAULT_WINDOW"] = "750000"
+    pool_windows, _ = _hook._load_agy_catalog_info()
+    check("_load_agy_catalog_info walks role_pools for antigravity default window",
+          pool_windows.get("pool-agy-default"), 750_000)
+    check("_load_agy_catalog_info walks role_pools for per-entry context_window",
+          pool_windows.get("pool-agy-custom"), 400_000)
+
 e = Env()
 (e.home / ".handrail.toml").write_text(
     '[context_handoff]\nwindows = { "gemini-" = 300000 }\n')

@@ -90,6 +90,30 @@ def main():
         check("apply_failover sets worker override", got == want and st["overrides"] == {"worker": want})
         check("apply_failover second call returns None", yw_models.apply_failover(catalog, st, "worker") is None)
 
+        # hybrid preset + user-state role_pools failover: clears state role_pools[worker] and locks flags --seed to agy
+        state_file.write_text(json.dumps({
+            "preset": "hybrid",
+            "role_pools": {"worker": [
+                {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "weight": 1},
+            ]},
+        }))
+        r_hyb_fo = run("failover", "worker")
+        st_hyb = state()
+        check("hybrid failover exits 0 and clears state role_pools",
+              r_hyb_fo.returncode == 0
+              and "role_pools" not in st_hyb
+              and st_hyb.get("overrides", {}).get("worker") == want,
+              str(st_hyb))
+        f0, f1 = run("flags", "worker", "--seed", "0"), run("flags", "worker", "--seed", "1")
+        check("hybrid flags --seed 0 and --seed 1 both follow failover override",
+              f0.returncode == 0 and f1.returncode == 0
+              and len(f0.stdout.split()) > 1 and len(f1.stdout.split()) > 1
+              and f0.stdout.split()[1] == want["agent"]
+              and f1.stdout.split()[1] == want["agent"],
+              f0.stdout + f0.stderr)
+        check("hybrid second failover is idempotent no-op",
+              "nothing to change" in run("failover", "worker").stdout)
+
     if failures:
         print("\n%d failure(s)" % len(failures))
         return 1

@@ -13,6 +13,10 @@ for preset in catalog["presets"].values():
         for spec in bucket.values():
             if spec.get("model"):
                 model_ids.add(spec["model"])
+    for pool in (preset.get("role_pools") or {}).values():
+        for spec in pool:
+            if isinstance(spec, dict) and spec.get("model"):
+                model_ids.add(spec["model"])
 
 bad, readers = [], set()
 for f in sorted(loop_dir.iterdir()):
