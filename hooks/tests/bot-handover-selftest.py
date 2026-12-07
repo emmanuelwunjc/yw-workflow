@@ -245,27 +245,26 @@ check("pre: side chat is not blocked", e.run_pre("orca bot new-chat")[0] is None
 # Reply-first: delivered reply, no-reply-owed turns, and >TAIL_BYTES stability.
 for cmd in (
     'orca bot reply --text "On it"',
+    'orca bot reply --text "On it" >/dev/null 2>&1',
     'orca orchestration reply --id msg_1 --body "Done"',
     'orca orchestration send --to bot:reviewer --type status --subject s --body b',
 ):
     ed = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
     ed.handoff()
     ed.add_reply_tool(cmd)
-    check("pre: delivered via %s allows new-chat" % cmd.split()[1],
-          ed.run_pre("orca bot new-chat")[0] is None)
+    check("pre: delivered via %s allows new-chat" % cmd, ed.run_pre("orca bot new-chat")[0] is None)
 
-eb = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
-eb.handoff()
-eb.add_reply_tool('orca bot reply --text "On it"', ok=False, result="Exit code 1")
-check("pre: failed reply tool stays blocked",
-      eb.run_pre("orca bot new-chat")[0] == "deny")
-
-eb2 = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
-eb2.handoff()
-eb2.add_reply_tool('orca orchestration send --to bot:x --type handoff --subject s --body b 2>&1 | tail -3',
-                   ok=True, result="error: invalid_argument: bad")
-check("pre: piped error output stays blocked",
-      eb2.run_pre("orca bot new-chat")[0] == "deny")
+for label, cmd, ok, res in (
+    ("failed reply", 'orca bot reply --text "On it"', False, "Exit code 1"),
+    ("|| true", 'orca bot reply --text "On it" || true', True, "ok"),
+    ("| tail -1", 'orca bot reply --text "On it" | tail -1', True, "ok"),
+    ("; echo ok", 'orca bot reply --text "On it" ; echo ok', True, "ok"),
+    ("piped error", 'orca orchestration send --to bot:x --type status --subject s --body b 2>&1 | tail -3', True, "error: bad"),
+):
+    eb = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+    eb.handoff()
+    eb.add_reply_tool(cmd, ok=ok, result=res)
+    check("pre: %s stays blocked" % label, eb.run_pre("orca bot new-chat")[0] == "deny")
 
 ep = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
 ep.handoff()
@@ -288,24 +287,24 @@ for label, prompt in (
     ("multiline orca nudge", '[Orca: your items in Needs you:\n<<<\n#1 asks: "q?"\n>>>\nKeep Needs you.]'),
     ("status mail", "──── From: ORCA_SESSION_ID:A1 (orca_session_id:a1) (status) ────\nSubject: Done\nOk."),
     ("worker_done mail", "──── From: TERM_1 (term_1) (worker_done) ────\nSubject: PR 1 PASS\nDone."),
-    ("nudge + handoff mail", "[Orca: Item 1 is In progress.]\n──── From: ORCA_SESSION_ID:A1 (orca_session_id:a1) (handoff) ────\nSubject: Review PR 2"),
+    ("merge_ready mail", "──── From: TERM_1 (term_1) (merge_ready) ────\nSubject: PR 1 ready"),
 ):
     en = Env(LIMIT + 50000, chat_age_hours=5, prompt=prompt)
     en.handoff()
-    check("pre: no-reply turn (%s) allows new-chat" % label,
-          en.run_pre("orca bot new-chat")[0] is None)
+    check("pre: no-reply turn (%s) allows new-chat" % label, en.run_pre("orca bot new-chat")[0] is None)
 
-eq = Env(LIMIT + 50000, chat_age_hours=5,
-         prompt="──── From: DISPATCH:D1 (dispatch:d1) (question) ────\nSubject: Q\nWhich branch?")
-eq.handoff()
-check("pre: unanswered question mail stays blocked",
-      eq.run_pre("orca bot new-chat")[0] == "deny")
-eq2 = Env(LIMIT + 50000, chat_age_hours=5,
-          prompt="──── From: DISPATCH:D1 (dispatch:d1) (question) ────\nSubject: Q\nWhich branch?")
-eq2.handoff()
-eq2.add_reply_tool('orca orchestration reply --id msg_q --body "Use main"')
-check("pre: question mail answered by reply allows first new-chat",
-      eq2.run_pre("orca bot new-chat")[0] is None)
+for mtype in ("question", "handoff", "dispatch"):
+    eq = Env(LIMIT + 50000, chat_age_hours=5,
+             prompt="──── From: ORCA:X (orca:x) (%s) ────\nSubject: Work\nDo it." % mtype)
+    eq.handoff()
+    check("pre: %s-only turn without reply stays blocked" % mtype,
+          eq.run_pre("orca bot new-chat")[0] == "deny")
+    eq2 = Env(LIMIT + 50000, chat_age_hours=5,
+              prompt="──── From: ORCA:X (orca:x) (%s) ────\nSubject: Work\nDo it." % mtype)
+    eq2.handoff()
+    eq2.add_reply_tool('orca orchestration reply --id msg_q --body "Done"')
+    check("pre: %s answered by reply allows first new-chat" % mtype,
+          eq2.run_pre("orca bot new-chat")[0] is None)
 
 emix = Env(LIMIT + 50000, chat_age_hours=5,
            prompt="[Orca: Item 1 is In progress.]\nWhat is the plan?")

@@ -23,7 +23,7 @@ _ORCA_NOTICE_PREFIXES = (
     "[Your SOUL.md",
     "[Your memory/",
 )
-_NO_REPLY_MAIL_TYPES = {"status", "worker_done", "handoff", "dispatch", "merge_ready"}
+_NO_REPLY_MAIL_TYPES = {"status", "worker_done", "merge_ready"}
 
 
 def _tool_result_text(block):

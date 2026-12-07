@@ -31,6 +31,9 @@ REPLY_SUBCOMMANDS = {
     ("orchestration", "reply"),
     ("orchestration", "send"),
 }
+_MULTI_OPS = ("&&", "||", "|&", ";;", ">&", "<&", ">>", "<<")
+_EXIT_HIDING_AFTER = {"|", "||", "|&", ";", ";;", "&", ")"}
+_UNSAFE_BEFORE = {"|", "|&", "||"}
 
 NOTE_HEADER = (
     "[bot-handover] Prior Home Chat handover note from memory/HANDOFF.md "
@@ -157,9 +160,9 @@ def _segment_orca_subcommand(segment, orca_names):
     return tuple(pos[:2]) if len(pos) >= 2 else None
 
 
-def _split_shell_segments(command):
-    """Split a shell command into unquoted word lists per operator segment."""
-    segments, seg, cur = [], [], []
+def _split_shell_items(command):
+    """Split a shell command into `('seg', words)` and `('op', op)` items."""
+    items, seg, cur = [], [], []
     in_word, quote, i, n = False, None, 0, len(command)
     while i < n:
         ch = command[i]
@@ -176,9 +179,16 @@ def _split_shell_segments(command):
             if in_word:
                 seg.append("".join(cur))
                 cur, in_word = [], False
-            if ch in OPERATORS and seg:
-                segments.append(seg)
-                seg = []
+            if ch in OPERATORS:
+                if seg:
+                    items.append(("seg", seg))
+                    seg = []
+                two = command[i:i + 2]
+                if two in _MULTI_OPS:
+                    items.append(("op", two))
+                    i += 1
+                else:
+                    items.append(("op", ch))
         elif ch == "#" and not in_word:
             nl = command.find("\n", i + 1)
             i = n if nl == -1 else nl - 1
@@ -199,7 +209,15 @@ def _split_shell_segments(command):
         return None
     if in_word:
         seg.append("".join(cur))
-    return segments + ([seg] if seg else [])
+    if seg:
+        items.append(("seg", seg))
+    return items
+
+
+def _split_shell_segments(command):
+    """Split a shell command into unquoted word lists per operator segment."""
+    items = _split_shell_items(command)
+    return None if items is None else [val for kind, val in items if kind == "seg"]
 
 
 def _orca_subcommands(command):
@@ -224,11 +242,33 @@ def invokes_bot_new_chat(command):
             and ("bot", "new-chat") in _orca_subcommands(command))
 
 
+def _exit_code_preserved(items, seg_idx):
+    """True when operators around `items[seg_idx]` cannot hide its exit code."""
+    for kind, val in items[:seg_idx]:
+        if kind == "op" and val in _UNSAFE_BEFORE:
+            return False
+    tail = items[seg_idx + 1:]
+    for offset, (kind, val) in enumerate(tail):
+        if kind == "op" and val in _EXIT_HIDING_AFTER:
+            return False
+        if kind == "op" and val == "\n" and any(k == "seg" for k, _ in tail[offset + 1:]):
+            return False
+    return True
+
+
 def invokes_reply_command(command):
-    """True when a shell command invokes an Orca reply or send command."""
+    """True when an Orca reply/send runs with its exit code unmasked."""
     if not isinstance(command, str) or ("reply" not in command and "send" not in command):
         return False
-    return any(sub in REPLY_SUBCOMMANDS for sub in _orca_subcommands(command))
+    items = _split_shell_items(command)
+    if items is None:
+        return False
+    orca_names = {"orca", Path(os.environ.get("ORCA_CLI_COMMAND") or "orca").name}
+    for idx, (kind, val) in enumerate(items):
+        if kind == "seg" and _segment_orca_subcommand(val, orca_names) in REPLY_SUBCOMMANDS:
+            if _exit_code_preserved(items, idx):
+                return True
+    return False
 
 
 def current_turn_info(transcript_path):
