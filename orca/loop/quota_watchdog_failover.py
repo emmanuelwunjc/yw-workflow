@@ -43,11 +43,12 @@ def _run_cmd(cmd, timeout_secs, env=None):
         return subprocess.CompletedProcess(cmd, 1, "", str(exc))
 
 
-def _pending_manual_bots(bots, automations, chat_hits, effective):
+def _pending_manual_bots(bots, automations, chat_hits, effective, quota_scope=None):
     """Map bot_name -> list of reasons/chats needing manual Orca UI switch."""
     pending = {}
     bots_by_id = {b.get("id"): b for b in bots if b.get("id")}
     bots_by_name = {b.get("name"): b for b in bots if b.get("name")}
+    include_anthropic = quota_scope != "third-party"
 
     for bot in bots:
         name = bot.get("name") or bot.get("id") or ""
@@ -55,7 +56,7 @@ def _pending_manual_bots(bots, automations, chat_hits, effective):
             continue
         agent = (bot.get("agent") or bot.get("agentId") or "").lower()
         model = bot.get("model") or ""
-        if agent == "claude" or (model and yw_models.is_third_party({"agent": agent, "model": model}, effective)):
+        if (include_anthropic and agent == "claude") or (model and yw_models.is_third_party({"agent": agent, "model": model}, effective)):
             pending.setdefault(name, []).append(f"Home Chat default ({agent})")
 
     for item in automations:
@@ -70,13 +71,15 @@ def _pending_manual_bots(bots, automations, chat_hits, effective):
         setup = bot_cfg.get("agentSetup") if isinstance(bot_cfg.get("agentSetup"), dict) else {}
         launch = setup.get("launch") if isinstance(setup.get("launch"), dict) else {}
         setup_spec = {"agent": setup.get("agent") or aid, "model": launch.get("model") or ""}
-        if bot_name in pending or aid == "claude" or yw_models.is_third_party(setup_spec, effective):
+        if bot_name in pending or (include_anthropic and aid == "claude") or yw_models.is_third_party(setup_spec, effective):
             pending.setdefault(bot_name, []).append(f"runsIn=chat automation {(item.get('name') or item.get('id') or 'automation')!r}")
 
     for hit in chat_hits:
         bname = hit.get("bot") or ""
         if bname and bname not in pending:
             b_agent = ((bots_by_name.get(bname) or {}).get("agent") or hit.get("agent") or "").lower()
+            if hit.get("quota") == "third-party" and b_agent == "claude":
+                continue
             pending.setdefault(bname, []).append(f"exhausted chat ({b_agent})")
     return pending
 
@@ -139,12 +142,16 @@ def _set_needs_you(item_num, comment, ask, options, timeout_secs):
         raise RuntimeError(f"failed to set Needs you on item #{item_num}: {detail[-200:]}")
 
 
-def _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_rc, fo_err, failed_terminals):
+def _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_rc, fo_err, failed_terminals, quota_scope=None):
     lines = [f"Quota watchdog triggered ({len(stops)} terminal stop(s), {len(chat_hits)} exhausted bot chat(s))."]
     if fo_ok and not failed_terminals:
-        lines.append("Automated failover flipped `yw-models` roles and `runsIn=new` automations.")
+        if quota_scope == "third-party":
+            lines.append("Automated failover flipped agy-Claude `yw-models` roles and `runsIn=new` automations.")
+        else:
+            lines.append("Automated failover flipped `yw-models` roles and `runsIn=new` automations.")
     if not fo_ok:
-        lines.append(f"WARNING: yw-models failover all failed (exit {fo_rc}: {fo_err}); roles and `runsIn=new` automations may remain on Claude.")
+        cmd_label = "yw-models failover all --quota third-party" if quota_scope == "third-party" else "yw-models failover all"
+        lines.append(f"WARNING: {cmd_label} failed (exit {fo_rc}: {fo_err}); roles and `runsIn=new` automations may remain on Claude.")
     for path, role, trc, detail in failed_terminals:
         lines.append(f"WARNING: terminal failover failed for {path} ({role}, exit {trc}: {detail}).")
     if pending:
@@ -159,7 +166,7 @@ def parse_args(argv):
     p = argparse.ArgumentParser(description="Run Quota watchdog failover and emit deduped Needs you alert.")
     for opt in ("--bot-home", "--for-bot"):
         p.add_argument(opt, default="")
-    for opt in ("--timeout", "--chat-limit"):
+    for opt in ("--timeout", "--chat-limit", "--recency-mins"):
         p.add_argument(opt, type=int, default=0)
     p.add_argument("--force", action="store_true")
     return p.parse_args(argv)
@@ -241,6 +248,10 @@ def main(argv):
         return 1
     timeout_secs = args.timeout or int(os.environ.get("WATCHDOG_CALL_SECS") or os.environ.get("LOOP_CALL_SECS") or "30")
     chat_limit = args.chat_limit or int(os.environ.get("WATCHDOG_CHAT_LIMIT") or "20")
+    recency_mins = args.recency_mins or int(os.environ.get("WATCHDOG_RECENCY_MINS") or str(quota_watchdog.CHAT_RECENCY_MINS))
+    if recency_mins <= 0:
+        print(f"quota_watchdog_failover: recency window must be positive, got {recency_mins}", file=sys.stderr)
+        return 1
     state_path = quota_watchdog.resolve_state_path(bot_home=bot_home)
     state = quota_watchdog.load_state(state_path, strict=False)
     queue = quota_watchdog.owed_alerts_of(state)
@@ -252,6 +263,7 @@ def main(argv):
     chat_hits = quota_watchdog.scan_bot_chats(
         bots, effective, timeout_secs, chat_limit=chat_limit,
         handled_chats=_handled_and_queued_chats(state, queue),
+        recency_mins=recency_mins,
     )
     if not stops and not chat_hits and not queue and not args.force:
         print("HEALTHY: nothing to fail over")
@@ -259,7 +271,12 @@ def main(argv):
 
     rc, fo_ok, now = 0, True, _utc_iso()
     if stops or chat_hits or args.force:
-        fo_proc = _run_cmd([sys.executable, "-I", os.path.join(TOOLS, "yw_models.py"), "failover", "all"], max(timeout_secs, 60))
+        quotas = {s.get("quota") for s in stops if s.get("quota")} | {c.get("quota") for c in chat_hits if c.get("quota")}
+        quota_scope = "third-party" if quotas == {"third-party"} else None
+        fo_cmd = [sys.executable, "-I", os.path.join(TOOLS, "yw_models.py"), "failover", "all"]
+        if quota_scope:
+            fo_cmd += ["--quota", quota_scope]
+        fo_proc = _run_cmd(fo_cmd, max(timeout_secs, 60))
         if fo_proc.stdout.strip():
             print(fo_proc.stdout.strip())
         fo_ok, fo_err = fo_proc.returncode == 0, ""
@@ -274,7 +291,10 @@ def main(argv):
         term_results, failed_terminals = [], []
         for stop in stops:
             role, path = ("reviewer" if stop.get("review") else "worker"), stop.get("path") or ""
-            proc = _run_cmd([sys.executable, "-I", os.path.join(HERE, "failover.py"), "--worktree", path, "--role", role], max(timeout_secs, 120), env=child_env)
+            term_cmd = [sys.executable, "-I", os.path.join(HERE, "failover.py"), "--worktree", path, "--role", role]
+            if quota_scope:
+                term_cmd += ["--quota", quota_scope]
+            proc = _run_cmd(term_cmd, max(timeout_secs, 120), env=child_env)
             detail = ((proc.stdout or proc.stderr).strip().splitlines() or [""])[-1][:160]
             term_results.append({"path": path, "role": role, "rc": proc.returncode, "detail": detail})
             print(f"TERMINAL_FAILOVER path={path} role={role} rc={proc.returncode} {detail[:120]}")
@@ -288,13 +308,13 @@ def main(argv):
             print(f"Warning: {exc}", file=sys.stderr)
             automations = []
 
-        pending = _pending_manual_bots(bots, automations, chat_hits, effective)
+        pending = _pending_manual_bots(bots, automations, chat_hits, effective, quota_scope=quota_scope)
         pending_bots = sorted(pending)
         state["last_hit_at"] = now
         state["last_failover"] = {"terminals": term_results, "bot_chats": len(chat_hits), "failover_all_ok": fo_ok}
         has_failures = (not fo_ok) or bool(failed_terminals)
         if pending_bots or has_failures:
-            comment = _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_proc.returncode, fo_err, failed_terminals)
+            comment = _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_proc.returncode, fo_err, failed_terminals, quota_scope=quota_scope)
             title, ask, options = _alert_copy(pending_bots, has_failures)
             queue.append({
                 "title": title, "comment": comment, "ask": ask,

@@ -10,6 +10,11 @@ HERE=$(cd "$TESTS/.." && pwd)
 export HOME="$T/user-home"
 export SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=60
 mkdir -p "$HOME" "$T/home/locks" "$T/home/logs"
+NOW_MS=$(python3 -c 'import time; print(int(time.time() * 1000))')
+RECENT_MS=$((NOW_MS - 60000))
+NEWER_MS=$((NOW_MS - 10000))
+OLD_MS=$((NOW_MS - 7200000))
+AGO_90_MS=$((NOW_MS - 5400000))
 
 setup_watchdog_env() {
   reset_healthy
@@ -31,14 +36,14 @@ JSON
    "bot": {"botId": "b_claude", "runsIn": "new", "agentSetup": {"agent": "antigravity", "launch": {"model": "gemini-pro-orchestrator-neon"}}}}
 ]}}
 JSON
-  cat > "$T/chats/Claude Bot.json" <<'JSON'
+  cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000, "lastAsked": "status?", "lastSaid": "All clear."}
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS, "lastAsked": "status?", "lastSaid": "All clear."}
 ]}}
 JSON
-  cat > "$T/chats/Gemini Bot.json" <<'JSON'
+  cat > "$T/chats/Gemini Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Gemini Bot", "chats": [
-  {"id": "g_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000, "lastAsked": "status?", "lastSaid": "All clear."}
+  {"id": "g_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS, "lastAsked": "status?", "lastSaid": "All clear."}
 ]}}
 JSON
   echo '{"ok": true, "result": {"item": {"number": 501, "status": "in_progress"}}}' > "$T/item-add.json"
@@ -165,9 +170,9 @@ check "antigravity third-party terminal banner exits 0" "$rc:$(grep -c '^QUOTA_T
 
 # 4. Exhausted Claude bot chat (Anthropic and Antigravity third-party banners) -> exits 0
 setup_watchdog_env
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000,
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastAsked": "status?", "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
 ]}}
 JSON
@@ -176,14 +181,14 @@ check "exhausted claude bot chat exits 0" "$rc:$(grep -c '^QUOTA_BOT_CHAT bot=Cl
 
 # agy-claude third-party bot chat detection
 echo '{"preset": "agy-claude"}' > "$HOME/.yw-models.json"
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000, "lastSaid": "All clear."}
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS, "lastSaid": "All clear."}
 ]}}
 JSON
-cat > "$T/chats/Gemini Bot.json" <<'JSON'
+cat > "$T/chats/Gemini Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Gemini Bot", "chats": [
-  {"id": "g_run", "title": "Patrol", "home": false, "closed": false, "lastActivityAt": 1796660000000,
+  {"id": "g_run", "title": "Patrol", "home": false, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastSaid": "Third-party quota reached for claude-opus-5-5-high. Resets at 5pm."}
 ]}}
 JSON
@@ -192,13 +197,13 @@ check "agy-claude bot third-party chat banner exits 0" "$rc:$(grep -c '^QUOTA_BO
 
 # 5. False positives in bot chats stay HEALTHY (exit 1)
 setup_watchdog_env
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_closed", "title": "Old Home", "home": false, "closed": true, "lastActivityAt": 1796500000000,
+  {"id": "c_closed", "title": "Old Home", "home": false, "closed": true, "lastActivityAt": $OLD_MS,
    "lastSaid": "You've hit your limit · resets 11pm"},
-  {"id": "c_asked", "title": "Question", "home": false, "closed": false, "lastActivityAt": 1796650000000,
+  {"id": "c_asked", "title": "Question", "home": false, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastAsked": "You've hit your limit · resets 11pm", "lastSaid": "Working on it."},
-  {"id": "c_quote", "title": "Review", "home": true, "closed": false, "lastActivityAt": 1796660000000,
+  {"id": "c_quote", "title": "Review", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastSaid": "Checked log:\n> You've hit your limit · resets 11pm\nNothing broken."}
 ]}}
 JSON
@@ -243,9 +248,9 @@ cat > "$T/term/term_r10.json" <<'JSON'
 {"result": {"terminal": {"handle": "term_r10", "source": "screen", "status": "running",
   "tail": ["Claude usage limit reached. Your limit will reset at 3am (America/New_York)."]}}}
 JSON
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000,
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
 ]}}
 JSON
@@ -314,9 +319,9 @@ if [ -x /usr/bin/python3 ]; then
   setup_watchdog_env
   out_py=$(/usr/bin/python3 -I "$HERE/quota_watchdog.py" 2>&1); rc_py=$?
   check "/usr/bin/python3 -I quota_watchdog.py healthy exits 1" "$rc_py:$out_py" "1:HEALTHY"
-  cat > "$T/chats/Claude Bot.json" <<'JSON'
+  cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastSaid": "You've hit your limit · resets 11pm"}
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS, "lastSaid": "You've hit your limit · resets 11pm"}
 ]}}
 JSON
   out_py_hit=$(/usr/bin/python3 -I "$HERE/quota_watchdog.py" 2>&1); rc_py_hit=$?
@@ -333,9 +338,9 @@ check "SKILL.md Quota watchdog create uses --runs-in new" \
 
 # 10. B2: Failed bot item add/set keeps chat unhandled and retries without --force
 setup_watchdog_env
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000,
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
 ]}}
 JSON
@@ -352,9 +357,9 @@ check "B2: retry without --force after failed item add emits ALERT_SENT and reco
   "0:1:true"
 
 setup_watchdog_env
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000,
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
 ]}}
 JSON
@@ -374,9 +379,9 @@ check "B2: retry without --force reuses item 501 without adding a second item an
 
 # 11. B3: Handled idle chat banner does not re-trip precheck or helper after owner switches back to claude
 setup_watchdog_env
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_side", "title": "Side run", "home": false, "closed": false, "lastActivityAt": 1796660000000,
+  {"id": "c_side", "title": "Side run", "home": false, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
 ]}}
 JSON
@@ -388,9 +393,9 @@ out_b3_help=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_b3_help=$?
 check "B3: helper skips handled idle chat banner and leaves claude preset untouched" \
   "$rc_b3_help:$(grep -c '^HEALTHY:' <<<"$out_b3_help"):$(jq -r '.preset + ":" + ((.overrides // {}) | length | tostring)' "$HOME/.yw-models.json")" \
   "0:1:claude:0"
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_side", "title": "Side run", "home": false, "closed": false, "lastActivityAt": 1796665000000,
+  {"id": "c_side", "title": "Side run", "home": false, "closed": false, "lastActivityAt": $NEWER_MS,
    "lastSaid": "You've hit your limit · resets 1am (America/New_York)"}
 ]}}
 JSON
@@ -400,9 +405,9 @@ check "B3: newer activity on same chat re-trips precheck" \
 
 # 12. B5: Failed yw-models failover all or failover.py exits nonzero and reports failure in alert text
 setup_watchdog_env
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000,
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
 ]}}
 JSON
@@ -531,9 +536,9 @@ JSON
 cat > "$T/autos.json" <<'JSON'
 {"ok": true, "result": {"automations": []}}
 JSON
-cat > "$T/chats/Gemini Bot.json" <<'JSON'
+cat > "$T/chats/Gemini Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Gemini Bot", "chats": [
-  {"id": "g_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660005000,
+  {"id": "g_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastSaid": "Third-party quota reached. Quota resets at 4pm."}
 ]}}
 JSON
@@ -547,9 +552,9 @@ cat > "$T/bots.json" <<'JSON'
   {"id": "b_claude", "name": "Claude Bot", "agent": "claude"}
 ]}}
 JSON
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660009000,
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $NEWER_MS,
    "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
 ]}}
 JSON
@@ -583,9 +588,9 @@ JSON
 cat > "$T/autos.json" <<'JSON'
 {"ok": true, "result": {"automations": []}}
 JSON
-cat > "$T/chats/Gemini Bot.json" <<'JSON'
+cat > "$T/chats/Gemini Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Gemini Bot", "chats": [
-  {"id": "g_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660005000,
+  {"id": "g_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
    "lastSaid": "Third-party quota reached. Quota resets at 4pm."}
 ]}}
 JSON
@@ -599,9 +604,9 @@ cat > "$T/bots.json" <<'JSON'
   {"id": "b_claude", "name": "Claude Bot", "agent": "claude"}
 ]}}
 JSON
-cat > "$T/chats/Claude Bot.json" <<'JSON'
+cat > "$T/chats/Claude Bot.json" <<JSON
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
-  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660009000,
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $NEWER_MS,
    "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
 ]}}
 JSON
@@ -632,6 +637,107 @@ check "16b: when writing works again, both queued alerts write in order with the
   "0:ALERT_SENT item #501 bots=Gemini Bot|ALERT_SENT item #501 bots=Claude Bot|:1:0:1:0:false:Claude Bot,Gemini Bot:true:true"
 out_q4=$(run_wd_precheck); rc_q4=$?
 check "16b: precheck returns HEALTHY after queued alerts flush" "$rc_q4:$out_q4" "1:HEALTHY"
+
+# 17. Recency window: old chats (>60m) and chats without lastActivityAt are ignored; configurable window works
+setup_watchdog_env
+cat > "$T/chats/Claude Bot.json" <<JSON
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_old_tp", "title": "Old run 1", "home": false, "closed": false, "lastActivityAt": $OLD_MS,
+   "lastSaid": "Third-party quota reached. Quota resets at 4pm."},
+  {"id": "c_old_anth", "title": "Old home", "home": true, "closed": false, "lastActivityAt": $OLD_MS,
+   "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"},
+  {"id": "c_notime", "title": "No timestamp", "home": false, "closed": false,
+   "lastSaid": "Third-party quota reached. Quota resets at 4pm."}
+]}}
+JSON
+out_17_pre=$(run_wd_precheck); rc_17_pre=$?
+check "17a: old (>60m) and timestamp-less bot chats are ignored (HEALTHY exit 1)" "$rc_17_pre:$out_17_pre" "1:HEALTHY"
+out_17_help=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_17_help=$?
+check "17a: failover helper ignores old chats and leaves claude preset untouched" \
+  "$rc_17_help:$(grep -c '^HEALTHY:' <<<"$out_17_help"):$(jq -r '.preset + ":" + ((.overrides // {}) | length | tostring)' "$HOME/.yw-models.json")" \
+  "0:1:claude:0"
+
+cat > "$T/chats/Claude Bot.json" <<JSON
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_90m", "title": "Run 90m", "home": false, "closed": false, "lastActivityAt": $AGO_90_MS,
+   "lastSaid": "Third-party quota reached. Quota resets at 4pm."}
+]}}
+JSON
+out_17_90_def=$(run_wd_precheck); rc_17_90_def=$?
+check "17b: 90m-old chat is ignored under default 60m window" "$rc_17_90_def:$out_17_90_def" "1:HEALTHY"
+out_17_90_wide=$(WATCHDOG_RECENCY_MINS=120 run_wd_precheck); rc_17_90_wide=$?
+check "17b: 90m-old chat is detected when WATCHDOG_RECENCY_MINS=120" \
+  "$rc_17_90_wide:$(grep -c '^QUOTA_BOT_CHAT .*chat=c_90m ' <<<"$out_17_90_wide")" "0:1"
+
+# 18. Signal per route: recent third-party hit never moves real claude/anthropic roles to Gemini
+setup_watchdog_env
+cat > "$T/chats/Claude Bot.json" <<JSON
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_tp", "title": "Automation run", "home": false, "closed": false, "lastActivityAt": $RECENT_MS,
+   "lastSaid": "Third-party quota reached. Quota resets at 4pm."}
+]}}
+JSON
+out_18_pre=$(run_wd_precheck); rc_18_pre=$?
+check "18a: recent third-party bot chat is detected by precheck" \
+  "$rc_18_pre:$(grep -c '^QUOTA_BOT_CHAT .*chat=c_tp .*quota=third-party' <<<"$out_18_pre")" "0:1"
+: > "$T/orca.log"
+out_18_act=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_18_act=$?
+check "18a: third-party-only hit leaves claude preset untouched and emits ALERT_NONE" \
+  "$rc_18_act:$(grep -c '^ALERT_NONE$' <<<"$out_18_act"):$(jq -r '.preset + ":" + ((.overrides // {}) | length | tostring)' "$HOME/.yw-models.json"):$(grep -c '^automations edit ' "$T/orca.log"):$(grep -c '^bot item add ' "$T/orca.log"):$(jq -r '(.handled_chats // {}) | has("c_tp")' "$T/home/logs/quota-watchdog-state.json")" \
+  "0:1:claude:0:0:0:true"
+out_18_after=$(run_wd_precheck); rc_18_after=$?
+check "18a: precheck returns HEALTHY after handled third-party chat" "$rc_18_after:$out_18_after" "1:HEALTHY"
+
+# 18b. Mixed roles: recent third-party hit moves ONLY agy-Claude overridden role and leaves real claude roles untouched
+setup_watchdog_env
+cat > "$HOME/.yw-models.json" <<'JSON'
+{"preset": "claude", "overrides": {"reviewer": {"agent": "antigravity", "model": "claude-sonnet-5-5-high", "effort": "", "surface": "terminal"}}}
+JSON
+cat > "$T/chats/Claude Bot.json" <<JSON
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_tp2", "title": "Automation run", "home": false, "closed": false, "lastActivityAt": $RECENT_MS,
+   "lastSaid": "Third-party quota reached. Quota resets at 4pm."}
+]}}
+JSON
+: > "$T/orca.log"
+out_18b=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_18b=$?
+check "18b: third-party hit flips only agy-Claude reviewer override and leaves worker/bot/cli on claude" \
+  "$rc_18b:$(jq -r '[.preset, .overrides.reviewer.agent, .overrides.reviewer.model, (.overrides | has("worker")), (.overrides | has("bot")), (.overrides | has("cli")), (.overrides | has("automation"))] | join(":")' "$HOME/.yw-models.json"):$(grep -c '^bot item add ' "$T/orca.log")" \
+  "0:claude:antigravity:gemini-4-hydrogen:false:false:false:false:0"
+
+# 18c. Recent third-party terminal hit on hybrid preset keeps real claude roles on claude
+setup_watchdog_env
+echo '{"preset": "hybrid"}' > "$HOME/.yw-models.json"
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$W1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "preview": "Third-party quota reached. Quota resets at 4pm.",
+   "agents": [{"agentType": "antigravity", "model": "claude-sonnet-5-5-high", "state": "idle", "address": "term_tp", "dispatchId": "d_tp"}]}
+]}}
+JSON
+cat > "$T/term/term_tp.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_tp", "source": "screen", "status": "running",
+  "tail": ["Third-party quota reached. Quota resets at 4pm."]}}}
+JSON
+: > "$T/orca.log"
+out_18c=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_18c=$?
+check "18c: third-party terminal hit under hybrid leaves hybrid preset and real claude roles untouched" \
+  "$rc_18c:$(jq -r '.preset + ":" + ((.overrides // {}) | length | tostring)' "$HOME/.yw-models.json"):$(grep -c "^agent launch --worktree path:$W1 " "$T/orca.log"):$(grep -c '^bot item add ' "$T/orca.log")" \
+  "0:hybrid:0:1:0"
+
+# 19. Recent Anthropic hit still fails over all claude roles to Gemini
+setup_watchdog_env
+cat > "$T/chats/Claude Bot.json" <<JSON
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_anth_recent", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
+   "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
+]}}
+JSON
+: > "$T/orca.log"
+out_19=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_19=$?
+check "19: recent Anthropic hit still flips claude roles to antigravity and alerts for Claude Bot" \
+  "$rc_19:$(jq -r '[.overrides.worker.agent, .overrides.reviewer.agent, .overrides.automation.agent] | join(",")' "$HOME/.yw-models.json"):$(grep -c '^ALERT_SENT item #501 bots=Claude Bot$' <<<"$out_19")" \
+  "0:antigravity,antigravity,antigravity:1"
 
 [ $fail = 0 ] && echo "test-quota-watchdog ok"
 exit $fail
