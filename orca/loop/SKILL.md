@@ -97,8 +97,8 @@ orca automations create --name "Hourly patrol" --trigger hourly --bot <bot-name>
 
 ```bash
 orca automations create --name "Quota watchdog" --trigger "*/15 * * * *" --bot <bot-name> \
-  --agent antigravity --model gemini-pro-orchestrator-neon --runs-in chat \
-  --precheck "bash <loop>/quota_watchdog_precheck.sh" \
+  --agent antigravity --model gemini-pro-orchestrator-neon --runs-in new \
+  --precheck "bash <loop>/quota_watchdog_precheck.sh --bot-home <bot-home>" \
   --prompt "Run python3 -I <loop>/quota_watchdog_failover.py --bot-home <bot-home> and report what switched."
 ```
 
