@@ -429,6 +429,93 @@
         }
       },
       "bots": {}
+    },
+    "hybrid": {
+      "description": "Real Claude Code Opus for interactive/bot/plan/grill, Sonnet for reviewers/subagents, and split 1:1 worker pool (Claude Sonnet + Antigravity Gemini 4 Hydrogen High).",
+      "automations_follow_bot": true,
+      "roles": {
+        "cli": {
+          "agent": "claude",
+          "model": "opus",
+          "effort": "",
+          "surface": "terminal"
+        },
+        "orchestrator": {
+          "agent": "claude",
+          "model": "opus",
+          "effort": "",
+          "surface": "terminal"
+        },
+        "bot": {
+          "agent": "claude",
+          "model": "opus",
+          "effort": "",
+          "surface": "chat"
+        },
+        "plan": {
+          "agent": "claude",
+          "model": "opus",
+          "effort": "",
+          "surface": "terminal"
+        },
+        "grill": {
+          "agent": "claude",
+          "model": "opus",
+          "effort": "",
+          "surface": "terminal"
+        },
+        "worker": {
+          "agent": "claude",
+          "model": "sonnet",
+          "effort": "",
+          "surface": "terminal"
+        },
+        "reviewer": {
+          "agent": "claude",
+          "model": "sonnet",
+          "effort": "",
+          "surface": "terminal"
+        },
+        "subagent": {
+          "agent": "claude",
+          "model": "sonnet",
+          "effort": "",
+          "surface": "terminal"
+        },
+        "automation": {
+          "agent": "claude",
+          "model": "opus",
+          "effort": "",
+          "surface": "chat"
+        }
+      },
+      "role_pools": {
+        "worker": [
+          {
+            "agent": "claude",
+            "model": "sonnet",
+            "effort": "",
+            "surface": "terminal",
+            "weight": 1
+          },
+          {
+            "agent": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "effort": "high",
+            "surface": "terminal",
+            "weight": 1
+          }
+        ]
+      },
+      "subagent_types": {
+        "Plan": {
+          "agent": "claude",
+          "model": "opus",
+          "effort": "",
+          "surface": "terminal"
+        }
+      },
+      "bots": {}
     }
   }
 }

@@ -330,12 +330,20 @@ def format_auto_flags(want):
     return " ".join(parts)
 
 
+def _unique_rendered(specs, formatter):
+    out = []
+    for spec in specs:
+        rendered = "`%s`" % formatter(spec)
+        if rendered not in out:
+            out.append(rendered)
+    return out
+
+
 def problem(pair, args, cwd, effective):
     """The reason to block one orca call, or None."""
     if "--help" in args or "-h" in args:
         return None
     found = flags(args)
-    roles = effective["roles"]
     called = "`orca %s %s`" % pair
 
     if pair == ("orchestration", "worker-start"):
@@ -343,17 +351,30 @@ def problem(pair, args, cwd, effective):
             return None
         target = found.get("--name") or re.split(r"[/:]", found.get("--worktree", "").rstrip("/"))[-1]
         keys = workspace_roles(target)
-        for key in keys:
-            role = roles[key]
-            if role["surface"] == "chat" and matches_role(found, role, require_surface=False):
+        allowed = [spec for k in keys for spec in yw_models.role_specs(effective, k)]
+        for spec in allowed:
+            if spec["surface"] == "chat" and matches_role(found, spec, require_surface=False):
                 return None
-        role = roles[keys[0]]
-        if role["surface"] == "chat":
-            return "%s without --terminal needs `%s`." % (called, format_auto_flags(role))
-        flag = yw_models.format_flags(role)
-        return ("%s without --terminal follows your Chat or CLI setting: run `orca worktree create %s` "
+        chat_specs = [s for s in allowed if s["surface"] == "chat"]
+        term_specs = [s for s in allowed if s["surface"] != "chat"]
+        if chat_specs and not term_specs:
+            return "%s without --terminal needs %s." % (called, " or ".join(_unique_rendered(chat_specs, format_auto_flags)))
+        if chat_specs:
+            return ("%s without --terminal needs %s, or run `orca worktree create` with %s "
+                    "(or `orca agent launch` with the same flags), then `worker-start --terminal "
+                    "<term_ handle>`." % (
+                        called,
+                        " or ".join(_unique_rendered(chat_specs, format_auto_flags)),
+                        " or ".join(_unique_rendered(term_specs, yw_models.format_flags)),
+                    ))
+        term_opts = _unique_rendered(term_specs, yw_models.format_flags)
+        if len(term_opts) == 1:
+            return ("%s without --terminal follows your Chat or CLI setting: run `orca worktree create %s` "
+                    "(or `orca agent launch` with the same flags), then `worker-start --terminal "
+                    "<term_ handle>`." % (called, yw_models.format_flags(term_specs[0])))
+        return ("%s without --terminal follows your Chat or CLI setting: run `orca worktree create` with %s "
                 "(or `orca agent launch` with the same flags), then `worker-start --terminal "
-                "<term_ handle>`." % (called, flag))
+                "<term_ handle>`." % (called, " or ".join(term_opts)))
 
     if pair[0] == "automations":
         if not any(k in found for k in ("--agent", "--model", "--effort")):
@@ -392,13 +413,10 @@ def problem(pair, args, cwd, effective):
         return None
     name = workspace_name(pair, found, cwd)
     keys = workspace_roles(name)
-    if any(matches_role(found, roles[k], require_surface=True) for k in keys):
+    allowed = [spec for k in keys for spec in yw_models.role_specs(effective, k)]
+    if any(matches_role(found, spec, require_surface=True) for spec in allowed):
         return None
-    opts = []
-    for key in keys:
-        rendered = "`%s`" % yw_models.format_flags(roles[key])
-        if rendered not in opts:
-            opts.append(rendered)
+    opts = _unique_rendered(allowed, yw_models.format_flags)
     label = " or ".join(keys)
     return "%s: the %s role needs %s." % (called, label, " or ".join(opts))
 
