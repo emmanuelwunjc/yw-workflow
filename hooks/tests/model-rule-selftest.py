@@ -23,9 +23,10 @@ BOTS = {"result": {"bots": [
     {"id": "bot-repo-id", "name": "Repo Bot", "agent": "claude"},
 ]}}
 LIST = {"result": {"automations": [
-    {"id": "bot-1", "bot": {"botId": "bot-repo-id", "runsIn": "new"}},
-    {"id": "boss-1", "bot": {"botId": "bot-boss-id", "runsIn": "new"}},
-    {"id": "proj-1"},
+    {"id": "bot-1", "name": "Patrol", "bot": {"botId": "bot-repo-id", "runsIn": "new"}},
+    {"id": "boss-1", "name": "Boss patrol", "bot": {"botId": "bot-boss-id", "runsIn": "new"}},
+    {"id": "qw-1", "name": "Quota watchdog", "bot": {"botId": "bot-repo-id", "runsIn": "new"}},
+    {"id": "proj-1", "name": "Project job"},
 ]}}
 CREATE = "orca worktree create --name %s --agent claude %s"
 CREATE_AGY = "orca worktree create --name %s --agent antigravity %s"
@@ -146,6 +147,27 @@ BASH = [
      'orca automations edit --model sonnet --base-branch "" proj-1'),
     ("unknown id, sonnet", BLOCK, "orca automations edit nope --model sonnet"),
     ("edit with no model", ALLOW, "orca automations edit bot-1 --disabled"),
+    # d. pinned Quota watchdog automation under claude preset
+    ("create Quota watchdog on antigravity orchestrator-neon", ALLOW,
+     'orca automations create --name "Quota watchdog" --bot "Repo Bot" --agent antigravity --model gemini-pro-orchestrator-neon --runs-in new --prompt p'),
+    ("create Quota watchdog on claude opus blocked", BLOCK,
+     'orca automations create --name "Quota watchdog" --bot "Repo Bot" --agent claude --model opus --prompt p'),
+    ("create Quota watchdog without agent blocked", BLOCK,
+     'orca automations create --name "Quota watchdog" --bot "Repo Bot" --prompt p'),
+    ("create Quota watchdog with --agent bot blocked", BLOCK,
+     'orca automations create --name "Quota watchdog" --bot "Repo Bot" --agent bot --prompt p'),
+    ("create Quota watchdog on wrong agy model blocked", BLOCK,
+     'orca automations create --name "Quota watchdog" --bot "Repo Bot" --agent antigravity --model gemini-4-neon --effort high --prompt p'),
+    ("edit Quota watchdog to antigravity orchestrator-neon", ALLOW,
+     "orca automations edit qw-1 --agent antigravity --model gemini-pro-orchestrator-neon"),
+    ("edit Quota watchdog to claude opus blocked", BLOCK,
+     "orca automations edit qw-1 --agent claude --model opus"),
+    ("edit Quota watchdog with --agent bot blocked", BLOCK,
+     "orca automations edit qw-1 --agent bot"),
+    ("edit Quota watchdog --disabled allowed", ALLOW,
+     "orca automations edit qw-1 --disabled"),
+    ("edit other automation spoofing --name Quota watchdog blocked", BLOCK,
+     'orca automations edit bot-1 --name "Quota watchdog" --agent antigravity --model gemini-pro-orchestrator-neon'),
 ]
 
 AGENT = [
@@ -367,6 +389,7 @@ CHAT_ROLE_BASH = [
 
 def main():
     failures = []
+    extra_cases = 0
     with tempfile.TemporaryDirectory() as tmp:
         orca = Path(tmp, "orca")
         orca.write_text(
@@ -433,6 +456,7 @@ def main():
         shutil.copy2(ROOT / "tools" / "yw_models.py", iso_bots / "tools" / "yw_models.py")
         shutil.copy2(ROOT / "tools" / "yw_models_pool.py", iso_bots / "tools" / "yw_models_pool.py")
         syn_cat = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))
+        syn_cat.pop("pinned_automations", None)
         syn_cat["presets"]["alt"] = json.loads(json.dumps(syn_cat["presets"]["agy-week"]))
         syn_cat["presets"]["alt"]["automations_follow_bot"] = False
         syn_cat["presets"]["alt"]["roles"]["automation"] = {
@@ -462,6 +486,19 @@ def main():
             if got.returncode != want or "Traceback" in got.stderr or (
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
                 failures.append("bot-exception, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+        # Failed lookup and unknown id must fail closed for all edit model/agent flags under claude preset
+        ywm("use", "claude", "--no-automations")
+        for fail_label, fail_cmd, fail_extra in (
+            ("failed lookup blocks agy edit", "orca automations edit qw-1 --agent antigravity --model gemini-pro-orchestrator-neon", {"FAKE_ORCA_FAIL": "1"}),
+            ("failed lookup blocks claude opus edit", "orca automations edit qw-1 --agent claude --model opus", {"FAKE_ORCA_FAIL": "1"}),
+            ("failed lookup blocks --agent bot edit", "orca automations edit qw-1 --agent bot", {"FAKE_ORCA_FAIL": "1"}),
+            ("unknown id blocks claude opus edit", "orca automations edit nope --agent claude --model opus", None),
+            ("unknown id blocks --agent bot edit", "orca automations edit nope --agent bot", None),
+        ):
+            extra_cases += 1
+            got_fail = run("Bash", {"command": fail_cmd}, extra_env=fail_extra)
+            if got_fail.returncode != BLOCK or "Traceback" in got_fail.stderr or len(got_fail.stderr.strip().splitlines()) != 1:
+                failures.append("%s: want %d got %d %s" % (fail_label, BLOCK, got_fail.returncode, got_fail.stderr))
         ywm("use", "agy-week", "--no-automations")
         # Agent tool is allowed without Gemini rewrite when subagent/Plan use antigravity Gemini
         for kind in ("Plan", "general-purpose"):
@@ -474,7 +511,6 @@ def main():
                 got_agy_fork.returncode, got_agy_fork.stderr))
 
         # agy-claude preset via ~/.yw-models.json (Route A, cross-route rejection, Agent family, invoke_subagent)
-        extra_cases = 0
         ywm("use", "agy-claude", "--no-automations")
         for name, want, command in AGY_CLAUDE_BASH:
             got = run("Bash", {"command": command})

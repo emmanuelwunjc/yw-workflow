@@ -22,6 +22,7 @@ GitHub holds the state. A ticket waits only on a "blocked by" link or a label. T
 | `clash_trial.py` | Merge trial of a free ticket against open PRs, from the names on the ticket's `Files:` line. Prints `CLASH:`, `TRIAL-CLEAN:` and `UNKNOWN:` lines through `free_tickets.py`. With no trial, the file rule stays. |
 | `slots.py`, `slot.sh`, `precheck.sh` | `SLOTS` = worker cap less held tickets less live workers. `slot.sh` re-counts right before a start. `precheck.sh` passes when there is a free ticket and a slot. |
 | `patrol_check.py`, `patrol_gh.py`, `patrol_quota.py`, `patrol_precheck.sh` | Read-only patrol precheck for `--precheck` automations. Prints `HEALTHY` and exits `1` when idle, or prints anomaly lines (`QUOTA_LIMIT`, `DEAD_WORKER`, `PR_*`, `REVIEWER_STALLED`, `STALE_WAIT`, `IDLE_QUEUE`) or `PRECHECK ERROR:` and exits `0`. |
+| `quota_watchdog.py`, `quota_watchdog_precheck.sh`, `quota_watchdog_failover.py` | Pinned Gemini `Quota watchdog` precheck (exits `1` on `HEALTHY`, `0` on stopped terminals, exhausted Claude bot chats, or errors) and failover action helper (runs `yw-models failover all`, recovers stopped workers and reviewers with `failover.py`, and emits one deduped `Needs you` alert via `$BOT_HOME/logs/quota-watchdog-state.json`). |
 | `start-guard.sh`, `start.sh`, `failover.py`, `stall.sh`, `pr_wait.sh`, `start-grill.sh`, `retired_rules.sh` | The sweep: one sweep at a time, a start lock per ticket, in-place failover to the next preset agent on `QUOTA_LIMIT`, the stall alarm, the open PR check, the retired-rule check, and opening an owner-approved grill terminal (`--owner-approved` only). |
 | `close_done.py` | Closes the terminal of a finished worker, soon after its `worker_done`. Orca keeps a terminal that `worker-start --terminal` got, so `start.sh` records the dispatch and watches it. |
 | `review-spec.sh`, `reviewer-*.txt`, `worker-rules.txt`, `merge.sh` | Worker and reviewer specs, and the merge after a pass. |
@@ -88,6 +89,17 @@ orca automations create --name "Hourly patrol" --trigger hourly --bot <bot-name>
 orca automations create --name "Hourly patrol" --trigger hourly --bot <bot-name> \
   --precheck "bash <loop>/patrol_precheck.sh --no-github --bot <bot-name>" \
   --prompt "Inspect the precheck findings and act on each anomaly."
+```
+
+### Quota watchdog
+
+`"Quota watchdog"` stays pinned to `antigravity / gemini-pro-orchestrator-neon / chat` in `tools/models.json` across `yw-models` preset switches, `hooks/model-rule.py`, and `agy/sync.py --check --scope agents`.
+
+```bash
+orca automations create --name "Quota watchdog" --trigger "*/15 * * * *" --bot <bot-name> \
+  --agent antigravity --model gemini-pro-orchestrator-neon --runs-in new \
+  --precheck "bash <loop>/quota_watchdog_precheck.sh --bot-home <bot-home>" \
+  --prompt "Run python3 -I <loop>/quota_watchdog_failover.py --bot-home <bot-home> and report what switched."
 ```
 
 ## Cap tuning

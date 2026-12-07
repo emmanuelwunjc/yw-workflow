@@ -743,7 +743,8 @@ def main():
                 {"id": "uuid-bot-beta-999", "name": "Beta", "agent": "antigravity"},
             ]}}),
             ORCA_AUTOMATIONS_JSON=json.dumps({"result": {"automations": [
-                {"id": "a1", "name": "Daily", "agentId": "antigravity", "enabled": True, "bot": "bot-alpha"}
+                {"id": "a1", "name": "Daily", "agentId": "antigravity", "enabled": True, "bot": "bot-alpha"},
+                {"id": "a2", "name": "Quota watchdog", "agentId": "antigravity", "enabled": True, "bot": {"botId": "bot-alpha", "runsIn": "chat"}},
             ]}}),
             ORCA_REPOS_JSON=json.dumps({"result": {"repos": [
                 {"id": "r1", "displayName": "demo-app", "path": str(demo_repo)},
@@ -777,6 +778,30 @@ def main():
         # Default preset in tools/models.json is claude, so the antigravity automation drifts.
         assert agents_by_name["automations"]["status"] == "drift"
         assert "Daily (antigravity != claude)" in agents_by_name["automations"]["detail"]
+        assert "Quota watchdog" not in agents_by_name["automations"]["detail"]
+
+        # Pinned Quota watchdog on claude drifts even under claude preset, while agy Quota watchdog stays clean.
+        env_qw_claude = dict(
+            env_scoped,
+            ORCA_AUTOMATIONS_JSON=json.dumps({"result": {"automations": [
+                {"id": "a1", "name": "Daily", "agentId": "claude", "enabled": True, "bot": "bot-alpha"},
+                {"id": "a2", "name": "Quota watchdog", "agentId": "claude", "enabled": True, "bot": {"botId": "bot-alpha", "runsIn": "chat"}},
+            ]}}),
+        )
+        r_qw_drift = run_sync(["--check", "--scope", "agents", "--config", str(conf_path), "--json"], env_qw_claude, check_code=1)
+        qw_units = {u["unit"]: u for u in json.loads(r_qw_drift.stdout)["units"]}
+        assert qw_units["automations"]["status"] == "drift"
+        assert "Quota watchdog (claude != antigravity)" in qw_units["automations"]["detail"]
+        env_qw_ok = dict(
+            env_scoped,
+            ORCA_AUTOMATIONS_JSON=json.dumps({"result": {"automations": [
+                {"id": "a1", "name": "Daily", "agentId": "claude", "enabled": True, "bot": "bot-alpha"},
+                {"id": "a2", "name": "Quota watchdog", "agentId": "antigravity", "enabled": True, "bot": {"botId": "bot-alpha", "runsIn": "chat"}},
+            ]}}),
+        )
+        r_qw_ok = run_sync(["--check", "--scope", "agents", "--config", str(conf_path), "--json"], env_qw_ok, check_code=1)
+        qw_ok_units = {u["unit"]: u for u in json.loads(r_qw_ok.stdout)["units"]}
+        assert qw_ok_units["automations"]["status"] == "in_sync", qw_ok_units["automations"]
 
         # Switching temp HOME to the agy-week preset aligns the antigravity automation.
         yw_state = home / ".yw-models.json"

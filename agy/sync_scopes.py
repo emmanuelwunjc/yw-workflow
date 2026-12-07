@@ -727,13 +727,50 @@ def plan_agents(conf, state, bots_list=None, profile="dev-loop", preset_name=Non
                 role_cfg = roles.get("automation") if isinstance(roles.get("automation"), dict) else roles.get("bot")
                 if isinstance(role_cfg, dict):
                     expected_bot_agent = role_cfg.get("agent")
+        pinned_automations = {}
+        if isinstance(preset, dict) and isinstance(preset.get("pinned_automations"), dict):
+            pinned_automations = {k: v for k, v in preset["pinned_automations"].items() if isinstance(v, dict)}
+        else:
+            raw_cat = None
+            if yw_models is not None and hasattr(yw_models, "load_catalog"):
+                try:
+                    raw_cat = yw_models.load_catalog()
+                except Exception:
+                    raw_cat = None
+            if raw_cat is None:
+                models_json = REPO_ROOT / "tools" / "models.json"
+                if models_json.is_file():
+                    try:
+                        raw_cat = json.loads(models_json.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        raw_cat = None
+            if isinstance(raw_cat, dict) and isinstance(raw_cat.get("pinned_automations"), dict):
+                pinned_automations = {
+                    k: v for k, v in raw_cat["pinned_automations"].items() if isinstance(v, dict)
+                }
         mismatched = []
-        if expected_bot_agent:
+        if expected_bot_agent or pinned_automations:
             for item in autos:
                 if isinstance(item, dict) and item.get("enabled", True) and item.get("bot"):
+                    item_name = str(item.get("name") or "")
                     aid = str(item.get("agentId") or item.get("agent") or "")
-                    if aid and aid != expected_bot_agent:
-                        mismatched.append(f"{item.get('name') or item.get('id')} ({aid} != {expected_bot_agent})")
+                    pinned_spec = pinned_automations.get(item_name)
+                    if pinned_spec:
+                        want_agent = str(pinned_spec.get("agent") or "")
+                        want_model = str(pinned_spec.get("model") or "")
+                        if want_agent and aid and aid != want_agent:
+                            mismatched.append(f"{item_name or item.get('id')} ({aid} != {want_agent})")
+                            continue
+                        bot_obj = item.get("bot") if isinstance(item.get("bot"), dict) else {}
+                        setup = bot_obj.get("agentSetup") if isinstance(bot_obj.get("agentSetup"), dict) else {}
+                        launch = setup.get("launch") if isinstance(setup.get("launch"), dict) else {}
+                        got_model = str(launch.get("model") or item.get("model") or "")
+                        if want_model and got_model and got_model != want_model:
+                            mismatched.append(f"{item_name or item.get('id')} ({got_model} != {want_model})")
+                        elif want_agent and isinstance(bot_obj, dict) and bot_obj.get("runsIn") == "new" and not setup and expected_bot_agent and expected_bot_agent != want_agent:
+                            mismatched.append(f"{item_name or item.get('id')} (bot-default != {want_agent})")
+                    elif expected_bot_agent and aid and aid != expected_bot_agent:
+                        mismatched.append(f"{item_name or item.get('id')} ({aid} != {expected_bot_agent})")
         if mismatched:
             plan["units"].append(make_unit(
                 "agents", "automations", "drift",
