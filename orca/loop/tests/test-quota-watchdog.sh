@@ -490,37 +490,37 @@ setup_owed_terminal_case
 out_r3_add=$(CLOSE_REMOVES_AGENT=1 START_FAIL=1 BOT_ITEM_ADD_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r3_add=$?
 check "R3-B1a: failed item add exits 1 after terminal close removes old agent" \
   "$rc_r3_add:$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json"):$(grep -c '^ALERT_SENT' <<<"$out_r3_add")" "1:0:0"
-check "R3-B1a: state saves owed_alert with failure text" \
-  "$(jq -r '(.owed_alert.comment // "") | contains("terminal failover failed")' "$T/home/logs/quota-watchdog-state.json")" "true"
+check "R3-B1a: state saves owed_alerts with failure text" \
+  "$(jq -r '(.owed_alerts[0].comment // "") | contains("terminal failover failed")' "$T/home/logs/quota-watchdog-state.json")" "true"
 out_r3_add_pre=$(run_wd_precheck); rc_r3_add_pre=$?
-check "R3-B1a: next precheck trips on owed_alert even with old terminal gone" \
+check "R3-B1a: next precheck trips on owed_alerts even with old terminal gone" \
   "$rc_r3_add_pre:$(grep -c '^QUOTA_OWED_ALERT ' <<<"$out_r3_add_pre")" "0:1"
 : > "$T/orca.log"
 out_r3_add_retry=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r3_add_retry=$?
-check "R3-B1a: next helper run without --force writes owed alert and clears owed_alert" \
-  "$rc_r3_add_retry:$(grep -c '^ALERT_SENT item #501' <<<"$out_r3_add_retry"):$(grep -c '^bot item add ' "$T/orca.log"):$(grep -c '^bot item set 501 ' "$T/orca.log"):$(grep -c 'terminal failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(jq -r 'has("owed_alert")' "$T/home/logs/quota-watchdog-state.json")" \
+check "R3-B1a: next helper run without --force writes owed alert and clears owed_alerts" \
+  "$rc_r3_add_retry:$(grep -c '^ALERT_SENT item #501' <<<"$out_r3_add_retry"):$(grep -c '^bot item add ' "$T/orca.log"):$(grep -c '^bot item set 501 ' "$T/orca.log"):$(grep -c 'terminal failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(jq -r 'has("owed_alerts")' "$T/home/logs/quota-watchdog-state.json")" \
   "0:1:1:1:1:false"
 out_r3_add_done=$(run_wd_precheck); rc_r3_add_done=$?
-check "R3-B1a: precheck returns HEALTHY after owed_alert is delivered" "$rc_r3_add_done:$out_r3_add_done" "1:HEALTHY"
+check "R3-B1a: precheck returns HEALTHY after owed_alerts is delivered" "$rc_r3_add_done:$out_r3_add_done" "1:HEALTHY"
 
 # 14b: item set fails after old terminal is closed and worker-start fails
 setup_owed_terminal_case
 out_r3_set=$(CLOSE_REMOVES_AGENT=1 START_FAIL=1 BOT_ITEM_SET_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r3_set=$?
-check "R3-B1b: failed item set exits 1, keeps alert_item 501, and saves owed_alert" \
-  "$rc_r3_set:$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json"):$(jq -r '[.alert_item, ((.owed_alert.comment // "") | contains("terminal failover failed"))] | join(":")' "$T/home/logs/quota-watchdog-state.json")" \
+check "R3-B1b: failed item set exits 1, keeps alert_item 501, and saves owed_alerts" \
+  "$rc_r3_set:$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json"):$(jq -r '[.alert_item, ((.owed_alerts[0].comment // "") | contains("terminal failover failed"))] | join(":")' "$T/home/logs/quota-watchdog-state.json")" \
   "1:0:501:true"
 out_r3_set_pre=$(run_wd_precheck); rc_r3_set_pre=$?
-check "R3-B1b: next precheck trips on owed_alert even with old terminal gone" \
+check "R3-B1b: next precheck trips on owed_alerts even with old terminal gone" \
   "$rc_r3_set_pre:$(grep -c '^QUOTA_OWED_ALERT ' <<<"$out_r3_set_pre")" "0:1"
 : > "$T/orca.log"
 out_r3_set_retry=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r3_set_retry=$?
-check "R3-B1b: next helper run without --force reuses item 501, writes owed alert, and clears owed_alert" \
-  "$rc_r3_set_retry:$(grep -c '^ALERT_SENT item #501' <<<"$out_r3_set_retry"):$(grep -c '^bot item add ' "$T/orca.log"):$(grep -c '^bot item set 501 ' "$T/orca.log"):$(grep -c 'terminal failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(jq -r 'has("owed_alert")' "$T/home/logs/quota-watchdog-state.json")" \
+check "R3-B1b: next helper run without --force reuses item 501, writes owed alert, and clears owed_alerts" \
+  "$rc_r3_set_retry:$(grep -c '^ALERT_SENT item #501' <<<"$out_r3_set_retry"):$(grep -c '^bot item add ' "$T/orca.log"):$(grep -c '^bot item set 501 ' "$T/orca.log"):$(grep -c 'terminal failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(jq -r 'has("owed_alerts")' "$T/home/logs/quota-watchdog-state.json")" \
   "0:1:0:1:1:false"
 out_r3_set_done=$(run_wd_precheck); rc_r3_set_done=$?
-check "R3-B1b: precheck returns HEALTHY after owed_alert is delivered" "$rc_r3_set_done:$out_r3_set_done" "1:HEALTHY"
+check "R3-B1b: precheck returns HEALTHY after owed_alerts is delivered" "$rc_r3_set_done:$out_r3_set_done" "1:HEALTHY"
 
-# 15. R4-B1: Retrying a failed bot switch alert with a new hit delivers owed_alert verbatim first, then alerts on the new hit
+# 15. R4-B1: Retrying a failed bot switch alert with a new hit runs failover first, then delivers queued alerts in order
 setup_watchdog_env
 echo '{"preset": "agy-claude"}' > "$HOME/.yw-models.json"
 cat > "$T/bots.json" <<'JSON'
@@ -538,9 +538,9 @@ cat > "$T/chats/Gemini Bot.json" <<'JSON'
 ]}}
 JSON
 out_r4_fail=$(BOT_ITEM_ADD_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r4_fail=$?
-check "R4-B1: initial failed item add exits 1 and saves owed_alert for Gemini Bot" \
-  "$rc_r4_fail:$(jq -r '[(.owed_alert.pending_bots | join(",")), ((.owed_alert.comment // "") | contains("- Gemini Bot:"))] | join(":")' "$T/home/logs/quota-watchdog-state.json")" \
-  "1:Gemini Bot:true"
+check "R4-B1: initial failed item add exits 1 and saves owed_alerts for Gemini Bot" \
+  "$rc_r4_fail:$(jq -r '[(.owed_alerts | length), (.owed_alerts[0].pending_bots | join(",")), ((.owed_alerts[0].comment // "") | contains("- Gemini Bot:"))] | join(":")' "$T/home/logs/quota-watchdog-state.json")" \
+  "1:1:Gemini Bot:true"
 cat > "$T/bots.json" <<'JSON'
 {"ok": true, "result": {"bots": [
   {"id": "b_agy", "name": "Gemini Bot", "agent": "antigravity"},
@@ -566,20 +566,72 @@ cat > "$T/term/term_w1.json" <<'JSON'
 JSON
 : > "$T/orca.log"
 out_r4_retry=$(CLOSE_REMOVES_AGENT=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r4_retry=$?
-check "R4-B1: retry with new hit writes owed Gemini Bot comment verbatim and leaves new hit unhandled" \
-  "$rc_r4_retry:$(grep -c '^ALERT_SENT item #501 bots=Gemini Bot$' <<<"$out_r4_retry"):$(grep -c -- '- Gemini Bot:' "$T/orca.log"):$(grep -c 'Claude Bot' "$T/orca.log"):$(jq -r '[has("owed_alert"), (.alerted_bots | join(",")), ((.handled_chats // {}) | has("c_home"))] | join(":")' "$T/home/logs/quota-watchdog-state.json"):$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json")" \
-  "0:1:2:0:false:Gemini Bot:false:1"
-out_r4_pre2=$(run_wd_precheck); rc_r4_pre2=$?
-check "R4-B1: precheck still trips on unhandled new hit after owed_alert clears" \
-  "$rc_r4_pre2:$(grep -c '^QUOTA_BOT_CHAT ' <<<"$out_r4_pre2"):$(grep -c '^QUOTA_TERMINAL ' <<<"$out_r4_pre2")" \
-  "0:1:1"
-: > "$T/orca.log"
-out_r4_next=$(CLOSE_REMOVES_AGENT=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r4_next=$?
-check "R4-B1: next run fails over W1 and alerts on Claude Bot" \
-  "$rc_r4_next:$(grep -c '^ALERT_SENT item #501 bots=Claude Bot$' <<<"$out_r4_next"):$(grep -c -- '- Claude Bot:' "$T/orca.log"):$(jq -r '[(.alerted_bots | join(",")), ((.handled_chats // {}) | has("c_home"))] | join(":")' "$T/home/logs/quota-watchdog-state.json"):$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json")" \
-  "0:1:1:Claude Bot,Gemini Bot:true:0"
+check "R4-B1: retry with new hit switches W1 first and writes owed Gemini Bot then Claude Bot" \
+  "$rc_r4_retry:$(grep '^ALERT_SENT ' <<<"$out_r4_retry" | tr '\n' '|'):$(jq -r '[has("owed_alerts"), (.alerted_bots | join(",")), ((.handled_chats // {}) | has("g_home")), ((.handled_chats // {}) | has("c_home"))] | join(":")' "$T/home/logs/quota-watchdog-state.json"):$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json")" \
+  "0:ALERT_SENT item #501 bots=Gemini Bot|ALERT_SENT item #501 bots=Claude Bot|:false:Claude Bot,Gemini Bot:true:true:0"
 out_r4_done=$(run_wd_precheck); rc_r4_done=$?
-check "R4-B1: precheck returns HEALTHY after new hit is alerted" "$rc_r4_done:$out_r4_done" "1:HEALTHY"
+check "R4-B1: precheck returns HEALTHY after queue is delivered" "$rc_r4_done:$out_r4_done" "1:HEALTHY"
+
+# 16. Owed alert keeps failing -> stopped worker still switches; two unwritten alerts flush in order with bot names
+setup_watchdog_env
+echo '{"preset": "agy-claude"}' > "$HOME/.yw-models.json"
+cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_agy", "name": "Gemini Bot", "agent": "antigravity"}
+]}}
+JSON
+cat > "$T/autos.json" <<'JSON'
+{"ok": true, "result": {"automations": []}}
+JSON
+cat > "$T/chats/Gemini Bot.json" <<'JSON'
+{"ok": true, "result": {"bot": "Gemini Bot", "chats": [
+  {"id": "g_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660005000,
+   "lastSaid": "Third-party quota reached. Quota resets at 4pm."}
+]}}
+JSON
+out_q1=$(BOT_ITEM_ADD_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_q1=$?
+check "16a: first failed alert write exits 1 and queues Gemini Bot" \
+  "$rc_q1:$(jq -r '[(.owed_alerts | length), (.owed_alerts[0].pending_bots | join(","))] | join(":")' "$T/home/logs/quota-watchdog-state.json")" \
+  "1:1:Gemini Bot"
+cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_agy", "name": "Gemini Bot", "agent": "antigravity"},
+  {"id": "b_claude", "name": "Claude Bot", "agent": "claude"}
+]}}
+JSON
+cat > "$T/chats/Claude Bot.json" <<'JSON'
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660009000,
+   "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
+]}}
+JSON
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$W1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "preview": "You've hit your limit · resets 11pm (America/New_York)",
+   "agents": [{"agentType": "claude", "state": "idle", "address": "term_w1", "dispatchId": "d_w1", "taskTitle": "Work #1"}]}
+]}}
+JSON
+cat > "$T/term/term_w1.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_w1", "source": "screen", "status": "running",
+  "tail": ["You've hit your limit · resets 11pm (America/New_York)"]}}}
+JSON
+: > "$T/orca.log"
+out_q2=$(CLOSE_REMOVES_AGENT=1 BOT_ITEM_ADD_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_q2=$?
+check "16a: second run with failing alert write still switches W1 and appends Claude Bot to queue" \
+  "$rc_q2:$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json"):$(grep -c "^agent launch --worktree path:$W1 " "$T/orca.log"):$(jq -r '[(.owed_alerts | length), (.owed_alerts[0].pending_bots | join(",")), (.owed_alerts[1].pending_bots | join(",")), ((.owed_alerts[0].comment // "") | contains("- Gemini Bot:")), ((.owed_alerts[1].comment // "") | contains("- Claude Bot:"))] | join(":")' "$T/home/logs/quota-watchdog-state.json")" \
+  "1:0:1:2:Gemini Bot:Claude Bot:true:true"
+: > "$T/orca.log"
+out_q3=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_q3=$?
+set1_line=$(grep -n '^bot item set 501 ' "$T/orca.log" | sed -n '1p' | cut -d: -f1)
+set2_line=$(grep -n '^bot item set 501 ' "$T/orca.log" | sed -n '2p' | cut -d: -f1)
+set_1=$(sed -n "${set1_line},$((set2_line - 1))p" "$T/orca.log")
+set_2=$(sed -n "${set2_line},\$p" "$T/orca.log")
+check "16b: when writing works again, both queued alerts write in order with their bot names" \
+  "$rc_q3:$(grep '^ALERT_SENT ' <<<"$out_q3" | tr '\n' '|'):$(grep -c -- '- Gemini Bot:' <<<"$set_1"):$(grep -c -- '- Claude Bot:' <<<"$set_1"):$(grep -c -- '- Claude Bot:' <<<"$set_2"):$(grep -c -- '- Gemini Bot:' <<<"$set_2"):$(jq -r '[has("owed_alerts"), (.alerted_bots | join(",")), ((.handled_chats // {}) | has("g_home")), ((.handled_chats // {}) | has("c_home"))] | join(":")' "$T/home/logs/quota-watchdog-state.json")" \
+  "0:ALERT_SENT item #501 bots=Gemini Bot|ALERT_SENT item #501 bots=Claude Bot|:1:0:1:0:false:Claude Bot,Gemini Bot:true:true"
+out_q4=$(run_wd_precheck); rc_q4=$?
+check "16b: precheck returns HEALTHY after queued alerts flush" "$rc_q4:$out_q4" "1:HEALTHY"
 
 [ $fail = 0 ] && echo "test-quota-watchdog ok"
 exit $fail
