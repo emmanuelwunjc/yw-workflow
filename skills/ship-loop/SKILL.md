@@ -233,7 +233,8 @@ running, each in its own worktree. `parallel` is a mark on a `## Next` item
 (see skill `handoff`). A review wait is the most common idle time.
 
 Stop on a clean round. A round is clean when it returns `PASS`. A `REVIEW`
-counts as clean only when the owner's answer needs no code change. If the
+counts as clean only when the owner's answer needs no code change. Then
+post a new `PASS` at the same commit, with a link to the answer. If the
 answer changes code, that change gets another round. Nothing changes after a
 `PASS`: the reviewed commit merges, and its nits become tickets or are
 rejected in writing (step 5).

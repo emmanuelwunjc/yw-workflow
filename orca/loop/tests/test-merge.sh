@@ -9,24 +9,27 @@ mkdir "$T/bin"
 # The old head carries passing checks, so a script that does not wait for the new head
 # reads them and merges the old head. The new head gets checks after FAKE_CHECKS_AFTER rollup reads.
 # Two fake projects. The fake gh refuses any repo but $FAKE_REPO (default o/alpha).
+# alpha turns the merge check on. beta has no review_check key, so the check is off.
 cat > "$T/projects.json" <<J
-{"projects": {"alpha": {"repo": "o/alpha", "pr_cap": 2}, "beta": {"repo": "o/beta", "pr_cap": 0}}}
+{"projects": {"alpha": {"repo": "o/alpha", "pr_cap": 2, "review_check": true}, "beta": {"repo": "o/beta", "pr_cap": 0}}}
 J
 jq '{projects: {alpha: .projects.alpha}}' "$T/projects.json" > "$T/alpha.json"
+jq '{projects: {alpha: (.projects.alpha | del(.review_check))}}' "$T/projects.json" > "$T/off.json"
+jq '{projects: {alpha: (.projects.alpha | .review_check = "yes")}}' "$T/projects.json" > "$T/bad.json"
 export PROJECTS_JSON=$T/alpha.json BOT_HOME=$T/home
 cat > "$T/bin/gh" <<'GH'
 #!/bin/bash
 echo "$*" >> "$T/log"
-case "$*" in *"-R ${FAKE_REPO:-o/alpha}"*) ;; *) echo "fake gh: wrong repo: $*" >&2; exit 1 ;; esac
+case "$*" in *"-R ${FAKE_REPO:-o/alpha}"*|*"repos/${FAKE_REPO:-o/alpha}/"*) ;; *) echo "fake gh: wrong repo: $*" >&2; exit 1 ;; esac
 c() { local f="$T/$1"; local n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo $n > "$f"; echo $n; }
 tick=$(c clock)
-[ "$tick" -gt "$FAKE_HEAD_AFTER" ] && head=new || head=old
+[ "$tick" -gt "$FAKE_HEAD_AFTER" ] || [ -e "$T/moved" ] && head=new || head=old
 checks() { [ "$head" = old ] || [ "$(cat "$T/rollup" 2>/dev/null || echo 0)" -gt "$FAKE_CHECKS_AFTER" ]; }
 case "$1 $2" in
   "pr update-branch") echo "$FAKE_UPDATE_OUT" >&2; exit 0 ;;
   "pr view")
     case "$*" in
-      *headRefOid*) c head >/dev/null; echo $head ;;
+      *headRefOid*) c head >/dev/null; [ "${FAKE_EMPTY_HEAD:-0}" = 1 ] && echo "" || echo $head ;;
       *statusCheckRollup*) [ $head = new ] && c rollup >/dev/null; checks && echo 1 || echo 0 ;;
     esac ;;
   "pr checks") checks || { echo "no checks reported" >&2; exit 1; }
@@ -40,15 +43,31 @@ case "$1 $2" in
     [ -n "${FAKE_MERGE_ERR:-}" ] && { echo "$FAKE_MERGE_ERR" >&2; exit 1; }
     [ "$(c merges)" -le "${FAKE_STALE:-0}" ] &&
       { echo "${FAKE_STALE_MSG:-X Pull request o/alpha#622 is not mergeable: the head branch is not up to date with the base branch}" >&2; exit 1; }
-    echo $head > "$T/merged"; exit 0 ;;
+    # GitHub refuses a merge whose --match-head-commit is not the head.
+    [ "${FAKE_MERGE_FAIL:-0}" = 1 ] && exit 1
+    case "$*" in *"--match-head-commit $head"*) echo $head > "$T/merged"; exit 0 ;; *) exit 1 ;; esac ;;
+  # The review check (tools/review_verdict.py). FAKE_REVIEWS sets the reviews.
+  # Every commit has the same change, so a PASS on the old head holds on the new one.
+  "api repos/"*)
+    case "$2" in
+      */reviews) v=${FAKE_REVIEWS:-'[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old","user":{"login":"'$BOT'"}}]'}
+        [ "${FAKE_MOVE_IN_CHECK:-}" = reviews ] && touch "$T/moved" ;;
+      */pulls/*) v='{"head":{"sha":"'$head'"},"base":{"ref":"main"}}'
+        # FAKE_MOVE_IN_CHECK=reviews or pulls: a push lands right after the check reads that.
+        [ "${FAKE_MOVE_IN_CHECK:-}" = pulls ] && touch "$T/moved" ;;
+      */compare/*) v='{"files":[{"filename":"a","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b"}]}' ;;
+    esac
+    case "$*" in *--slurp*) echo "[$v]" ;; *) echo "$v" ;; esac ;;
 esac
 GH
-printf '#!/bin/bash\nexit ${FAKE_ORCA_RC:-0}\n' > "$T/bin/orca"
+printf '#!/bin/bash\necho "$*" >> "$T/orca.log"\nexit ${FAKE_ORCA_RC:-0}\n' > "$T/bin/orca"
+# The one login whose PASS counts, read from the check itself.
+export BOT=$(cd "$HERE/../../tools" && python3 -c 'import review_verdict; print(review_verdict.REVIEWER_LOGIN)')
 chmod +x "$T/bin/"*
 
 fail=0
 run() { # name expected-exit expected-output-substring [--project <name>]
-  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges"
+  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/moved" "$T/orca.log"
   out=$(PATH="$T/bin:$PATH" T="$T" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 bash "$HERE/merge.sh" "${@:4}" 622 1 2>&1); rc=$?
   if [ "$rc" = "$2" ] && grep -q "$3" <<<"$out"; then echo "ok   $1"; else echo "FAIL $1 (exit $rc): $out"; fail=1; fi
 }
@@ -64,7 +83,55 @@ FAKE_HEAD_AFTER=0 FAKE_CHECKS_AFTER=999 run "no checks ever: stops" 1 "no checks
 grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no checks"; fail=1; }
 # Branch already up to date: the head never moves, no wait for a new head.
 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 run "already up to date: merges" 0 "merged #622"
-[ "$(cat "$T/head")" = 1 ] || { echo "FAIL waited for a new head on an up-to-date branch"; fail=1; }
+# Two head reads: one before the update, one before the merge. A wait would add more.
+[ "$(cat "$T/head")" = 2 ] || { echo "FAIL waited for a new head on an up-to-date branch"; fail=1; }
+# The newest verdict is not PASS (#344): stop, do not merge.
+FAKE_REVIEWS='[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old","user":{"login":"'$BOT'"}},{"id":2,"state":"COMMENTED","body":"BLOCK 1","commit_id":"old","user":{"login":"'$BOT'"}}]' \
+  FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "newest verdict BLOCK 1: stops" 1 "the merge check refused"
+grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no PASS"; fail=1; }
+# A push lands after the check reads the PR: GitHub refuses the first merge, the retry checks the new head, then merges it.
+FAKE_MOVE_IN_CHECK=pulls FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
+  run "head moves after the check: checks again, then merges" 0 "merged #622"
+[ "$(cat "$T/merged" 2>/dev/null)" = new ] || { echo "FAIL the new head did not merge"; fail=1; }
+[ "$(grep -c '/reviews' "$T/log")" = 2 ] || { echo "FAIL the new head merged without a second check"; fail=1; }
+[ "$(cat "$T/rollup" 2>/dev/null || echo 0)" -gt 0 ] || { echo "FAIL the retry did not wait for CI on the new head"; fail=1; }
+# A push lands before the check reads the PR: the check refuses the moved head (--head), no merge of the old
+# head is tried, and the retry checks and merges the new head.
+FAKE_MOVE_IN_CHECK=reviews FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
+  run "head moves during the check: retries, then merges" 0 "merged #622"
+[ "$(cat "$T/merged" 2>/dev/null)" = new ] || { echo "FAIL the new head did not merge"; fail=1; }
+[ "$(grep -c 'pr merge' "$T/log")" = 1 ] || { echo "FAIL a merge of the unchecked old head was tried"; fail=1; }
+[ "$(cat "$T/rollup" 2>/dev/null || echo 0)" -gt 0 ] || { echo "FAIL the retry did not wait for CI on the new head"; fail=1; }
+grep -q "Reviewer bot PASS of commit old" "$T/orca.log" || { echo "FAIL the item does not name the reviewed commit"; fail=1; }
+# Merge fails on a non-stale error: exit 1 with its own reason, never a false "merged".
+FAKE_MERGE_FAIL=1 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
+  run "merge fails: stops" 1 "merge of #622 failed: not merged"
+# The head cannot be read: stop before the check.
+FAKE_EMPTY_HEAD=1 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
+  run "empty head: stops" 1 "could not read the head"
+grep -q "pr merge\|/reviews" "$T/log" && { echo "FAIL the check or the merge ran on an empty head"; fail=1; }
+# A PASS from a login other than the Reviewer app: stop, do not merge.
+FAKE_REVIEWS='[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old","user":{"login":"someone"}}]' \
+  FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "PASS from another login: stops" 1 "counts only from"
+grep -q "pr merge" "$T/log" && { echo "FAIL merge called on a PASS from another login"; fail=1; }
+# No verdict review at all: stop, do not merge.
+FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "no verdict: stops" 1 "no PASS"
+grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no verdict"; fail=1; }
+
+# The check is off (no review_check key): merge as before, read no review, and say so on the item.
+export PROJECTS_JSON=$T/off.json
+FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "check off, no verdict: merges" 0 "merged #622"
+grep -q "/reviews" "$T/log" && { echo "FAIL the check ran with review_check off"; fail=1; }
+grep -q "merge check is off" "$T/orca.log" || { echo "FAIL the item does not say the check is off"; fail=1; }
+# The check is off and the merge fails: exit 1, never a false "merged".
+FAKE_MERGE_FAIL=1 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
+  run "check off, merge fails: stops" 1 "merge of #622 failed: not merged"
+[ -e "$T/orca.log" ] && { echo "FAIL the item was told about a merge that failed"; fail=1; }
+# A review_check value other than true or false: stop, do not merge.
+export PROJECTS_JSON=$T/bad.json
+FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "review_check is 'yes': stops" 2 "must be true or false"
+[ -e "$T/log" ] && { echo "FAIL gh called with a bad review_check"; fail=1; }
+export PROJECTS_JSON=$T/alpha.json
 
 # Several merges at once (#365): each merge moves the base, so the others fail "not up to date".
 # The bound is pr_cap + 1 tries (alpha: pr_cap 2, so 3 tries).
@@ -86,7 +153,7 @@ done
 
 # Background mode: returns at once, the log ends with a FINAL: line.
 bg() { # name expected-final-substring [--project <name>]
-  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/logs/merge-622.log"
+  rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/moved" "$T/orca.log" "$T/logs/merge-622.log"
   out=$(PATH="$T/bin:$PATH" T="$T" MERGE_LOG_DIR="$T/logs" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 bash "$HERE/merge.sh" "${@:3}" --bg 622 1 2>&1)
   grep -q "Log: $T/logs/merge-622.log" <<<"$out" || { echo "FAIL $1: no log path printed: $out"; fail=1; return; }
   for i in $(seq 1 100); do tail -1 "$T/logs/merge-622.log" 2>/dev/null | grep -q '^FINAL:' && break; sleep 0.1; done
