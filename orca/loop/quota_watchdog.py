@@ -111,6 +111,28 @@ def record_handled_chats(state, chat_hits):
     state["handled_chats"] = handled
 
 
+def _extract_orca_error(data):
+    """Return error.message (or string error) from a parsed JSON dict, or None."""
+    if not isinstance(data, dict):
+        return None
+    err = data.get("error")
+    if isinstance(err, dict):
+        msg = err.get("message")
+        return str(msg).strip() if msg and str(msg).strip() else None
+    return str(err).strip() if err and str(err).strip() else None
+
+
+def _json_error_message(text):
+    """Parse JSON text and return error.message (or string error), or None."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    try:
+        return _extract_orca_error(json.loads(raw))
+    except ValueError:
+        return None
+
+
 def run_json(cmd, timeout_secs, check_orca=True):
     """Run cmd with timeout and return parsed JSON, raising PrecheckError on error."""
     label = " ".join(cmd[:3])
@@ -123,15 +145,18 @@ def run_json(cmd, timeout_secs, check_orca=True):
     except OSError as exc:
         raise PrecheckError(f"failed to run {label}: {exc}")
     if proc.returncode:
-        detail = (proc.stderr or proc.stdout).strip().splitlines()
-        raise PrecheckError(f"{label} failed: {detail[-1][:200] if detail else f'exit {proc.returncode}'}")
+        msg = _json_error_message(proc.stdout) or _json_error_message(proc.stderr)
+        if not msg:
+            detail = (proc.stderr or proc.stdout).strip().splitlines()
+            msg = detail[-1] if detail else f"exit {proc.returncode}"
+        raise PrecheckError(f"{label} failed: {msg[:200]}")
     try:
         data = json.loads(proc.stdout)
     except ValueError as exc:
         raise PrecheckError(f"{label} returned invalid JSON: {exc}")
     if check_orca and isinstance(data, dict) and data.get("ok") is False:
-        err = data.get("error")
-        raise PrecheckError(f"{label} error: {err.get('message') if isinstance(err, dict) else str(err or 'ok=false')}")
+        msg = _extract_orca_error(data) or "ok=false"
+        raise PrecheckError(f"{label} error: {msg[:200]}")
     return data
 
 
@@ -247,19 +272,31 @@ def is_recent_chat(chat, now_ts, recency_mins=CHAT_RECENCY_MINS):
 
 
 def scan_bot_chats(bots, effective, timeout_secs, chat_limit=20, handled_chats=None, recency_mins=CHAT_RECENCY_MINS, now_ts=None):
-    """Inspect recent chats of Claude-backed bots for unhandled quota banners."""
+    """Inspect recent chats of local Claude-backed bots for unhandled quota banners."""
     now = time.time() if now_ts is None else now_ts
     hits = []
+    attempted = 0
+    succeeded = 0
+    last_err = None
     for bot in bots:
+        if bot.get("server"):
+            continue
         if not is_claude_backed_bot(bot, effective):
             continue
         bot_name = bot.get("name") or bot.get("id") or ""
         if not bot_name:
             continue
+        attempted += 1
         bot_agent = (bot.get("agent") or bot.get("agentId") or "").lower() or "claude"
-        res = run_json(["orca", "bot", "chats", "--bot", bot_name, "--json"], timeout_secs).get("result")
-        if not isinstance(res, dict) or not isinstance(res.get("chats"), list):
-            raise PrecheckError(f"orca bot chats for {bot_name} missing result.chats")
+        try:
+            res = run_json(["orca", "bot", "chats", "--bot", bot_name, "--json"], timeout_secs).get("result")
+            if not isinstance(res, dict) or not isinstance(res.get("chats"), list):
+                raise PrecheckError(f"orca bot chats for {bot_name} missing result.chats")
+        except PrecheckError as exc:
+            last_err = exc
+            print(f"Warning: skipping bot {bot_name}: {exc}", file=sys.stderr)
+            continue
+        succeeded += 1
         for chat in select_recent_chats(res["chats"], chat_limit):
             if not is_recent_chat(chat, now, recency_mins):
                 continue
@@ -272,6 +309,8 @@ def scan_bot_chats(bots, effective, timeout_secs, chat_limit=20, handled_chats=N
                 }
                 if not is_handled_chat(hit, handled_chats):
                     hits.append(hit)
+    if attempted > 0 and succeeded == 0 and last_err is not None:
+        raise last_err
     return hits
 
 
