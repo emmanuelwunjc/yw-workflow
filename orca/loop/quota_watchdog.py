@@ -6,12 +6,17 @@ Exits 0 with hit lines on terminal or bot-chat quota banners, or PRECHECK ERROR 
 subprocess, timeout, truncation, or JSON parse failures. Python 3.9 stdlib only.
 """
 import argparse
+import datetime
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
+
+CHAT_RECENCY_MINS = 60
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.environ.get("FAILOVER_TOOLS") or os.path.join(HERE, "..", "..", "tools")
@@ -204,8 +209,46 @@ def _bot_chat_quota(chat, bot_agent):
     return None
 
 
-def scan_bot_chats(bots, effective, timeout_secs, chat_limit=20, handled_chats=None):
+def parse_ts(val):
+    """Parse epoch seconds/ms or ISO-8601 string into UTC epoch seconds, or None."""
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val) / 1000.0 if val > 1e11 else float(val)
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if not s:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", s):
+        num = float(s)
+        return num / 1000.0 if num > 1e11 else num
+    try:
+        s = re.sub(
+            r"\.(\d+)",
+            lambda m: "." + (m.group(1) + "000000")[:6],
+            s.replace("Z", "+00:00").replace(" ", "T"),
+            count=1,
+        )
+        dt = datetime.datetime.fromisoformat(s)
+        return (dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)).timestamp()
+    except ValueError:
+        return None
+
+
+def is_recent_chat(chat, now_ts, recency_mins=CHAT_RECENCY_MINS):
+    """True when chat has a valid lastActivityAt within recency_mins of now_ts."""
+    if recency_mins <= 0:
+        return False
+    ts = parse_ts(chat.get("lastActivityAt"))
+    if ts is None:
+        return False
+    return (now_ts - ts) <= recency_mins * 60
+
+
+def scan_bot_chats(bots, effective, timeout_secs, chat_limit=20, handled_chats=None, recency_mins=CHAT_RECENCY_MINS, now_ts=None):
     """Inspect recent chats of Claude-backed bots for unhandled quota banners."""
+    now = time.time() if now_ts is None else now_ts
     hits = []
     for bot in bots:
         if not is_claude_backed_bot(bot, effective):
@@ -218,6 +261,8 @@ def scan_bot_chats(bots, effective, timeout_secs, chat_limit=20, handled_chats=N
         if not isinstance(res, dict) or not isinstance(res.get("chats"), list):
             raise PrecheckError(f"orca bot chats for {bot_name} missing result.chats")
         for chat in select_recent_chats(res["chats"], chat_limit):
+            if not is_recent_chat(chat, now, recency_mins):
+                continue
             quota = _bot_chat_quota(chat, bot_agent)
             if quota:
                 hit = {
@@ -263,7 +308,7 @@ def parse_args(argv):
     p = argparse.ArgumentParser(description="Read-only Quota watchdog precheck.")
     for opt in ("--bot-home", "--state-file"):
         p.add_argument(opt, default="")
-    for opt in ("--timeout", "--chat-limit"):
+    for opt in ("--timeout", "--chat-limit", "--recency-mins"):
         p.add_argument(opt, type=int, default=0)
     p.add_argument("--json", action="store_true")
     return p.parse_args(argv)
@@ -279,6 +324,9 @@ def main(argv):
     try:
         timeout_secs = args.timeout or int(os.environ.get("WATCHDOG_CALL_SECS") or os.environ.get("LOOP_CALL_SECS") or "20")
         chat_limit = args.chat_limit or int(os.environ.get("WATCHDOG_CHAT_LIMIT") or "20")
+        recency_mins = args.recency_mins or int(os.environ.get("WATCHDOG_RECENCY_MINS") or str(CHAT_RECENCY_MINS))
+        if recency_mins <= 0:
+            raise PrecheckError(f"recency window must be positive, got {recency_mins}")
         state = load_state(resolve_state_path(args.state_file, args.bot_home), strict=True)
         owed = owed_alerts_of(state)
         effective = yw_models.load_effective()
@@ -286,6 +334,7 @@ def main(argv):
         chat_hits = scan_bot_chats(
             read_bots(timeout_secs), effective, timeout_secs,
             chat_limit=chat_limit, handled_chats=state.get("handled_chats"),
+            recency_mins=recency_mins,
         )
     except PrecheckError as exc:
         print(f"PRECHECK ERROR: {exc}")
