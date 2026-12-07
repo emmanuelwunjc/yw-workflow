@@ -169,3 +169,19 @@ def apply_failover_all(catalog, state, resolve_fn, validate_role_fn, quota=None)
         if spec is not None:
             changed[role] = spec
     return changed
+
+
+def pinned_automation_spec(effective, name=""):
+    """Return the pinned 4-field spec for a named automation, or None."""
+    if not name or not isinstance(effective, dict):
+        return None
+    spec = (effective.get("pinned_automations") or {}).get(name)
+    return _strip_fields(spec) if isinstance(spec, dict) else None
+
+
+def resolve_pinned_automations(raw_pinned, validate_role_fn, allowed_efforts=None):
+    """Validate pinned_automations catalog mapping into 4-field specs."""
+    return {
+        k: validate_role_fn(v, "pinned_automation:%s" % k, allowed_efforts)
+        for k, v in (raw_pinned or {}).items()
+    }

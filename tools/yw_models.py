@@ -16,7 +16,7 @@ _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 import yw_models_pool
-from yw_models_pool import clear_pool_override, pick_role_spec, role_specs
+from yw_models_pool import clear_pool_override, pick_role_spec, pinned_automation_spec, role_specs
 
 DATA_FILE = Path(__file__).resolve().with_name("models.json")
 STATE_NAME = ".yw-models.json"
@@ -132,6 +132,7 @@ def resolve(catalog=None, state=None, today=None):
         k: validate_role(v, "bot:%s" % k, allowed_efforts)
         for k, v in (preset.get("bots") or {}).items()
     }
+    pinned_automations = yw_models_pool.resolve_pinned_automations(catalog.get("pinned_automations"), validate_role, allowed_efforts)
     role_pools = yw_models_pool.resolve_role_pools(
         preset, state, roles, validate_role, allowed_efforts, expired=expired
     )
@@ -154,6 +155,7 @@ def resolve(catalog=None, state=None, today=None):
         "overrides": sorted(overrides),
         "subagent_types": subagent_types,
         "bots": bots,
+        "pinned_automations": pinned_automations,
         "presets": {k: v.get("description", "") for k, v in presets.items()},
     }
 

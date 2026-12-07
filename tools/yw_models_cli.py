@@ -53,6 +53,11 @@ def apply_automations(effective, dry_run=False):
         ident = item.get("id", "")
         name = item.get("name") or ident
         bot_name = bot_names.get(bot.get("botId", ""), "")
+        pinned = yw_models.pinned_automation_spec(effective, item.get("name") or "")
+        if pinned is not None:
+            skipped.append("%s (%s): pinned to %s"
+                           % (name, bot_name or "bot", yw_models.format_short(pinned)))
+            continue
         runs_in = bot.get("runsIn") or ""
         if runs_in != "new":
             skipped.append("%s (%s, runsIn=%s): follows bot chat settings"

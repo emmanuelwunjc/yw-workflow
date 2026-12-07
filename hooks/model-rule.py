@@ -293,22 +293,23 @@ def lookup_bot_name(bot_id):
 
 
 def lookup_bot_automation(ident, need_name=False):
-    """(is_bot, bot_name). False only when Orca lists the automation and it has no bot."""
+    """(is_bot, bot_name, auto_name, lookup_ok). Fails closed when lookup fails."""
     if not ident:
-        return True, ""
+        return True, "", "", False
     try:
         out = subprocess.run(["orca", "automations", "list", "--json"], capture_output=True,
                              text=True, timeout=15, check=True).stdout
         for item in json.loads(out)["result"]["automations"]:
             if item["id"] == ident:
+                auto_name = item.get("name") or ""
                 bot = item.get("bot")
                 if not bot:
-                    return False, ""
+                    return False, "", auto_name, True
                 name = lookup_bot_name(bot.get("botId", "")) if need_name else ""
-                return True, name
+                return True, name, auto_name, True
     except Exception:
         pass
-    return True, ""
+    return True, "", "", False
 
 
 def matches_role(found, role, require_surface=True):
@@ -377,26 +378,45 @@ def problem(pair, args, cwd, effective):
                 "<term_ handle>`." % (called, " or ".join(term_opts)))
 
     if pair[0] == "automations":
-        if not any(k in found for k in ("--agent", "--model", "--effort")):
+        has_model_flags = any(k in found for k in ("--agent", "--model", "--effort"))
+        create_pinned = (
+            pair[1] == "create"
+            and "--bot" in found
+            and yw_models.pinned_automation_spec(effective, found.get("--name", "")) is not None
+        )
+        if not has_model_flags and not create_pinned:
             return None
-        if found.get("--agent") == "bot" and "--model" not in found and "--effort" not in found:
-            return None
+        bot_agent_only = (
+            found.get("--agent") == "bot"
+            and "--model" not in found
+            and "--effort" not in found
+        )
         need_name = bool(effective["bots"])
         if pair[1] == "create":
             if "--bot" not in found:
+                return None
+            auto_name = found.get("--name", "")
+            pinned = yw_models.pinned_automation_spec(effective, auto_name)
+            if pinned is None and bot_agent_only:
                 return None
             bot_ref = found["--bot"]
             bot_name = bot_ref if bot_ref in effective["bots"] else (lookup_bot_name(bot_ref) if need_name else bot_ref)
         else:
             ident = found.get("--id") or positional_arg(args, AUTO_EDIT_BOOL_FLAGS)
-            is_bot, bot_name = lookup_bot_automation(ident, need_name=need_name)
+            is_bot, bot_name, auto_name, lookup_ok = lookup_bot_automation(ident, need_name=need_name)
             if not is_bot:
                 return None
-            if need_name and not bot_name:
+            if not lookup_ok and effective.get("pinned_automations"):
+                return ("%s: cannot verify whether this automation is pinned: "
+                        "pass `--id <id>` or retry when `orca automations list` succeeds." % called)
+            pinned = yw_models.pinned_automation_spec(effective, auto_name)
+            if pinned is None and bot_agent_only:
+                return None
+            if pinned is None and need_name and not bot_name:
                 return ("%s: cannot verify which bot owns this automation: "
                         "pass `--id <id>` or use `--agent bot`." % called)
-        want = yw_models.automation_spec(effective, bot_name)
-        need_agent = not yw_models.automation_uses_bot_default(effective, bot_name)
+        want = pinned if pinned is not None else yw_models.automation_spec(effective, bot_name)
+        need_agent = True if pinned is not None else (not yw_models.automation_uses_bot_default(effective, bot_name))
         agent = found.get("--agent", "")
         model = found.get("--model", "")
         effort = found.get("--effort", "")
@@ -406,6 +426,9 @@ def problem(pair, args, cwd, effective):
         effort_ok = (not want["effort"]) or effort == want["effort"]
         if agent_ok and model_ok and effort_ok:
             return None
+        if pinned is not None:
+            return ("%s: pinned automation %r needs `%s`."
+                    % (called, auto_name, format_auto_flags(want)))
         return ("%s: a bot automation needs `--agent bot` or `%s`."
                 % (called, format_auto_flags(want)))
 
