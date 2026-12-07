@@ -626,6 +626,26 @@ with tempfile.TemporaryDirectory() as tmp_str:
             "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
         }, env_extra=orca_env)
         assert pre_ok is None, repr((cmd, pre_ok))
+    # Reply-first allows agy turns that owe no reply or already delivered via run_command.
+    for conv_id, prompt_txt in (("b2_nudge", "[Orca: Item 1 is In progress.]"),
+                                ("b2_wd", "──── From: TERM_1 (term_1) (worker_done) ────\nSubject: Done")):
+        tr_ok = tmp / f"{conv_id}.jsonl"
+        tr_ok.write_text(json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": prompt_txt}) + "\n"
+                         + agy_usage_line(300_000, model="gemini-pro-orchestrator-neon") + "\n", encoding="utf-8")
+        assert hook("pre", {"conversationId": conv_id, "cwd": str(bot_home), "transcriptPath": str(tr_ok),
+                            "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}}},
+                    env_extra=orca_env) is None
+    tr_del = tmp / "b2_del.jsonl"
+    tr_del.write_text(
+        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "What is the plan?"}) + "\n"
+        + json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-pro-orchestrator-neon", "input_tokens": 300_000,
+                      "tool_calls": [{"name": "run_command", "args": {"CommandLine": 'orca bot reply --text "Plan"'}}]}) + "\n"
+        + json.dumps({"type": "GENERIC", "content": "Created At: x\nCommand exited with code 0.\n"}) + "\n",
+        encoding="utf-8",
+    )
+    assert hook("pre", {"conversationId": "b2_del", "cwd": str(bot_home), "transcriptPath": str(tr_del),
+                        "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}}},
+                env_extra=orca_env) is None
 
     # SessionStart auto-injection in agy: normal, missing, empty, symlink rejected, oversized truncated, non-Home-Chat skipped, timeout fail-open.
     ss_norm = injected_text(hook("session-start", {"conversationId": "ss1", "cwd": str(bot_home)}, env_extra=orca_env))

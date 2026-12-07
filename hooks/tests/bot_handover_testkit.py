@@ -144,6 +144,22 @@ class Env:
             return None
         return parsed["hookSpecificOutput"]["additionalContext"]
 
+    def append_entries(self, *entries):
+        with open(self.transcript, "a") as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry) + "\n")
+
+    def add_reply_tool(self, cmd, ok=True, result="messageId=msg_1", tool_id="t1"):
+        self.append_entries(
+            {"type": "assistant", "timestamp": iso(T0), "message": {
+                "role": "assistant", "model": MODEL,
+                "content": [{"type": "tool_use", "id": tool_id, "name": "Bash",
+                             "input": {"command": cmd}}]}},
+            {"type": "user", "timestamp": iso(T0), "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": tool_id,
+                             "is_error": not ok, "content": result}]}})
+
     def run_pre(self, cmd, cwd=None, **extra):
         parsed = self.run_raw(cwd=cwd, event="PreToolUse", tool_name="Bash",
                               tool_input={"command": cmd}, **extra)
