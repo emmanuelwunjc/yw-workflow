@@ -259,6 +259,8 @@ for label, cmd, ok, res in (
     ("|| true", 'orca bot reply --text "On it" || true', True, "ok"),
     ("| tail -1", 'orca bot reply --text "On it" | tail -1', True, "ok"),
     ("; echo ok", 'orca bot reply --text "On it" ; echo ok', True, "ok"),
+    ("|& tail -1", 'orca bot reply --text "On it" |& tail -1', True, "ok"),
+    ("piped input", 'echo a | orca bot reply --text "On it"', True, "ok"),
     ("piped error", 'orca orchestration send --to bot:x --type status --subject s --body b 2>&1 | tail -3', True, "error: bad"),
 ):
     eb = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
