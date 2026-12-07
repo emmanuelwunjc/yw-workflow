@@ -386,7 +386,7 @@ cat > "$T/chats/Claude Bot.json" <<JSON
 ]}}
 JSON
 python3 -I "$HERE/quota_watchdog_failover.py" >/dev/null 2>&1
-python3 -I "$HERE/../../tools/yw_models.py" use claude --no-automations >/dev/null 2>&1
+python3 -I "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null 2>&1
 out_b3_pre=$(run_wd_precheck); rc_b3_pre=$?
 check "B3: precheck skips handled idle chat banner (HEALTHY exit 1)" "$rc_b3_pre:$out_b3_pre" "1:HEALTHY"
 out_b3_help=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_b3_help=$?
