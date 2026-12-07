@@ -229,6 +229,7 @@ rm -rf "$T/create-args" "$T/locks"; START_LOCKS="$T/locks" bash "$HERE/start.sh"
 check "pr-<n> start uses reviewer role flags" \
   "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal')" 1
 # Hybrid preset rotates evenly across worker pool even with $3 empty and missing $LOCKS; reviewer stays claude sonnet.
+python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
 python3 "$HERE/../../tools/yw_models.py" use hybrid --no-automations >/dev/null
 rm -rf "$T/locks"
 agents_seq=""
