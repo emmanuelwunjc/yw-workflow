@@ -12,8 +12,12 @@
     "automation"
   ],
   "failover_presets": {
-    "claude": "agy-week"
+    "claude": "agy-week",
+    "antigravity:third-party": "agy-week"
   },
+  "third_party_model_prefixes": [
+    "claude-"
+  ],
   "agent_quotas": {
     "antigravity": "agy",
     "claude": "anthropic"
@@ -270,9 +274,9 @@
           "surface": "terminal"
         },
         "subagent": {
-          "agent": "claude",
-          "model": "sonnet",
-          "effort": "",
+          "agent": "antigravity",
+          "model": "gemini-4-hydrogen",
+          "effort": "high",
           "surface": "terminal"
         },
         "automation": {
@@ -284,9 +288,9 @@
       },
       "subagent_types": {
         "Plan": {
-          "agent": "claude",
-          "model": "opus",
-          "effort": "",
+          "agent": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high",
           "surface": "terminal"
         }
       },

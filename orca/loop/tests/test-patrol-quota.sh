@@ -40,8 +40,10 @@ cat > "$T/term/term_q1.json" <<'JSON'
 JSON
 out=$(run_precheck --project alpha); rc=$?
 check "idle quota banner exits 0" "$rc" "0"
-check "idle quota emits QUOTA_LIMIT with item, ticket, branch, term" \
-  "$(grep -c '^QUOTA_LIMIT item #1 ticket #10 branch feat/w1 .* term term_q1' <<<"$out")" "1"
+check "idle quota emits QUOTA_LIMIT with item, ticket, branch, term, agent, quota" \
+  "$(grep -c '^QUOTA_LIMIT item #1 ticket #10 branch feat/w1 .* term term_q1 agent claude quota anthropic' <<<"$out")" "1"
+check "patrol_check.py passes --agent-wait to orca worktree ps" \
+  "$(grep -c '^worktree ps .*--agent-wait' "$T/orca.log")" "1"
 check "idle quota suppresses DEAD_WORKER" "$(grep -c '^DEAD_WORKER' <<<"$out")" "0"
 
 # 3. Menu/prompt Claude terminal (out of extra usage + numbered prompt)
@@ -164,7 +166,7 @@ jq --arg p "$T/ws/w1" '.result.worktrees[0] = {"path": $p, "branch": "refs/heads
 out=$(run_precheck --project alpha); rc=$?
 check "working replacement in workspace suppresses old QUOTA_LIMIT" "$rc:$out" "1:HEALTHY"
 
-# 8b. Idle/done antigravity terminal running a Claude model stays idle (no QUOTA_LIMIT)
+# 8b. Idle/done antigravity terminal with a Claude Code (non-third-party) banner stays idle (no QUOTA_LIMIT)
 reset_healthy
 cat > "$T/ps.json" <<JSON
 {"result": {"truncated": false, "worktrees": [
@@ -176,7 +178,105 @@ cat > "$T/ps.json" <<JSON
 ]}}
 JSON
 out=$(run_precheck --project alpha); rc=$?
-check "antigravity agent hosting Claude model emits zero QUOTA_LIMIT" "$(grep -c '^QUOTA_LIMIT' <<<"$out")" "0"
+check "antigravity agent without third-party banner emits zero QUOTA_LIMIT" "$(grep -c '^QUOTA_LIMIT' <<<"$out")" "0"
+
+# 8c. Antigravity third-party quota banner (4-line wrap) -> QUOTA_LIMIT agent antigravity quota third-party
+reset_healthy
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "linkedItems": [{"provider": "github", "type": "issue", "number": 10}],
+   "preview": "Third-party quota reached. Quota resets at 4pm.",
+   "agents": [{"agentType": "antigravity", "model": "claude-sonnet-5-5-high", "state": "idle", "address": "term_agy_tp", "dispatchId": "d1",
+               "taskTitle": "active item", "prompt": "work #10"}]}
+]}}
+JSON
+cat > "$T/term/term_agy_tp.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_agy_tp", "source": "screen", "status": "running",
+  "tail": [
+    "Third-party quota reached",
+    "for claude-sonnet-5-5-high.",
+    "Please wait.",
+    "It will reset at 4pm (America/New_York)."
+  ]}}}
+JSON
+out=$(run_precheck --project alpha); rc=$?
+check "antigravity third-party 4-line banner emits QUOTA_LIMIT and suppresses DEAD_WORKER" \
+  "$rc:$(grep -c '^QUOTA_LIMIT item #1 ticket #10 branch feat/w1 .* term term_agy_tp agent antigravity quota third-party' <<<"$out"):$(grep -c '^DEAD_WORKER' <<<"$out")" "0:1:0"
+
+# 8d. Dict-shaped agentWait and lastAssistantMessage fallback without term_ handle
+reset_healthy
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "linkedItems": [{"provider": "github", "type": "issue", "number": 10}],
+   "agents": [{"agentType": "antigravity", "model": "claude-sonnet-5-5-high", "state": "idle", "paneKey": "pane_agy_wait", "dispatchId": "d1",
+               "agentWait": {"kind": "quota", "detail": {"message": "Third-party quota reached", "retry": "Try again at 5pm."}},
+               "taskTitle": "active item"}]}
+]}}
+JSON
+out=$(run_precheck --project alpha); rc=$?
+check "dict-shaped agentWait detects third-party quota without NOISE_RE drop" \
+  "$rc:$(grep -c '^QUOTA_LIMIT .* term pane_agy_wait agent antigravity quota third-party' <<<"$out")" "0:1"
+
+reset_healthy
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "linkedItems": [{"provider": "github", "type": "issue", "number": 10}],
+   "agents": [{"agentType": "antigravity", "model": "claude-sonnet-5-5-high", "state": "idle", "paneKey": "pane_agy_msg", "dispatchId": "d1",
+               "lastAssistantMessage": "Third-party quota reached. Quota resets at 6pm.",
+               "taskTitle": "active item"}]}
+]}}
+JSON
+out=$(run_precheck --project alpha); rc=$?
+check "lastAssistantMessage fallback detects third-party quota" \
+  "$rc:$(grep -c '^QUOTA_LIMIT .* term pane_agy_msg agent antigravity quota third-party' <<<"$out")" "0:1"
+
+# 8e. Negative checks: diffs, code, > +diff in antigravity terminal produce zero false positives
+reset_healthy
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "linkedItems": [{"provider": "github", "type": "issue", "number": 10}],
+   "preview": "Third-party quota reached. Quota resets at 4pm.",
+   "agents": [{"agentType": "antigravity", "model": "claude-sonnet-5-5-high", "state": "done", "address": "term_agy_fp", "dispatchId": "d1",
+               "taskTitle": "active item", "prompt": "work #10"}]}
+]}}
+JSON
+cat > "$T/term/term_agy_fp.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_agy_fp", "source": "screen", "status": "running",
+  "tail": [
+    "diff --git a/orca/loop/patrol_quota.py b/orca/loop/patrol_quota.py",
+    "> +Third-party quota reached. Quota resets at 4pm.",
+    "  42 | assert \"third-party quota reached\" in line",
+    "PASS third-party quota reached test in test-patrol-quota.sh"
+  ]}}}
+JSON
+out=$(run_precheck --project alpha); rc=$?
+check "antigravity diff/code/test lines produce zero false positives" "$(grep -c '^QUOTA_LIMIT' <<<"$out")" "0"
+
+# 8f. Quoted '>' line in an idle Antigravity terminal must NOT trigger QUOTA_LIMIT
+reset_healthy
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "linkedItems": [{"provider": "github", "type": "issue", "number": 10}],
+   "preview": "Third-party quota reached. Resets in 129h.",
+   "agents": [{"agentType": "antigravity", "model": "claude-sonnet-5-5-high", "state": "done", "address": "term_agy_gt", "dispatchId": "d1",
+               "taskTitle": "active item", "prompt": "work #10"}]}
+]}}
+JSON
+cat > "$T/term/term_agy_gt.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_agy_gt", "source": "screen", "status": "running",
+  "tail": [
+    "Done. The log line the user asked about was:",
+    "> Third-party quota reached. Resets in 129h.",
+    "Nothing else to do."
+  ]}}}
+JSON
+out=$(run_precheck --project alpha); rc=$?
+check "antigravity quoted '>' line produces zero false positives" "$(grep -c '^QUOTA_LIMIT' <<<"$out")" "0"
 
 # 9. Bounded timeout fallback when terminal read times out
 reset_healthy
@@ -261,8 +361,10 @@ cat > "$T/term/term_s20.json" <<'JSON'
   "tail": ["You've hit your limit · resets 11pm (America/New_York)"]}}}
 JSON
 out=$(python3 -I "$HERE/slots.py" --project alpha); rc=$?
-check "slots.py emits QUOTA_LIMIT (not DEAD) and holds slot" \
-  "$rc:$(grep -c '^QUOTA_LIMIT: #20 ticket-20 ' <<<"$out"):$(grep -c '^DEAD:' <<<"$out"):$(grep -c '^SLOTS: 3$' <<<"$out")" "0:1:0:1"
+check "slots.py emits QUOTA_LIMIT without hardcoded Claude (not DEAD) and holds slot" \
+  "$rc:$(grep -c '^QUOTA_LIMIT: #20 ticket-20 ' <<<"$out"):$(grep -c 'Claude' <<<"$out"):$(grep -c '^DEAD:' <<<"$out"):$(grep -c '^SLOTS: 3$' <<<"$out")" "0:1:0:0:1"
+check "slots.py passes --agent-wait to orca worktree ps" \
+  "$(grep -c '^worktree ps .*--agent-wait' "$T/orca.log")" "1"
 
 # 13. Stock macOS /usr/bin/python3 -I compatibility
 if [ -x /usr/bin/python3 ]; then
@@ -271,6 +373,18 @@ if [ -x /usr/bin/python3 ]; then
   out_pc=$(/usr/bin/python3 -I "$HERE/patrol_check.py" --project alpha); rc_pc=$?
   check "/usr/bin/python3 -I patrol_check.py QUOTA_LIMIT" "$rc_pc:$(grep -c '^QUOTA_LIMIT ' <<<"$out_pc")" "0:1"
 fi
+
+# 14. Stopped reviewer claims reviewing_prs so patrol does not launch a duplicate reviewer
+reset_healthy
+jq '. += [{"number": 21, "headRefName": "feat/p21", "headRefOid": "h21", "mergeable": "MERGEABLE", "updatedAt": "2026-12-01T11:50:00Z", "statusCheckRollup": [{"conclusion": "SUCCESS"}], "reviews": [], "isDraft": false}]' "$T/prs.json" > "$T/tmp" && mv "$T/tmp" "$T/prs.json"
+jq --arg p "$T/ws/review-21" '.result.worktrees += [{"path": $p, "branch": "", "displayName": "Review pr 21", "linkedPR": {"number": 21}, "preview": "You'\''ve hit your limit · resets 11pm", "agents": [{"agentType": "claude", "state": "done", "address": "term_rev21", "dispatchId": "d_rev21", "prompt": "Review of PR 21."}]}]' "$T/ps.json" > "$T/tmp" && mv "$T/tmp" "$T/ps.json"
+cat > "$T/term/term_rev21.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_rev21", "source": "screen", "status": "running",
+  "tail": ["You've hit your limit · resets 11pm (America/New_York)"]}}}
+JSON
+out=$(run_precheck --project alpha); rc=$?
+check "stopped reviewer claims reviewing_prs and suppresses PR_NEEDS_REVIEW" \
+  "$rc:$(grep -c '^QUOTA_LIMIT reviewer .* term term_rev21' <<<"$out"):$(grep -c '^PR_NEEDS_REVIEW PR #21:' <<<"$out")" "0:1:0"
 
 [ $fail = 0 ] && echo "test-patrol-quota ok"
 exit $fail

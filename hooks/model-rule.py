@@ -508,14 +508,16 @@ def evaluate(payload, home=None, effective=None, on=None, agy_mode=False):
         return {"decision": "allow"}
     if kind == "claude_agent":
         spec = yw_models.subagent_spec(effective, data.get("subagent_type") or "")
-        want = yw_models.model_family(spec["model"], spec["agent"], effective)
+        is_claude = yw_models.is_claude_family(spec, effective)
+        want = yw_models.model_family(spec["model"], spec["agent"], effective) if is_claude else None
         if data.get("subagent_type") == "fork":
+            hint = ' with model "%s"' % want if want else ""
             return {
                 "decision": "deny",
                 "reason": ("Blocked by the model rule: a fork takes the parent's model, so use "
-                           'subagent_type "general-purpose" with model "%s".' % want),
+                           'subagent_type "general-purpose"%s.' % hint),
             }
-        if data.get("model") != want:
+        if want and data.get("model") != want:
             return {
                 "decision": "rewrite",
                 "updatedInput": dict(data, model=want),

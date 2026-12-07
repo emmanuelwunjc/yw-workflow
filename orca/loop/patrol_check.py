@@ -74,7 +74,7 @@ def run_json(cmd, timeout_secs, check_orca=False):
 
 
 def read_worktrees(timeout_secs):
-    ps = run_json(["orca", "worktree", "ps", "--json", "--limit", "100000"], timeout_secs, check_orca=True).get("result")
+    ps = run_json(["orca", "worktree", "ps", "--json", "--agent-wait", "--limit", "100000"], timeout_secs, check_orca=True).get("result")
     if not isinstance(ps, dict) or "worktrees" not in ps:
         raise PrecheckError("orca worktree ps missing result.worktrees")
     raw = ps.get("worktrees") or []

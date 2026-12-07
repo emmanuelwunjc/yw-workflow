@@ -37,11 +37,13 @@ and `surface`, and `yw-models show` prints a `QUOTA` column (`agy` or
   `Claude Opus 5.5 (High)`.
 - `agy-week`: `bot` and `automation` run Antigravity
   `gemini-pro-orchestrator-neon` in chat (bot automations follow their bot),
-  `worker` and `reviewer` run Antigravity `gemini-4-hydrogen` at `high` effort
-  in terminal, `cli`, `orchestrator`, `plan` and `grill` run Antigravity
-  `gemini-4-neon` at `high` effort in terminal, and Claude Code subagents stay
-  on Claude (`sonnet`, and `opus` for `Plan`). Per-bot exceptions can also be
-  configured under `bots` in `tools/models.json`.
+  `worker`, `reviewer`, and `subagent` run Antigravity `gemini-4-hydrogen` at
+  `high` effort in terminal, and `cli`, `orchestrator`, `plan`, `grill`, and
+  `Plan` subagents run Antigravity `gemini-4-neon` at `high` effort in
+  terminal. Because `subagent` and `Plan` use Gemini, `hooks/model-rule.py`
+  lets lingering Claude Code `Agent` calls pass without rewriting `model` to a
+  Gemini ID. Per-bot exceptions can also be configured under `bots` in
+  `tools/models.json`.
 - `agy-3tier`: 3-tier Antigravity preset. Tier 1 (`bot`, `automation`) runs
   Antigravity `gemini-pro-orchestrator-neon` in chat (`automations_follow_bot: true`).
   Tier 2 (`plan`, `grill`, `orchestrator`, and `Plan` subagents) runs

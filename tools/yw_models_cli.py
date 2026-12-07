@@ -8,7 +8,7 @@ Usage:
   yw-models tier <role> <effort|-> [--no-automations] [--dry-run]
   yw-models reset [role] [--no-automations] [--dry-run]
   yw-models flags <role> [--seed <str>] [--pick <agent>]
-  yw-models failover <role> [--dry-run]
+  yw-models failover <role|all> [--quota anthropic|third-party] [--no-automations] [--dry-run]
 """
 import datetime
 import json
@@ -404,16 +404,49 @@ def cmd_set(args):
 
 
 def cmd_failover(args):
-    dry_run = "--dry-run" in args
-    pos = [a for a in args if a != "--dry-run"]
+    quota, apply_auto, dry_run, pos, i = None, True, False, [], 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--quota":
+            if i + 1 >= len(args):
+                sys.exit("yw-models failover: --quota needs anthropic or third-party")
+            quota, i = args[i + 1], i + 2
+        elif arg.startswith("--quota="):
+            quota, i = arg.split("=", 1)[1], i + 1
+        elif arg == "--no-automations":
+            apply_auto, i = False, i + 1
+        elif arg == "--dry-run":
+            dry_run, i = True, i + 1
+        elif arg.startswith("-"):
+            sys.exit("unknown flag: %s" % arg)
+        else:
+            pos.append(arg)
+            i += 1
     if len(pos) != 1:
-        sys.exit("usage: yw-models failover <role> [--dry-run]")
+        sys.exit("usage: yw-models failover <role|all> [--quota anthropic|third-party] [--no-automations] [--dry-run]")
+    if quota not in (None, "anthropic", "third-party"):
+        sys.exit("invalid --quota: %s (expected anthropic or third-party)" % quota)
     role, catalog = pos[0], yw_models.load_catalog()
-    if role not in catalog["roles"]:
-        sys.exit("unknown role: %s (expected one of: %s)" % (role, ", ".join(catalog["roles"])))
     effective = yw_models.load_effective()
     state = _load_mutable_state(catalog, effective)
-    spec = yw_models.apply_failover(catalog, state, role)
+    if role == "all":
+        changed = yw_models.apply_failover_all(catalog, state, quota=quota)
+        if not changed:
+            print("Failover all: nothing to change.")
+            return 0
+        if not dry_run:
+            yw_models.save_state(state)
+        prefix = "[dry-run] Would run " if dry_run else ""
+        for rname, spec in changed.items():
+            print("%sFailover %s -> %s." % (prefix, rname, yw_models.format_short(spec)))
+        updated_eff = yw_models.resolve(catalog, state)
+        cli_rc = _report_cli_sync(updated_eff, dry_run=dry_run)
+        auto_rc, bots = _report_automations(updated_eff, dry_run=dry_run) if apply_auto else (0, None)
+        _print_bot_steps(updated_eff, bots if apply_auto else [])
+        return 1 if (cli_rc or auto_rc) else 0
+    if role not in catalog["roles"]:
+        sys.exit("unknown role: %s (expected one of: %s)" % (role, ", ".join(catalog["roles"])))
+    spec = yw_models.apply_failover(catalog, state, role, quota=quota)
     if spec is None:
         if yw_models.clear_pool_override(state, role) and not dry_run:
             yw_models.save_state(state)
@@ -422,7 +455,7 @@ def cmd_failover(args):
     if not dry_run:
         yw_models.save_state(state)
     print("%sFailover %s -> %s." % ("[dry-run] Would run " if dry_run else "", role, yw_models.format_short(spec)))
-    return _apply_role_side_effects(role, yw_models.resolve(catalog, state), dry_run=dry_run)
+    return _apply_role_side_effects(role, yw_models.resolve(catalog, state), apply_auto=apply_auto, dry_run=dry_run)
 
 
 def cmd_tier(args):

@@ -62,7 +62,7 @@ def live(worktrees, taken):
 
 def dead(worktrees, taken, own):
     # Prints a DEAD line per dead branch. Returns the tickets with no held branch: they free their slot.
-    # A branch whose Claude terminal stopped at a usage limit prints QUOTA_LIMIT, not DEAD, and stays held:
+    # A branch whose agent terminal stopped at a usage limit prints QUOTA_LIMIT, not DEAD, and stays held:
     # it may hold work nobody pushed, so the sweep must not delete it. failover.py moves it to the next agent.
     import patrol_quota
     held_tickets = set(own)
@@ -76,7 +76,7 @@ def dead(worktrees, taken, own):
                      for lk in (os.path.join(d, n) for d in LOCK_DIRS))
         if b in stopped:
             held_tickets.add(n)
-            print(f"QUOTA_LIMIT: #{n} {b} (Claude stopped at a usage limit, run failover.py)")
+            print(f"QUOTA_LIMIT: #{n} {b} (agent stopped at a usage limit, run failover.py)")
         elif held or n in own or locked:
             held_tickets.add(n)
         else:
@@ -99,7 +99,7 @@ def main():
         sys.exit(f"slots: not a taken ticket with no PR: {' '.join(sorted(set(ARGS) - set(taken.values())))}")
     if not os.path.isdir(LOCKS):
         sys.exit(f"slots: no locks folder {LOCKS}")
-    ps = json.loads(run("orca", "worktree", "ps", "--since", "1d", "--json"))["result"]
+    ps = json.loads(run("orca", "worktree", "ps", "--since", "1d", "--agent-wait", "--json"))["result"]
     # ps also sets truncated when a paired host is not covered (hostScope.omittedHostIds), with every local row
     # in the page. Loop workspaces are local (WS), so only a page with fewer rows than totalCount is cut.
     # ponytail: assumes no loop worker runs on a paired host; read omittedHostIds if one ever does.
