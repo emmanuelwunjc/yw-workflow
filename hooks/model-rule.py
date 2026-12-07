@@ -19,7 +19,8 @@ Roles:
 
 Blocks (exit 2, one line that names the fix):
 - `orca orchestration worker-start` without `--terminal`, unless the role's
-  surface is chat and the flags match the role.
+  surface is chat or `--on`/`--environment` targets a remote server and the
+  flags match the role.
 - `orca worktree create --agent ...` or `orca agent launch` unless its
   `--agent`, `--model`, `--effort` (when required) and `--surface` match the
   active role.
@@ -353,9 +354,13 @@ def problem(pair, args, cwd, effective):
         target = found.get("--name") or re.split(r"[/:]", found.get("--worktree", "").rstrip("/"))[-1]
         keys = workspace_roles(target)
         allowed = [spec for k in keys for spec in yw_models.role_specs(effective, k)]
+        remote = bool(found.get("--on") or found.get("--environment", "") not in ("", "local"))
         for spec in allowed:
-            if spec["surface"] == "chat" and matches_role(found, spec, require_surface=False):
+            if (remote or spec["surface"] == "chat") and matches_role(found, spec, require_surface=False):
                 return None
+        if remote:
+            return "%s on a remote server needs %s." % (
+                called, " or ".join(_unique_rendered(allowed, format_auto_flags)))
         chat_specs = [s for s in allowed if s["surface"] == "chat"]
         term_specs = [s for s in allowed if s["surface"] != "chat"]
         if chat_specs and not term_specs:
