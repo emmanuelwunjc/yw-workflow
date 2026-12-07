@@ -7,6 +7,7 @@ bot_handover_testkit.py.
 
 Run: ./hooks/bot-handover-selftest.py
 """
+import json
 import time
 
 from bot_handover_testkit import (HOUR, LIMIT, NEAR, NEW_CHAT_MATCH_CASES,
@@ -240,6 +241,108 @@ for cmd in NEW_CHAT_NOMATCH_CASES:
           dec_a is None, repr((dec_a, rsn_a)))
 e.set_chat("side")
 check("pre: side chat is not blocked", e.run_pre("orca bot new-chat")[0] is None)
+
+# Reply-first: delivered reply, no-reply-owed turns, and >TAIL_BYTES stability.
+for cmd in (
+    'orca bot reply --text "On it"',
+    'orca bot reply --text "On it" >/dev/null 2>&1',
+    'orca orchestration reply --id msg_1 --body "Done"',
+    'orca orchestration send --to bot:reviewer --type status --subject s --body b',
+):
+    ed = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+    ed.handoff()
+    ed.add_reply_tool(cmd)
+    check("pre: delivered via %s allows new-chat" % cmd, ed.run_pre("orca bot new-chat")[0] is None)
+
+for label, cmd, ok, res in (
+    ("failed reply", 'orca bot reply --text "On it"', False, "Exit code 1"),
+    ("|| true", 'orca bot reply --text "On it" || true', True, "ok"),
+    ("| tail -1", 'orca bot reply --text "On it" | tail -1', True, "ok"),
+    ("; echo ok", 'orca bot reply --text "On it" ; echo ok', True, "ok"),
+    ("|& tail -1", 'orca bot reply --text "On it" |& tail -1', True, "ok"),
+    ("piped input", 'echo a | orca bot reply --text "On it"', True, "ok"),
+    ("piped error", 'orca orchestration send --to bot:x --type status --subject s --body b 2>&1 | tail -3', True, "error: bad"),
+):
+    eb = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+    eb.handoff()
+    eb.add_reply_tool(cmd, ok=ok, result=res)
+    check("pre: %s stays blocked" % label, eb.run_pre("orca bot new-chat")[0] == "deny")
+
+ep = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+ep.handoff()
+ep.append_entries({"type": "assistant", "message": {
+    "role": "assistant", "model": "claude-opus-5-5",
+    "content": [{"type": "text", "text": "Here is the plan."}]}})
+check("pre: plain assistant text does not count as delivered",
+      ep.run_pre("orca bot new-chat")[0] == "deny")
+
+eprev = Env(LIMIT + 50000, chat_age_hours=5, prompt="First question?")
+eprev.handoff()
+eprev.add_reply_tool('orca bot reply --text "Done"')
+eprev.append_entries({"type": "user", "uuid": "u-next", "message": {
+    "role": "user", "content": "Second question?"}})
+check("pre: reply in prior turn does not allow new owner turn",
+      eprev.run_pre("orca bot new-chat")[0] == "deny")
+
+for label, prompt in (
+    ("orca nudge", '[Orca: Item 2065 is In progress but nothing is running for it.]'),
+    ("multiline orca nudge", '[Orca: your items in Needs you:\n<<<\n#1 asks: "q?"\n>>>\nKeep Needs you.]'),
+    ("status mail", "──── From: ORCA_SESSION_ID:A1 (orca_session_id:a1) (status) ────\nSubject: Done\nOk."),
+    ("worker_done mail", "──── From: TERM_1 (term_1) (worker_done) ────\nSubject: PR 1 PASS\nDone."),
+    ("merge_ready mail", "──── From: TERM_1 (term_1) (merge_ready) ────\nSubject: PR 1 ready"),
+):
+    en = Env(LIMIT + 50000, chat_age_hours=5, prompt=prompt)
+    en.handoff()
+    check("pre: no-reply turn (%s) allows new-chat" % label, en.run_pre("orca bot new-chat")[0] is None)
+
+for mtype in ("question", "handoff", "dispatch"):
+    eq = Env(LIMIT + 50000, chat_age_hours=5,
+             prompt="──── From: ORCA:X (orca:x) (%s) ────\nSubject: Work\nDo it." % mtype)
+    eq.handoff()
+    check("pre: %s-only turn without reply stays blocked" % mtype,
+          eq.run_pre("orca bot new-chat")[0] == "deny")
+    eq2 = Env(LIMIT + 50000, chat_age_hours=5,
+              prompt="──── From: ORCA:X (orca:x) (%s) ────\nSubject: Work\nDo it." % mtype)
+    eq2.handoff()
+    eq2.add_reply_tool('orca orchestration reply --id msg_q --body "Done"')
+    check("pre: %s answered by reply allows first new-chat" % mtype,
+          eq2.run_pre("orca bot new-chat")[0] is None)
+
+emix = Env(LIMIT + 50000, chat_age_hours=5,
+           prompt="[Orca: Item 1 is In progress.]\nWhat is the plan?")
+emix.handoff()
+check("pre: nudge plus owner text stays blocked",
+      emix.run_pre("orca bot new-chat")[0] == "deny")
+
+eblocks = Env(LIMIT + 50000, chat_age_hours=5, prompt="ok")
+eblocks.handoff()
+eblocks.append_entries({"type": "user", "uuid": "u-mix", "message": {
+    "role": "user", "content": [
+        {"type": "text", "text": "──── From: TERM_1 (term_1) (worker_done) ────\nSubject: Done"},
+        {"type": "text", "text": "What is the plan?"},
+    ]}})
+check("pre: mail block plus owner text block stays blocked",
+      eblocks.run_pre("orca bot new-chat")[0] == "deny")
+
+ebig = Env(LIMIT + 50000, chat_age_hours=5, prompt="hi")
+ebig.handoff()
+pad = "x" * 2048
+ebig.append_entries(*({"type": "progress", "pad": pad} for _ in range(1100)))
+ebig.append_entries({"type": "user", "uuid": "u-big-1", "message": {
+    "role": "user", "content": "What is the plan?"}})
+check("pre: >TAIL_BYTES blocks first call on owner turn",
+      ebig.run_pre("orca bot new-chat")[0] == "deny")
+ebig.append_entries(*({"type": "progress", "pad": pad} for _ in range(15)))
+ebig.add_reply_tool('orca bot reply --text "Plan sent"')
+check("pre: >TAIL_BYTES same-turn retry after delivery passes",
+      ebig.run_pre("orca bot new-chat")[0] is None)
+ebig.append_entries({"type": "user", "uuid": "u-big-2", "message": {
+    "role": "user", "content": "Follow up?"}})
+check("pre: >TAIL_BYTES blocks second owner turn once",
+      ebig.run_pre("orca bot new-chat")[0] == "deny")
+ebig.append_entries(*({"type": "progress", "pad": pad} for _ in range(15)))
+check("pre: >TAIL_BYTES same-turn retry without delivery still has stable key",
+      ebig.run_pre("orca bot new-chat")[0] is None)
 
 # SessionStart injection (#458).
 e = Env(10000, chat_age_hours=0)
