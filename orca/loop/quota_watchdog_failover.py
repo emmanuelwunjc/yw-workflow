@@ -176,19 +176,28 @@ def main(argv):
     state_path = quota_watchdog.resolve_state_path(bot_home=bot_home)
     state = quota_watchdog.load_state(state_path, strict=False)
     owed = quota_watchdog.owed_alert_of(state)
+    rc, fo_ok, now, stops, chat_hits = 0, True, _utc_iso(), [], []
+    if owed:
+        pending_bots = sorted(owed.get("pending_bots") or [])
+        has_failures = bool(owed.get("has_failures"))
+        chat_hits = list(owed.get("chat_hits") or [])
+        fo_ok = bool(owed.get("failover_ok", True))
+        default_copy = _alert_copy(pending_bots, has_failures)
+        title = owed.get("title") or default_copy[0]
+        comment = owed["comment"]
+        ask = owed.get("ask") or default_copy[1]
+        options = tuple(owed.get("options") or default_copy[2])
+    else:
+        effective = yw_models.load_effective()
+        stops = patrol_quota.scan(quota_watchdog.read_worktrees(timeout_secs), timeout_secs)
+        bots = quota_watchdog.read_bots(timeout_secs)
+        chat_hits = quota_watchdog.scan_bot_chats(
+            bots, effective, timeout_secs, chat_limit=chat_limit, handled_chats=state.get("handled_chats"),
+        )
+        if not stops and not chat_hits and not args.force:
+            print("HEALTHY: nothing to fail over")
+            return 0
 
-    effective = yw_models.load_effective()
-    stops = patrol_quota.scan(quota_watchdog.read_worktrees(timeout_secs), timeout_secs)
-    bots = quota_watchdog.read_bots(timeout_secs)
-    chat_hits = quota_watchdog.scan_bot_chats(
-        bots, effective, timeout_secs, chat_limit=chat_limit, handled_chats=state.get("handled_chats"),
-    )
-    if not stops and not chat_hits and not owed and not args.force:
-        print("HEALTHY: nothing to fail over")
-        return 0
-
-    rc, fo_ok, now = 0, True, _utc_iso()
-    if stops or chat_hits or args.force:
         fo_proc = _run_cmd([sys.executable, "-I", os.path.join(TOOLS, "yw_models.py"), "failover", "all"], max(timeout_secs, 60))
         if fo_proc.stdout.strip():
             print(fo_proc.stdout.strip())
@@ -224,21 +233,7 @@ def main(argv):
         state["last_failover"] = {"terminals": term_results, "bot_chats": len(chat_hits), "failover_all_ok": fo_ok}
         has_failures = (not fo_ok) or bool(failed_terminals)
         comment = _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_proc.returncode, fo_err, failed_terminals)
-        if owed:
-            extra_warns = [ln for ln in owed["comment"].splitlines() if ln.startswith("WARNING:") and ln not in comment]
-            if extra_warns:
-                comment = "\n".join(extra_warns) + "\n" + comment
-            has_failures = has_failures or bool(owed.get("has_failures"))
-            pending_bots = sorted(set(pending_bots) | set(owed.get("pending_bots") or []))
         title, ask, options = _alert_copy(pending_bots, has_failures)
-    else:
-        pending_bots = sorted(owed.get("pending_bots") or [])
-        has_failures = bool(owed.get("has_failures"))
-        default_copy = _alert_copy(pending_bots, has_failures)
-        title = owed.get("title") or default_copy[0]
-        comment = owed["comment"]
-        ask = owed.get("ask") or default_copy[1]
-        options = tuple(owed.get("options") or default_copy[2])
 
     alert_item, alerted_bots = state.get("alert_item"), list(state.get("alerted_bots") or [])
     if alert_item and _item_is_closed(alert_item, timeout_secs):
@@ -254,6 +249,7 @@ def main(argv):
             owed_payload = {
                 "title": title, "comment": comment, "ask": ask,
                 "options": list(options), "pending_bots": pending_bots, "has_failures": has_failures,
+                "chat_hits": chat_hits, "failover_ok": fo_ok,
             }
             if not alert_item:
                 add_cmd = ["orca", "bot", "item", "add", "--title", title, "--description", comment, "--status", "in-progress", "--json"]
