@@ -75,7 +75,9 @@ case "$1 $2" in
     echo '{"ok":true,"result":{}}' ;;
   "bot item")
     case "$3" in
-      add) cat "$T/item-add.json" ;;
+      add)
+        [ -n "${BOT_ITEM_ADD_FAIL:-}" ] && { echo "bot item add failed" >&2; exit 1; }
+        cat "$T/item-add.json" ;;
       set)
         [ -n "${BOT_ITEM_SET_FAIL:-}" ] && { echo "bot item set failed" >&2; exit 1; }
         echo '{"ok":true,"result":{}}' ;;
@@ -320,7 +322,26 @@ check "SKILL.md Quota watchdog create uses --runs-in new" \
   "$(grep -c -- '--runs-in new' <<<"$qw_create"):$(grep -c -- '--runs-in chat' <<<"$qw_create")" \
   "1:0"
 
-# 10. B2: Failed bot item set keeps alert_item for retry and does not mark alerted_bots or print ALERT_SENT
+# 10. B2: Failed bot item add/set keeps chat unhandled and retries without --force
+setup_watchdog_env
+cat > "$T/chats/Claude Bot.json" <<'JSON'
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": 1796660000000,
+   "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
+]}}
+JSON
+out_add_fail=$(BOT_ITEM_ADD_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_add_fail=$?
+check "B2: failed item add exits 1, omits ALERT_SENT, and leaves chat unhandled" \
+  "$rc_add_fail:$(grep -c '^ALERT_SENT' <<<"$out_add_fail"):$(jq -r '[(.alert_item // "null"), ((.handled_chats // {}) | length)] | join(":")' "$T/home/logs/quota-watchdog-state.json")" \
+  "1:0:null:0"
+out_add_pre=$(run_wd_precheck); rc_add_pre=$?
+check "B2: precheck still trips after failed item add" \
+  "$rc_add_pre:$(grep -c '^QUOTA_BOT_CHAT .*chat=c_home' <<<"$out_add_pre")" "0:1"
+out_add_retry=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_add_retry=$?
+check "B2: retry without --force after failed item add emits ALERT_SENT and records handled_chats" \
+  "$rc_add_retry:$(grep -c '^ALERT_SENT item #501' <<<"$out_add_retry"):$(jq -r '(.handled_chats // {}) | has("c_home")' "$T/home/logs/quota-watchdog-state.json")" \
+  "0:1:true"
+
 setup_watchdog_env
 cat > "$T/chats/Claude Bot.json" <<'JSON'
 {"ok": true, "result": {"bot": "Claude Bot", "chats": [
@@ -331,14 +352,16 @@ JSON
 out_set_fail=$(BOT_ITEM_SET_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_set_fail=$?
 check "B2: failed item set exits 1 and omits ALERT_SENT" \
   "$rc_set_fail:$(grep -c '^ALERT_SENT' <<<"$out_set_fail")" "1:0"
-check "B2: state preserves alert_item 501 and leaves alerted_bots empty on failure" \
-  "$(jq -r '[.alert_item, (.alerted_bots | length)] | join(":")' "$T/home/logs/quota-watchdog-state.json")" "501:0"
+check "B2: state preserves alert_item 501, leaves alerted_bots empty, and leaves chat unhandled on failure" \
+  "$(jq -r '[.alert_item, (.alerted_bots | length), ((.handled_chats // {}) | length)] | join(":")' "$T/home/logs/quota-watchdog-state.json")" "501:0:0"
+out_set_pre=$(run_wd_precheck); rc_set_pre=$?
+check "B2: precheck still trips after failed item set" \
+  "$rc_set_pre:$(grep -c '^QUOTA_BOT_CHAT .*chat=c_home' <<<"$out_set_pre")" "0:1"
 : > "$T/orca.log"
-# Remove handled_chats from this test so retry also verifies B2 alert reuse (or use --force)
-out_set_retry=$(python3 -I "$HERE/quota_watchdog_failover.py" --force 2>&1); rc_set_retry=$?
-check "B2: retry reuses item 501 without adding a second item and marks alerted_bots" \
-  "$rc_set_retry:$(grep -c '^ALERT_SENT item #501' <<<"$out_set_retry"):$(grep -c '^bot item add ' "$T/orca.log"):$(grep -c '^bot item set 501 ' "$T/orca.log"):$(jq -r '.alerted_bots | join(",")' "$T/home/logs/quota-watchdog-state.json")" \
-  "0:1:0:1:Claude Bot"
+out_set_retry=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_set_retry=$?
+check "B2: retry without --force reuses item 501 without adding a second item and marks alerted_bots + handled_chats" \
+  "$rc_set_retry:$(grep -c '^ALERT_SENT item #501' <<<"$out_set_retry"):$(grep -c '^bot item add ' "$T/orca.log"):$(grep -c '^bot item set 501 ' "$T/orca.log"):$(jq -r '.alerted_bots | join(",")' "$T/home/logs/quota-watchdog-state.json"):$(jq -r '(.handled_chats // {}) | has("c_home")' "$T/home/logs/quota-watchdog-state.json")" \
+  "0:1:0:1:Claude Bot:true"
 
 # 11. B3: Handled idle chat banner does not re-trip precheck or helper after owner switches back to claude
 setup_watchdog_env
@@ -396,6 +419,37 @@ out_b5_term=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_b5_term=$?
 check "B5: failed terminal failover.py exits 1 and states failure in alert text" \
   "$rc_b5_term:$(grep -c 'terminal failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}')" \
   "1:1"
+rmdir "$T/home/locks/failover-w1"
+
+# 13. R2-B2: Failed terminal switch with zero pending Claude bots still emits a Needs you alert
+setup_watchdog_env
+cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_agy", "name": "Gemini Bot", "agent": "antigravity"}
+]}}
+JSON
+cat > "$T/autos.json" <<'JSON'
+{"ok": true, "result": {"automations": []}}
+JSON
+mkdir -p "$T/home/locks/failover-w1"
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$W1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "preview": "You've hit your limit · resets 11pm (America/New_York)",
+   "agents": [{"agentType": "claude", "state": "idle", "address": "term_w1", "dispatchId": "d_w1", "taskTitle": "Work #1"}]}
+]}}
+JSON
+cat > "$T/term/term_w1.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_w1", "source": "screen", "status": "running",
+  "tail": ["You've hit your limit · resets 11pm (America/New_York)"]}}}
+JSON
+out_r2_b2=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r2_b2=$?
+check "R2-B2: failed terminal failover with no pending bots exits 1 and emits failure alert" \
+  "$rc_r2_b2:$(grep -c '^ALERT_SENT item #501' <<<"$out_r2_b2"):$(grep -c '^ALERT_NONE' <<<"$out_r2_b2"):$(grep -c '^bot item add ' "$T/orca.log"):$(grep -c '^bot item set 501 ' "$T/orca.log"):$(grep -c 'terminal failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}')" \
+  "1:1:0:1:1:1"
+check "R2-B2: alert uses failure title without empty bot switch heading" \
+  "$(grep -c 'Quota watchdog: automated failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(grep -c 'Switch these bots in Orca' "$T/orca.log")" \
+  "1:0"
 rmdir "$T/home/locks/failover-w1"
 
 [ $fail = 0 ] && echo "test-quota-watchdog ok"
