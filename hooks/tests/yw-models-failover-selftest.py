@@ -237,6 +237,29 @@ def main():
         check("apply_failover_all second call returns empty dict",
               yw_models.apply_failover_all(catalog, st_direct) == {})
 
+        # Per-role overrides persist across `use <preset>` and `failover`
+        state_file.write_text(json.dumps({"preset": "claude"}))
+        want_w = {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal"}
+        want_r = {"agent": "claude", "model": "sonnet", "effort": "high", "surface": "terminal"}
+        run("set", "worker", "antigravity", "gemini-4-hydrogen", "high", "--no-automations")
+        run("set", "reviewer", "claude", "sonnet", "high", "--no-automations")
+        r_use_hyb = run("use", "hybrid", "--no-automations")
+        st_after_use = state()
+        check("use hybrid keeps worker and reviewer overrides",
+              r_use_hyb.returncode == 0
+              and st_after_use.get("preset") == "hybrid"
+              and st_after_use.get("overrides", {}).get("worker") == want_w
+              and st_after_use.get("overrides", {}).get("reviewer") == want_r,
+              str(st_after_use))
+        r_fo_tp = run_orca("failover", "all", "--quota", "third-party", "--no-automations")
+        r_fo_w = run("failover", "worker", "--no-automations")
+        st_after_fo = state()
+        check("failover after use hybrid keeps both worker and reviewer overrides",
+              r_fo_tp.returncode == 0 and r_fo_w.returncode == 0
+              and st_after_fo.get("overrides", {}).get("worker") == want_w
+              and st_after_fo.get("overrides", {}).get("reviewer") == want_r,
+              str(st_after_fo))
+
     if failures:
         print("\n%d failure(s)" % len(failures))
         return 1

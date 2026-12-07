@@ -210,10 +210,10 @@ def _resolve_role(role_arg, path, row, old):
     return "worker"
 
 
-def _target_spec(role):
+def _target_spec(role, quota=None):
     catalog = yw_models.load_catalog()
     effective = yw_models.load_effective()
-    return yw_models.failover_spec(catalog, effective, role) or yw_models.pick_role_spec(effective, role)
+    return yw_models.failover_spec(catalog, effective, role, quota=quota) or yw_models.pick_role_spec(effective, role)
 
 
 def _is_target_working(agent, target, term_arg=""):
@@ -235,6 +235,7 @@ def main(argv):
     ap.add_argument("--dispatch", default="")
     ap.add_argument("--role", choices=("auto", "worker", "reviewer"), default="auto")
     ap.add_argument("--scope", choices=("all", "role"), default="all")
+    ap.add_argument("--quota", choices=("anthropic", "third-party"), default=None)
     args = ap.parse_args(argv)
     if not os.environ.get("BOT_HOME"):
         raise Fail("BOT_HOME is not set")
@@ -245,13 +246,14 @@ def main(argv):
         agents = agents_of(row)
         old = _find_stopped(agents, args.term, args.dispatch)
         role = _resolve_role(args.role, wpath, row, old)
-        target = _target_spec(role)
+        target = _target_spec(role, quota=args.quota)
         if any(_is_target_working(a, target, args.term) for a in agents):
             print("ALREADY_RELAUNCHED")
             return 0
         old_term, dispatch = args.term or old.get("address") or "", args.dispatch or old.get("dispatchId") or ""
         failover_target = "all" if args.scope == "all" else role
-        print(models("failover", failover_target, "--no-automations").strip())
+        quota_args = ["--quota", args.quota] if args.quota else []
+        print(models("failover", failover_target, *quota_args, "--no-automations").strip())
         flags = [f for f in models("flags", role).split() if f]
         if not flags:
             raise Fail(f"empty model flags for {role}")
