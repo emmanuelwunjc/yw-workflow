@@ -111,6 +111,8 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "chore/bump-plugin-patch-version",
         "fix/handle-v2-api-errors",
         "feat/add-http-2-client",
+        "feat/" + ("a" * 8) + "-" + ("b" * 8) + "-" + ("c" * 8) + "-" + ("d" * 7) + "-" + ("e" * 7) + "-" + ("f" * 7),
+        "feat/123-" + ("a" * 8) + "-" + ("b" * 8) + "-" + ("c" * 8) + "-" + ("d" * 7) + "-" + ("e" * 7) + "-" + ("f" * 7),
     ]
     for name in valid_names:
         check(f"valid checkout -b {name}", f"git checkout -b {name}", False, repo, home)
@@ -148,6 +150,8 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "feat/non-ascii-caf\u00e9-slug",
         "feat/" + ("a" * 16) + "-" + ("b" * 16) + "-" + ("c" * 17),
         "feat/123-" + ("a" * 16) + "-" + ("b" * 16) + "-" + ("c" * 17),
+        "feat/" + ("a" * 8) + "-" + ("b" * 8) + "-" + ("c" * 8) + "-" + ("d" * 8) + "-" + ("e" * 7) + "-" + ("f" * 7),
+        "feat/123-" + ("a" * 8) + "-" + ("b" * 8) + "-" + ("c" * 8) + "-" + ("d" * 8) + "-" + ("e" * 7) + "-" + ("f" * 7),
     ]
     for name in invalid_names:
         check(
@@ -226,6 +230,11 @@ with tempfile.TemporaryDirectory() as tmp_str:
     git(repo, "checkout", "-q", "eel")
     check("push current unpushed bad branch", "git push", True, repo, home)
     check("push origin current unpushed bad branch", "git push -u origin", True, repo, home)
+    # Current branch tracks origin/main (never pushed under its own name):
+    git(repo, "switch", "-q", "-c", "emmanuelwunjc/loop-1-2", "origin/main")
+    check("push -u origin HEAD on branch tracking origin/main", "git push -u origin HEAD", True, repo, home)
+    check("push on branch tracking origin/main", "git push", True, repo, home)
+    check("push origin HEAD on branch tracking origin/main", "git push origin HEAD", True, repo, home)
     # Current branch is on remote with upstream:
     git(repo, "checkout", "-q", "cleanup-speed")
     check("push current existing remote branch", "git push", False, repo, home)

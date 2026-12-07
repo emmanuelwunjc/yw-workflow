@@ -110,12 +110,12 @@ A spec stands alone. The worker sees nothing else. It holds:
 
 - the ticket number and its acceptance boxes, copied in.
 - "The PM assigns your work, so skip step 3 of the Start here block. The PM linked branch <branch> to ticket #N for you."
-- the branch name, `type/short-description`.
+- the branch name, `<type>/<N>-<slug>` (3 to 6 lowercase kebab-case words, at most 50 chars, e.g. `fix/42-missing-data-line`).
 - what the worker may edit, and what it must not touch.
 - the evidence that proves it is done: the literal commands and their expected result. For a deploy task, require the live smoke test against the running service.
 - the rules a worker must keep that no hook will check for it (see the fallback cost below).
 - for a builder, the line "End your report with a `## Handoff notes` section for the PR body, per `/yw-workflow:handoff`."
-- the last line, for a builder, fixer or documenter: "commit your work on your own branch before you return (on a detached HEAD, `git switch -c wip/<folder>` first), as a WIP commit if it is unfinished, and report the branch and SHA".
+- the last line, for a builder, fixer or documenter: "commit your work on your own branch before you return (on a detached HEAD, `git switch -c chore/wip-<folder>-save` first, 3 to 6 lowercase words), as a WIP commit if it is unfinished, and report the branch and SHA".
 
 Each review round gets one reviewer spec: the `fresh-eye` prompt skeleton,
 filled in for this branch. It ends with "Do not fix anything. Do not commit."
@@ -123,6 +123,7 @@ filled in for this branch. It ends with "Do not fix anything. Do not commit."
 ### 3. Run each ticket as a `ship-loop`
 
 The PM takes the ticket before it starts the builder: it links the branch
+(`<type>/<N>-<slug>`, per `hooks/branch_names.json` or `orca/loop/branch_name.py`)
 with `gh issue develop <N> --name <branch> --base "$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)"`,
 as step 3 of the `## Start here` block in `docs/HANDOFF.md` says. If gh
 refuses, start no builder, and say why in the report. Then run

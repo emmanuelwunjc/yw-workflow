@@ -8,6 +8,14 @@
     "test",
     "perf"
   ],
+  "label_types": {
+    "type:bug": "fix",
+    "type:feature": "feat",
+    "type:docs": "docs",
+    "type:nit": "chore",
+    "type:planning": "docs"
+  },
+  "default_type": "feat",
   "ticket_pattern": "[0-9]+",
   "slug": {
     "word_first_pattern": "[a-z0-9]*[a-z][a-z0-9]*",

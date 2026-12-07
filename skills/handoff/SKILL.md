@@ -121,7 +121,9 @@ within hours. Derive them with `gh issue list` and the scripts in the repo.
   started hold no uncommitted work.** That is each Agent-tool worktree it dispatched
   and each worktree it made. For each one with uncommitted work, message its
   agent to commit it as WIP on its own branch. On a detached HEAD, that
-  means `git switch -c wip/<folder>` first, with the worktree's folder name.
+  means `git switch -c chore/wip-<folder>-save` first, using a conforming
+  3-to-6-word lowercase kebab-case slug (branch names in `## Start here` and
+  across the repo follow `hooks/branch_names.json`).
   If no agent can take the message, commit it yourself the same way. Name
   the branch, with `git log -1 <branch>` as its recount command. Put the
   name in a comment on the ticket the work is for. Else put it in the open

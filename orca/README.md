@@ -54,6 +54,7 @@ Free work check:
 Sweep:
 
 - [`loop/atomic-mkdir.sh`](loop/atomic-mkdir.sh): atomic lock directory creation via Python `os.mkdir`.
+- [`loop/branch_name.py`](loop/branch_name.py): derives a conforming `<type>/<ticket>-<slug>` branch name from an issue's type label and title using `hooks/branch_names.json`.
 - [`loop/start-guard.sh`](loop/start-guard.sh): one sweep at a time starts workers.
 - [`loop/start.sh`](loop/start.sh): starts one worker or reviewer, behind a lock per ticket or PR, and logs trial or failover starts to `$BOT_HOME/logs/builder-ab.log` (e.g. `~/.orca/bots/yw-workflow/logs/builder-ab.log`). Trial arms alternate strictly by start order regardless of ticket kind, so compare ticket kinds from the log afterwards.
 - [`loop/failover.py`](loop/failover.py): moves a workspace whose agent terminal stopped at a usage limit to the failover agent from `tools/yw_models.py` in place, preserving git state and task context.

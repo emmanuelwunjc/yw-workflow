@@ -29,15 +29,15 @@ worktree instead of switching.
 ```
 # WRONG. The obvious command, and it scatters checkouts through the
 # folder that holds real projects.
-git worktree add ../gpu-wt-tone -b fix/tone
-git worktree add ../gpu-worktrees/cites -b feat/cites
+git worktree add ../gpu-wt-tone -b fix/tone-in-report-header
+git worktree add ../gpu-worktrees/cites -b feat/add-inline-source-cites
 # ~/Edits/ now: gpu, gpu-wt-tone, gpu-worktrees, ... beside real repos
 
 # RIGHT. From the repo root, one ignored container, zero-padded counter
 # that never resets, folder named after its branch and not the repo.
 cd ~/Edits/gpu
-git worktree add .worktrees/01-tone  -b fix/tone
-git worktree add .worktrees/02-cites -b feat/cites
+git worktree add .worktrees/01-tone  -b fix/tone-in-report-header
+git worktree add .worktrees/02-cites -b feat/add-inline-source-cites
 echo '.worktrees/' >> .gitignore
 # ~/Edits/ now: gpu.   ls .worktrees/ -> 01-tone  02-cites
 ```
@@ -59,7 +59,7 @@ Never rename or move a worktree while an agent is working in it.
 End every brief you give a builder, fixer or documenter with this line:
 
 ```
-commit your work on your own branch before you return (on a detached HEAD, `git switch -c wip/<folder>` first), as a WIP commit if it is unfinished, and report the branch and SHA
+commit your work on your own branch before you return (on a detached HEAD, `git switch -c chore/wip-<folder>-save` first, 3 to 6 lowercase words), as a WIP commit if it is unfinished, and report the branch and SHA
 ```
 
 A reviewer brief ends with fresh-eye's "Do not fix anything. Do not commit." instead.
@@ -81,8 +81,10 @@ nests it; both have happened in one session.
 
 Read-only intent is not isolation. A reviewer proves a guard fires by breaking
 something and rebuilding, which writes generated files into the tree the author
-is editing. Branch the reviewer's worktree from the commit under review, and it
-can attack the build as hard as it likes without touching anyone's work.
+is editing. Keep the reviewer's worktree on a detached HEAD at the commit under
+review (`git worktree add --detach .worktrees/review <sha>` or
+`git switch --detach <sha>`), and it can attack the build as hard as it likes
+without touching anyone's work.
 
 See the `fresh-eye` skill for how to brief the reviewer.
 

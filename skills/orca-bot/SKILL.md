@@ -92,10 +92,13 @@ the wrong language on 2026-11-23.
     over 3 sequential steps. Source: owner decision, 2026-12-05 (issue #499).
 - **Start each worker and reviewer from the active model preset, in a CLI terminal.**
   Run `yw-models flags worker` (or `yw-models flags reviewer`) first as its own
-  step. Make the terminal next: pass the printed literal `--agent`, `--model`,
-  optional `--effort`, and `--surface` flags directly to `orca worktree create`
-  or `orca agent launch` (shell command substitution is checked before expansion
-  and fails `model-rule.py`). Then run
+  step. Make the terminal next: pass `--branch <type>/<ticket>-<slug>` (or
+  `<type>/<slug>` per `hooks/branch_names.json`; reviewers keep a detached HEAD
+  at the reviewed commit after creation) alongside the printed literal
+  `--agent`, `--model`, optional `--effort`, and `--surface` flags directly to
+  `orca worktree create` (or omit `--branch` on `orca agent launch` in an
+  existing worktree; shell command substitution is checked before expansion and
+  fails `model-rule.py` and `branch-name-guard.py`). Then run
   `orca orchestration worker-start --terminal <term_ handle>`. Bots and their
   automations follow the `bot` and `automation` roles in the active preset.
   Close the terminal after the worker's `worker_done`. The hook `model-rule.py`
