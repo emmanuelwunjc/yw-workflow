@@ -88,10 +88,19 @@ case "$1 $2" in
     esac ;;
   "agent launch")
     [ -f "$T/launch.json" ] && cat "$T/launch.json" || echo '{"result":{"launch":{"outcome":{"kind":"terminal","handle":"term_new"}}}}' ;;
-  "terminal close"|"terminal send") echo '{"ok":true,"result":{}}' ;;
+  "terminal close")
+    if [ "${CLOSE_REMOVES_AGENT:-0}" = 1 ]; then
+      h=""; p=""
+      for a in "$@"; do [ "$p" = "--terminal" ] && h=$a; p=$a; done
+      jq --arg h "$h" '.result.worktrees |= map(.preview = "" | .agents = [(.agents // [])[] | select(.address != $h)])' "$T/ps.json" > "$T/ps.tmp" && mv "$T/ps.tmp" "$T/ps.json"
+    fi
+    echo '{"ok":true,"result":{}}' ;;
+  "terminal send") echo '{"ok":true,"result":{}}' ;;
   "orchestration worker-stop") echo '{"ok":true,"result":{"processAction":"closed_agent_terminal"}}' ;;
   "orchestration worker-show") echo '{"ok":true,"result":{"dispatch":{"spec":"Resume task"}}}' ;;
-  "orchestration worker-start") echo "dispatchId=d_new workspace=id::$T/ws/w1" ;;
+  "orchestration worker-start")
+    [ -n "${START_FAIL:-}" ] && { echo "worker-start error" >&2; exit 1; }
+    echo "dispatchId=d_new workspace=id::$T/ws/w1" ;;
   *) echo "UNKNOWN: orca $*" >&2; exit 99 ;;
 esac
 FAKE
@@ -451,6 +460,65 @@ check "R2-B2: alert uses failure title without empty bot switch heading" \
   "$(grep -c 'Quota watchdog: automated failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(grep -c 'Switch these bots in Orca' "$T/orca.log")" \
   "1:0"
 rmdir "$T/home/locks/failover-w1"
+
+# 14. R3-B1: Failed write of terminal failure alert with old terminal removed is retried via owed_alert
+setup_owed_terminal_case() {
+  setup_watchdog_env
+  cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_agy", "name": "Gemini Bot", "agent": "antigravity"}
+]}}
+JSON
+  cat > "$T/autos.json" <<'JSON'
+{"ok": true, "result": {"automations": []}}
+JSON
+  cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$W1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "preview": "You've hit your limit · resets 11pm (America/New_York)",
+   "agents": [{"agentType": "claude", "state": "idle", "address": "term_w1", "dispatchId": "d_w1", "taskTitle": "Work #1"}]}
+]}}
+JSON
+  cat > "$T/term/term_w1.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_w1", "source": "screen", "status": "running",
+  "tail": ["You've hit your limit · resets 11pm (America/New_York)"]}}}
+JSON
+}
+
+# 14a: item add fails after old terminal is closed and worker-start fails
+setup_owed_terminal_case
+out_r3_add=$(CLOSE_REMOVES_AGENT=1 START_FAIL=1 BOT_ITEM_ADD_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r3_add=$?
+check "R3-B1a: failed item add exits 1 after terminal close removes old agent" \
+  "$rc_r3_add:$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json"):$(grep -c '^ALERT_SENT' <<<"$out_r3_add")" "1:0:0"
+check "R3-B1a: state saves owed_alert with failure text" \
+  "$(jq -r '(.owed_alert.comment // "") | contains("terminal failover failed")' "$T/home/logs/quota-watchdog-state.json")" "true"
+out_r3_add_pre=$(run_wd_precheck); rc_r3_add_pre=$?
+check "R3-B1a: next precheck trips on owed_alert even with old terminal gone" \
+  "$rc_r3_add_pre:$(grep -c '^QUOTA_OWED_ALERT ' <<<"$out_r3_add_pre")" "0:1"
+: > "$T/orca.log"
+out_r3_add_retry=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r3_add_retry=$?
+check "R3-B1a: next helper run without --force writes owed alert and clears owed_alert" \
+  "$rc_r3_add_retry:$(grep -c '^ALERT_SENT item #501' <<<"$out_r3_add_retry"):$(grep -c '^bot item add ' "$T/orca.log"):$(grep -c '^bot item set 501 ' "$T/orca.log"):$(grep -c 'terminal failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(jq -r 'has("owed_alert")' "$T/home/logs/quota-watchdog-state.json")" \
+  "0:1:1:1:1:false"
+out_r3_add_done=$(run_wd_precheck); rc_r3_add_done=$?
+check "R3-B1a: precheck returns HEALTHY after owed_alert is delivered" "$rc_r3_add_done:$out_r3_add_done" "1:HEALTHY"
+
+# 14b: item set fails after old terminal is closed and worker-start fails
+setup_owed_terminal_case
+out_r3_set=$(CLOSE_REMOVES_AGENT=1 START_FAIL=1 BOT_ITEM_SET_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r3_set=$?
+check "R3-B1b: failed item set exits 1, keeps alert_item 501, and saves owed_alert" \
+  "$rc_r3_set:$(jq -r '.result.worktrees[0].agents | length' "$T/ps.json"):$(jq -r '[.alert_item, ((.owed_alert.comment // "") | contains("terminal failover failed"))] | join(":")' "$T/home/logs/quota-watchdog-state.json")" \
+  "1:0:501:true"
+out_r3_set_pre=$(run_wd_precheck); rc_r3_set_pre=$?
+check "R3-B1b: next precheck trips on owed_alert even with old terminal gone" \
+  "$rc_r3_set_pre:$(grep -c '^QUOTA_OWED_ALERT ' <<<"$out_r3_set_pre")" "0:1"
+: > "$T/orca.log"
+out_r3_set_retry=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_r3_set_retry=$?
+check "R3-B1b: next helper run without --force reuses item 501, writes owed alert, and clears owed_alert" \
+  "$rc_r3_set_retry:$(grep -c '^ALERT_SENT item #501' <<<"$out_r3_set_retry"):$(grep -c '^bot item add ' "$T/orca.log"):$(grep -c '^bot item set 501 ' "$T/orca.log"):$(grep -c 'terminal failover failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(jq -r 'has("owed_alert")' "$T/home/logs/quota-watchdog-state.json")" \
+  "0:1:0:1:1:false"
+out_r3_set_done=$(run_wd_precheck); rc_r3_set_done=$?
+check "R3-B1b: precheck returns HEALTHY after owed_alert is delivered" "$rc_r3_set_done:$out_r3_set_done" "1:HEALTHY"
 
 [ $fail = 0 ] && echo "test-quota-watchdog ok"
 exit $fail
