@@ -9,7 +9,7 @@ description: The Orca work loop for any repo listed in projects.json. A free wor
 
 `<loop>` below is the folder that holds this file. Every script takes `--project <name>`, a key of `projects.json`. With one project in the file the flag is optional. With two or more, a script without it stops and names them. `cleanup.sh`, `status-sync.sh` and `load.sh` also take `--all-projects`.
 
-Every script needs `BOT_HOME`, the bot's home folder (e.g. `~/.orca/bots/twenty`). Start locks and run locks live in `$BOT_HOME/locks`. The cleanup ledger and `starts.log` live in `$BOT_HOME/logs` (move them with `CLEANUP_LEDGER` and `STARTS_LOG`). The projects file is `PROJECTS_JSON`, else `$BOT_HOME/projects.json` when it exists, else `<loop>/projects.json` (a sample).
+Every script needs `BOT_HOME`, the bot's home folder (e.g. `~/.orca/bots/twenty`). Start locks and run locks live in `$BOT_HOME/locks`. The cleanup ledger, `starts.log`, and `builder-ab.log` (e.g. `~/.orca/bots/yw-workflow/logs/builder-ab.log`, recording one UTC line per trial or failover start) live in `$BOT_HOME/logs` (move them with `CLEANUP_LEDGER`, `STARTS_LOG`, and `BUILDER_AB_LOG`). The projects file is `PROJECTS_JSON`, else `$BOT_HOME/projects.json` when it exists, else `<loop>/projects.json` (a sample).
 
 GitHub holds the state. A ticket waits only on a "blocked by" link or a label. Text such as "after #n" in an issue body holds nothing. Never write state into prose: no claim comments, no lists of who works on what.
 

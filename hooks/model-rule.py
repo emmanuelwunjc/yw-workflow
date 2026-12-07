@@ -353,7 +353,7 @@ def problem(pair, args, cwd, effective):
             return None
         target = found.get("--name") or re.split(r"[/:]", found.get("--worktree", "").rstrip("/"))[-1]
         keys = workspace_roles(target)
-        allowed = [spec for k in keys for spec in yw_models.role_specs(effective, k)]
+        allowed = [spec for k in keys for spec in yw_models.allowed_role_specs(effective, k)]
         remote = bool(found.get("--on") or found.get("--environment", "") not in ("", "local"))
         for spec in allowed:
             if (remote or spec["surface"] == "chat") and matches_role(found, spec, require_surface=False):
@@ -441,7 +441,7 @@ def problem(pair, args, cwd, effective):
         return None
     name = workspace_name(pair, found, cwd)
     keys = workspace_roles(name)
-    allowed = [spec for k in keys for spec in yw_models.role_specs(effective, k)]
+    allowed = [spec for k in keys for spec in yw_models.allowed_role_specs(effective, k)]
     if any(matches_role(found, spec, require_surface=True) for spec in allowed):
         return None
     opts = _unique_rendered(allowed, yw_models.format_flags)
