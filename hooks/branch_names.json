@@ -1,0 +1,31 @@
+{
+  "types": [
+    "feat",
+    "fix",
+    "docs",
+    "chore",
+    "refactor",
+    "test",
+    "perf"
+  ],
+  "ticket_pattern": "[0-9]+",
+  "slug": {
+    "word_first_pattern": "[a-z0-9]*[a-z][a-z0-9]*",
+    "word_pattern": "[a-z0-9]+",
+    "min_words": 3,
+    "max_words": 6,
+    "max_length": 50
+  },
+  "exceptions": [
+    "main",
+    "master",
+    "docs/handoff-*",
+    "archive/*",
+    "dependabot/*",
+    "release-please--*",
+    "release-please/*",
+    "gh-readonly-queue/*"
+  ],
+  "format_help": "<type>/<ticket>-<slug> or <type>/<slug> (type: feat|fix|docs|chore|refactor|test|perf; slug: lowercase ASCII kebab-case, 3-6 words, max 50 chars)",
+  "example": "fix/2628-missing-data-line"
+}
