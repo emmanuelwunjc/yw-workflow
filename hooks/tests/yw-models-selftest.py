@@ -38,6 +38,15 @@ AUTOMATIONS = {"ok": True, "result": {"automations": [
         },
     },
     {"id": "a-beta-chat", "name": "Recheck", "bot": {"botId": "b-beta", "runsIn": "chat"}},
+    {
+        "id": "a-qw",
+        "name": "Quota watchdog",
+        "bot": {
+            "botId": "b-alpha",
+            "runsIn": "new",
+            "agentSetup": {"agent": "antigravity", "launch": {"model": "gemini-pro-orchestrator-neon"}},
+        },
+    },
     {"id": "a-proj", "name": "Project job"},
 ]}}
 
@@ -148,6 +157,14 @@ def main():
               "already follows bot default" in ru.stdout, ru.stdout)
         check("agy-week skips chat automations and project automations",
               all("chat" not in e and "a-proj" not in e for e in edits), edits)
+        check("agy-week skips pinned Quota watchdog automation",
+              all("a-qw" not in e for e in edits) and "Quota watchdog (Bot A): pinned to" in ru.stdout,
+              ru.stdout)
+        check("pinned_automation_spec returns Quota watchdog spec",
+              yw_models.pinned_automation_spec(raw_eff, "Quota watchdog") == {
+                  "agent": "antigravity", "model": "gemini-pro-orchestrator-neon", "effort": "", "surface": "chat",
+              },
+              raw_eff.get("pinned_automations"))
         check("use prints manual bot settings for Bot A and Bot B",
               "Bot A: antigravity / gemini-pro-orchestrator-neon" in ru.stdout
               and "Bot B: antigravity / gemini-pro-orchestrator-neon" in ru.stdout,
@@ -509,6 +526,9 @@ def main():
         edits_c = log.read_text().splitlines() if log.exists() else []
         check("claude clears agentSetup only on a-beta-new and skips a-alpha-new",
               edits_c == ["automations edit a-beta-new --agent bot"], edits_c)
+        check("use claude skips pinned Quota watchdog automation",
+              all("a-qw" not in e for e in edits_c) and "Quota watchdog (Bot A): pinned to" in rc.stdout,
+              rc.stdout)
         check("use claude prints bot settings for claude opus",
               "Bot B: claude / opus" in rc.stdout, rc.stdout)
 
@@ -574,8 +594,10 @@ def main():
         if log.exists():
             log.unlink()
         ra = run("set", "automation", "antigravity", "gemini-4-neon", "high")
-        check("set automation applies to runsIn=new automations",
-              ra.returncode == 0 and len(log.read_text().splitlines()) == 2, ra.stderr)
+        set_auto_edits = log.read_text().splitlines() if log.exists() else []
+        check("set automation applies to runsIn=new automations and skips pinned Quota watchdog",
+              ra.returncode == 0 and len(set_auto_edits) == 2 and all("a-qw" not in e for e in set_auto_edits),
+              ra.stderr + str(set_auto_edits))
         check("set unknown role fails", run("set", "nope", "claude", "sonnet").returncode != 0)
         check("set bad effort fails", run("set", "worker", "claude", "sonnet", "ultra").returncode != 0)
         check("set bad surface fails", run("set", "worker", "claude", "sonnet", "-", "web").returncode != 0)

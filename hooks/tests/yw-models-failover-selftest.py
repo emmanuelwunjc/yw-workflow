@@ -136,6 +136,7 @@ def main():
         autos_json = json.dumps({"ok": True, "result": {"automations": [
             {"id": "a1", "name": "Patrol", "bot": {"botId": "b1", "runsIn": "new"}},
             {"id": "a2", "name": "ChatJob", "bot": {"botId": "b1", "runsIn": "chat"}},
+            {"id": "a3", "name": "Quota watchdog", "bot": {"botId": "b1", "runsIn": "new", "agentSetup": {"agent": "antigravity", "launch": {"model": "gemini-pro-orchestrator-neon"}}}},
         ]}})
         fake_orca.write_text(
             "#!/bin/sh\n"
@@ -188,9 +189,10 @@ def main():
         check("failover all syncs CLI settings to agy-week cli display model",
               json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Neon (High)",
               agy_cfg.read_text())
-        check("failover all updates runsIn=new automation with explicit agent and model (never --agent bot)",
-              edits == ["automations edit a1 --agent %s --model %s" % (auto_spec["agent"], auto_spec["model"])],
-              str(edits))
+        check("failover all updates runsIn=new automation with explicit agent and model (never --agent bot) and skips Quota watchdog",
+              edits == ["automations edit a1 --agent %s --model %s" % (auto_spec["agent"], auto_spec["model"])]
+              and "Quota watchdog (Dev Bot): pinned to" in r_all.stdout,
+              str(edits) + "\n" + r_all.stdout)
         check("failover all prints bot UI steps",
               "Orca bot settings (manual UI step" in r_all.stdout and "Dev Bot:" in r_all.stdout,
               r_all.stdout)
