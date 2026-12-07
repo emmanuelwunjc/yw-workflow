@@ -313,17 +313,21 @@ def cmd_use(args):
         if end_date <= datetime.date.today():
             sys.exit("invalid --until date %r: must be after today" % until)
 
-    previous = yw_models.load_effective()["preset"]
+    old_eff = yw_models.load_effective()
+    previous = old_eff["preset"]
+    try:
+        saved_state = yw_models.load_state()
+    except Exception:
+        saved_state = {}
     if previous == preset:
-        try:
-            saved = yw_models.load_state().get("previous_preset")
-            previous = saved if saved in catalog["presets"] and saved != preset else catalog["default_preset"]
-        except Exception:
-            previous = catalog["default_preset"]
+        saved = saved_state.get("previous_preset") if isinstance(saved_state, dict) else None
+        previous = saved if saved in catalog["presets"] and saved != preset else catalog["default_preset"]
 
     new_state = {"preset": preset, "previous_preset": previous}
     if until is not None:
         new_state["until"] = until
+    if old_eff["overrides"] and isinstance(saved_state, dict) and isinstance(saved_state.get("overrides"), dict):
+        new_state["overrides"] = dict(saved_state["overrides"])
     effective = yw_models.resolve(catalog, new_state)
     suffix = " (until %s, fallback %s)" % (until, previous) if until else ""
     if dry_run:

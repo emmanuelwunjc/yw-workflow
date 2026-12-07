@@ -822,6 +822,21 @@ def main():
               r_reset_all.stdout + r_reset_all.stderr)
         check("reset unknown role fails", run("reset", "nope").returncode != 0)
 
+        # use <preset> preserves existing per-role overrides
+        run("set", "worker", "antigravity", "gemini-4-hydrogen", "high", "--no-automations")
+        run("set", "reviewer", "claude", "sonnet", "high", "--no-automations")
+        r_use_keep = run("use", "hybrid", "--no-automations")
+        saved_keep = json.loads(state_path.read_text())
+        check("use hybrid preserves worker and reviewer overrides",
+              r_use_keep.returncode == 0
+              and saved_keep.get("preset") == "hybrid"
+              and saved_keep.get("overrides", {}).get("worker") == {
+                  "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal"}
+              and saved_keep.get("overrides", {}).get("reviewer") == {
+                  "agent": "claude", "model": "sonnet", "effort": "high", "surface": "terminal"},
+              saved_keep)
+        run("reset", "--no-automations")
+
         # Claude CLI settings sync: model + effortLevel + unrelated key preservation
         claude_cfg.parent.mkdir(parents=True, exist_ok=True)
         if claude_bak.exists():
