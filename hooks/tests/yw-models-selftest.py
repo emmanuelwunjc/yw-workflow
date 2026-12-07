@@ -171,15 +171,20 @@ def main():
               rf_auto.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-pro-orchestrator-neon", "--surface", "chat"],
               rf_auto.stdout)
         show_agy = json.loads(run("show", "--json").stdout)
-        check("agy-week keeps subagent on claude sonnet",
-              show_agy["roles"]["subagent"]["agent"] == "claude" and show_agy["roles"]["subagent"]["model"] == "sonnet",
+        check("agy-week sets subagent to antigravity gemini-4-hydrogen",
+              show_agy["roles"]["subagent"] == {
+                  "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal",
+                  "quota": "agy",
+              },
               show_agy["roles"]["subagent"])
-        check("agy-week show --json reports mixed quotas (agy worker, anthropic subagent)",
+        check("agy-week show --json reports agy quota for worker and subagent",
               show_agy["roles"]["worker"].get("quota") == "agy"
-              and show_agy["roles"]["subagent"].get("quota") == "anthropic",
+              and show_agy["roles"]["subagent"].get("quota") == "agy",
               show_agy["roles"])
-        check("agy-week keeps Plan subagent on claude opus",
-              yw_models.subagent_spec(show_agy, "Plan")["model"] == "opus",
+        check("agy-week sets Plan subagent to antigravity gemini-4-neon",
+              yw_models.subagent_spec(show_agy, "Plan") == {
+                  "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal",
+              },
               show_agy["subagent_types"])
 
         # 3b. Repeat use of the same preset preserves previous_preset

@@ -55,7 +55,7 @@ chmod +x "$T/bin/gh"
 echo '{"result":{"worktrees":[]}}' > "$T/ps.json"
 cat > "$T/bin/orca" <<EOF
 #!/bin/bash
-[ "\$*" = "worktree ps --since 1d --json" ] || { echo "fake orca: unknown call \$*" >&2; exit 1; }
+[ "\$*" = "worktree ps --since 1d --agent-wait --json" ] || { echo "fake orca: unknown call \$*" >&2; exit 1; }
 [ -n "\${ORCA_FAIL:-}" ] && { echo "orca: not running" >&2; exit 1; }
 cat "\${PS:-$T/ps.json}"
 EOF

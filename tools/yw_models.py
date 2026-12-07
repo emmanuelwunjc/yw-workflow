@@ -148,6 +148,8 @@ def resolve(catalog=None, state=None, today=None):
         "efforts": list(catalog.get("efforts") or []),
         "cli_targets": catalog.get("cli_targets") or {},
         "agent_quotas": dict(catalog.get("agent_quotas") or {}),
+        "third_party_model_prefixes": list(catalog.get("third_party_model_prefixes") or []),
+        "failover_presets": dict(catalog.get("failover_presets") or {}),
         "agy_subagent_models": catalog.get("agy_subagent_models") or {},
         "overrides": sorted(overrides),
         "subagent_types": subagent_types,
@@ -156,23 +158,24 @@ def resolve(catalog=None, state=None, today=None):
     }
 
 
-def failover_spec(catalog, effective, role):
-    """Spec to run `role` on after its current agent hits a usage limit, or None."""
-    current = effective["roles"][role]
-    target = (catalog.get("failover_presets") or {}).get(current["agent"])
-    if not target:
-        return None
-    spec = validate_role(catalog["presets"][target]["roles"][role], role, catalog.get("efforts") or None)
-    return None if spec == current else spec
+def is_third_party(spec, catalog=None):
+    return yw_models_pool.is_third_party(spec, catalog if catalog is not None else load_catalog())
 
 
-def apply_failover(catalog, state, role):
-    """Set overrides[role] to the failover spec. Returns it, or None when nothing applies."""
-    spec = failover_spec(catalog, resolve(catalog, state), role)
-    if spec is not None:
-        state["overrides"] = dict(state.get("overrides") or {}, **{role: spec})
-        clear_pool_override(state, role)
-    return spec
+def is_claude_family(spec, catalog=None):
+    return yw_models_pool.is_claude_family(spec, catalog if catalog is not None else load_catalog())
+
+
+def failover_spec(catalog, effective, role, quota=None):
+    return yw_models_pool.failover_spec(catalog, effective, role, validate_role, quota=quota)
+
+
+def apply_failover(catalog, state, role, quota=None):
+    return yw_models_pool.apply_failover(catalog, state, role, resolve, validate_role, quota=quota)
+
+
+def apply_failover_all(catalog, state, quota=None):
+    return yw_models_pool.apply_failover_all(catalog, state, resolve, validate_role, quota=quota)
 
 
 def load_effective(home=None, today=None, strict=False):
@@ -229,12 +232,7 @@ def is_model(value, want, agent=""):
 
 
 def role_quota(spec, catalog=None):
-    """Return the quota label for a role spec from catalog agent_quotas."""
-    agent = (spec or {}).get("agent") or ""
-    if catalog is None:
-        catalog = load_catalog()
-    quotas = catalog.get("agent_quotas") or {}
-    return quotas.get(agent) or agent
+    return yw_models_pool.role_quota(spec, catalog if catalog is not None else load_catalog())
 
 
 def model_family(model, agent="", catalog=None):
