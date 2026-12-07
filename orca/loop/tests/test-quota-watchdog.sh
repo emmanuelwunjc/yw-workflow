@@ -73,7 +73,24 @@ case "$1 $2" in
     b=""; p=""
     for a in "$@"; do [ "$p" = "--bot" ] && b=$a; p=$a; done
     f="$T/chats/$b.json"
-    [ -f "$f" ] && cat "$f" || { echo "no chats for $b" >&2; exit 1; } ;;
+    if [ -f "$f" ]; then
+      cat "$f"
+    else
+      cat <<ERR
+{
+  "id": "local",
+  "ok": false,
+  "error": {
+    "code": "invalid_argument",
+    "message": "No bot named $b"
+  },
+  "_meta": {
+    "runtimeId": null
+  }
+}
+ERR
+      exit 1
+    fi ;;
   "automations list") cat "$T/autos.json" ;;
   "automations edit")
     [ -n "${AUTOS_EDIT_FAIL:-}" ] && { echo "automations edit failed" >&2; exit 1; }
@@ -738,6 +755,115 @@ out_19=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_19=$?
 check "19: recent Anthropic hit still flips claude roles to antigravity and alerts for Claude Bot" \
   "$rc_19:$(jq -r '[.overrides.worker.agent, .overrides.reviewer.agent, .overrides.automation.agent] | join(",")' "$HOME/.yw-models.json"):$(grep -c '^ALERT_SENT item #501 bots=Claude Bot$' <<<"$out_19")" \
   "0:antigravity,antigravity,antigravity:1"
+
+# 20. Paired-server bots (server entry) are skipped in precheck and failover alerts
+setup_watchdog_env
+cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_paired", "name": "EG377", "agent": "claude", "server": {"name": "EG377", "on": "EG377"}},
+  {"id": "b_agy", "name": "Gemini Bot", "agent": "antigravity"}
+]}}
+JSON
+cat > "$T/autos.json" <<'JSON'
+{"ok": true, "result": {"automations": [
+  {"id": "a_paired", "name": "Paired Chat", "agentId": "claude", "enabled": true, "bot": {"botId": "b_paired", "runsIn": "chat"}}
+]}}
+JSON
+out_20_pre=$(run_wd_precheck); rc_20_pre=$?
+check "20a: precheck skips paired-server bot EG377 and returns HEALTHY (exit 1)" \
+  "$rc_20_pre:$out_20_pre:$(grep -c 'EG377' "$T/orca.log")" "1:HEALTHY:0"
+
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$W1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "preview": "You've hit your limit · resets 11pm (America/New_York)",
+   "agents": [{"agentType": "claude", "state": "idle", "address": "term_w1", "dispatchId": "d_w1", "taskTitle": "Work #1"}]}
+]}}
+JSON
+cat > "$T/term/term_w1.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_w1", "source": "screen", "status": "running",
+  "tail": ["You've hit your limit · resets 11pm (America/New_York)"]}}}
+JSON
+: > "$T/orca.log"
+out_20_none=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_20_none=$?
+check "20b: failover skips paired bot EG377 and emits ALERT_NONE when no local Claude bot exists" \
+  "$rc_20_none:$(grep -c '^ALERT_NONE$' <<<"$out_20_none"):$(grep -c 'EG377' "$T/orca.log"):$(grep -c '^bot item add ' "$T/orca.log")" \
+  "0:1:0:0"
+
+setup_watchdog_env
+cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_paired", "name": "EG377", "agent": "claude", "server": {"name": "EG377", "on": "EG377"}},
+  {"id": "b_claude", "name": "Claude Bot", "agent": "claude"}
+]}}
+JSON
+cat > "$T/autos.json" <<'JSON'
+{"ok": true, "result": {"automations": [
+  {"id": "a_paired", "name": "Paired Chat", "agentId": "claude", "enabled": true, "bot": {"botId": "b_paired", "runsIn": "chat"}}
+]}}
+JSON
+cat > "$T/chats/Claude Bot.json" <<JSON
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
+   "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
+]}}
+JSON
+: > "$T/orca.log"
+out_20_mix=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_20_mix=$?
+check "20c: failover alerts only local Claude Bot and excludes paired EG377" \
+  "$rc_20_mix:$(grep -c '^ALERT_SENT item #501 bots=Claude Bot$' <<<"$out_20_mix"):$(grep -c 'EG377' "$T/orca.log"):$(jq -r '.alerted_bots | join(",")' "$T/home/logs/quota-watchdog-state.json")" \
+  "0:1:0:Claude Bot"
+
+# 21. One failing local bot does not hide hits or healthy result from other local bots
+setup_watchdog_env
+cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_broken", "name": "Broken Bot", "agent": "claude"},
+  {"id": "b_claude", "name": "Claude Bot", "agent": "claude"}
+]}}
+JSON
+cat > "$T/chats/Claude Bot.json" <<JSON
+{"ok": true, "result": {"bot": "Claude Bot", "chats": [
+  {"id": "c_home", "title": "Home", "home": true, "closed": false, "lastActivityAt": $RECENT_MS,
+   "lastSaid": "You've hit your limit · resets 11pm (America/New_York)"}
+]}}
+JSON
+out_21_hit=$(run_wd_precheck 2>"$T/21_hit.err"); rc_21_hit=$?
+check "21a: failing Broken Bot does not hide Claude Bot quota hit in precheck" \
+  "$rc_21_hit:$(grep -c '^QUOTA_BOT_CHAT bot=Claude Bot ' <<<"$out_21_hit"):$(grep -c 'Broken Bot' "$T/21_hit.err" | awk '{print ($1>0)?1:0}')" \
+  "0:1:1"
+out_21_fo=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>"$T/21_fo.err"); rc_21_fo=$?
+check "21b: failing Broken Bot does not stop failover helper from detecting Claude Bot hit" \
+  "$rc_21_fo:$(grep -c '^ALERT_SENT item #501 ' <<<"$out_21_fo"):$(grep -c 'Broken Bot' "$T/21_fo.err" | awk '{print ($1>0)?1:0}')" \
+  "0:1:1"
+
+setup_watchdog_env
+cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_broken", "name": "Broken Bot", "agent": "claude"},
+  {"id": "b_claude", "name": "Claude Bot", "agent": "claude"}
+]}}
+JSON
+out_21_ok=$(run_wd_precheck 2>"$T/21_ok.err"); rc_21_ok=$?
+check "21c: failing Broken Bot with healthy Claude Bot still returns HEALTHY (exit 1) and logs warning" \
+  "$rc_21_ok:$out_21_ok:$(grep -c 'Broken Bot' "$T/21_ok.err" | awk '{print ($1>0)?1:0}')" \
+  "1:HEALTHY:1"
+
+# 22. run_json parses multi-line JSON error.message on non-zero exit (with raw tail fallback)
+setup_watchdog_env
+cat > "$T/bots.json" <<'JSON'
+{"ok": true, "result": {"bots": [
+  {"id": "b_broken", "name": "Broken Bot", "agent": "claude"}
+]}}
+JSON
+out_22_json=$(run_wd_precheck 2>/dev/null); rc_22_json=$?
+check "22a: all-bot failure surfaces multi-line JSON error.message instead of '}'" \
+  "$rc_22_json:$(grep -c '^PRECHECK ERROR: orca bot chats failed: No bot named Broken Bot$' <<<"$out_22_json")" \
+  "0:1"
+out_22_raw=$(BOT_CHATS_FAIL=1 run_wd_precheck 2>/dev/null); rc_22_raw=$?
+check "22b: non-JSON error falls back to raw stderr tail" \
+  "$rc_22_raw:$(grep -c '^PRECHECK ERROR: orca bot chats failed: bot chats failed$' <<<"$out_22_raw")" \
+  "0:1"
 
 [ $fail = 0 ] && echo "test-quota-watchdog ok"
 exit $fail
