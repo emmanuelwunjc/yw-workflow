@@ -230,13 +230,19 @@ def scan_bot_chats(bots, effective, timeout_secs, chat_limit=20, handled_chats=N
     return hits
 
 
-def owed_alert_of(state):
-    """Return persisted owed_alert dict when valid and non-empty, else None."""
-    owed = state.get("owed_alert") if isinstance(state, dict) else None
-    return owed if isinstance(owed, dict) and owed.get("comment") else None
+def owed_alerts_of(state):
+    """Return persisted owed alert queue (oldest first) when valid and non-empty."""
+    if not isinstance(state, dict):
+        return []
+    raw = state.get("owed_alerts")
+    queue = [item for item in raw if isinstance(item, dict) and item.get("comment")] if isinstance(raw, list) else []
+    legacy = state.get("owed_alert")
+    if isinstance(legacy, dict) and legacy.get("comment"):
+        queue = [legacy] + queue
+    return queue
 
 
-def format_hits(stops, chat_hits, owed_alert=None):
+def format_hits(stops, chat_hits, owed_alerts=None):
     """Format terminal, bot-chat, and owed-alert hits as plain single-line records."""
     lines = [
         f"QUOTA_TERMINAL role={'reviewer' if s.get('review') else 'worker'} "
@@ -248,8 +254,8 @@ def format_hits(stops, chat_hits, owed_alert=None):
         title = f" title={c['title']!r}" if c.get("title") else ""
         home = "true" if c.get("home") else "false"
         lines.append(f"QUOTA_BOT_CHAT bot={c['bot']} chat={c['chat'] or '-'} home={home} agent={c['agent']} quota={c['quota']}{title}")
-    if owed_alert:
-        lines.append(f"QUOTA_OWED_ALERT title={(owed_alert.get('title') or 'Quota watchdog alert')!r}")
+    for owed in owed_alerts or []:
+        lines.append(f"QUOTA_OWED_ALERT title={(owed.get('title') or 'Quota watchdog alert')!r}")
     return lines
 
 
@@ -274,7 +280,7 @@ def main(argv):
         timeout_secs = args.timeout or int(os.environ.get("WATCHDOG_CALL_SECS") or os.environ.get("LOOP_CALL_SECS") or "20")
         chat_limit = args.chat_limit or int(os.environ.get("WATCHDOG_CHAT_LIMIT") or "20")
         state = load_state(resolve_state_path(args.state_file, args.bot_home), strict=True)
-        owed = owed_alert_of(state)
+        owed = owed_alerts_of(state)
         effective = yw_models.load_effective()
         stops = patrol_quota.scan(read_worktrees(timeout_secs), timeout_secs)
         chat_hits = scan_bot_chats(
@@ -287,9 +293,9 @@ def main(argv):
     except Exception as exc:  # noqa: BLE001 - fail open on unexpected precheck error
         print(f"PRECHECK ERROR: {type(exc).__name__}: {exc}")
         return 0
-    lines = format_hits(stops, chat_hits, owed_alert=owed)
+    lines = format_hits(stops, chat_hits, owed_alerts=owed)
     if args.json:
-        print(json.dumps({"healthy": not lines, "terminals": stops, "bot_chats": chat_hits, "owed_alert": owed}))
+        print(json.dumps({"healthy": not lines, "terminals": stops, "bot_chats": chat_hits, "owed_alerts": owed}))
         return 1 if not lines else 0
     print("HEALTHY" if not lines else "\n".join(lines))
     return 1 if not lines else 0

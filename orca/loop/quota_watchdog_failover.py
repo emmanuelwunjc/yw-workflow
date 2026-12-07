@@ -165,6 +165,74 @@ def parse_args(argv):
     return p.parse_args(argv)
 
 
+def _handled_and_queued_chats(state, queue):
+    """Merge handled_chats with chat_hits already queued from a succeeded failover."""
+    tmp = {"handled_chats": dict(state.get("handled_chats") or {})}
+    for entry in queue:
+        if entry.get("failover_ok", True) and entry.get("chat_hits"):
+            quota_watchdog.record_handled_chats(tmp, entry["chat_hits"])
+    return tmp["handled_chats"]
+
+
+def _flush_owed_alerts(state, queue, state_path, for_bot, timeout_secs, now):
+    """Write queued alerts oldest-first, removing only entries written. Return True on full flush."""
+    alert_item, alerted_bots = state.get("alert_item"), list(state.get("alerted_bots") or [])
+    if alert_item and _item_is_closed(alert_item, timeout_secs):
+        alert_item, alerted_bots = None, []
+    state["alert_item"], state["alerted_bots"] = alert_item, alerted_bots
+
+    for idx, entry in enumerate(queue):
+        pending_bots = sorted(entry.get("pending_bots") or [])
+        has_failures = bool(entry.get("has_failures"))
+        chat_hits = list(entry.get("chat_hits") or [])
+        fo_ok = bool(entry.get("failover_ok", True))
+
+        if alert_item and set(pending_bots) <= set(alerted_bots) and not has_failures:
+            if fo_ok and chat_hits:
+                quota_watchdog.record_handled_chats(state, chat_hits)
+            print(f"ALERT_DEDUPED item #{alert_item} bots={','.join(pending_bots)}")
+            continue
+
+        default_copy = _alert_copy(pending_bots, has_failures)
+        title = entry.get("title") or default_copy[0]
+        comment = entry["comment"]
+        ask = entry.get("ask") or default_copy[1]
+        options = tuple(entry.get("options") or default_copy[2])
+
+        if not alert_item:
+            add_cmd = ["orca", "bot", "item", "add", "--title", title, "--description", comment, "--status", "in-progress", "--json"]
+            if for_bot:
+                add_cmd += ["--for", f"bot:{for_bot}"]
+            add_proc = _run_cmd(add_cmd, timeout_secs)
+            if add_proc.returncode != 0:
+                print(f"Warning: orca bot item add failed: {(add_proc.stderr or add_proc.stdout).strip()}", file=sys.stderr)
+                state["owed_alerts"] = queue[idx:]
+                quota_watchdog.save_state(state_path, state)
+                return False
+            alert_item = _extract_item_number(add_proc.stdout)
+            state["alert_item"] = alert_item
+
+        try:
+            _set_needs_you(alert_item, comment, ask, options, timeout_secs)
+        except RuntimeError as exc:
+            print(f"Warning: {exc}", file=sys.stderr)
+            state["owed_alerts"] = queue[idx:]
+            print(f"ALERT_FAILED item #{alert_item}")
+            quota_watchdog.save_state(state_path, state)
+            return False
+
+        alerted_bots = sorted(set(alerted_bots) | set(pending_bots))
+        state["alert_item"] = alert_item
+        state["alerted_bots"] = alerted_bots
+        state["last_alert_at"] = now
+        if fo_ok and chat_hits:
+            quota_watchdog.record_handled_chats(state, chat_hits)
+        print(f"ALERT_SENT item #{alert_item} bots={','.join(pending_bots) or 'none'}")
+
+    state.pop("owed_alerts", None)
+    return True
+
+
 def main(argv):
     args = parse_args(argv)
     bot_home = args.bot_home or os.environ.get("BOT_HOME") or ""
@@ -175,29 +243,22 @@ def main(argv):
     chat_limit = args.chat_limit or int(os.environ.get("WATCHDOG_CHAT_LIMIT") or "20")
     state_path = quota_watchdog.resolve_state_path(bot_home=bot_home)
     state = quota_watchdog.load_state(state_path, strict=False)
-    owed = quota_watchdog.owed_alert_of(state)
-    rc, fo_ok, now, stops, chat_hits = 0, True, _utc_iso(), [], []
-    if owed:
-        pending_bots = sorted(owed.get("pending_bots") or [])
-        has_failures = bool(owed.get("has_failures"))
-        chat_hits = list(owed.get("chat_hits") or [])
-        fo_ok = bool(owed.get("failover_ok", True))
-        default_copy = _alert_copy(pending_bots, has_failures)
-        title = owed.get("title") or default_copy[0]
-        comment = owed["comment"]
-        ask = owed.get("ask") or default_copy[1]
-        options = tuple(owed.get("options") or default_copy[2])
-    else:
-        effective = yw_models.load_effective()
-        stops = patrol_quota.scan(quota_watchdog.read_worktrees(timeout_secs), timeout_secs)
-        bots = quota_watchdog.read_bots(timeout_secs)
-        chat_hits = quota_watchdog.scan_bot_chats(
-            bots, effective, timeout_secs, chat_limit=chat_limit, handled_chats=state.get("handled_chats"),
-        )
-        if not stops and not chat_hits and not args.force:
-            print("HEALTHY: nothing to fail over")
-            return 0
+    queue = quota_watchdog.owed_alerts_of(state)
+    state.pop("owed_alert", None)
 
+    effective = yw_models.load_effective()
+    stops = patrol_quota.scan(quota_watchdog.read_worktrees(timeout_secs), timeout_secs)
+    bots = quota_watchdog.read_bots(timeout_secs)
+    chat_hits = quota_watchdog.scan_bot_chats(
+        bots, effective, timeout_secs, chat_limit=chat_limit,
+        handled_chats=_handled_and_queued_chats(state, queue),
+    )
+    if not stops and not chat_hits and not queue and not args.force:
+        print("HEALTHY: nothing to fail over")
+        return 0
+
+    rc, fo_ok, now = 0, True, _utc_iso()
+    if stops or chat_hits or args.force:
         fo_proc = _run_cmd([sys.executable, "-I", os.path.join(TOOLS, "yw_models.py"), "failover", "all"], max(timeout_secs, 60))
         if fo_proc.stdout.strip():
             print(fo_proc.stdout.strip())
@@ -232,59 +293,24 @@ def main(argv):
         state["last_hit_at"] = now
         state["last_failover"] = {"terminals": term_results, "bot_chats": len(chat_hits), "failover_all_ok": fo_ok}
         has_failures = (not fo_ok) or bool(failed_terminals)
-        comment = _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_proc.returncode, fo_err, failed_terminals)
-        title, ask, options = _alert_copy(pending_bots, has_failures)
-
-    alert_item, alerted_bots = state.get("alert_item"), list(state.get("alerted_bots") or [])
-    if alert_item and _item_is_closed(alert_item, timeout_secs):
-        alert_item, alerted_bots = None, []
-
-    if pending_bots or has_failures:
-        if alert_item and set(pending_bots) <= set(alerted_bots) and not has_failures:
-            state.pop("owed_alert", None)
-            if fo_ok and chat_hits:
-                quota_watchdog.record_handled_chats(state, chat_hits)
-            print(f"ALERT_DEDUPED item #{alert_item} bots={','.join(pending_bots)}")
-        else:
-            owed_payload = {
+        if pending_bots or has_failures:
+            comment = _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_proc.returncode, fo_err, failed_terminals)
+            title, ask, options = _alert_copy(pending_bots, has_failures)
+            queue.append({
                 "title": title, "comment": comment, "ask": ask,
                 "options": list(options), "pending_bots": pending_bots, "has_failures": has_failures,
                 "chat_hits": chat_hits, "failover_ok": fo_ok,
-            }
-            if not alert_item:
-                add_cmd = ["orca", "bot", "item", "add", "--title", title, "--description", comment, "--status", "in-progress", "--json"]
-                if args.for_bot:
-                    add_cmd += ["--for", f"bot:{args.for_bot}"]
-                add_proc = _run_cmd(add_cmd, timeout_secs)
-                if add_proc.returncode != 0:
-                    print(f"Warning: orca bot item add failed: {(add_proc.stderr or add_proc.stdout).strip()}", file=sys.stderr)
-                    state["owed_alert"] = owed_payload
-                    quota_watchdog.save_state(state_path, state)
-                    return 1
-                alert_item = _extract_item_number(add_proc.stdout)
-                state["alert_item"] = alert_item
-            try:
-                _set_needs_you(alert_item, comment, ask, options, timeout_secs)
-            except RuntimeError as exc:
-                print(f"Warning: {exc}", file=sys.stderr)
-                state["alert_item"] = alert_item
-                state["owed_alert"] = owed_payload
-                print(f"ALERT_FAILED item #{alert_item}")
-                quota_watchdog.save_state(state_path, state)
-                return 1
-            state.pop("owed_alert", None)
-            state["alert_item"] = alert_item
-            state["alerted_bots"] = sorted(set(alerted_bots) | set(pending_bots))
-            state["last_alert_at"] = now
-            if fo_ok and chat_hits:
-                quota_watchdog.record_handled_chats(state, chat_hits)
-            print(f"ALERT_SENT item #{alert_item} bots={','.join(pending_bots) or 'none'}")
+            })
+        elif fo_ok and chat_hits:
+            quota_watchdog.record_handled_chats(state, chat_hits)
+
+    if queue:
+        if not _flush_owed_alerts(state, queue, state_path, args.for_bot, timeout_secs, now):
+            return 1
     else:
-        state.pop("owed_alert", None)
+        state.pop("owed_alerts", None)
         state["alert_item"] = None
         state["alerted_bots"] = []
-        if fo_ok and chat_hits:
-            quota_watchdog.record_handled_chats(state, chat_hits)
         print("ALERT_NONE")
 
     quota_watchdog.save_state(state_path, state)
