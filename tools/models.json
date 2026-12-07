@@ -22,6 +22,14 @@
     "antigravity": "agy",
     "claude": "anthropic"
   },
+  "pinned_automations": {
+    "Quota watchdog": {
+      "agent": "antigravity",
+      "model": "gemini-pro-orchestrator-neon",
+      "effort": "",
+      "surface": "chat"
+    }
+  },
   "efforts": [
     "low",
     "medium",
