@@ -60,18 +60,12 @@ def tail_lines(value):
     return [r for r in out if r][-TAIL_LINES:]
 
 
-def _clean_line(line, allow_gt=False):
-    return re.sub(r"^\s*>\s*", "", line, count=1) if allow_gt else line
-
-
-def is_banner(lines, banner_re=BANNER_RE, allow_gt=False):
+def is_banner(lines, banner_re=BANNER_RE):
     """True when consecutive non-noise lines of a screen tail match banner_re."""
-    cleaned = [_clean_line(ln, allow_gt) for ln in lines]
-    for i, line in enumerate(cleaned):
-        if not line or NOISE_RE.search(line):
+    for i, line in enumerate(lines):
+        if NOISE_RE.search(line):
             continue
-        window = " ".join(x for x in cleaned[i:i + 4] if x and not NOISE_RE.search(x))
-        if banner_re.search(window):
+        if banner_re.search(" ".join(x for x in lines[i:i + 4] if not NOISE_RE.search(x))):
             return True
     return False
 
@@ -86,12 +80,12 @@ def _read(handle, args, timeout_secs):
     return term if proc.returncode == 0 and isinstance(term, dict) else None
 
 
-def confirm(handle, timeout_secs, banner_re=BANNER_RE, allow_gt=False):
+def confirm(handle, timeout_secs, banner_re=BANNER_RE):
     """True or False from the terminal text, or None when no read worked."""
     term = _read(handle, ["--screen"], timeout_secs)
     if term and (term.get("source") == "screen-unavailable" or term.get("status") == "exited"):
         term = _read(handle, ["--limit", "40"], timeout_secs) or term
-    return None if term is None else is_banner(tail_lines(term.get("tail")), banner_re, allow_gt)
+    return None if term is None else is_banner(tail_lines(term.get("tail")), banner_re)
 
 
 def _agents(agent):
@@ -139,16 +133,15 @@ def scan(worktrees, timeout_secs=None):
             if not LOOSE_RE.search(hot):
                 continue
             banner_re = AGY_THIRD_PARTY_BANNER_RE if agent_type == "antigravity" else BANNER_RE
-            allow_gt = agent_type == "antigravity"
             verdict = None
             if handle.startswith("term_") and reads_left > 0 and time.monotonic() < budget:
                 reads_left -= 1
-                verdict = confirm(handle, per_read, banner_re, allow_gt)
+                verdict = confirm(handle, per_read, banner_re)
             if verdict is None:
                 verdict = (
-                    is_banner(tail_lines(w.get("preview")), banner_re, allow_gt)
-                    or is_banner(tail_lines(a.get("agentWait")), banner_re, allow_gt)
-                    or is_banner(tail_lines(a.get("lastAssistantMessage")), banner_re, allow_gt)
+                    is_banner(tail_lines(w.get("preview")), banner_re)
+                    or is_banner(tail_lines(a.get("agentWait")), banner_re)
+                    or is_banner(tail_lines(a.get("lastAssistantMessage")), banner_re)
                 )
             if verdict:
                 disp = w.get("displayName") or ""

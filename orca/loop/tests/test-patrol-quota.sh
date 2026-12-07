@@ -180,7 +180,7 @@ JSON
 out=$(run_precheck --project alpha); rc=$?
 check "antigravity agent without third-party banner emits zero QUOTA_LIMIT" "$(grep -c '^QUOTA_LIMIT' <<<"$out")" "0"
 
-# 8c. Antigravity third-party quota banner (including > prefix and 4-line wrap) -> QUOTA_LIMIT agent antigravity quota third-party
+# 8c. Antigravity third-party quota banner (4-line wrap) -> QUOTA_LIMIT agent antigravity quota third-party
 reset_healthy
 cat > "$T/ps.json" <<JSON
 {"result": {"truncated": false, "worktrees": [
@@ -194,14 +194,14 @@ JSON
 cat > "$T/term/term_agy_tp.json" <<'JSON'
 {"result": {"terminal": {"handle": "term_agy_tp", "source": "screen", "status": "running",
   "tail": [
-    "> Third-party quota reached",
+    "Third-party quota reached",
     "for claude-sonnet-5-5-high.",
     "Please wait.",
     "It will reset at 4pm (America/New_York)."
   ]}}}
 JSON
 out=$(run_precheck --project alpha); rc=$?
-check "antigravity third-party 4-line > banner emits QUOTA_LIMIT and suppresses DEAD_WORKER" \
+check "antigravity third-party 4-line banner emits QUOTA_LIMIT and suppresses DEAD_WORKER" \
   "$rc:$(grep -c '^QUOTA_LIMIT item #1 ticket #10 branch feat/w1 .* term term_agy_tp agent antigravity quota third-party' <<<"$out"):$(grep -c '^DEAD_WORKER' <<<"$out")" "0:1:0"
 
 # 8d. Dict-shaped agentWait and lastAssistantMessage fallback without term_ handle
@@ -255,6 +255,28 @@ cat > "$T/term/term_agy_fp.json" <<'JSON'
 JSON
 out=$(run_precheck --project alpha); rc=$?
 check "antigravity diff/code/test lines produce zero false positives" "$(grep -c '^QUOTA_LIMIT' <<<"$out")" "0"
+
+# 8f. Quoted '>' line in an idle Antigravity terminal must NOT trigger QUOTA_LIMIT
+reset_healthy
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "linkedItems": [{"provider": "github", "type": "issue", "number": 10}],
+   "preview": "Third-party quota reached. Resets in 129h.",
+   "agents": [{"agentType": "antigravity", "model": "claude-sonnet-5-5-high", "state": "done", "address": "term_agy_gt", "dispatchId": "d1",
+               "taskTitle": "active item", "prompt": "work #10"}]}
+]}}
+JSON
+cat > "$T/term/term_agy_gt.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_agy_gt", "source": "screen", "status": "running",
+  "tail": [
+    "Done. The log line the user asked about was:",
+    "> Third-party quota reached. Resets in 129h.",
+    "Nothing else to do."
+  ]}}}
+JSON
+out=$(run_precheck --project alpha); rc=$?
+check "antigravity quoted '>' line produces zero false positives" "$(grep -c '^QUOTA_LIMIT' <<<"$out")" "0"
 
 # 9. Bounded timeout fallback when terminal read times out
 reset_healthy
