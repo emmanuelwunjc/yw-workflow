@@ -145,7 +145,10 @@ Verification names no runnable seam goes back to step 1.
 
 Write the failing probe before the fix, or you will ship something that never
 runs. Then the smallest change that passes, at the root cause: grep every caller
-of the function you touch and fix the shared function once.
+of the function you touch and fix the shared function once. When the repo or its
+`projects.json` `review_rules` disables local self-checks, `_demo` loops, or
+local evals, follow that rule: add the failing behavior test for CI, and run
+only the few tests near the change locally.
 
 A new check that takes its input as an argument ships with its negative test
 cases: bad inputs, each with the problem text it must contain, run by the
@@ -188,8 +191,10 @@ Run the review on the FIX for the previous review too. That is where the next
 defect usually is: each fix to a check tends to open a different hole in it.
 
 Name the tier in the brief (`fresh-eye`, "Name the tier"). The reviewer runs
-only the tests near the change. After a fix, it reviews only the fix's diff
-and what the fix touches.
+only the tests near the change (or follows the repo's `CLAUDE.md` or
+`projects.json` `review_rules` when it disables local self-checks and `_demo`
+loops in favor of CI and cloud preview checks). After a fix, it reviews only
+the fix's diff and what the fix touches.
 
 ## 5. Triage the findings, and record all of them
 
@@ -380,11 +385,14 @@ If asked to keep looping without check-ins:
 ## Definition of done
 
 Goal met. Diff reviewed by someone who did not write it. Behavior verified by
-running something, with the output. No orphaned code your change created. Every
-finding fixed, ticketed, or rejected in writing. A review round that came back
-clean, as step 6 defines it, or a review of a split after round 4 that returned
-`PASS` (step 6). A `Rounds:` line in the PR body. A housekeeping ticket, if the
-loop took three or more fix rounds (step 7).
+running something, with the output (when the repo or its `projects.json`
+`review_rules` disables local self-checks, follow that rule and verify with
+near-change tests, CI behavior tests, or cloud preview output). No orphaned
+code your change created. Every finding fixed, ticketed, or rejected in
+writing. A review round that came back clean, as step 6 defines it, or a review
+of a split after round 4 that returned `PASS` (step 6). A `Rounds:` line in the
+PR body. A housekeeping ticket, if the loop took three or more fix rounds
+(step 7).
 
 ## Suggested skills
 

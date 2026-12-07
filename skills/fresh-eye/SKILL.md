@@ -108,8 +108,10 @@ stronger than its source, or has no source line, is a nit.
 **Ask the premise once.** Round 1 asks whether the premise is sound and
 whether the change should exist at all, about the whole change. Round 1 also
 asks, at both tiers, whether each self-check the change adds or touches can
-fail. A later round checks house style on the fix's diff only. The premise
-does not change between fix rounds.
+fail (when the repo or its `projects.json` `review_rules` disables local
+self-checks, follow that rule and inspect the CI behavior test instead). A later
+round checks house style on the fix's diff only. The premise does not change
+between fix rounds.
 
 **Test negative inputs beside the check.** When a check takes its input as an
 argument (a string, a row, a dict), the author records each bad input as an
@@ -161,7 +163,10 @@ tell a check that was written to fail first from one written after the code.
 - The reviewer checks that with something it can run. Revert the non-test part
   of the diff and show the new test fails. For a bug fix, show the reproduction
   command fails on the base and passes on the branch. A test that passes with the
-  code reverted is a finding.
+  code reverted is a finding. When the repo or its `projects.json` `review_rules`
+  disables local self-checks, `_demo` loops, or local evals, follow that rule
+  (verify via CI behavior tests and cloud preview output, or run only an
+  allowed near-change test).
 - Each round has one adversarial reviewer. The owner retired the separate
   `mattpocock-skills:code-review` reviewer on 2026-11-25. A reviewer that has
   the Skill tool may run a standards review itself as part of its own review.
@@ -311,9 +316,14 @@ function, or line number, it belongs in Agent-facing specifics instead.
 
     1. Run <the repo's own check command>. It must exit 0.
        Then run the tests near the change: <the test files>. Never run the full
-       suite or the full render. CI runs those. One exception: the change is
-       to the render, and no CI run exists at that commit. NOTE: a check reports
-       failures on stderr and signals with its exit code; do not grep stdout.
+       suite or the full render. CI runs those. Exception 1: the change is
+       to the render, and no CI run exists at that commit. Exception 2: when the
+       repo's `CLAUDE.md` or `projects.json` `review_rules` disables local
+       self-checks, `_demo` loops, and local evals in favor of CI behavior
+       tests and cloud preview checks (e.g. `twenty`), follow that rule: skip
+       local self-check and demo runs, and check the CI run and cloud preview
+       output instead. NOTE: a check reports failures on stderr and signals with
+       its exit code; do not grep stdout.
     2. Read the code and run real-world and edge cases, e.g. <cases>.
        Tier 1: verify that the recorded negative test cases cover each failure
        mode and branch of the change. Report any defect or behavioral test gap
@@ -334,7 +344,9 @@ function, or line number, it belongs in Agent-facing specifics instead.
     7. Both tiers, because it is cheap and checks the fix itself. If this
        change builds or fixes code: revert the non-test part of the
        diff and show the new test fails (for a fix, show the reproduction fails
-       on the base and passes on the branch).
+       on the base and passes on the branch). When the repo or its
+       `projects.json` `review_rules` disables local self-checks or `_demo`
+       loops, follow that rule instead.
     8. For every sentence that makes a factual claim to a reader, find its
        source line (exact quote or the command that measures it, where it
        lives, date). The author's source lines: <pasted in, or "none">.
@@ -348,7 +360,8 @@ function, or line number, it belongs in Agent-facing specifics instead.
     9. Does the changed text match house style (the repo's CLAUDE.md,
        README, or style guide)? Round 1 only: is the premise sound? Should
        this exist at all? Can each self-check this change adds or touches
-       fail?
+       fail (when the repo or its `projects.json` `review_rules` disables local
+       self-checks, follow that rule and check the CI behavior test instead)?
     10. Does each command in the change or its smoke test that changes state
         outside the repo (such as a registry, cloud resource, or app config)
         name its undo command, and was the undo run once? A missing undo is
