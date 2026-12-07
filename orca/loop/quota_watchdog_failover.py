@@ -59,34 +59,25 @@ def _pending_manual_bots(bots, automations, chat_hits, effective):
             pending.setdefault(name, []).append(f"Home Chat default ({agent})")
 
     for item in automations:
-        if not item.get("enabled", True):
-            continue
         bot_cfg = item.get("bot")
-        if not isinstance(bot_cfg, dict):
-            continue
-        if (bot_cfg.get("runsIn") or "chat") == "new":
+        if not item.get("enabled", True) or not isinstance(bot_cfg, dict) or (bot_cfg.get("runsIn") or "chat") == "new":
             continue
         bot_obj = bots_by_id.get(bot_cfg.get("botId") or "") or {}
         bot_name = bot_obj.get("name") or bot_cfg.get("botId") or ""
-        if not bot_name:
-            continue
-        if yw_models.pinned_automation_spec(effective, item.get("name") or "") is not None:
+        if not bot_name or yw_models.pinned_automation_spec(effective, item.get("name") or "") is not None:
             continue
         aid = (item.get("agentId") or item.get("agent") or "").lower()
         setup = bot_cfg.get("agentSetup") if isinstance(bot_cfg.get("agentSetup"), dict) else {}
         launch = setup.get("launch") if isinstance(setup.get("launch"), dict) else {}
         setup_spec = {"agent": setup.get("agent") or aid, "model": launch.get("model") or ""}
         if bot_name in pending or aid == "claude" or yw_models.is_third_party(setup_spec, effective):
-            auto_name = item.get("name") or item.get("id") or "automation"
-            pending.setdefault(bot_name, []).append(f"runsIn=chat automation {auto_name!r}")
+            pending.setdefault(bot_name, []).append(f"runsIn=chat automation {(item.get('name') or item.get('id') or 'automation')!r}")
 
     for hit in chat_hits:
         bname = hit.get("bot") or ""
         if bname and bname not in pending:
-            b_obj = bots_by_name.get(bname) or {}
-            b_agent = (b_obj.get("agent") or hit.get("agent") or "").lower()
+            b_agent = ((bots_by_name.get(bname) or {}).get("agent") or hit.get("agent") or "").lower()
             pending.setdefault(bname, []).append(f"exhausted chat ({b_agent})")
-
     return pending
 
 
@@ -116,20 +107,32 @@ def _extract_item_number(stdout):
     raise RuntimeError("orca bot item add response missing item number")
 
 
-def _set_needs_you(item_num, comment, timeout_secs):
+def _alert_copy(pending, has_failures):
+    if pending and has_failures:
+        return (
+            "Quota watchdog: failover failed and Claude bot Home Chats need switch",
+            "Resolve the failed failover and switch listed Claude bot Home Chats in Orca?",
+            ("Resolved and switched", "Retry failover"),
+        )
+    if pending:
+        return (
+            "Quota watchdog: switch Claude bot Home Chats to Antigravity Gemini",
+            "Switch listed Claude bot Home Chats to Antigravity Gemini in Orca bot settings?",
+            ("Switched in Orca UI", "Keep on Claude"),
+        )
+    return (
+        "Quota watchdog: automated failover failed",
+        "Check the failed quota failover above and recover the listed target?",
+        ("Recovered", "Retry failover"),
+    )
+
+
+def _set_needs_you(item_num, comment, ask, options, timeout_secs):
     args = [
-        str(item_num),
-        "--status", "needs-you",
-        "--comment", comment,
-        "--ask", "Switch listed Claude bot Home Chats to Antigravity Gemini in Orca bot settings?",
-        "--option", "Switched in Orca UI",
-        "--option", "Keep on Claude",
-        "--recommended", "1",
+        str(item_num), "--status", "needs-you", "--comment", comment, "--ask", ask,
+        "--option", options[0], "--option", options[1], "--recommended", "1",
     ]
-    if os.path.isfile(ASK_SH):
-        cmd = ["bash", ASK_SH] + args + ["--agent-cannot", AGENT_CANNOT]
-    else:
-        cmd = ["orca", "bot", "item", "set"] + args + ["--json"]
+    cmd = ["bash", ASK_SH] + args + ["--agent-cannot", AGENT_CANNOT] if os.path.isfile(ASK_SH) else ["orca", "bot", "item", "set"] + args + ["--json"]
     proc = _run_cmd(cmd, timeout_secs)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
@@ -149,11 +152,12 @@ def _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_rc, fo
         )
     for path, role, trc, detail in failed_terminals:
         lines.append(f"WARNING: terminal failover failed for {path} ({role}, exit {trc}: {detail}).")
-    lines.append("Switch these bots in Orca -> Bots -> <bot> -> Settings:")
-    for bot_name in sorted(pending):
-        target = yw_models.format_short(yw_models.bot_spec(effective, bot_name))
-        reasons = ", ".join(dict.fromkeys(pending[bot_name]))
-        lines.append(f"- {bot_name}: {target} ({reasons})")
+    if pending:
+        lines.append("Switch these bots in Orca -> Bots -> <bot> -> Settings:")
+        for bot_name in sorted(pending):
+            target = yw_models.format_short(yw_models.bot_spec(effective, bot_name))
+            reasons = ", ".join(dict.fromkeys(pending[bot_name]))
+            lines.append(f"- {bot_name}: {target} ({reasons})")
     return "\n".join(lines)
 
 
@@ -231,31 +235,28 @@ def main(argv):
     now = _utc_iso()
     state["last_hit_at"] = now
     state["last_failover"] = {"terminals": term_results, "bot_chats": len(chat_hits), "failover_all_ok": fo_ok}
-    if fo_ok and chat_hits:
-        quota_watchdog.record_handled_chats(state, chat_hits)
 
     alert_item = state.get("alert_item")
     alerted_bots = list(state.get("alerted_bots") or [])
     if alert_item and _item_is_closed(alert_item, timeout_secs):
-        alert_item = None
-        alerted_bots = []
+        alert_item, alerted_bots = None, []
 
     has_failures = (not fo_ok) or bool(failed_terminals)
-    if pending_bots:
+    if pending_bots or has_failures:
         if alert_item and set(pending_bots) <= set(alerted_bots) and not has_failures:
+            if fo_ok and chat_hits:
+                quota_watchdog.record_handled_chats(state, chat_hits)
             print(f"ALERT_DEDUPED item #{alert_item} bots={','.join(pending_bots)}")
         else:
+            title, ask, options = _alert_copy(pending, has_failures)
             comment = _format_alert_comment(
                 pending, effective, stops, chat_hits,
                 fo_ok, fo_proc.returncode, fo_err, failed_terminals,
             )
             if not alert_item:
                 add_cmd = [
-                    "orca", "bot", "item", "add",
-                    "--title", "Quota watchdog: switch Claude bot Home Chats to Antigravity Gemini",
-                    "--description", comment,
-                    "--status", "in-progress",
-                    "--json",
+                    "orca", "bot", "item", "add", "--title", title,
+                    "--description", comment, "--status", "in-progress", "--json",
                 ]
                 if args.for_bot:
                     add_cmd += ["--for", f"bot:{args.for_bot}"]
@@ -267,7 +268,7 @@ def main(argv):
                 alert_item = _extract_item_number(add_proc.stdout)
                 state["alert_item"] = alert_item
             try:
-                _set_needs_you(alert_item, comment, timeout_secs)
+                _set_needs_you(alert_item, comment, ask, options, timeout_secs)
             except RuntimeError as exc:
                 print(f"Warning: {exc}", file=sys.stderr)
                 state["alert_item"] = alert_item
@@ -278,11 +279,14 @@ def main(argv):
             state["alert_item"] = alert_item
             state["alerted_bots"] = alerted_bots
             state["last_alert_at"] = now
-            print(f"ALERT_SENT item #{alert_item} bots={','.join(pending_bots)}")
+            if fo_ok and chat_hits:
+                quota_watchdog.record_handled_chats(state, chat_hits)
+            print(f"ALERT_SENT item #{alert_item} bots={','.join(pending_bots) or 'none'}")
     else:
-        if not has_failures:
-            state["alert_item"] = None
-            state["alerted_bots"] = []
+        state["alert_item"] = None
+        state["alerted_bots"] = []
+        if fo_ok and chat_hits:
+            quota_watchdog.record_handled_chats(state, chat_hits)
         print("ALERT_NONE")
 
     quota_watchdog.save_state(state_path, state)
