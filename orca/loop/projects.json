@@ -33,7 +33,7 @@
       ],
       "retire_hold_days": 7,
       "worker_rules": "~/.orca/bots/twenty/worker-rules.txt",
-      "review_rules": "The standards files are the repo's CLAUDE.md and NORTH-STAR.md. Blocking means wrong data, a lost record, overspend or a missed alert (NORTH-STAR.md rule 10). Everything else is a nit.",
+      "review_rules": "The standards files are the repo's CLAUDE.md and NORTH-STAR.md. Blocking means wrong data, a lost record, overspend or a missed alert (NORTH-STAR.md rule 10). Everything else is a nit. Testing policy (twenty only): twenty PRs use CI behavior tests (.github/workflows/ci.yml) and GCP preview output. Reviewers do not run local selfcheck.py, _demo loops, local smoke runs, or local evals. Verify CI status and inspect at most the few tests near the change if needed.",
       "gcp": {
         "project": "mdi-yimingwu-pets",
         "region": "us-east1",
