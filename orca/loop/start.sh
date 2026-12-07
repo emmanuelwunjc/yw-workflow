@@ -125,7 +125,14 @@ fi
 # workspace with the CLI in a terminal, then start the worker in that terminal (--terminal keeps
 # worker_done mail and the --item link).
 # A start that does not finish drops the ticket lock, and removes the workspace it made.
-fail() { [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1; echo "$1"; exit 1; }
+b_agent= b_model= b_effort= b_label= wbranch= ITEM_NUM=${1:--}
+ab_log() {
+  [ -n "${b_label:-}" ] || return 0
+  local ab_file=${BUILDER_AB_LOG:-$BOT_HOME/logs/builder-ab.log}
+  mkdir -p "$(dirname "$ab_file")"
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) project=$PROJECT ticket=${TK:-$ITEM_NUM} branch=${wbranch:--} agent=$b_agent model=$b_model effort=$b_effort $b_label${1:+ $1}" >> "$ab_file"
+}
+fail() { ab_log failed; [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1; echo "$1"; exit 1; }
 tag=${TK:-${PRN:+pr$PRN}}; wpath=
 ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
 mkdir -p "$LOCKS"
@@ -142,16 +149,20 @@ with open(p, "a+", encoding="utf-8") as f:
     f.flush()
 print(n)
 ' "$LOCKS" "$ROLE" 2>/dev/null || echo "${TK:-$$}")
-flags_out=$(python3 -I "$LOOP/../../tools/yw_models.py" flags "$ROLE" --seed "$pool_seed") || fail "could not read model flags for $ROLE"
+flags_json=$(python3 -I "$LOOP/../../tools/yw_models.py" flags "$ROLE" --project "$PROJECT" --seed "$pool_seed" --json) || fail "could not read model flags for $ROLE"
 ROLE_FLAGS=()
-while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done <<< "$flags_out"
+while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done < <(python3 -c 'import json, sys; print("\n".join(json.loads(sys.argv[1])["flags"]))' "$flags_json")
 [ ${#ROLE_FLAGS[@]} -gt 0 ] || fail "empty model flags for $ROLE"
+read -r b_agent b_model b_effort b_label < <(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); s = d["spec"]; print(s["agent"], s["model"], s["effort"] or "-", d.get("label") or "")' "$flags_json")
+[ "$ROLE" = worker ] && SPEC="$SPEC"$'\n\n'"Builder: $b_agent / $b_model / $b_effort"
 cr=$(orca worktree create --repo "$REPO" --name "loop-${tag:+$tag-}$(date +%s)-$$" --no-parent \
   "${ROLE_FLAGS[@]}" --json) || fail "worktree create failed, no worker started: $cr"
-read -r term wpath < <(python3 -c '
+read -r term wpath wbranch < <(python3 -c '
 import sys, json
 r = json.loads(sys.argv[1])["result"]; o = (r.get("launch") or {}).get("outcome") or {}
-print(o.get("handle") if o.get("kind") == "terminal" else "-", r["worktree"]["path"])' "$cr" 2>/dev/null)
+b = (r["worktree"].get("branch") or "").removeprefix("refs/heads/")
+print(o.get("handle") if o.get("kind") == "terminal" else "-", r["worktree"]["path"], b or "-")' "$cr" 2>/dev/null)
+if [ "$wbranch" = "-" ] && [ -d "$wpath" ]; then wbranch=$(git -C "$wpath" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "-"); fi
 [ -n "$wpath" ] || fail "worktree create gave no workspace path, no worker started (check orca worktree ps): $cr"
 # Owner rule 2026-12-01: every agent is a CLI terminal. A handle that is no term_ handle (e.g. a chat
 # session id) is no terminal, whatever kind it says.
@@ -160,6 +171,7 @@ out=$(orca orchestration worker-start "${ITEM[@]}" --terminal "$term" --spec "$S
 ws=$(echo "$out" | grep -o 'workspace=[^ ]*' | sed 's/.*:://')
 [ -n "$ws" ] || fail "worker-start failed, $wpath removed, lock dropped: $out"
 echo "$out" | grep -o 'dispatchId=[^ ]*'; echo "workspace=$ws"
+ab_log
 # Orca keeps a terminal it did not make, so the loop closes it itself after worker_done (close_done.py).
 did=$(echo "$out" | grep -o 'dispatchId=[^ ]*' | head -1); did=${did#dispatchId=}
 { [ -n "$did" ] && python3 -I "$LOOP/close_done.py" start "$did" "$term"; } \

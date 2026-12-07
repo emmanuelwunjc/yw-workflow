@@ -72,6 +72,104 @@ def role_specs(effective, role):
     return [effective["roles"][role]]
 
 
+def validate_trial(raw_trial, valid_roles, validate_role_fn, allowed_efforts=None):
+    """Validate an active or completed trial state entry."""
+    if raw_trial is None:
+        return None
+    if not isinstance(raw_trial, dict):
+        raise ValueError("trial must be a JSON object")
+    project = raw_trial.get("project")
+    if not isinstance(project, str) or not project.strip():
+        raise ValueError("trial project must be a non-empty string")
+    role = raw_trial.get("role", "worker")
+    if not isinstance(role, str) or role not in valid_roles:
+        raise ValueError("invalid trial role: %r" % (role,))
+    raw_roles = raw_trial.get("roles")
+    if not isinstance(raw_roles, list) or not raw_roles:
+        raise ValueError("trial roles must be a non-empty list")
+    slots = [
+        validate_role_fn(entry, "trial:%s[%d]" % (role, idx), allowed_efforts)
+        for idx, entry in enumerate(raw_roles)
+    ]
+    count = raw_trial.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+        raise ValueError("trial count must be a positive integer")
+    position = raw_trial.get("position", 0)
+    if not isinstance(position, int) or isinstance(position, bool) or position < 0:
+        raise ValueError("trial position must be a non-negative integer")
+    out = {
+        "project": project,
+        "role": role,
+        "roles": slots,
+        "count": count,
+        "position": position,
+    }
+    name = raw_trial.get("name")
+    if name is not None:
+        if not isinstance(name, str):
+            raise ValueError("trial name must be a string")
+        if name:
+            out["name"] = name
+    return out
+
+
+def resolve_trials(raw_trials, valid_roles, validate_role_fn, allowed_efforts=None):
+    """Validate catalog trials mapping into normalized trial definitions."""
+    if raw_trials is None:
+        return {}
+    if not isinstance(raw_trials, dict):
+        raise ValueError("trials must be a JSON object")
+    return {
+        name: validate_trial(dict(spec, name=name) if isinstance(spec, dict) else spec,
+                             valid_roles, validate_role_fn, allowed_efforts)
+        for name, spec in raw_trials.items()
+    }
+
+
+def trial_matches_role(trial, role):
+    """True when trial is unfinished and applies to `role`."""
+    return (
+        isinstance(trial, dict)
+        and trial.get("position", 0) < trial.get("count", 0)
+        and trial.get("role", "worker") == role
+    )
+
+
+def trial_active(trial, project=None, role=None):
+    """True when trial is unfinished and matches explicit `project` and `role`."""
+    if not project or not isinstance(trial, dict):
+        return False
+    return (
+        trial.get("project") == project
+        and trial.get("position", 0) < trial.get("count", 0)
+        and (role is None or trial.get("role", "worker") == role)
+    )
+
+
+def allowed_role_specs(effective, role):
+    """Return role_specs plus any active trial specs for `role` when not overridden."""
+    specs = [_strip_fields(s) for s in role_specs(effective, role)]
+    if trial_matches_role(effective.get("trial"), role) and role not in (effective.get("overrides") or ()):
+        for entry in effective["trial"]["roles"]:
+            clean = _strip_fields(entry)
+            if clean not in specs:
+                specs.append(clean)
+    return specs
+
+
+def is_failover_override(catalog, effective, role):
+    """True when `role` has an override matching a failover preset's role spec."""
+    if role not in (effective.get("overrides") or ()):
+        return False
+    current = _strip_fields(effective["roles"][role])
+    presets = (catalog or {}).get("presets") or {}
+    for target in ((catalog or {}).get("failover_presets") or {}).values():
+        spec = (presets.get(target) or {}).get("roles", {}).get(role)
+        if isinstance(spec, dict) and _strip_fields(spec) == current:
+            return True
+    return False
+
+
 def _strip_fields(spec, fields=FIELDS):
     return {k: spec[k] for k in fields}
 
@@ -138,7 +236,7 @@ def _failover_key(catalog, spec, quota=None):
 
 def failover_spec(catalog, effective, role, validate_role_fn, quota=None):
     """Spec to run `role` on after its agent/quota hits a limit, or None."""
-    specs = role_specs(effective, role)
+    specs = allowed_role_specs(effective, role)
     presets = catalog.get("failover_presets") or {}
     target = next(
         (presets[key] for s in specs for key in (_failover_key(catalog, s, quota),) if key and key in presets),
