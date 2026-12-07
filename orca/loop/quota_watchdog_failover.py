@@ -51,6 +51,8 @@ def _pending_manual_bots(bots, automations, chat_hits, effective, quota_scope=No
     include_anthropic = quota_scope != "third-party"
 
     for bot in bots:
+        if bot.get("server"):
+            continue
         name = bot.get("name") or bot.get("id") or ""
         if not name:
             continue
@@ -64,6 +66,8 @@ def _pending_manual_bots(bots, automations, chat_hits, effective, quota_scope=No
         if not item.get("enabled", True) or not isinstance(bot_cfg, dict) or (bot_cfg.get("runsIn") or "chat") == "new":
             continue
         bot_obj = bots_by_id.get(bot_cfg.get("botId") or "") or {}
+        if bot_obj.get("server"):
+            continue
         bot_name = bot_obj.get("name") or bot_cfg.get("botId") or ""
         if not bot_name or yw_models.pinned_automation_spec(effective, item.get("name") or "") is not None:
             continue
@@ -77,7 +81,10 @@ def _pending_manual_bots(bots, automations, chat_hits, effective, quota_scope=No
     for hit in chat_hits:
         bname = hit.get("bot") or ""
         if bname and bname not in pending:
-            b_agent = ((bots_by_name.get(bname) or {}).get("agent") or hit.get("agent") or "").lower()
+            bot_obj = bots_by_name.get(bname) or {}
+            if bot_obj.get("server"):
+                continue
+            b_agent = (bot_obj.get("agent") or hit.get("agent") or "").lower()
             if hit.get("quota") == "third-party" and b_agent == "claude":
                 continue
             pending.setdefault(bname, []).append(f"exhausted chat ({b_agent})")
