@@ -7,7 +7,11 @@ mkdir "$T/bin"
 cat > "$T/bin/gh" <<'GH'
 #!/bin/bash
 echo "$*" >> "$T/gh.log"
-echo "The bot replies by mail as Twenty Bot"
+if [ -f "$T/issue-json" ]; then
+  cat "$T/issue-json"
+else
+  echo '{"labels":[{"name":"type:planning"}],"title":"The bot replies by mail as Twenty Bot"}'
+fi
 GH
 cat > "$T/bin/orca" <<'ORCA'
 #!/bin/bash
@@ -62,6 +66,7 @@ check "  and zero gh calls" "$([ -f "$T/gh.log" ] && echo ran || echo none)" non
 
 check "prints the workspace path" "$(bash "$S" --owner-approved 416 "who gets a reply")" /w/grill-416-the-bot-replies-by-mail
 check "name comes from the title" "$(sed -n '4p' "$T/args")" grill-416-the-bot-replies-by-mail
+check "branch comes from labels and title" "$(grep -A1 -x -- --branch "$T/args" | tail -1)" docs/416-the-bot-replies-by-mail-as
 check "the grill opens as a claude CLI terminal" "$(grep -A1 -x -- --surface "$T/args" | tail -1)" terminal
 check "the grill runs on Opus" "$(grep -A1 -x -- --model "$T/args" | tail -1)" opus
 # Active preset agy-week switches grill flags to Antigravity without editing start-grill.sh.
@@ -128,4 +133,11 @@ jq '.result.truncated = true' "$T/ps" > "$T/ps2" && mv "$T/ps2" "$T/ps"
 out=$(bash "$S" --owner-approved 417 2>&1); r=$?; check "truncated ps output: exit 1" $r 1
 case "$out" in *truncated*) r=0 ;; *) r=1 ;; esac; check "  and it says truncated" $r 0
 check "  and no create" "$([ -f "$T/args" ] && echo ran || echo none)" none
+
+echo '{"labels":[{"name":"type:bug"}],"title":"Fix short"}' > "$T/issue-json"
+echo '{"result":{"truncated":false,"worktrees":[]}}' > "$T/ps"
+out=$(bash "$S" --owner-approved --dry-run 418)
+case "$out" in *"--name grill-418-fix-short --branch fix/418-fix-short-work "*) r=0 ;; *) r=1 ;; esac
+check "dry run passes --branch from issue labels and title" $r 0
+rm -f "$T/issue-json"
 exit $fail

@@ -347,14 +347,24 @@ def _current_branch(cwd):
     return res.stdout.strip() if res and res.returncode == 0 else ""
 
 
+def _default_remote(cwd, branch):
+    res = _git_out(cwd, "config", "--get", f"branch.{branch}.remote")
+    if res and res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    res = _git_out(cwd, "config", "--get", "remote.pushDefault")
+    if res and res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    return "origin"
+
+
 def _remote_exists(cwd, remote, branch, check_upstream=False):
     if not os.path.isdir(cwd):
         return False
+    rem = remote or _default_remote(cwd, branch)
     if check_upstream:
-        res = _git_out(cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", f"{branch}@{{upstream}}")
-        if res and res.returncode == 0 and res.stdout.strip():
+        res = _git_out(cwd, "rev-parse", "--symbolic-full-name", f"{branch}@{{upstream}}")
+        if res and res.returncode == 0 and res.stdout.strip() == f"refs/remotes/{rem}/{branch}":
             return True
-    rem = remote or "origin"
     res = _git_out(cwd, "show-ref", "--verify", "--quiet", f"refs/remotes/{rem}/{branch}")
     if res and res.returncode == 0:
         return True
