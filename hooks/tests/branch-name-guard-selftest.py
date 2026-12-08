@@ -307,80 +307,64 @@ with tempfile.TemporaryDirectory() as tmp_str:
     (home / ".handrail.toml").unlink()
     (repo / ".handrail.toml").unlink()
 
-    # 8. Temporary per-repo exception: ticket-<n> passes in twenty only (branch_names.json).
-    def clone(name, slug):
-        path, store = tmp / name, tmp / f"{name}.git"
-        subprocess.run(["git", "init", "--bare", "-q", str(store)], check=True)
-        subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
-        git(path, "commit", "--allow-empty", "-m", "init")
-        url = f"https://github.com/{slug}.git"
-        git(path, "remote", "add", "origin", url)
-        git(path, "config", f"url.{store}.insteadOf", url)  # ls-remote stays on disk
-        return path
-
-    twenty = clone("twenty", "georgetown-mdi-gates4/twenty")
-    plugin = clone("plugin", "emmanuelwunjc/yw-workflow")
+    # 8. Old ticket-<n> branches: work on an existing one passes, a new one is blocked in twenty too.
     t = "georgetown-mdi-gates4/twenty"
-    forms = [
+    twenty, store = tmp / "twenty", tmp / "twenty.git"
+    url = f"https://github.com/{t}.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(store)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(twenty)], check=True)
+    git(twenty, "commit", "--allow-empty", "-m", "init")
+    git(twenty, "remote", "add", "origin", url)
+    git(twenty, "config", f"url.{store}.insteadOf", url)  # push and ls-remote stay on disk
+    git(twenty, "push", "-q", "origin", "main", "main:ticket-2670", "main:ticket-2723")
+    git(twenty, "update-ref", "-d", "refs/remotes/origin/ticket-2723")  # on the remote, not fetched
+    for cmd in (
         "git checkout -b ticket-123",
-        "git switch -C ticket-123 origin/ticket-123",
+        "git switch -c ticket-123",
+        "git switch -c ticket-123 --track origin/ticket-123",
+        "git switch -c ticket-123 --track origin/ticket-2670",
+        "git switch -c ticket-123 origin/main",
         "git branch ticket-123",
-        "git worktree add -b ticket-123 ../wt",
+        "git worktree add -b ticket-123 ../ticket-2670",
         "git push -u origin ticket-123",
         "git push origin HEAD:refs/heads/ticket-123",
         "gh issue develop 123 --base main --name ticket-123",
         "orca worktree create --name w --branch ticket-123",
-    ]
-    for cmd in forms:
-        check(f"twenty clone allows: {cmd}", cmd, False, twenty, home)
-        check(f"yw-workflow blocks: {cmd}", cmd, True, plugin, home)
-    check("git -C into twenty", f"git -C {twenty} checkout -b ticket-123", False, plugin, home)
-    check("git -C out of twenty", f"git -C {plugin} checkout -b ticket-123", True, twenty, home)
-    check("cd into twenty then develop", f"cd {twenty} && gh issue develop 123 --name ticket-123", False, plugin, home)
-    check("gh -R twenty from elsewhere", f"gh issue develop 123 -R {t} --name ticket-123", False, plugin, home)
-    check("gh --repo= twenty, other case", "gh issue develop 123 --repo=Georgetown-MDI-Gates4/Twenty --name ticket-123", False, plugin, home)
-    check("gh -R other repo from a twenty clone", "gh issue develop 123 -R emmanuelwunjc/yw-workflow --name ticket-123", True, twenty, home)
-    check("gh --branch-repo other repo", f"gh issue develop 123 -R {t} --branch-repo o/other --name ticket-123", True, twenty, home)
-    check("orca --repo path: twenty", f"orca worktree create --repo path:{twenty} --branch ticket-123", False, plugin, home)
-    # Orca selectors: the hook asks `orca repo show`. A fake orca answers for two registered repos.
+    ):
+        check(f"new ticket branch blocked: {cmd}", cmd, True, twenty, home)
+    for cmd in (
+        "git push origin ticket-2670",
+        "git push -u origin HEAD:ticket-2723",
+        "git switch ticket-2670",
+        "git switch -c ticket-2670 --track origin/ticket-2670",
+        "git switch -c ticket-2723 --track origin/ticket-2723",
+        "git checkout -b ticket-2670 refs/remotes/origin/ticket-2670",
+        "git worktree add -b ticket-2670 ../wt origin/ticket-2670",
+        "orca worktree create --name w --branch ticket-2670",
+        f"orca worktree create --repo path:{twenty} --branch ticket-2723",
+        "orca agent launch --agent claude --worktree branch:ticket-2670",
+    ):
+        check(f"existing branch allowed: {cmd}", cmd, False, twenty, home)
+    # Orca selectors: the hook asks `orca repo show` for the folder. A fake orca answers for one repo.
     fake = tmp / "bin"
     fake.mkdir()
     (fake / "orca").write_text(
         "#!/bin/sh\n"
         "[ \"$1 $2 $3 $5\" = 'repo show --repo --json' ] || exit 2\n"
-        "case \"$4\" in\n"
-        f"  twenty|name:twenty|id:rid-twenty|rid-twenty) url=https://github.com/{t}.git ;;\n"
-        "  yw-workflow|name:yw-workflow|id:rid-yw) url=https://github.com/emmanuelwunjc/yw-workflow.git ;;\n"
-        "  *) echo '{\"ok\":false,\"error\":{\"code\":\"repo_not_found\"}}'; exit 1 ;;\n"
-        "esac\n"
-        "printf '{\"ok\":true,\"result\":{\"repo\":{\"gitRemoteIdentity\":{\"remoteUrl\":\"%s\"}}}}' \"$url\"\n",
+        "[ \"$4\" = twenty ] || exit 1\n"
+        f"echo '{json.dumps({'result': {'repo': {'path': str(twenty)}}})}'\n",
         encoding="utf-8",
     )
     (fake / "orca").chmod(0o755)
     real_path = os.environ["PATH"]
     os.environ["PATH"] = f"{fake}{os.pathsep}{real_path}"
-    linked = tmp / "twenty-worktree"
-    git(twenty, "worktree", "add", "-q", "--detach", str(linked))
-    create = "orca worktree create --repo {} --branch ticket-5"
-    for where in (twenty, linked):
-        for sel in ("twenty", "name:twenty", "id:rid-twenty", "rid-twenty"):
-            check(f"{where.name}: --repo {sel}", create.format(sel), False, where, home)
-            check(f"{where.name}: --repo={sel}", f"orca worktree create --repo={sel} --branch ticket-5", False, where, home)
-    for sel in ("yw-workflow", "name:yw-workflow", "id:rid-yw"):
-        check(f"yw-workflow clone: --repo {sel}", create.format(sel), True, plugin, home)
-        check(f"twenty clone, other repo: --repo {sel}", create.format(sel), True, twenty, home)
-    check("the selector decides, not the folder", create.format("twenty"), False, plugin, home)
-    check("unknown selector", create.format("nosuchrepo"), True, twenty, home)
-    check("unresolved variable selector", create.format('"id:$RID"'), True, twenty, home)
-    for flag in ("--project yw-workflow", "--project-host-setup x", "--environment other", "--pairing-code orca://pair?x"):
-        check(f"repo not knowable here: {flag}", f"orca worktree create {flag} --branch ticket-5", True, twenty, home)
-    check("--environment local still resolves", "orca worktree create --environment local --repo twenty --branch ticket-5", False, plugin, home)
-    (fake / "orca").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    check("orca cannot answer: fail closed", create.format("twenty"), True, twenty, home)
+    create = "orca worktree create --repo {} --branch {}"
+    check("orca --repo name, existing", create.format("twenty", "ticket-2670"), False, other, home)
+    check("orca --repo name, new", create.format("twenty", "ticket-123"), True, twenty, home)
+    check("orca unknown selector fails closed", create.format("nosuchrepo", "ticket-2670"), True, twenty, home)
+    for flag in ("--project x", "--project-host-setup x", "--environment other", "--pairing-code orca://pair?x"):
+        check(f"repo not knowable here: {flag}", f"orca worktree create {flag} --branch ticket-2670", True, twenty, home)
     os.environ["PATH"] = real_path
-    for name in ("ticket-", "ticket-abc", "ticket-123b", "ticket-1-2", "xticket-123", "eel"):
-        check(f"twenty still blocks {name}", f"git checkout -b {name}", True, twenty, home)
-    check("outside any repo", "git checkout -b ticket-123", True, tmp, home)
 
 print(
     f"branch-name-guard: all {cases} checks pass"

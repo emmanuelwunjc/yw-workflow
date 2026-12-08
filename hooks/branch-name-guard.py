@@ -11,9 +11,9 @@ hooks/branch_names.json (no copies in code). Checks:
   - gh issue develop --name (and blocks omitting --name without --list)
   - orca worktree create (requires --branch matching the branch format)
 
-`repo_exceptions` in the same file lets named repos keep an old form for a time.
-The repo is read from -R, --branch-repo, GH_REPO or the folder's remote URL. For
-`orca worktree create --repo <name or id>` it is read from `orca repo show`.
+A branch that is already on the remote keeps its old name: git commands pass when
+they start it from `<remote>/<same name>`, and `orca worktree create` passes too.
+For `--repo <name or id>` its folder is read from `orca repo show`.
 
 Known misses: branches made inside external scripts, git wrappers/aliases,
 or subprocess calls inside python3 -c / ssh. Switch: `[rules] branch_name_guard`.
@@ -73,7 +73,6 @@ def build_spec(data):
         "pattern": pattern,
         "max_slug_len": int(s["max_length"]),
         "exceptions": list(data["exceptions"]),
-        "repo_exceptions": {k.lower(): v for k, v in data.get("repo_exceptions", {}).items()},
         "format_help": data["format_help"],
         "example": data["example"],
     }
@@ -92,36 +91,14 @@ def is_valid_branch(name, spec):
     return bool(m and len(m.group("slug")) <= spec["max_slug_len"])
 
 
-def _slug(repo):
-    """owner/name, lowercased, from owner/name, HOST/owner/name or a remote URL."""
-    parts = re.split(r"[/:]", (repo or "").rstrip("/").removesuffix(".git"))
-    return "/".join(parts[-2:]).lower()
-
-
-def _remote_slug(cwd, remote="origin"):
-    if re.search(r"[/:]", remote):
-        return _slug(remote)
-    res = _git_out(cwd, "config", "--get", f"remote.{remote}.url")  # raw: no insteadOf rewrite
-    return _slug(res.stdout.strip()) if res and res.returncode == 0 else ""
-
-
-def _orca_slug(selector, cwd):
-    """The repo Orca itself would pick for `--repo <selector>`; "" when it cannot say."""
+def _orca_path(selector, cwd):
+    """The folder of the repo Orca itself would pick for `--repo <selector>`; "" when it cannot say."""
     try:
         res = subprocess.run(["orca", "repo", "show", "--repo", selector, "--json"],
                              capture_output=True, text=True, timeout=5, cwd=cwd if os.path.isdir(cwd) else None)
-        return _slug(json.loads(res.stdout)["result"]["repo"]["gitRemoteIdentity"]["remoteUrl"])
+        return json.loads(res.stdout)["result"]["repo"]["path"]
     except Exception:
         return ""
-
-
-def _allowed(name, spec, repo):
-    """A valid name, or one that this repo's own exception list allows. `repo` is read only then."""
-    if is_valid_branch(name, spec):
-        return True
-    if not spec["repo_exceptions"]:
-        return False
-    return any(re.fullmatch(p, name) for p in spec["repo_exceptions"].get(repo(), []))
 
 
 def format_block(reason, spec):
@@ -412,6 +389,16 @@ def _remote_exists(cwd, remote, branch, check_upstream=False):
     return bool(res and res.returncode == 0 and res.stdout.strip())
 
 
+def _starts_from_itself(args, cwd, name):
+    """True when the command starts `name` from `<remote>/<name>`, a branch already there."""
+    res = _git_out(cwd, "remote")
+    remotes = res.stdout.split() if res and res.returncode == 0 else []
+    return any(
+        a.removeprefix("refs/remotes/") == f"{r}/{name}" and _remote_exists(cwd, r, name)
+        for r in remotes for a in args
+    )
+
+
 def _is_local_tag(cwd, name):
     if not os.path.isdir(cwd):
         return False
@@ -447,7 +434,7 @@ def _check_push(args, cwd, env_vars, spec):
         res = _git_out(cwd, "for-each-ref", "--format=%(refname:short)", "refs/heads")
         if res and res.returncode == 0:
             for b in res.stdout.splitlines():
-                if not _allowed(b, spec, lambda: _remote_slug(cwd, rem)) and not _remote_exists(cwd, rem, b, check_upstream=True):
+                if not is_valid_branch(b, spec) and not _remote_exists(cwd, rem, b, check_upstream=True):
                     return format_block(f"cannot push new branch '{b}' with no upstream on remote.", spec)
         return None
     if len(pos) <= 1:
@@ -455,7 +442,7 @@ def _check_push(args, cwd, env_vars, spec):
             return None
         rem = _expand(pos[0], env_vars) if pos else ""
         cur = _current_branch(cwd)
-        if (cur and not _allowed(cur, spec, lambda: _remote_slug(cwd, rem or _default_remote(cwd, cur)))
+        if (cur and not is_valid_branch(cur, spec)
                 and not _remote_exists(cwd, rem, cur, check_upstream=True)):
             return format_block(f"cannot push new branch '{cur}' with no upstream on remote.", spec)
         return None
@@ -474,7 +461,7 @@ def _check_push(args, cwd, env_vars, spec):
             dst = _current_branch(cwd)
             if not dst:
                 continue
-        if not _allowed(dst, spec, lambda: _remote_slug(cwd, rem)):
+        if not is_valid_branch(dst, spec):
             if not _remote_exists(cwd, rem, dst, check_upstream=(src == dst or src == "HEAD")):
                 return format_block(f"cannot push new branch '{dst}' to remote '{rem}'.", spec)
     return None
@@ -512,7 +499,7 @@ def _check_git(args, cwd, env_vars, spec):
         return _check_push(rest, cmd_cwd, env_vars, spec)
     if target is not None:
         resolved = _expand(target, env_vars)
-        if not _allowed(resolved, spec, lambda: _remote_slug(cmd_cwd)):
+        if not is_valid_branch(resolved, spec) and not _starts_from_itself(rest, cmd_cwd, resolved):
             return format_block(f"branch name '{resolved}' does not conform.", spec)
     return None
 
@@ -562,9 +549,7 @@ def _check_gh(args, cwd, env_vars, spec):
     if name is None:
         return format_block("gh issue develop requires --name <branch>.", spec)
     resolved = _expand(name, env_vars)
-    # The branch is made in --branch-repo, else -R, else GH_REPO, else the repo of the folder.
-    named = _flag(args, "--branch-repo") or _flag(args, "-R", "--repo") or env_vars.get("GH_REPO")
-    if not _allowed(resolved, spec, lambda: _slug(_expand(named, env_vars)) if named else _remote_slug(cwd)):
+    if not is_valid_branch(resolved, spec):
         return format_block(f"branch name '{resolved}' does not conform.", spec)
     return None
 
@@ -588,17 +573,17 @@ def _check_orca(args, cwd, env_vars, spec):
         )
     resolved = _expand(branch, env_vars)
 
-    def repo():
-        # Another server or a --project form names a repo that cannot be read here: no exception.
+    def folder():
+        # Another server or a --project form names a repo that cannot be read here.
         if (_flag(rest, "--project", "--project-host-setup", "--pairing-code")
                 or _flag(rest, "--environment") not in (None, "local")):
             return ""
         selector = _expand(_flag(rest, "--repo") or "", env_vars)
         if not selector or selector.startswith("path:"):
-            return _remote_slug(_resolve_dir(cwd, selector.removeprefix("path:")))
-        return "" if "$" in selector else _orca_slug(selector, cwd)
+            return _resolve_dir(cwd, selector.removeprefix("path:"))
+        return "" if "$" in selector else _orca_path(selector, cwd)
 
-    if not _allowed(resolved, spec, repo):
+    if not is_valid_branch(resolved, spec) and ("$" in resolved or not _remote_exists(folder(), "", resolved)):
         return format_block(f"branch name '{resolved}' does not conform.", spec)
     return None
 
