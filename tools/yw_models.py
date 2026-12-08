@@ -4,7 +4,9 @@
 Reads preset defaults from models.json beside this file and user state from
 ~/.yw-models.json. No model id lives in code.
 """
+import contextlib
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -16,7 +18,7 @@ _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 import yw_models_pool
-from yw_models_pool import clear_pool_override, pick_role_spec, pinned_automation_spec, role_specs
+from yw_models_pool import allowed_role_specs, clear_pool_override, pick_role_spec, pinned_automation_spec, role_specs
 
 DATA_FILE = Path(__file__).resolve().with_name("models.json")
 STATE_NAME = ".yw-models.json"
@@ -136,6 +138,12 @@ def resolve(catalog=None, state=None, today=None):
     role_pools = yw_models_pool.resolve_role_pools(
         preset, state, roles, validate_role, allowed_efforts, expired=expired
     )
+    trials = yw_models_pool.resolve_trials(
+        catalog.get("trials"), roles, validate_role, allowed_efforts
+    )
+    trial = yw_models_pool.validate_trial(
+        state.get("trial"), roles, validate_role, allowed_efforts
+    )
     return {
         "preset": active_name,
         "configured_preset": configured,
@@ -146,6 +154,8 @@ def resolve(catalog=None, state=None, today=None):
         "roles": roles,
         "role_order": role_names,
         "role_pools": role_pools,
+        "trials": trials,
+        "trial": trial,
         "efforts": list(catalog.get("efforts") or []),
         "cli_targets": catalog.get("cli_targets") or {},
         "agent_quotas": dict(catalog.get("agent_quotas") or {}),
@@ -193,6 +203,20 @@ def load_effective(home=None, today=None, strict=False):
         return resolve(catalog, {}, today=today)
 
 
+@contextlib.contextmanager
+def state_lock(home=None):
+    """Serialize read-modify-write updates to ~/.yw-models.json across processes."""
+    target = state_path(home)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_file = target.with_name(STATE_NAME + ".lock")
+    with open(lock_file, "a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def save_state(state, home=None):
     target = state_path(home)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -208,6 +232,45 @@ def save_state(state, home=None):
         except OSError:
             pass
         raise
+
+
+def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=None):
+    """Pick role flags, atomically advancing an active project trial when matched."""
+    catalog = load_catalog()
+    effective = load_effective(home=home, today=today)
+    if role not in effective["roles"]:
+        raise ValueError("unknown role: %s (expected one of: %s)" % (role, ", ".join(effective["role_order"])))
+    if project and not agent and yw_models_pool.trial_active(effective.get("trial"), project=project, role=role):
+        with state_lock(home):
+            state = load_state(home)
+            effective = resolve(catalog, state, today=today)
+            if role in effective["overrides"]:
+                is_fo = yw_models_pool.is_failover_override(catalog, effective, role)
+                return {
+                    "spec": dict(effective["roles"][role]),
+                    "source": "failover" if is_fo else "override",
+                    "label": "failover" if is_fo else "",
+                    "slot": None,
+                    "count": None,
+                }
+            trial = effective.get("trial")
+            if yw_models_pool.trial_active(trial, project=project, role=role):
+                pos = trial["position"]
+                slots = trial["roles"]
+                spec = dict(slots[pos % len(slots)])
+                slot = pos + 1
+                count = trial["count"]
+                state["trial"] = dict(trial, position=pos + 1)
+                save_state(state, home=home)
+                return {
+                    "spec": spec,
+                    "source": "trial",
+                    "label": "trial %d/%d" % (slot, count),
+                    "slot": slot,
+                    "count": count,
+                }
+    spec = pick_role_spec(effective, role, seed=seed, agent=agent)
+    return {"spec": spec, "source": "preset", "label": "", "slot": None, "count": None}
 
 
 def role_flags(role_cfg):

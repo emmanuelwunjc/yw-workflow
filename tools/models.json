@@ -30,6 +30,28 @@
       "surface": "chat"
     }
   },
+  "trials": {
+    "builder-ab": {
+      "description": "Fair A/B compare of twenty builders: alternate Claude Sonnet (High) and Antigravity Gemini 4 Hydrogen (High) for 10 starts, Sonnet first.",
+      "project": "twenty",
+      "role": "worker",
+      "count": 10,
+      "roles": [
+        {
+          "agent": "claude",
+          "model": "sonnet",
+          "effort": "high",
+          "surface": "terminal"
+        },
+        {
+          "agent": "antigravity",
+          "model": "gemini-4-hydrogen",
+          "effort": "high",
+          "surface": "terminal"
+        }
+      ]
+    }
+  },
   "efforts": [
     "low",
     "medium",
