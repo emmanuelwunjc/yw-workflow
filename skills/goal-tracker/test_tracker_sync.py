@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import tracker_sync  # noqa: E402
 
+tracker_sync.gh = lambda *args: ""  # offline: a read that no case stubs finds nothing
+
 TEMPLATE = HERE / "tracker-layers.yml"
 TRACKER = 100
 # The layers of the template map file, tracker-layers.yml.
@@ -792,6 +794,283 @@ def test_skill_explains_exempt_labels_and_multi_tracker_warning():
     text = " ".join((HERE / "SKILL.md").read_text(encoding="utf-8").split())
     assert "exempt:" in text and "--counts" in text and "--order" in text, text
     assert "another tracker" in text.lower() or "two tracker" in text.lower(), text
+
+
+# Closed-work layers: GitHub caps a parent at 100 sub-issues (#626, from twenty PR 2944).
+# The real main() runs against a fake GitHub that refuses a 101st sub-issue.
+
+LIMIT, TOP, LAYER, LABEL = 100, 1, 2, "slice:x"
+CLOSED_MAP = f'tracker: {TOP}\nbody: none\nlayers:\n  "{LABEL}": "Layer: X"\n'
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.issues, self.kids, self.writes = {}, {}, []
+
+    def add(self, number, title, state="closed", labels=(), parent=None):
+        self.issues[number] = {"number": number, "id": number * 10, "title": title,
+                               "state": state, "labels": list(labels), "body": ""}
+        if parent:
+            self.kids.setdefault(parent, []).append(number)
+
+    def parent(self, number):
+        return next((p for p, kids in self.kids.items() if number in kids), None)
+
+    def node(self, number):
+        return dict(self.issues[number], subs=len(self.kids.get(number, [])))
+
+    def __call__(self, *args):
+        if args[0] == "--paginate":
+            path = args[1]
+            if "/sub_issues" in path:
+                number = int(path.split("/issues/")[1].split("/")[0])
+                found = self.kids.get(number, [])
+            else:
+                label = path.split("labels=")[1].split("&")[0] if "labels=" in path else None
+                found = [n for n, i in self.issues.items()
+                         if (label in i["labels"] if label else i["state"] == "open")]
+            return "\n".join(json.dumps(self.node(n)) for n in found)
+        if args[0] != "-X":
+            if "/labels/" in args[0]:
+                return "A part"
+            return json.dumps(self.node(int(args[0].rsplit("/", 1)[1])))
+        method, path = args[1], args[2].split("/", 3)[3]
+        fields = dict(pair.split("=", 1) for pair in args[4::2])
+        self.writes.append((method, path, fields))
+        if method == "POST" and path == "issues":
+            number = max(self.issues) + 1
+            self.add(number, fields["title"], "open")
+            return json.dumps(self.node(number))
+        number = int(path.split("/")[1])
+        if method == "PATCH":
+            self.issues[number].update(fields)
+        elif path.endswith("/sub_issues"):
+            child = int(fields["sub_issue_id"]) // 10
+            if child not in self.kids.get(number, []):
+                if len(self.kids.get(number, [])) >= LIMIT:
+                    raise RuntimeError("Parent cannot have more than 100 sub-issues (HTTP 422)")
+                if self.parent(child):
+                    self.kids[self.parent(child)].remove(child)
+                self.kids.setdefault(number, []).append(child)
+        return "{}"
+
+    def titled(self, title):
+        return next(n for n, i in self.issues.items() if i["title"] == title)
+
+
+def run_fake(fake, *argv, code=0, map_text=CLOSED_MAP):
+    """main() against the fake. Returns its output."""
+    saved = tracker_sync.gh, os.environ.get("GITHUB_REPOSITORY")
+    tracker_sync.gh, fake.writes = fake, []
+    os.environ["GITHUB_REPOSITORY"] = "o/r"
+    out = io.StringIO()
+    sys.argv, old_argv = ["tracker_sync.py", *argv, "--config", map_file(map_text)], sys.argv
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            got = tracker_sync.main()
+    finally:
+        tracker_sync.gh, sys.argv = saved[0], old_argv
+        if saved[1] is None:
+            del os.environ["GITHUB_REPOSITORY"]
+        else:
+            os.environ["GITHUB_REPOSITORY"] = saved[1]
+    assert got == code, (got, out.getvalue()[-600:])
+    assert all(len(kids) <= LIMIT for kids in fake.kids.values())
+    return out.getvalue()
+
+
+def tracker_with_layer():
+    fake = FakeGitHub()
+    fake.add(TOP, "Tracker", "open")
+    fake.add(LAYER, "Layer: X", "open", [LABEL], TOP)
+    return fake
+
+
+def parts_of(fake):
+    return [n for n, i in fake.issues.items() if i["title"].startswith("Closed work of")]
+
+
+def parts_are_linked(fake):
+    return parts_of(fake) and all(fake.parent(n) == TOP for n in parts_of(fake))
+
+
+def full_tracker(other_state):
+    """A tracker with 100 sub-issues: a full closed layer and 99 other issues."""
+    fake = tracker_with_layer()
+    for n in range(100, 200):
+        fake.add(n, f"t{n}", labels=[LABEL], parent=LAYER)
+    for n in range(4000, 4099):
+        fake.add(n, f"other{n}", other_state, parent=TOP)
+    fake.add(500, "new P2", "open", ["P2", LABEL])
+    return fake
+
+
+def test_full_tracker_frees_a_slot_before_the_part_is_linked():
+    fake = full_tracker("closed")
+    run_fake(fake, "--sync")
+    assert parts_are_linked(fake) and fake.parent(500) == LAYER
+    fake = full_tracker("open")  # one closed issue: that one makes room for the part
+    fake.issues[4000]["state"] = "closed"
+    run_fake(fake, "--sync")
+    assert parts_are_linked(fake)
+
+
+def test_a_part_whose_link_failed_is_linked_by_the_next_run():
+    class RefusesOneLink(FakeGitHub):
+        refused = False
+
+        def __call__(self, *args):
+            if not self.refused and args[:2] == ("-X", "POST") and args[2].endswith(
+                    f"issues/{TOP}/sub_issues"):
+                self.refused = True
+                raise RuntimeError("HTTP 403")
+            return super().__call__(*args)
+
+    fake = tracker_with_layer()
+    fake.__class__ = RefusesOneLink
+    for n in range(4000, 4099):
+        fake.add(n, f"other{n}", "closed" if n == 4000 else "open", parent=TOP)
+    run_fake(fake, "--sync", code=1)
+    assert fake.refused and fake.kids[parts_of(fake)[0]] == [4000]
+    run_fake(fake, "--sync")
+    assert [fake.parent(n) for n in parts_of(fake)] == [TOP], "no part stays unlinked"
+
+
+def test_a_part_made_in_the_run_counts_against_the_tracker():
+    for held, arrivals in ((100, 1), (99, 2)):
+        fake = tracker_with_layer()
+        for n in range(4000, 4000 + held - 1):
+            fake.add(n, f"other{n}", "closed" if n == 4000 else "open", parent=TOP)
+        for n in range(700, 700 + arrivals):  # no slice: label, so each goes to the tracker
+            fake.add(n, f"unlabeled{n}", "open", parent=LAYER)
+        run_fake(fake, "--sync")
+
+
+def test_an_unlinked_part_is_used_again():
+    fake = full_tracker("open")
+    fake.issues[4000]["state"] = "closed"
+    fake.add(900, f"Closed work of #{TOP}", "open")
+    run_fake(fake, "--sync")
+    assert parts_of(fake) == [900] and fake.parent(900) == TOP
+    fake = tracker_with_layer()
+    for n in range(100, 200):
+        fake.add(n, f"t{n}", labels=[LABEL], parent=LAYER)
+    fake.add(900, f"Closed work of #{TOP}", "open")
+    run_fake(fake, "--sync")
+    assert parts_of(fake) == [900] and fake.parent(900) == TOP and fake.kids[900]
+
+
+def test_a_planned_move_frees_no_slot_yet_and_no_extra_leaf_moves():
+    for room, leaves, left in ((1, 5, 96), (3, 20, tracker_sync.KEEP)):
+        fake = tracker_with_layer()
+        fake.add(900, f"Closed work of #{TOP}", parent=TOP)
+        for n in range(1000, 1000 + LIMIT - room):
+            fake.add(n, f"old{n}", parent=900)
+        for n in range(4000, 4098):
+            fake.add(n, f"other{n}", "closed" if n < 4000 + leaves else "open", parent=TOP)
+        for _ in range(3):
+            run_fake(fake, "--sync")
+        assert [fake.parent(n) for n in parts_of(fake)] == [TOP, TOP]
+        assert len(fake.kids[TOP]) == left, (len(fake.kids[TOP]), left)
+
+
+def test_a_full_tracker_with_nothing_to_free_makes_no_part():
+    fake = full_tracker("open")
+    for _ in range(2):
+        out = run_fake(fake, "--sync")
+        assert "#500 not moved" in out, out[-600:]
+    assert not parts_of(fake), "no part without a slot for it"
+
+
+def test_a_closed_empty_layer_never_moves_into_closed_work():
+    # e.g. every ticket left it as P3. It is the one closed leaf of a full tracker.
+    fake = tracker_with_layer()
+    fake.issues[LAYER]["state"] = "closed"
+    for n in range(4000, 4099):
+        fake.add(n, f"other{n}", "open", parent=TOP)
+    run_fake(fake, "--sync")
+    assert fake.parent(LAYER) == TOP, "a layer stays a child of the tracker"
+
+
+def test_closed_work_moves_out_of_a_full_layer():
+    fake = tracker_with_layer()
+    open_work = list(range(100, 105))
+    for n in range(100, 200):  # a full layer: 5 open, 95 closed
+        fake.add(n, f"t{n}", "open" if n in open_work else "closed", [LABEL], LAYER)
+    holder = 105  # closed, with an open sub-issue: its subtree stays where it is
+    fake.add(5000, "open child", "open", parent=holder)
+    fake.add(500, "new P2", "open", ["P2", LABEL])
+    backlog = range(3000, 3400)  # closed and never linked, e.g. while the sync failed
+    for n in backlog:
+        fake.add(n, f"backlog{n}", labels=[LABEL])
+
+    out = run_fake(fake, "--sync")
+    assert "closed tickets left where they are" in out, out[-600:]
+    assert fake.parent(holder) == LAYER, "an issue with sub-issues never moves"
+    first = fake.titled(f"Closed work of #{TOP}")
+    assert fake.parent(first) == TOP and fake.issues[first]["state"] == "closed"
+    assert fake.parent(500) == LAYER, "the new open P2 issue gets its link"
+    assert all(fake.parent(n) == LAYER for n in open_work), "open work stays"
+    assert len(fake.kids[LAYER]) == tracker_sync.KEEP
+    assert all(fake.issues[n]["state"] == "closed" for n in fake.kids[first])
+    assert not [n for n in backlog if fake.parent(n)], "a full layer takes no closed backlog"
+    assert len(fake.writes) < 20, f"{len(fake.writes)} writes would hit GitHub's rate limit"
+    assert not [w for w in fake.writes if "body" in w[2] and w[0] == "PATCH"], "body: none"
+
+    # --counts still holds the moved tickets: 95 closed under the layer and its part.
+    assert run_fake(fake, "--counts") == "Layer: X: 95 of 101 closed\n"
+    run_fake(fake, "--sync")
+    assert not fake.writes, f"a second run changes nothing: {fake.writes}"
+
+    moved = fake.kids[first][0]
+    fake.issues[moved]["state"] = "open"
+    run_fake(fake, "--sync")
+    assert fake.parent(moved) == LAYER, "a reopened ticket goes back to its layer"
+
+    for n in range(1000, 1000 + LIMIT - len(fake.kids[first])):  # fill the first part
+        fake.add(n, f"old{n}", parent=first)
+    for n in range(600, 610):
+        fake.add(n, f"new{n}", "open", [LABEL])
+    run_fake(fake, "--sync")
+    second = fake.titled(f"Closed work of #{TOP} (2)")
+    assert fake.parent(second) == TOP and fake.kids[second]
+    assert all(fake.parent(n) == LAYER for n in range(600, 610))
+
+    # Open work alone fills the layer: the sync warns and passes, and moves no open ticket.
+    for n in range(2000, 2100):
+        fake.add(n, f"open{n}", "open", [LABEL])
+    run_fake(fake, "--sync")
+    assert len(fake.kids[LAYER]) == LIMIT
+    assert all(fake.parent(n) == LAYER for n in open_work)
+
+
+def test_p3_and_exempt_issues_never_move_into_closed_work():
+    fake = tracker_with_layer()
+    for n in range(100, 200):
+        labels = [LABEL, "P3"] if n < 103 else [LABEL, "keep"] if n < 106 else [LABEL]
+        fake.add(n, f"t{n}", labels=labels, parent=LAYER)
+    # No --apply: the P3 tickets stay in the layer, so the run exits 1.
+    run_fake(fake, "--sync", code=1, map_text=CLOSED_MAP + 'exempt:\n  - "keep"\n')
+    assert parts_are_linked(fake)
+    assert all(fake.parent(n) == LAYER for n in range(100, 106))
+
+
+def test_a_part_is_not_listed_as_unlabeled():
+    parts = [issue(1, [], title=f"Closed work of #{TRACKER}"),
+             issue(2, [], title=f"Closed work of #{TRACKER} (2)")]
+    assert tracker_sync.unlabeled(parts, TRACKER, CONFIG, ()) == []
+
+
+def test_migrate_counts_the_layers_it_links_on_an_almost_full_tracker():
+    # 99 sub-issues, then --migrate links a new layer. The part that the full
+    # layer needs must see 100 and free a slot first (twenty #2977, note N2).
+    fake = tracker_with_layer()
+    for n in range(100, 200):
+        fake.add(n, f"t{n}", labels=[LABEL], parent=LAYER)
+    for n in range(4000, 4098):
+        fake.add(n, f"other{n}", "closed" if n == 4000 else "open", parent=TOP)
+    run_fake(fake, "--migrate", map_text=CLOSED_MAP + '  "slice:y": "Layer: Y"\n')
+    assert parts_are_linked(fake) and fake.parent(fake.titled("Layer: Y")) == TOP
 
 
 failed = []

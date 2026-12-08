@@ -29,16 +29,21 @@ events: opened, labeled, unlabeled, closed and reopened. Each run:
     exits 1, so text nobody moved to docs/tracker.md is never cut. The moves
     above, the warnings and the list below still happen.
 
+  - moves closed sub-issues out of a layer or tracker that would pass 90, into
+    "Closed work of #<tracker>", then "(2)" (tracker_closed.py). GitHub caps a
+    parent at 100. A reopened ticket goes back to its layer.
+
 --order prints the open tickets in start order, one per line, and writes
 nothing: layer order of the map file, then sub-issue order in each layer.
 --counts prints "<layer title>: <closed> of <total> closed", one line per
-layer, and writes nothing. Both read the layer issues, never the body.
+layer, and writes nothing. Both read the layer issues and the closed-work
+parts, never the body.
   Layer issues (known by title) and the tracker itself are never moved.
   Before the migration (no layers under the tracker) it does nothing.
 
 Then it lists each open issue of the repo that no tracker can see, one line
 each: "#N has no slice: label (title)". It skips an issue with any slice:
-label, the tracker, a layer (by title), and an issue with an exempt label:
+label, the tracker, a layer or closed-work part (by title), and an issue with an exempt label:
 tracker, or a label in the exempt: list of the map file. The list is a
 warning and the exit code stays 0. With --strict the exit code is 1 while the
 list has a line, so a CI step or a weekly check fails on it.
@@ -81,6 +86,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tracker_closed  # noqa: E402  room under GitHub's sub-issue cap (#626)
 import tracker_p3  # noqa: E402  no P3 work under a tracker
 import tracker_progress  # noqa: E402  the progress bars of the body (#379)
 
@@ -98,6 +104,7 @@ ACCEPTED = ('Write tracker: <number of the top issue>, then layers:, then each l
             '"slice:<part>": "<title>" in double quotes, indented two spaces. '
             'An optional body: none line stops body writes. An optional exempt: line takes - "<label>" lines, indented two spaces.')
 SLICE = "slice:"
+LIMIT, KEEP = tracker_closed.LIMIT, tracker_closed.KEEP
 DEFAULT_EXEMPT = tracker_progress.DEFAULT_EXEMPT
 
 
@@ -223,30 +230,35 @@ def add_call(parent, issue_id):
 
 
 def sync_plan(issues, children, layers, layer_states, tracker, config,
-              exempt=(), other_slices=()):
+              exempt=(), other_slices=(), new_part=None):
     """Return (API calls, warning lines) that put the tracker in order.
 
     issues: every issue with a slice: label (number, id, state, title, labels).
     children: {layer or tracker number: [its sub-issues]}.
     layers: {slice label: layer number}. layer_states: {layer number: state}.
     """
-    calls, warnings = [], []
+    moves, warnings = [], []
+    parts = sorted(k["number"] for k in children.get(tracker, [])
+                   if tracker_closed.is_part(k["title"], tracker))
+    archived = {kid["number"] for part in parts for kid in children[part]}
     parent_of = {kid["number"]: p for p, kids in children.items() for kid in kids}
-    members = {layer: {kid["number"]: kid["state"] for kid in children[layer]
-                       if not tracker_progress.exempt_labels(kid.get("labels", ()), exempt)
-                       and not tracker_p3.is_p3(kid)}
-               for layer in layers.values()}
+
+    def counted(kid):
+        return (not tracker_progress.exempt_labels(kid.get("labels", ()), exempt)
+                and not tracker_p3.is_p3(kid))
+
+    members = {layer: {kid["number"]: kid["state"] for kid in children[layer] if counted(kid)}
+               for layer in [*layers.values(), *parts]}
     labeled = {i["number"] for i in issues}
 
     def move(item, target):
-        calls.append(add_call(target, item["id"]))
-        members.get(parent_of.get(item["number"]), {}).pop(item["number"], None)
-        if target in members:
-            members[target][item["number"]] = item["state"]
+        moves.append((item, target))
 
     for item in issues:
         number = item["number"]
         if number == tracker or item["title"] in config.values():  # layers are found by title
+            continue
+        if number in archived and item["state"] == "closed":  # closed work stays put
             continue
         if tracker_p3.is_p3(item):  # never added; enforce() takes out one that is in
             if item["state"] == "open" and number not in parent_of and slices_of(item["labels"]):
@@ -283,18 +295,33 @@ def sync_plan(issues, children, layers, layer_states, tracker, config,
                     if unmapped(kid):
                         warnings.append(unmapped(kid))
     for kid in children.get(tracker, []):
-        if (kid["number"] not in labeled and kid["number"] not in layers.values()
+        if (kid["number"] not in labeled and kid["number"] not in [*layers.values(), *parts]
                 and not tracker_p3.is_p3(kid)):
             warn = tracker_progress.skip_warning(kid, exempt, other_slices)
             warnings.append(warn or unmapped(kid) or
                             f"#{kid['number']} under #{tracker} has no slice: label "
                             f"(give it one: --label {kid['number']}=slice:<part>)")
 
+    def stays(kid):  # never moved into closed work
+        return tracker_p3.is_p3(kid) or tracker_progress.skip_warning(kid, exempt, other_slices)
+
+    archive, moves, full = tracker_closed.make_room(
+        moves, children, layers, parts, tracker, new_part, stays)
+    warnings += full
+    calls = []
+    for item, target, *done in archive + moves:  # closed work leaves first, to free the room
+        if not done:
+            calls.append(add_call(target, item["id"]))
+        members.get(parent_of.get(item["number"]), {}).pop(item["number"], None)
+        if target in members or any(entry[1] == target for entry in archive):
+            if counted(item):
+                members.setdefault(target, {})[item["number"]] = item["state"]
+
     for layer, states in members.items():
         if not states:  # no ticket was finished, e.g. each one went to P3
             continue
         want = "closed" if all(s == "closed" for s in states.values()) else "open"
-        if want != layer_states[layer]:
+        if want != layer_states.get(layer, "open"):  # a new part starts open
             calls.append(("PATCH", f"issues/{layer}", {"state": want}))
     return calls, warnings
 
@@ -303,11 +330,12 @@ def unlabeled(open_issues, tracker, config, exempt):
     """Return one line per open issue that no tracker can see.
 
     Skipped: a P3 issue (it belongs to no tracker), an issue with any slice:
-    label, the tracker, a layer (by title), and an issue with a label in
+    label, the tracker, a layer or closed-work part (by title), and an issue with a label in
     DEFAULT_EXEMPT or exempt. Case is ignored.
     """
     return [f"#{i['number']} has no slice: label ({i['title']})" for i in open_issues
             if i["number"] != tracker and i["title"] not in config.values()
+            and not tracker_closed.is_part(i["title"], tracker)
             and not slices_of(i["labels"]) and not tracker_p3.is_p3(i)
             and not tracker_progress.exempt_labels(i["labels"], exempt)]
 
@@ -339,7 +367,8 @@ def run(repo, call, dry_run, note=""):
     return json.loads(gh(*args) or "{}")
 
 
-ROW = ".[] | select(.pull_request == null) | {number, id, state, title, labels: [.labels[].name]}"
+ROW = (".[] | select(.pull_request == null) | {number, id, state, title, "
+       "labels: [.labels[].name], subs: (.sub_issues_summary.total // 0)}")
 
 
 def rows(path):
@@ -371,17 +400,60 @@ def layer_groups(repo, tracker, layers, config, exempt=()):
     return json.loads(gh(f"repos/{repo}/issues/{tracker}"))["body"] or "", groups
 
 
+def add_closed_work(repo, tracker, tracker_kids, groups, config, exempt):
+    """Put each ticket of a closed-work part back in the group of its slice: label."""
+    archived = [kid for part in tracker_kids if tracker_closed.is_part(part["title"], tracker)
+                for kid in children_of(repo, part["number"])]
+    for label, title in config.items():
+        mine = [k for k in archived if slices_of(k["labels"]) == [label]]
+        for found in (g for g in groups if g["title"] == title):
+            found["tickets"] += tracker_progress.group(title, mine, exempt)["tickets"]
+    return groups
+
+
+def link_lost_parts(repo, tracker, tracker_kids, dry_run):
+    """Link each open part that a failed run left unlinked. Returns the tracker's sub-issues."""
+    linked = {k["number"] for k in tracker_kids}
+    for item in rows(f"repos/{repo}/issues?state=open&per_page=100"):
+        if (tracker_closed.is_part(item["title"], tracker) and item["number"] not in linked
+                and len(tracker_kids) < LIMIT):
+            run(repo, add_call(tracker, item["id"]), dry_run, f"  # links #{item['number']}")
+            tracker_kids = [*tracker_kids, item]
+    return tracker_kids
+
+
+def part_maker(repo, tracker, dry_run):
+    """The new_part() of tracker_closed.make_room: make, or use again, one part and link it."""
+    def new_part(part, first):
+        title = tracker_closed.title(tracker, part)
+        # A run that failed before the link left it open and unlinked: use that one.
+        made = one_per_title(rows(f"repos/{repo}/issues?state=open&per_page=100"), title)
+        body = (f"Closed tickets of #{tracker}. GitHub lets a parent hold {LIMIT} sub-issues, "
+                "so tools/tracker_sync.py moves closed ones here. Nobody edits this list by hand.")
+        held = len(children_of(repo, made["number"])) if made else 0
+        made = made or run(repo, ("POST", "issues", {"title": title, "body": body}), dry_run)
+        number = made.get("number", f"<new {title}>")
+        if first:
+            run(repo, add_call(number, first["id"]), dry_run, f"  # moves #{first['number']}")
+        run(repo, add_call(tracker, made.get("id", f"<id of new {title}>")), dry_run)
+        return number, held
+    return new_part
+
+
 def sync(repo, config, tracker, layers, tracker_kids, issues, dry_run,
          new=(), write_body=True, exempt=(), other_slices=()):
     """Run the plan. Returns the refusal message when the body was not written, else ""."""
+    tracker_kids = link_lost_parts(repo, tracker, tracker_kids, dry_run)
     # A layer is a child of the tracker, an orphan the migration found among the
     # labeled issues, or new. tracker_kids is read before the orphans are linked.
     states = {k["number"]: k["state"] for k in [*issues, *tracker_kids]}
     states.update({layer: "open" for layer in new})
-    children = {layer: children_of(repo, layer) for layer in layers.values()}
+    parts = [k["number"] for k in tracker_kids if tracker_closed.is_part(k["title"], tracker)]
+    states.update({k["number"]: k["state"] for k in tracker_kids if k["number"] in parts})
+    children = {layer: children_of(repo, layer) for layer in [*layers.values(), *parts]}
     children[tracker] = tracker_kids
-    calls, warnings = sync_plan(
-        issues, children, layers, states, tracker, config, exempt, other_slices)
+    calls, warnings = sync_plan(issues, children, layers, states, tracker, config, exempt,
+                                other_slices, part_maker(repo, tracker, dry_run))
     number_of = {i["id"]: i["number"] for kids in [issues, *children.values()] for i in kids}
     for call in calls:
         moved = call[2].get("sub_issue_id")
@@ -413,6 +485,7 @@ def migrate(repo, config, tracker, extra, dry_run, write_body=True, exempt=(), o
     layers, calls, create = plan_layers(config, tracker_kids, issues, tracker)
     for call in calls:
         run(repo, call, dry_run, "  # links a layer made by a crashed run")
+    linked = [i for i in issues if i["number"] in layers.values() and i["number"] not in by_number]
     for label in create:
         what = gh(f"repos/{repo}/labels/{label}", "--jq", ".description").strip()
         body = (f"{what}. Every issue labeled `{label}` is a sub-issue here. "
@@ -421,11 +494,13 @@ def migrate(repo, config, tracker, extra, dry_run, write_body=True, exempt=(), o
                                              "labels": [label]}), dry_run)
         layers[label] = made.get("number", f"<new {config[label]}>")
         run(repo, add_call(tracker, made.get("id", f"<id of new {config[label]}>")), dry_run)
+        linked.append({"number": layers[label], "id": made.get("id"), "state": "open",
+                       "title": config[label], "labels": [label]})
     for number, label in extra.items():
         run(repo, ("POST", f"issues/{number}/labels", {"labels": [label]}), dry_run)
         issues.append(dict(by_number[number], labels=by_number[number]["labels"] + [label]))
     new = [layers[label] for label in create]
-    return sync(repo, config, tracker, layers, tracker_kids, issues, dry_run,
+    return sync(repo, config, tracker, layers, tracker_kids + linked, issues, dry_run,
                 new, write_body, exempt, other_slices)
 
 
@@ -503,6 +578,7 @@ def main():
         if args.order or args.counts:
             groups = (layer_groups(repo, tracker, layers, config, exempt) if exempt
                       else layer_groups(repo, tracker, layers, config))[1]
+            groups = add_closed_work(repo, tracker, tracker_kids, groups, config, exempt)
             if args.counts:
                 print("\n".join(f"{t}: {d} of {n} closed" for t, d, n in tracker_progress.counts(groups)))
             else:
