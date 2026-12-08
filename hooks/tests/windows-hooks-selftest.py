@@ -135,6 +135,17 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw_tmp:
     expect("broken jq, status", False, "git-safety-guard.sh", "git status", repo,
            path=broken, **kw)
 
+    # A guard whose imports fail, e.g. a Unix-only module, still blocks.
+    alone = tmp / "alone"
+    alone.mkdir()
+    for name in ("model-rule.py", "hook_io.py"):
+        shutil.copy(HOOKS / name, alone / name)
+    expect("import failure, agent start", True, "model-rule.py", start, feat,
+           hooks=alone, **kw)
+    done = run("model-rule.py", "orca status", feat, hooks=alone, **kw)
+    check("model-rule.py: import failure lets other orca commands pass",
+          not blocked(done), "(exit %d)" % done.returncode)
+
     if WINDOWS:
         message = tmp / "msg.txt"
         message.write_text(footer + "\n", encoding="utf-8")
