@@ -26,7 +26,7 @@ def main():
 
     catalog = yw_models.load_catalog()
     target = catalog["failover_presets"]["claude"]
-    want = catalog["presets"][target]["roles"]["worker"]
+    want = catalog["presets"][catalog["failover_presets"]["antigravity"]]["roles"]["worker"]
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, HOME=tmp)
         state_file = Path(tmp) / ".yw-models.json"
@@ -37,25 +37,31 @@ def main():
         def state():
             return json.loads(state_file.read_text()) if state_file.exists() else {}
 
-        r = run("failover", "worker", "--dry-run")
+        # Without --quota agy, pinned antigravity worker is a no-op
+        r_noop = run("failover", "worker")
+        check("pinned worker failover without --quota agy is no-op",
+              r_noop.returncode == 0 and "nothing to change" in r_noop.stdout and not state_file.exists(),
+              r_noop.stdout + r_noop.stderr)
+
+        r = run("failover", "worker", "--quota", "agy", "--dry-run")
         check("dry-run exits 0 and writes nothing", r.returncode == 0 and not state_file.exists(), r.stderr)
         check("dry-run names the target", "[dry-run]" in r.stdout, r.stdout)
 
-        r = run("failover", "worker")
-        check("failover exits 0", r.returncode == 0, r.stderr)
-        check("override equals target preset spec", state().get("overrides", {}).get("worker") == want, str(state()))
+        r = run("failover", "worker", "--quota", "agy")
+        check("failover --quota agy exits 0", r.returncode == 0, r.stderr)
+        check("override equals claude failover spec", state().get("overrides", {}).get("worker") == want, str(state()))
         flags = run("flags", "worker").stdout.split()
-        check("flags worker now use the target agent", flags[1] == want["agent"], str(flags))
+        check("flags worker now use the failover agent", flags[1] == want["agent"], str(flags))
 
         before = state_file.read_text()
-        r = run("failover", "worker")
+        r = run("failover", "worker", "--quota", "agy")
         check("second run is idempotent", r.returncode == 0 and state_file.read_text() == before, r.stdout + r.stderr)
         check("second run reports nothing to change", "nothing to change" in r.stdout, r.stdout)
 
         # Other roles, preset, previous_preset and until stay untouched.
         state_file.write_text(json.dumps({"preset": "claude", "previous_preset": "claude", "until": "2099-01-01",
                                           "overrides": {"reviewer": {"effort": "low"}}}))
-        r = run("failover", "worker")
+        r = run("failover", "worker", "--quota", "agy")
         st = state()
         check("other fields untouched",
               (st["preset"], st["previous_preset"], st["until"], st["overrides"]["reviewer"])
@@ -77,43 +83,44 @@ def main():
         check("subagent failover second run is idempotent",
               "nothing to change" in run("failover", "subagent").stdout)
 
-        # agy-claude runs third-party Claude on antigravity: failover worker flips to agy-week Gemini,
-        # --quota anthropic is a no-op, and agy-3tier (gemini) is a no-op.
+        # Pinned worker on agy-claude / agy-3tier / hybrid: failover without --quota agy is a no-op;
+        # failover --quota agy flips to claude.
         state_file.write_text(json.dumps({"preset": "agy-claude"}))
         r_ac_anth = run("failover", "worker", "--quota", "anthropic")
-        check("agy-claude worker failover --quota anthropic is idempotent no-op",
+        check("pinned worker failover --quota anthropic is idempotent no-op",
               r_ac_anth.returncode == 0 and "nothing to change" in r_ac_anth.stdout
               and json.loads(state_file.read_text()) == {"preset": "agy-claude"},
               r_ac_anth.stdout + r_ac_anth.stderr)
-        r_ac = run("failover", "worker")
-        check("agy-claude worker failover flips to agy-week Gemini",
-              r_ac.returncode == 0 and state().get("overrides", {}).get("worker") == want,
-              r_ac.stdout + r_ac.stderr)
+        r_ac_none = run("failover", "worker")
+        check("pinned worker failover without --quota agy is idempotent no-op",
+              r_ac_none.returncode == 0 and "nothing to change" in r_ac_none.stdout,
+              r_ac_none.stdout + r_ac_none.stderr)
         state_file.write_text(json.dumps({"preset": "agy-3tier"}))
         r_3t = run("failover", "worker")
-        check("agy-3tier gemini worker failover is idempotent no-op",
+        check("agy-3tier gemini worker failover without --quota agy is idempotent no-op",
               r_3t.returncode == 0 and "nothing to change" in r_3t.stdout
               and json.loads(state_file.read_text()) == {"preset": "agy-3tier"},
               r_3t.stdout + r_3t.stderr)
 
-        # Direct helper checks for failover_spec / apply_failover.
+        # Direct helper checks for failover_spec / apply_failover (using --quota agy for pinned worker).
         st = {"preset": "claude", "previous_preset": "claude", "until": "2099-01-01"}
         eff = yw_models.resolve(catalog, st)
-        check("failover_spec returns target spec for claude worker", yw_models.failover_spec(catalog, eff, "worker") == want)
-        got = yw_models.apply_failover(catalog, st, "worker")
+        check("failover_spec returns claude spec for pinned worker with quota='agy'",
+              yw_models.failover_spec(catalog, eff, "worker", quota="agy") == want)
+        got = yw_models.apply_failover(catalog, st, "worker", quota="agy")
         check("apply_failover sets worker override", got == want and st["overrides"] == {"worker": want})
-        check("apply_failover second call returns None", yw_models.apply_failover(catalog, st, "worker") is None)
+        check("apply_failover second call returns None", yw_models.apply_failover(catalog, st, "worker", quota="agy") is None)
 
-        # hybrid preset + user-state role_pools failover: clears state role_pools[worker] and locks flags --seed to agy
+        # hybrid preset + stale user-state role_pools: pinned worker ignores role_pools, clears on failover --quota agy
         state_file.write_text(json.dumps({
             "preset": "hybrid",
             "role_pools": {"worker": [
                 {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "weight": 1},
             ]},
         }))
-        r_hyb_fo = run("failover", "worker")
+        r_hyb_fo = run("failover", "worker", "--quota", "agy")
         st_hyb = state()
-        check("hybrid failover exits 0 and clears state role_pools",
+        check("hybrid failover --quota agy exits 0 and clears state role_pools",
               r_hyb_fo.returncode == 0
               and "role_pools" not in st_hyb
               and st_hyb.get("overrides", {}).get("worker") == want,
@@ -126,7 +133,7 @@ def main():
               and f1.stdout.split()[1] == want["agent"],
               f0.stdout + f0.stderr)
         check("hybrid second failover is idempotent no-op",
-              "nothing to change" in run("failover", "worker").stdout)
+              "nothing to change" in run("failover", "worker", "--quota", "agy").stdout)
 
         # failover all: sets overrides for all affected roles while preserving preset, syncs CLI,
         # updates automations with explicit --agent/--model, prints bot UI steps, and reset restores preset.
@@ -177,14 +184,18 @@ def main():
         r_all = run_orca("failover", "all")
         st_all = state()
         want_all = {role: catalog["presets"][target]["roles"][role] for role in catalog["roles"]}
+        want_hyb_fo = {
+            role: catalog["presets"][target]["roles"][role]
+            for role in catalog["roles"]
+            if catalog["presets"]["hybrid"]["roles"][role]["agent"] == "claude"
+        }
         auto_spec = want_all["automation"]
         edits = [ln for ln in (orca_log.read_text().splitlines() if orca_log.exists() else [])
                  if ln.startswith("automations edit ")]
-        check("failover all exits 0 and sets overrides for all roles while keeping preset hybrid",
+        check("failover all exits 0 and sets overrides for claude roles while keeping preset hybrid",
               r_all.returncode == 0
               and st_all.get("preset") == "hybrid"
-              and "role_pools" not in st_all
-              and st_all.get("overrides") == want_all,
+              and st_all.get("overrides") == want_hyb_fo,
               str(st_all) + "\n" + r_all.stdout + r_all.stderr)
         check("failover all syncs CLI settings to agy-week cli display model",
               json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Neon (High)",
@@ -203,36 +214,49 @@ def main():
               r_rst.returncode == 0
               and state().get("preset") == "hybrid"
               and "overrides" not in state()
-              and len(yw_models.load_effective(tmp)["role_pools"]["worker"]) == 2,
+              and yw_models.load_effective(tmp)["role_pools"] == {},
               str(state()))
 
-        # --quota filtering on failover all and apply_failover_all
+        # --quota agy flips antigravity roles to claude and is idempotent
+        state_file.write_text(json.dumps({"preset": "hybrid"}))
+        r_q_agy = run_orca("failover", "all", "--quota", "agy", "--no-automations")
+        st_qagy = state()
+        want_claude_w = catalog["presets"]["claude"]["roles"]["worker"]
+        want_claude_r = catalog["presets"]["claude"]["roles"]["reviewer"]
+        check("failover all --quota agy flips hybrid worker and reviewer to claude",
+              r_q_agy.returncode == 0
+              and st_qagy.get("overrides") == {"worker": want_claude_w, "reviewer": want_claude_r},
+              str(st_qagy))
+        check("failover all --quota agy second run is idempotent no-op",
+              "nothing to change" in run_orca("failover", "all", "--quota", "agy", "--no-automations").stdout)
+
+        # --quota filtering on failover all and apply_failover_all (using subagent, which is not pinned)
         state_file.write_text(json.dumps({
             "preset": "claude",
-            "overrides": {"reviewer": {"agent": "antigravity", "model": "claude-sonnet-5-5-high", "effort": "", "surface": "terminal"}},
+            "overrides": {"subagent": {"agent": "antigravity", "model": "claude-sonnet-5-5-high", "effort": "", "surface": "terminal"}},
         }))
         r_q_anth = run_orca("failover", "all", "--quota", "anthropic", "--no-automations")
         st_qa = state()
-        check("failover all --quota anthropic flips claude roles and leaves antigravity third-party reviewer untouched",
+        check("failover all --quota anthropic flips claude roles and leaves antigravity third-party subagent untouched",
               r_q_anth.returncode == 0
-              and st_qa["overrides"]["worker"] == want_all["worker"]
-              and st_qa["overrides"]["reviewer"]["model"] == "claude-sonnet-5-5-high",
+              and st_qa["overrides"]["cli"] == want_all["cli"]
+              and st_qa["overrides"]["subagent"]["model"] == "claude-sonnet-5-5-high",
               str(st_qa))
         r_q_tp = run_orca("failover", "all", "--quota", "third-party", "--no-automations")
         st_qt = state()
-        check("failover all --quota third-party flips antigravity third-party reviewer to agy-week",
+        check("failover all --quota third-party flips antigravity third-party subagent to agy-week",
               r_q_tp.returncode == 0
-              and st_qt["overrides"]["reviewer"] == want_all["reviewer"],
+              and st_qt["overrides"]["subagent"] == want_all["subagent"],
               str(st_qt))
         check("invalid --quota fails",
               run_orca("failover", "all", "--quota", "bogus", "--no-automations").returncode != 0)
 
         st_direct = {"preset": "hybrid"}
         changed = yw_models.apply_failover_all(catalog, st_direct)
-        check("apply_failover_all returns all roles and preserves preset",
-              set(changed) == set(catalog["roles"])
+        check("apply_failover_all returns claude roles and preserves preset",
+              set(changed) == set(want_hyb_fo)
               and st_direct["preset"] == "hybrid"
-              and st_direct["overrides"] == want_all,
+              and st_direct["overrides"] == want_hyb_fo,
               str(changed))
         check("apply_failover_all second call returns empty dict",
               yw_models.apply_failover_all(catalog, st_direct) == {})

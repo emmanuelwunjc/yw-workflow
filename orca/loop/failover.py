@@ -235,7 +235,7 @@ def main(argv):
     ap.add_argument("--dispatch", default="")
     ap.add_argument("--role", choices=("auto", "worker", "reviewer"), default="auto")
     ap.add_argument("--scope", choices=("all", "role"), default="all")
-    ap.add_argument("--quota", choices=("anthropic", "third-party"), default=None)
+    ap.add_argument("--quota", choices=("anthropic", "third-party", "agy"), default=None)
     args = ap.parse_args(argv)
     if not os.environ.get("BOT_HOME"):
         raise Fail("BOT_HOME is not set")
@@ -246,13 +246,21 @@ def main(argv):
         agents = agents_of(row)
         old = _find_stopped(agents, args.term, args.dispatch)
         role = _resolve_role(args.role, wpath, row, old)
-        target = _target_spec(role, quota=args.quota)
+        quota = args.quota
+        if not quota and old.get("agentType") == "antigravity":
+            old_model = old.get("model") or ""
+            quota = "third-party" if yw_models.is_third_party({"agent": "antigravity", "model": old_model}) else "agy"
+        target = _target_spec(role, quota=quota)
         if any(_is_target_working(a, target, args.term) for a in agents):
             print("ALREADY_RELAUNCHED")
             return 0
         old_term, dispatch = args.term or old.get("address") or "", args.dispatch or old.get("dispatchId") or ""
+        from_spec = yw_models.pick_role_spec(yw_models.load_effective(), role)
+        from_str = f"{from_spec['agent']}/{from_spec['model']}"
+        to_str = f"{target['agent']}/{target['model']}"
+        reason = f"{quota or 'auto'}-quota-exhausted"
         failover_target = "all" if args.scope == "all" else role
-        quota_args = ["--quota", args.quota] if args.quota else []
+        quota_args = ["--quota", quota] if quota else []
         print(models("failover", failover_target, *quota_args, "--no-automations").strip())
         flags = [f for f in models("flags", role).split() if f]
         if not flags:
@@ -286,7 +294,9 @@ def main(argv):
         os.makedirs(os.path.dirname(log), exist_ok=True)
         with open(log, "a", encoding="utf-8") as fh:
             fh.write(f"{now:%Y-%m-%dT%H:%M:%SZ} {now.astimezone(ZoneInfo('America/New_York')):%Y-%m-%d %H:%M:%S %Z} "
-                     f"path={wpath} item={args.item or '-'} old={old_term or '-'} new={term} dispatch={did} brief={state}\n")
+                     f"path={wpath} item={args.item or '-'} old={old_term or '-'} new={term} dispatch={did} brief={state} "
+                     f"role={role} from={from_str} to={to_str} reason={reason}\n")
+        print(f"FAILOVER_REPORT: time={now:%Y-%m-%dT%H:%M:%SZ} role={role} from={from_str} to={to_str} reason={reason} path={wpath} dispatch={did} brief={state}")
         print(f"brief: {state}")
         return 0 if state == "sent" else 3
     finally:

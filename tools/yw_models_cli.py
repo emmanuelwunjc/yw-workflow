@@ -8,7 +8,7 @@ Usage:
   yw-models tier <role> <effort|-> [--no-automations] [--dry-run]
   yw-models reset [role] [--no-automations] [--dry-run]
   yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--pr <n>] [--ticket <n>] [--repo <owner/repo>] [--json]
-  yw-models failover <role|all> [--quota anthropic|third-party] [--no-automations] [--dry-run]
+  yw-models failover <role|all> [--quota anthropic|third-party|agy] [--no-automations] [--dry-run]
   yw-models trial start <name> [--project <name>] [--count <n>] [--role <role>] [--after <agent> <model> [effort] [surface]] [--dry-run]
   yw-models trial set-after <agent> <model> [effort] [surface] [--dry-run]
   yw-models trial stop [--dry-run]
@@ -478,7 +478,7 @@ def cmd_failover(args):
         arg = args[i]
         if arg == "--quota":
             if i + 1 >= len(args):
-                sys.exit("yw-models failover: --quota needs anthropic or third-party")
+                sys.exit("yw-models failover: --quota needs anthropic, third-party, or agy")
             quota, i = args[i + 1], i + 2
         elif arg.startswith("--quota="):
             quota, i = arg.split("=", 1)[1], i + 1
@@ -492,9 +492,9 @@ def cmd_failover(args):
             pos.append(arg)
             i += 1
     if len(pos) != 1:
-        sys.exit("usage: yw-models failover <role|all> [--quota anthropic|third-party] [--no-automations] [--dry-run]")
-    if quota not in (None, "anthropic", "third-party"):
-        sys.exit("invalid --quota: %s (expected anthropic or third-party)" % quota)
+        sys.exit("usage: yw-models failover <role|all> [--quota anthropic|third-party|agy] [--no-automations] [--dry-run]")
+    if quota not in (None, "anthropic", "third-party", "agy"):
+        sys.exit("invalid --quota: %s (expected anthropic, third-party, or agy)" % quota)
     with yw_models.state_lock():
         effective = yw_models.load_effective()
         role, catalog = pos[0], yw_models.load_catalog()
