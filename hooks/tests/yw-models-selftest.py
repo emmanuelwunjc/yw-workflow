@@ -538,6 +538,7 @@ def main():
               and st_tr.get("trial", {}).get("project") == "twenty"
               and st_tr.get("trial", {}).get("count") == 10
               and st_tr.get("trial", {}).get("position") == 0
+              and "after" not in st_tr.get("trial", {})
               and "worker" not in st_tr.get("overrides", {})
               and st_tr.get("overrides", {}).get("reviewer", {}).get("effort") == "high",
               r_tr_start.stdout + "\n" + str(st_tr))
@@ -646,6 +647,7 @@ def main():
             {"project": "twenty", "roles": [], "count": 10},
             {"project": "twenty", "roles": [{"agent": "claude", "model": "sonnet", "effort": "high", "surface": "terminal"}], "count": 0},
             {"project": "twenty", "roles": [{"agent": "claude", "model": "sonnet", "effort": "high", "surface": "terminal"}], "count": 10, "position": -1},
+            {"project": "twenty", "roles": [{"agent": "claude", "model": "sonnet", "effort": "high", "surface": "terminal"}], "count": 10, "after": {"agent": "claude"}},
         ):
             bad_tr_caught = False
             try:
@@ -653,6 +655,117 @@ def main():
             except ValueError:
                 bad_tr_caught = True
             check("invalid trial rejected: %r" % (bad_trial,), bad_tr_caught)
+
+        # 3g. trial --after and trial set-after: end override applied on last slot, position preserved on set-after
+        run("use", "hybrid", "--no-automations")
+        run("reset", "--no-automations")
+        r_after_dry = run("trial", "start", "builder-ab", "--count", "2", "--after", "antigravity", "gemini-4-hydrogen", "high", "--dry-run")
+        check("trial start --after --dry-run exits 0 and writes no trial",
+              r_after_dry.returncode == 0
+              and "[dry-run]" in r_after_dry.stdout
+              and "trial" not in json.loads(state_path.read_text()),
+              r_after_dry.stdout + r_after_dry.stderr)
+        r_after_start = run("trial", "start", "builder-ab", "--count", "2", "--after", "antigravity", "gemini-4-hydrogen", "high", "terminal")
+        st_after = json.loads(state_path.read_text())
+        want_after = {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal"}
+        check("trial start --after stores after spec",
+              r_after_start.returncode == 0
+              and st_after.get("trial", {}).get("after") == want_after,
+              r_after_start.stdout + r_after_start.stderr + "\n" + str(st_after))
+        r_after_status = run("trial", "status")
+        check("trial status shows after spec",
+              r_after_status.returncode == 0
+              and "after: antigravity / gemini-4-hydrogen / effort high (terminal)" in r_after_status.stdout,
+              r_after_status.stdout)
+        check("show includes trial after spec",
+              "after: antigravity / gemini-4-hydrogen / effort high (terminal, quota agy)" in run("show").stdout)
+        check("trial status --json includes after spec",
+              (json.loads(run("trial", "status", "--json").stdout) or {}).get("after") == want_after)
+        d_s1 = json.loads(run("flags", "worker", "--project", "twenty", "--seed", "0", "--json").stdout)
+        check("slot 1/2 does not write worker override yet",
+              d_s1["label"] == "trial 1/2"
+              and "worker" not in json.loads(state_path.read_text()).get("overrides", {}),
+              d_s1)
+        d_s2 = json.loads(run("flags", "worker", "--project", "twenty", "--seed", "0", "--json").stdout)
+        st_s2 = json.loads(state_path.read_text())
+        check("slot 2/2 (last slot) writes overrides[worker] = after in same locked write",
+              d_s2["label"] == "trial 2/2"
+              and d_s2["spec"] == want_after
+              and st_s2["trial"]["position"] == 2
+              and st_s2.get("overrides", {}).get("worker") == want_after,
+              (d_s2, st_s2))
+        d_post = json.loads(run("flags", "worker", "--project", "twenty", "--seed", "0", "--json").stdout)
+        d_post_bare = json.loads(run("flags", "worker", "--json").stdout)
+        check("next pick after last slot returns after override (even under hybrid --seed 0)",
+              d_post["spec"] == want_after
+              and d_post["label"] == ""
+              and d_post["source"] == "override"
+              and d_post_bare["spec"] == want_after
+              and d_post_bare["source"] == "override",
+              (d_post, d_post_bare))
+        check("trial set-after on complete trial fails",
+              run("trial", "set-after", "claude", "sonnet").returncode != 0)
+        run("trial", "stop")
+        check("trial set-after with no active trial fails",
+              run("trial", "set-after", "claude", "sonnet").returncode != 0)
+        run("reset", "--no-automations")
+
+        # trial set-after on a running trial keeps position and takes effect on last slot
+        run("use", "hybrid", "--no-automations")
+        run("trial", "start", "builder-ab", "--count", "3")
+        d_r1 = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
+        check("running trial advances to position 1 before set-after",
+              d_r1["label"] == "trial 1/3" and json.loads(state_path.read_text())["trial"]["position"] == 1)
+        r_sa_dry = run("trial", "set-after", "antigravity", "gemini-4-hydrogen", "high", "--dry-run")
+        st_sa_dry = json.loads(state_path.read_text())
+        check("trial set-after --dry-run keeps state and position untouched",
+              r_sa_dry.returncode == 0
+              and "[dry-run]" in r_sa_dry.stdout
+              and "after" not in st_sa_dry["trial"]
+              and st_sa_dry["trial"]["position"] == 1,
+              r_sa_dry.stdout + str(st_sa_dry))
+        r_sa = run("trial", "set-after", "antigravity", "gemini-4-hydrogen", "high")
+        st_sa = json.loads(state_path.read_text())
+        check("trial set-after updates running trial without touching position",
+              r_sa.returncode == 0
+              and st_sa["trial"]["position"] == 1
+              and st_sa["trial"].get("after") == want_after,
+              r_sa.stdout + r_sa.stderr + "\n" + str(st_sa))
+        check("trial status after set-after shows after spec",
+              "after: antigravity / gemini-4-hydrogen / effort high (terminal)" in run("trial", "status").stdout)
+        d_r2 = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
+        d_r3 = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
+        d_r4 = json.loads(run("flags", "worker", "--project", "twenty", "--seed", "0", "--json").stdout)
+        check("running trial finishes at 3/3 then returns after override",
+              d_r2["label"] == "trial 2/3"
+              and d_r3["label"] == "trial 3/3"
+              and json.loads(state_path.read_text()).get("overrides", {}).get("worker") == want_after
+              and d_r4["spec"] == want_after
+              and d_r4["label"] == ""
+              and d_r4["source"] == "override",
+              (d_r2, d_r3, d_r4))
+        run("trial", "stop")
+        run("reset", "--no-automations")
+
+        # Concurrent race on last slot (count=1) with --after: one gets trial 1/1, one gets after override
+        run("trial", "start", "builder-ab", "--count", "1", "--after", "antigravity", "gemini-4-hydrogen", "high", "terminal")
+        pr1 = subprocess.Popen([CLI, "flags", "worker", "--project", "twenty", "--json"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        pr2 = subprocess.Popen([CLI, "flags", "worker", "--project", "twenty", "--json"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        po1, pe1 = pr1.communicate(timeout=15)
+        po2, pe2 = pr2.communicate(timeout=15)
+        pd1, pd2 = json.loads(po1), json.loads(po2)
+        check("concurrent race on last slot gives one trial 1/1 and one after override",
+              pr1.returncode == 0 and pr2.returncode == 0
+              and sorted([pd1["label"], pd2["label"]]) == ["", "trial 1/1"]
+              and sorted([pd1["source"], pd2["source"]]) == ["override", "trial"],
+              (pd1, pd2, pe1, pe2))
+        run("trial", "stop")
+        check("trial start --after with too few args fails",
+              run("trial", "start", "builder-ab", "--after", "antigravity").returncode != 0)
+        check("trial start --after with bad effort fails",
+              run("trial", "start", "builder-ab", "--after", "antigravity", "gemini-4-hydrogen", "ultra").returncode != 0)
+        check("trial set-after with bad surface fails",
+              run("trial", "set-after", "antigravity", "gemini-4-hydrogen", "high", "web").returncode != 0)
         run("reset", "--no-automations")
 
         # 4. use claude edits only automations with agentSetup and skips ones already on bot default
