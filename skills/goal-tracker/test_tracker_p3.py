@@ -417,6 +417,40 @@ def test_apply_keeps_hand_written_text_and_other_work():  # defect 4 of #620
     assert code == 1 and "5 unlinked" in out, (code, out)
 
 
+def test_apply_keeps_a_table_header_row_that_names_p3():
+    for delimiter in ("| --- | --- |", "|:--|--:|", "--- | ---"):
+        rows = ["| #10 | Issue 10 |", delimiter, "| #3 | x |"]
+        hub = tree("\r\n".join(rows + ["| #10 | data row |"]))
+        hub.add(10, "P3")
+        code, out = run(hub, "--p3", "--apply")
+        assert hub.issues[("o/r", 1)]["body"].splitlines() == rows, (delimiter, out)
+        assert code == 1 and "Edit it by hand: | #10 | Issue 10 |" in out, (delimiter, code, out)
+
+
+def loose_ticket_with_p3_below():
+    hub = tree()
+    hub.add(4, "slice:core")  # no parent yet, so the first check cannot see below it
+    hub.add(5, "P3", parent=4)
+    return hub
+
+
+def test_migrate_fails_when_a_moved_ticket_brings_p3_in():
+    hub = loose_ticket_with_p3_below()
+    code, out = run(hub, "--migrate", "--apply")
+    assert 4 in hub.kids(2), (out, hub.subs)
+    assert code == 1 and "#5 (Issue 5)" in out.split("after the moves")[-1], (code, out)
+
+
+def test_migrate_dry_run_moves_nothing_and_still_fails_on_a_hand_edit_row():
+    hub = loose_ticket_with_p3_below()
+    code, out = run(hub, "--migrate", "--dry-run")
+    assert code == 0 and hub.writes == [] and "after the moves" not in out, (code, out)
+    hub = tree("ELI5: x\n- #10 then #3")
+    hub.add(10, "P3")
+    code, out = run(hub, "--migrate", "--dry-run", map_text="body: none\n" + MAP)
+    assert code == 1 and hub.writes == [] and "Edit it by hand: - #10 then #3" in out, (code, out)
+
+
 failed = []
 for name, test in list(globals().items()):
     if name.startswith("test_"):
