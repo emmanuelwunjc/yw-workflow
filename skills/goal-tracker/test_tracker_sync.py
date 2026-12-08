@@ -178,10 +178,11 @@ def test_last_issue_closed_closes_the_layer():
     assert calls == [state(201, "closed")], calls
 
 
-def test_layer_with_no_issues_closes():
-    # all() of an empty set is true, so an empty open layer closes at once.
-    calls, _ = sync(filler_issues(201), busy(l201=[]))
-    assert calls == [state(201, "closed")], calls
+def test_layer_with_no_issues_keeps_its_state():
+    # No ticket was finished, so nothing says the layer is done (#620).
+    for value in ("open", "closed"):
+        calls, _ = sync(filler_issues(201), busy(l201=[]), {**STATES, 201: value})
+        assert calls == [], (value, calls)
 
 
 # Finding layers
@@ -397,9 +398,9 @@ def run_main(argv, open_issues, map_text=HEAD + '  "slice:core": "Layer: Core"\n
     def rows(path):
         return open_issues if "state=open" in path else []
     saved, saved_argv = tracker_sync.rows, sys.argv
-    saved_p3 = tracker_sync.tracker_p3.enforce
+    saved_p3 = tracker_sync.tracker_p3.enforce, tracker_sync.tracker_p3.check
     tracker_sync.rows = rows
-    tracker_sync.tracker_p3.enforce = lambda *args, **kwargs: []
+    tracker_sync.tracker_p3.enforce = tracker_sync.tracker_p3.check = lambda *args, **kwargs: []
     sys.argv = ["tracker_sync.py", *argv, "--config", config_path or map_file(map_text)]
     os.environ["GITHUB_REPOSITORY"] = "o/r"
     out = io.StringIO()
@@ -408,7 +409,7 @@ def run_main(argv, open_issues, map_text=HEAD + '  "slice:core": "Layer: Core"\n
             code = tracker_sync.main()
     finally:
         tracker_sync.rows, sys.argv = saved, saved_argv
-        tracker_sync.tracker_p3.enforce = saved_p3
+        tracker_sync.tracker_p3.enforce, tracker_sync.tracker_p3.check = saved_p3
     return code, out.getvalue()
 
 

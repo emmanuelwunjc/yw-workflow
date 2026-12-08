@@ -15,10 +15,14 @@ events: opened, labeled, unlabeled, closed and reopened. Each run:
   - moves each issue with one slice: label under its layer,
   - moves an issue with no slice: label out of its layer, back under the tracker,
   - skips an issue with two or more slice: labels, with a warning line,
-  - closes each layer whose issues are all closed, and reopens it if not.
+  - closes each layer whose issues are all closed, and reopens it if not. A
+    layer with no issues left to count (P3 and exempt ones do not count) is
+    neither closed nor reopened.
   - never adds a P3 issue under the tracker (tracker_p3.py). It prints each P3
     sub-issue at any depth and each P3 body row. --apply unlinks them, reads
-    the tree back, and exits 1 if a P3 is still there.
+    the tree back, and exits 1 if a P3 is still there. A row that needs a hand
+    edit makes the run exit 1 too. After the moves it checks the tree again,
+    and exits 1 if a move brought P3 work in.
   - writes the tracker body when it differs from the ELI5 line then the goal
     line (tracker_progress.py): it cuts the bar block of older versions. It
     refuses a body with any other text, no ELI5 line or no goal line, and
@@ -287,6 +291,8 @@ def sync_plan(issues, children, layers, layer_states, tracker, config,
                             f"(give it one: --label {kid['number']}=slice:<part>)")
 
     for layer, states in members.items():
+        if not states:  # no ticket was finished, e.g. each one went to P3
+            continue
         want = "closed" if all(s == "closed" for s in states.values()) else "open"
         if want != layer_states[layer]:
             calls.append(("PATCH", f"issues/{layer}", {"state": want}))
@@ -423,6 +429,17 @@ def migrate(repo, config, tracker, extra, dry_run, write_body=True, exempt=(), o
                 new, write_body, exempt, other_slices)
 
 
+def check_after_moves(repo, tracker, layer_titles, dry_run, hand):
+    """What makes the run fail: P3 left in the final tree. A dry run moved nothing."""
+    if dry_run:
+        return hand  # enforce() printed these
+    left = tracker_p3.check(gh, repo, tracker, layer_titles)
+    if left:
+        print("\n".join(["P3 check after the moves failed, still under the tracker:", *left]),
+              file=sys.stderr)
+    return left
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sync", action="store_true", help="put the whole tracker in order")
@@ -460,9 +477,9 @@ def main():
         capture_output=True, text=True, check=True).stdout.strip()
     try:
         if args.tracker:
-            for number in args.tracker:
-                tracker_p3.enforce(gh, repo, number, apply=args.apply)
-            return 0
+            hand = [tracker_p3.enforce(gh, repo, number, apply=args.apply)
+                    for number in args.tracker]
+            return 1 if any(hand) else 0
         tracker, config, exempt, write_body = load_config(args.config)
         other_slices = other_map_slices(args.config, args.other_config)
         extra = parse_label_pairs(args.label, config)
@@ -471,15 +488,16 @@ def main():
             if item:
                 tracker_p3.refuse(item)
         if args.p3 or args.sync or args.migrate:  # first, so the sync reads the fixed tree
-            tracker_p3.enforce(gh, repo, tracker, config.values(), args.apply)
+            hand = tracker_p3.enforce(gh, repo, tracker, config.values(), args.apply)
         if args.p3:
-            return 0
+            return 1 if hand else 0
         if args.migrate:
             refused = migrate(repo, config, tracker, extra,
                               args.dry_run, write_body, exempt, other_slices)
+            left = check_after_moves(repo, tracker, config.values(), args.dry_run, hand)
             if refused:
                 print(refused, file=sys.stderr)
-            return 1 if refused else 0
+            return 1 if refused or left else 0
         tracker_kids = children_of(repo, tracker)
         layers = find_layers(tracker_kids, config)
         if args.order or args.counts:
@@ -497,6 +515,7 @@ def main():
                            write_body=write_body, exempt=exempt, other_slices=other_slices)
         else:
             print(f"#{tracker} has no layer issues yet, run --migrate first. Nothing synced.")
+        left = check_after_moves(repo, tracker, config.values(), args.dry_run, hand)
         lost = unlabeled(rows(f"repos/{repo}/issues?state=open&per_page=100"),
                          tracker, config, exempt)
     except (ValueError, RuntimeError) as err:
@@ -506,7 +525,7 @@ def main():
         print("\n".join(lost))
     if refused:
         print(refused, file=sys.stderr)
-    return 1 if refused or (lost and args.strict) else 0
+    return 1 if refused or left or (lost and args.strict) else 0
 
 
 if __name__ == "__main__":

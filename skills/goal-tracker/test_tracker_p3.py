@@ -205,11 +205,12 @@ def body_tree():
 def test_p3_body_rows_are_cut_and_other_lines_stay():
     hub = body_tree()
     code, out = run(hub, "--p3", "--apply")
-    assert code == 0 and "P3 read-back: 6 unlinked" in out, (code, out)
+    assert code == 1 and "P3 read-back: 5 unlinked" in out, (code, out)
     assert hub.issues[("o/r", 1)]["body"].split("\r\n") == [
         "ELI5: x. We left #10 out.", "| Ticket | What |", "| --- | --- |",
         "| #11 | keep, after #10 |", "- #11 keep", "- #404 no such issue",
         "3. Roundup: #10, glossary #11.",
+        "- Later: #10 and #10",  # starts with prose, so left for a hand edit
         "```", "- #10 in a code block", "```"], hub.issues[("o/r", 1)]["body"]
     assert hub.issues[("o/r", 2)]["body"] == "- #11"
     assert hub.issues[("o/r", 3)]["body"] == "- #10 blocks this"
@@ -341,6 +342,79 @@ def test_apply_is_refused_with_dry_run_or_a_read_only_command():
 
 def test_the_rule_reads_the_label_name_only():
     assert tracker_p3.is_p3({"labels": ["p3"]}) and not tracker_p3.is_p3({"labels": ["P30", "P2"]})
+
+
+def test_p3_that_comes_in_with_a_move_fails_the_run():  # defect 1 of #620
+    hub = tree()
+    hub.add(4, "slice:core", body="- #6")  # no parent yet, so the first check cannot see it
+    hub.add(5, "P3", parent=4)
+    hub.add(6, "P3")
+    code, out = run(hub, "--sync", "--apply")
+    assert 4 in hub.kids(2), (out, hub.subs)
+    assert code == 1 and "after the moves" in out, (code, out)
+    after = out.split("after the moves")[1]
+    assert "#5 (Issue 5)" in after and "body row in #4: - #6" in after, out
+    code, out = run(hub, "--sync", "--apply")  # the next run takes it out
+    assert code == 0 and hub.kids(4) == [] and hub.issues[("o/r", 4)]["body"] == "", (code, out)
+
+
+def test_a_row_left_for_a_hand_edit_is_never_a_clean_report():  # defect 2 of #620
+    for argv in (["--p3"], ["--p3", "--apply"], ["--p3", "--tracker", "1"],
+                 ["--sync", "--dry-run"], ["--sync", "--apply"]):
+        hub = tree("ELI5: x\n- #10 then #3")
+        hub.add(10, "P3")
+        code, out = run(hub, *argv, map_text="body: none\n" + MAP)
+        assert code == 1 and "Edit it by hand: - #10 then #3" in out, (argv, code, out)
+        assert "holds no P3 work" not in out and "none left" not in out, (argv, out)
+
+
+def test_a_layer_whose_tickets_all_went_to_p3_stays_open():  # defect 3 of #620
+    hub = tree()
+    hub.issues[("o/r", 3)]["labels"] = ["slice:core", "P3"]
+    for argv in (["--sync", "--dry-run"], ["--sync"], ["--sync", "--apply"], ["--sync", "--apply"]):
+        run(hub, *argv)
+        assert hub.issues[("o/r", 2)]["state"] == "open", (argv, hub.writes)
+
+
+def test_apply_keeps_hand_written_text_and_other_work():  # defect 4 of #620
+    keep = [
+        "- Owner decision: lanes stay closed. Do not reopen them until #10 ships.",
+        "",
+        "#10 stays out of the release",
+        "because sites hold old files.",
+        "",
+        "We wait.",
+        "#10 is the reason.",
+        "",
+        "- #10 waits",
+        "  for the sites.",
+        "",
+        "- #10 and PR matching#4 hold the release",
+        "- #10 after matching#5",
+        "- #10 after o/matching#4",
+        "",
+        "````",
+        "```",
+        "- #10",
+        "```",
+        "````",
+        "~~~~",
+        "~~~",
+        "- #10",
+        "~~~~",
+    ]
+    cut = ["", "- #10", "- [x] [#10](https://github.com/o/r/issues/10) done", "| #10 | row |",
+           "- r#10 short form", "- matching#6 also P3"]
+    hub = tree("\n".join(keep + cut))
+    hub.add(10, "P3")
+    hub.add(4, repo="o/matching")
+    hub.issues[("o/matching", 4)]["pull_request"] = True
+    hub.add(6, "P3", repo="o/matching")
+    real_node = hub.node
+    hub.node = lambda key: {**real_node(key), "pull_request": hub.issues[key].get("pull_request", False)}
+    code, out = run(hub, "--p3", "--apply")
+    assert hub.issues[("o/r", 1)]["body"].split("\n") == keep + [""], hub.issues[("o/r", 1)]["body"]
+    assert code == 1 and "5 unlinked" in out, (code, out)
 
 
 failed = []
