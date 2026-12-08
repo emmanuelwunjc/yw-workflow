@@ -519,6 +519,142 @@ def main():
               "role_pools" not in json.loads(hyb_state.read_text()),
               hyb_state.read_text())
 
+        # 3f. builder-ab trial: 10-start twenty-only alternation, concurrency, failover, reset, and stop
+        state_path = Path(tmp, ".yw-models.json")
+        run("use", "claude", "--no-automations")
+        run("set", "reviewer", "claude", "sonnet", "high", "--no-automations")
+        run("set", "worker", "claude", "haiku", "--no-automations")
+        r_tr_dry = run("trial", "start", "builder-ab", "--dry-run")
+        check("trial start --dry-run exits 0 and writes no trial",
+              r_tr_dry.returncode == 0
+              and "[dry-run]" in r_tr_dry.stdout
+              and "trial" not in json.loads(state_path.read_text()),
+              r_tr_dry.stdout + r_tr_dry.stderr)
+        r_tr_start = run("trial", "start", "builder-ab")
+        st_tr = json.loads(state_path.read_text())
+        check("trial start builder-ab writes state, clears worker override, keeps reviewer override",
+              r_tr_start.returncode == 0
+              and "cleared prior worker override" in r_tr_start.stdout
+              and st_tr.get("trial", {}).get("project") == "twenty"
+              and st_tr.get("trial", {}).get("count") == 10
+              and st_tr.get("trial", {}).get("position") == 0
+              and "worker" not in st_tr.get("overrides", {})
+              and st_tr.get("overrides", {}).get("reviewer", {}).get("effort") == "high",
+              r_tr_start.stdout + "\n" + str(st_tr))
+        check("show includes Trial section", "Trial:" in run("show").stdout and "0/10" in run("show").stdout)
+        check("trial status --json reports active trial",
+              json.loads(run("trial", "status", "--json").stdout).get("project") == "twenty")
+
+        # Unrelated project, bare flags without --project, and reviewer stay unchanged and consume no slot
+        r_other = run("flags", "worker", "--project", "beta", "--json")
+        r_bare = run("flags", "worker", "--json")
+        r_rev_tr = run("flags", "reviewer", "--project", "twenty", "--json")
+        d_other = json.loads(r_other.stdout)
+        d_bare = json.loads(r_bare.stdout)
+        d_rev_tr = json.loads(r_rev_tr.stdout)
+        check("other project beta unaffected and consumes no slot",
+              d_other["spec"] == {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal"}
+              and d_other["label"] == ""
+              and json.loads(state_path.read_text())["trial"]["position"] == 0,
+              d_other)
+        check("bare flags worker unaffected and consumes no slot",
+              d_bare["spec"] == {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal"}
+              and d_bare["label"] == ""
+              and json.loads(state_path.read_text())["trial"]["position"] == 0,
+              d_bare)
+        check("twenty reviewer stays claude sonnet high and consumes no slot",
+              d_rev_tr["spec"] == {"agent": "claude", "model": "sonnet", "effort": "high", "surface": "terminal"}
+              and d_rev_tr["label"] == ""
+              and json.loads(state_path.read_text())["trial"]["position"] == 0,
+              d_rev_tr)
+
+        # Two concurrent flags lookups for twenty take different slots (1/10 and 2/10)
+        p1 = subprocess.Popen([CLI, "flags", "worker", "--project", "twenty", "--json"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        p2 = subprocess.Popen([CLI, "flags", "worker", "--project", "twenty", "--json"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        o1, e1 = p1.communicate(timeout=15)
+        o2, e2 = p2.communicate(timeout=15)
+        d1, d2 = json.loads(o1), json.loads(o2)
+        labels_12 = sorted([d1["label"], d2["label"]])
+        agents_12 = sorted([d1["spec"]["agent"], d2["spec"]["agent"]])
+        check("two concurrent starts take distinct slots 1/10 and 2/10",
+              p1.returncode == 0 and p2.returncode == 0
+              and labels_12 == ["trial 1/10", "trial 2/10"]
+              and agents_12 == ["antigravity", "claude"],
+              (d1, d2, e1, e2))
+
+        # Failover during active trial: logs failover, uses agy-week worker, consumes no slot, reset resumes
+        r_fo_tr = run("failover", "worker", "--no-automations")
+        d_fo_tr = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
+        check("failover during trial uses agy-week worker, returns label failover, keeps position 2",
+              r_fo_tr.returncode == 0
+              and d_fo_tr["spec"] == {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal"}
+              and d_fo_tr["label"] == "failover"
+              and d_fo_tr["source"] == "failover"
+              and json.loads(state_path.read_text())["trial"]["position"] == 2,
+              (d_fo_tr, state_path.read_text()))
+        run("reset", "worker", "--no-automations")
+
+        # Remaining 8 slots (3/10 .. 10/10) alternate claude/sonnet/high and agy/gemini-4-hydrogen/high
+        seq_rest = []
+        for _ in range(8):
+            seq_rest.append(json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout))
+        want_seq = [
+            ("claude", "sonnet", "high", "trial 3/10"),
+            ("antigravity", "gemini-4-hydrogen", "high", "trial 4/10"),
+            ("claude", "sonnet", "high", "trial 5/10"),
+            ("antigravity", "gemini-4-hydrogen", "high", "trial 6/10"),
+            ("claude", "sonnet", "high", "trial 7/10"),
+            ("antigravity", "gemini-4-hydrogen", "high", "trial 8/10"),
+            ("claude", "sonnet", "high", "trial 9/10"),
+            ("antigravity", "gemini-4-hydrogen", "high", "trial 10/10"),
+        ]
+        got_seq = [(d["spec"]["agent"], d["spec"]["model"], d["spec"]["effort"], d["label"]) for d in seq_rest]
+        check("slots 3..10 alternate Sonnet high and Hydrogen high", got_seq == want_seq, got_seq)
+
+        # 11th start falls back to active preset (claude/sonnet/"") and position stays 10
+        d_after = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
+        check("11th start after trial finishes falls back to active preset",
+              d_after["spec"] == {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal"}
+              and d_after["label"] == ""
+              and d_after["source"] == "preset"
+              and json.loads(state_path.read_text())["trial"]["position"] == 10,
+              d_after)
+
+        # trial stop clears trial from state; invalid trials rejected
+        r_tr_stop = run("trial", "stop")
+        check("trial stop clears trial",
+              r_tr_stop.returncode == 0 and "trial" not in json.loads(state_path.read_text()),
+              r_tr_stop.stdout + state_path.read_text())
+
+        # Active failover override before trial start is kept in place and keeps winning
+        run("use", "claude", "--no-automations")
+        run("failover", "worker", "--no-automations")
+        r_tr_keep_fo = run("trial", "start", "builder-ab")
+        st_keep_fo = json.loads(state_path.read_text())
+        d_keep_fo = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
+        check("trial start keeps active failover override and failover wins",
+              r_tr_keep_fo.returncode == 0
+              and "active failover override" in r_tr_keep_fo.stdout
+              and st_keep_fo.get("overrides", {}).get("worker", {}).get("agent") == "antigravity"
+              and d_keep_fo["label"] == "failover"
+              and json.loads(state_path.read_text())["trial"]["position"] == 0,
+              (r_tr_keep_fo.stdout, st_keep_fo, d_keep_fo))
+        run("trial", "stop")
+        for bad_trial in (
+            "not-a-dict",
+            {"project": "", "roles": [{"agent": "claude", "model": "sonnet", "effort": "high", "surface": "terminal"}], "count": 10},
+            {"project": "twenty", "roles": [], "count": 10},
+            {"project": "twenty", "roles": [{"agent": "claude", "model": "sonnet", "effort": "high", "surface": "terminal"}], "count": 0},
+            {"project": "twenty", "roles": [{"agent": "claude", "model": "sonnet", "effort": "high", "surface": "terminal"}], "count": 10, "position": -1},
+        ):
+            bad_tr_caught = False
+            try:
+                yw_models.resolve(raw_cat, {"preset": "claude", "trial": bad_trial})
+            except ValueError:
+                bad_tr_caught = True
+            check("invalid trial rejected: %r" % (bad_trial,), bad_tr_caught)
+        run("reset", "--no-automations")
+
         # 4. use claude edits only automations with agentSetup and skips ones already on bot default
         log.unlink()
         rc = run("use", "claude")

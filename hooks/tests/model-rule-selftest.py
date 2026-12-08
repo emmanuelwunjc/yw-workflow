@@ -610,6 +610,23 @@ def main():
                     or "--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal" not in got_msg.stderr):
                 failures.append("hybrid, %s: got %r" % (msg_label, got_msg.stderr))
 
+        # active builder-ab trial via ~/.yw-models.json allows both trial worker specs, keeps reviewer strict
+        ywm("use", "claude", "--no-automations")
+        ywm("trial", "start", "builder-ab")
+        for tr_name, tr_want, tr_cmd in (
+            ("trial allows claude sonnet high worker", ALLOW, CREATE % ("loop-1", "--model sonnet --effort high --surface terminal")),
+            ("trial allows antigravity hydrogen high worker", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO)),
+            ("trial blocks antigravity neon worker", BLOCK, CREATE_AGY % ("loop-1", AGY)),
+            ("trial keeps reviewer claude sonnet", ALLOW, CREATE % ("review-1", OK)),
+            ("trial blocks antigravity reviewer", BLOCK, CREATE_AGY % ("review-1", AGY_HYDRO)),
+        ):
+            extra_cases += 1
+            got = run("Bash", {"command": tr_cmd})
+            if got.returncode != tr_want or "Traceback" in got.stderr or (
+                    tr_want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
+                failures.append("trial, %s: want %d got %d %s" % (tr_name, tr_want, got.returncode, got.stderr.strip()))
+        ywm("trial", "stop")
+
         # Expired until falls back to previous preset (claude)
         state_file = Path(tmp, ".yw-models.json")
         state_file.write_text(json.dumps({

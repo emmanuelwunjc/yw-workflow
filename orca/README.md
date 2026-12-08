@@ -55,7 +55,7 @@ Sweep:
 
 - [`loop/atomic-mkdir.sh`](loop/atomic-mkdir.sh): atomic lock directory creation via Python `os.mkdir`.
 - [`loop/start-guard.sh`](loop/start-guard.sh): one sweep at a time starts workers.
-- [`loop/start.sh`](loop/start.sh): starts one worker or reviewer, behind a lock per ticket or PR.
+- [`loop/start.sh`](loop/start.sh): starts one worker or reviewer, behind a lock per ticket or PR, and logs trial or failover starts to `$BOT_HOME/logs/builder-ab.log` (e.g. `~/.orca/bots/yw-workflow/logs/builder-ab.log`). Trial arms alternate strictly by start order regardless of ticket kind, so compare ticket kinds from the log afterwards.
 - [`loop/failover.py`](loop/failover.py): moves a workspace whose agent terminal stopped at a usage limit to the failover agent from `tools/yw_models.py` in place, preserving git state and task context.
 - [`loop/close_done.py`](loop/close_done.py): closes the terminal of a finished worker, soon after its `worker_done`.
 - [`loop/start-grill.sh`](loop/start-grill.sh): opens a grill on a ticket as a CLI terminal using the active preset from `tools/yw_models.py`, one per ticket, only when `--owner-approved` is passed after explicit owner go-ahead.
