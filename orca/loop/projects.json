@@ -28,6 +28,7 @@
       },
       "worker_cap": 12,
       "pr_cap": 10,
+      "review_check": true,
       "shared_files": [
         "deploy/chat-bot/Dockerfile"
       ],
