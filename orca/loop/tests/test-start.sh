@@ -495,4 +495,28 @@ echo '{"body":"Parent PR: #abc\n"}' > "$T/issue-body"
 no_start "unreadable Parent PR line" 7 "$T/spec" 600 600
 rm -f "$T/issue-body"
 
+# --over <pr>: the ticket starts over a PR that holds its files and passed review. The verdict is read again.
+rev() { echo "{\"id\":$1,\"user\":{\"login\":\"${3:-yiming-reviewer[bot]}\"},\"state\":\"COMMENTED\",\"body\":\"$2\",\"submitted_at\":\"2026-12-07T0$1:00:00Z\"}"; }
+say() { echo "You start from main. PR #$1 holds files you change and has passed review. After it merges, rebase onto main before you open your own PR."; }
+echo "[$(rev 1 PASS)]" > "$T/reviews-60.json"; echo "[$(rev 1 'BLOCK 1'),$(rev 2 PASS)]" > "$T/reviews-61.json"
+rm -rf "$T/start-args" "$T/locks"
+START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha --over 60 --over 61 7 "$T/spec" 600 600 > "$T/out" 2>>"$T/err"
+check "a PASS-holder clash starts: the brief names each PR" \
+  "$(grep -cxF "$(say 60)" "$T/start-args"):$(grep -cxF "$(say 61)" "$T/start-args")" "1:1"
+check "a PASS-holder start prints its line" "$(grep '^PASS_HOLDER' "$T/out" | tr '\n' '|')" \
+  "PASS_HOLDER: #600 over PR #60|PASS_HOLDER: #600 over PR #61|"
+rm -rf "$T/start-args" "$T/locks"
+START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 600 600 >/dev/null 2>>"$T/err"
+check "a start with no --over has no PASS-holder sentence" "$(grep -c 'has passed review' "$T/start-args")" 0
+echo "[$(rev 1 PASS),$(rev 2 'BLOCK 1')]" > "$T/reviews-62.json"
+no_start "--over: a later BLOCK after a PASS" --over 62 7 "$T/spec" 600 600
+echo "[$(rev 1 PASS someone)]" > "$T/reviews-63.json"
+no_start "--over: an untrusted-login PASS" --over 63 7 "$T/spec" 600 600
+no_start "--over: a PR in review" --over 64 7 "$T/spec" 600 600
+echo 'not json' > "$T/reviews-65.json"
+no_start "--over: a gh failure" --over 65 7 "$T/spec" 600 600
+no_start "--over: one of two PRs has no PASS" --over 60 --over 64 7 "$T/spec" 600 600
+no_start "--over: no ticket" --over 60 - "$T/spec"
+no_start "--over: not a number" --over abc 7 "$T/spec" 600 600
+
 [ $fail = 0 ] || cat "$T/err"; exit $fail

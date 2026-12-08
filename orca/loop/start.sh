@@ -1,10 +1,13 @@
 #!/bin/bash
-# usage: start.sh [--project <name>] [--pr <n>] <item-number|-> <spec-file> [<ticket> <lane> | pr-<n>]   (DRY=1: command only)
+# usage: start.sh [--project <name>] [--pr <n>] [--over <n>]... <item-number|-> <spec-file> [<ticket> <lane> | pr-<n>]   (DRY=1: command only)
 # "pr-<n>" (reviewer starts) takes locks/pr-<n>-<spec file name>, so two sweeps start one reviewer of
 #   that spec per PR. The lock stays after the start. It drops when the PR has a review newer than the
 #   lock, or the lock is 3 hours old.
 # "--pr <n>" names the PR that this worker fixes. At 4 non-PASS review rounds on it (or on the "Parent PR:"
 #   of <ticket>; --pr wins over that line), tools/yw_models.py gives the escalated model, and one line goes to escalation.log.
+# "--over <n>" (once per PR, ticket starts only) names an open PR that holds files the ticket changes and has
+#   passed review (free_tickets.py). Its latest trusted verdict is read again: no PASS, or a failed read, starts
+#   nothing. The brief tells the worker to rebase after that PR merges, and one PASS_HOLDER line is printed.
 # "-" starts the worker with no item link (reviewers), so the item gets no link mail.
 # Makes a new workspace in the project's Orca repo (orca_repo_id), outside any parent, with the active
 # role's agent, model, effort and surface from tools/yw_models.py in a terminal, starts the worker in that
@@ -27,11 +30,13 @@
 # Test: bash test-start.sh (a fake gh and orca, no network).
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 [ "$ALL_PROJECTS" = 0 ] || { echo "start.sh takes one project"; exit 2; }
-PR_FIX= POS=()
+PR_FIX= POS=() OVER=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --pr) [ $# -ge 2 ] || { echo "--pr needs a PR number" >&2; exit 2; }; PR_FIX=$2; shift 2 ;;
     --pr=*) PR_FIX=${1#*=}; shift ;;
+    --over) [ $# -ge 2 ] || { echo "--over needs a PR number" >&2; exit 2; }; OVER+=("$2"); shift 2 ;;
+    --over=*) OVER+=("${1#*=}"); shift ;;
     --) shift; POS+=("$@"); break ;;
     *) POS+=("$1"); shift ;;
   esac
@@ -43,7 +48,11 @@ if [ -n "$PR_FIX" ]; then
     echo "--pr cannot be combined with reviewer mode ($3)" >&2; exit 2
   fi
 fi
-[ -n "$2" ] || { echo "usage: start.sh [--project <name>] [--pr <n>] <item> <spec-file> [<ticket> <lane> | pr-<n>]"; exit 2; }
+for n in ${OVER[@]+"${OVER[@]}"}; do
+  case "$n" in ''|*[!0-9]*|0*) echo "--over needs a positive PR number, got: $n" >&2; exit 2 ;; esac
+  [ -n "${4:-}" ] || { echo "--over needs a ticket start: start.sh --over <pr> <item> <spec> <ticket> <lane>" >&2; exit 2; }
+done
+[ -n "$2" ] || { echo "usage: start.sh [--project <name>] [--pr <n>] [--over <n>]... <item> <spec-file> [<ticket> <lane> | pr-<n>]"; exit 2; }
 [ -s "$2" ] || { echo "spec file is missing or empty: $2 (no worker started)"; exit 2; }
 [ -z "$3" ] || [ -n "$4" ] || [[ "$3" =~ ^pr-[0-9]+$ ]] || { echo "a ticket needs its lane: start.sh <item> <spec> <ticket> <lane>"; exit 2; }
 REPO=id:$(pget orca_repo_id) || exit 2
@@ -57,6 +66,12 @@ LOCK_MIN=180
 SPEC="$(cat "$2"; sed -e "s#~/.orca/bots/<bot>#$BOT_HOME#g" "$LOOP/worker-rules.txt" ${RULES:+"$RULES"})"
 ITEM=(--item "$1"); [ "$1" = - ] && ITEM=()
 if [ -n "$DRY" ]; then echo "worker-start ${ITEM[*]} (spec $(echo "$SPEC" | wc -l) lines)"; exit 0; fi
+
+# The sweep read the verdicts a while ago: a PR may have a newer BLOCK now.
+for n in ${OVER[@]+"${OVER[@]}"}; do
+  python3 -I "$LOOP/../../tools/review_rounds.py" --repo "$R" --pr "$n" --latest-pass \
+    || { echo "PR #$n: its latest trusted verdict is not PASS, or its reviews cannot be read (no worker started)"; exit 1; }
+done
 
 . "$LOOP/atomic-mkdir.sh"
 take_lock() { # $1 = lock dir, $2 = busy label, $3 = spec file
@@ -206,6 +221,12 @@ elif [ -n "${PRN:-}" ]; then
 else
   branch="chore/loop-worker-task-branch"
 fi
+if [ ${#OVER[@]} -gt 0 ]; then
+  BASE=$(python3 -I "$LOOP/projects.py" get "$PROJECT" base 2>/dev/null) || BASE=main
+  for n in "${OVER[@]}"; do
+    SPEC="$SPEC"$'\n\n'"You start from $BASE. PR #$n holds files you change and has passed review. After it merges, rebase onto $BASE before you open your own PR."
+  done
+fi
 cr=$(orca worktree create --repo "$REPO" --name "loop-${tag:+$tag-}$(date +%s)-$$" --branch "$branch" --no-parent \
   "${ROLE_FLAGS[@]}" --json) || fail "worktree create failed, no worker started: $cr"
 read -r term wpath wbranch < <(python3 -c '
@@ -222,6 +243,7 @@ out=$(orca orchestration worker-start "${ITEM[@]}" --terminal "$term" --spec "$S
 ws=$(echo "$out" | grep -o 'workspace=[^ ]*' | sed 's/.*:://')
 [ -n "$ws" ] || fail "worker-start failed, $wpath removed, lock dropped: $out"
 echo "$out" | grep -o 'dispatchId=[^ ]*'; echo "workspace=$ws"
+for n in ${OVER[@]+"${OVER[@]}"}; do echo "PASS_HOLDER: #$TK over PR #$n"; done
 ab_log
 esc_log
 # Orca keeps a terminal it did not make, so the loop closes it itself after worker_done (close_done.py).
