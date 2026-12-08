@@ -16,5 +16,6 @@ You review a change that you did not write, in your own worktree.
    At both tiers, if the change builds or fixes code, revert the non-test part of the diff and show the new test fails.
 4. Mark every finding **blocking** (correctness, security, a broken invariant) or **nit**. A defect in text or code this branch did not change is a nit with a ticket, unless the branch makes it wrong. A wording finding blocks only when a reader who follows the sentence does the wrong thing.
 5. Report what you checked, so the reader knows what a clean result covers.
+6. A tracker never holds P3 work. A change, command or ticket plan that puts a P3 issue under a tracker (sub-issue at any depth, or body row) blocks. A nit ticket is P3, so it gets no tracker parent.
 
 Report findings and stop. The fixer changes the code.
