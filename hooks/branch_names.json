@@ -35,10 +35,6 @@
     "release-please/*",
     "gh-readonly-queue/*"
   ],
-  "repo_exceptions_comment": "TEMPORARY. Remove repo_exceptions (and its code and self-test) in the PR that finishes the twenty migration to <type>/<n>-<slug>.",
-  "repo_exceptions": {
-    "georgetown-mdi-gates4/twenty": ["ticket-[0-9]+"]
-  },
   "format_help": "<type>/<ticket>-<slug> or <type>/<slug> (type: feat|fix|docs|chore|refactor|test|perf; slug: lowercase ASCII kebab-case, 3-6 words, max 50 chars)",
   "example": "fix/2628-missing-data-line"
 }
