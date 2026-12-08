@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count non-PASS PR review rounds from trusted reviewer logins."""
+"""Read PR review verdicts from trusted reviewer logins: non-PASS round count, and latest verdict."""
 import argparse
 import json
 import re
@@ -33,10 +33,9 @@ def first_line(review):
     return (review.get("body") or "").split("\n", 1)[0].rstrip("\r")
 
 
-def count_non_pass_rounds(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
-    """Count submitted PR reviews from trusted logins starting with BLOCK or REVIEW."""
+def trusted_submitted(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
+    """Yield the submitted PR reviews of trusted logins."""
     trusted = set(trusted_logins)
-    count = 0
     for rev in reviews:
         if not isinstance(rev, dict):
             continue
@@ -49,9 +48,22 @@ def count_non_pass_rounds(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
         login = (rev.get("user") or {}).get("login")
         if login not in trusted:
             continue
-        if NON_PASS_VERDICT.match(first_line(rev)):
-            count += 1
-    return count
+        yield rev
+
+
+def count_non_pass_rounds(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
+    """Count submitted PR reviews from trusted logins starting with BLOCK or REVIEW."""
+    return sum(bool(NON_PASS_VERDICT.match(first_line(r))) for r in trusted_submitted(reviews, trusted_logins))
+
+
+def latest_verdict_is_pass(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
+    """True when the newest trusted verdict (PASS, BLOCK or REVIEW) is a COMMENTED review that says PASS."""
+    verdicts = [r for r in trusted_submitted(reviews, trusted_logins)
+                if first_line(r) == "PASS" or NON_PASS_VERDICT.match(first_line(r))]
+    if not verdicts:
+        return False
+    newest = max(verdicts, key=lambda r: (r.get("submitted_at") or "", r.get("id") or 0))
+    return first_line(newest) == "PASS" and newest.get("state") == "COMMENTED"
 
 
 def _run_gh_json(cmd, timeout=30):
@@ -122,9 +134,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", required=True, help="GitHub owner/repo")
     ap.add_argument("--pr", type=int, required=True, help="PR number to count non-PASS rounds on")
+    ap.add_argument("--latest-pass", action="store_true",
+                    help="Count nothing: exit 0 when the latest trusted verdict is PASS, else 1")
     ap.add_argument("--json", action="store_true", help="Emit JSON result")
     args = ap.parse_args(argv)
     try:
+        if args.latest_pass:
+            return 0 if latest_verdict_is_pass(fetch_pr_reviews(args.repo, args.pr)) else 1
         res = resolve_round_count(args.repo, args.pr)
     except (RoundLookupError, ValueError) as exc:
         sys.stderr.write("review_rounds: %s\n" % exc)
