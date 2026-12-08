@@ -11,6 +11,9 @@ hooks/branch_names.json (no copies in code). Checks:
   - gh issue develop --name (and blocks omitting --name without --list)
   - orca worktree create (requires --branch matching the branch format)
 
+`repo_exceptions` in the same file lets named repos keep an old form for a time.
+The repo is read from -R, --branch-repo, GH_REPO or the folder's remote URL.
+
 Known misses: branches made inside external scripts, git wrappers/aliases,
 or subprocess calls inside python3 -c / ssh. Switch: `[rules] branch_name_guard`.
 """
@@ -69,6 +72,7 @@ def build_spec(data):
         "pattern": pattern,
         "max_slug_len": int(s["max_length"]),
         "exceptions": list(data["exceptions"]),
+        "repo_exceptions": {k.lower(): v for k, v in data.get("repo_exceptions", {}).items()},
         "format_help": data["format_help"],
         "example": data["example"],
     }
@@ -85,6 +89,28 @@ def is_valid_branch(name, spec):
         return True
     m = spec["pattern"].match(name)
     return bool(m and len(m.group("slug")) <= spec["max_slug_len"])
+
+
+def _slug(repo):
+    """owner/name, lowercased, from owner/name, HOST/owner/name or a remote URL."""
+    parts = re.split(r"[/:]", (repo or "").rstrip("/").removesuffix(".git"))
+    return "/".join(parts[-2:]).lower()
+
+
+def _remote_slug(cwd, remote="origin"):
+    if re.search(r"[/:]", remote):
+        return _slug(remote)
+    res = _git_out(cwd, "config", "--get", f"remote.{remote}.url")  # raw: no insteadOf rewrite
+    return _slug(res.stdout.strip()) if res and res.returncode == 0 else ""
+
+
+def _allowed(name, spec, repo):
+    """A valid name, or one that this repo's own exception list allows. `repo` is read only then."""
+    if is_valid_branch(name, spec):
+        return True
+    if not spec["repo_exceptions"]:
+        return False
+    return any(re.fullmatch(p, name) for p in spec["repo_exceptions"].get(repo(), []))
 
 
 def format_block(reason, spec):
@@ -410,7 +436,7 @@ def _check_push(args, cwd, env_vars, spec):
         res = _git_out(cwd, "for-each-ref", "--format=%(refname:short)", "refs/heads")
         if res and res.returncode == 0:
             for b in res.stdout.splitlines():
-                if not is_valid_branch(b, spec) and not _remote_exists(cwd, rem, b, check_upstream=True):
+                if not _allowed(b, spec, lambda: _remote_slug(cwd, rem)) and not _remote_exists(cwd, rem, b, check_upstream=True):
                     return format_block(f"cannot push new branch '{b}' with no upstream on remote.", spec)
         return None
     if len(pos) <= 1:
@@ -418,7 +444,8 @@ def _check_push(args, cwd, env_vars, spec):
             return None
         rem = _expand(pos[0], env_vars) if pos else ""
         cur = _current_branch(cwd)
-        if cur and not is_valid_branch(cur, spec) and not _remote_exists(cwd, rem, cur, check_upstream=True):
+        if (cur and not _allowed(cur, spec, lambda: _remote_slug(cwd, rem or _default_remote(cwd, cur)))
+                and not _remote_exists(cwd, rem, cur, check_upstream=True)):
             return format_block(f"cannot push new branch '{cur}' with no upstream on remote.", spec)
         return None
     rem = _expand(pos[0], env_vars)
@@ -436,7 +463,7 @@ def _check_push(args, cwd, env_vars, spec):
             dst = _current_branch(cwd)
             if not dst:
                 continue
-        if not is_valid_branch(dst, spec):
+        if not _allowed(dst, spec, lambda: _remote_slug(cwd, rem)):
             if not _remote_exists(cwd, rem, dst, check_upstream=(src == dst or src == "HEAD")):
                 return format_block(f"cannot push new branch '{dst}' to remote '{rem}'.", spec)
     return None
@@ -474,12 +501,23 @@ def _check_git(args, cwd, env_vars, spec):
         return _check_push(rest, cmd_cwd, env_vars, spec)
     if target is not None:
         resolved = _expand(target, env_vars)
-        if not is_valid_branch(resolved, spec):
+        if not _allowed(resolved, spec, lambda: _remote_slug(cmd_cwd)):
             return format_block(f"branch name '{resolved}' does not conform.", spec)
     return None
 
 
-def _check_gh(args, env_vars, spec):
+def _flag(args, *names):
+    """The value of the last `--flag v` or `--flag=v` among names, else None."""
+    value = None
+    for i, a in enumerate(args):
+        if a in names and i + 1 < len(args):
+            value = args[i + 1]
+        elif a.split("=", 1)[0] in names and "=" in a:
+            value = a.split("=", 1)[1]
+    return value
+
+
+def _check_gh(args, cwd, env_vars, spec):
     pos, i = [], 0
     while i < len(args) and len(pos) < 2:
         a = args[i]
@@ -513,12 +551,14 @@ def _check_gh(args, env_vars, spec):
     if name is None:
         return format_block("gh issue develop requires --name <branch>.", spec)
     resolved = _expand(name, env_vars)
-    if not is_valid_branch(resolved, spec):
+    # The branch is made in --branch-repo, else -R, else GH_REPO, else the repo of the folder.
+    named = _flag(args, "--branch-repo") or _flag(args, "-R", "--repo") or env_vars.get("GH_REPO")
+    if not _allowed(resolved, spec, lambda: _slug(_expand(named, env_vars)) if named else _remote_slug(cwd)):
         return format_block(f"branch name '{resolved}' does not conform.", spec)
     return None
 
 
-def _check_orca(args, env_vars, spec):
+def _check_orca(args, cwd, env_vars, spec):
     if tuple(args[:2]) != ("worktree", "create"):
         return None
     rest = args[2:]
@@ -536,7 +576,15 @@ def _check_orca(args, env_vars, spec):
             spec,
         )
     resolved = _expand(branch, env_vars)
-    if not is_valid_branch(resolved, spec):
+
+    def repo():
+        # `--repo path:<dir>` or no --repo (the folder). Any other selector names a repo not known here.
+        selector = _expand(_flag(rest, "--repo") or "", env_vars)
+        if selector and not selector.startswith("path:"):
+            return ""
+        return _remote_slug(_resolve_dir(cwd, selector.removeprefix("path:")))
+
+    if not _allowed(resolved, spec, repo):
         return format_block(f"branch name '{resolved}' does not conform.", spec)
     return None
 
@@ -568,11 +616,11 @@ def check_command(command, cwd, spec, depth=0, env_vars=None):
             if err:
                 return err
         elif base == "gh":
-            err = _check_gh(args, env_vars, spec)
+            err = _check_gh(args, eff_cwd, env_vars, spec)
             if err:
                 return err
         elif base == "orca" or ORCA_VAR.match(prog):
-            err = _check_orca(args, env_vars, spec)
+            err = _check_orca(args, eff_cwd, env_vars, spec)
             if err:
                 return err
         if base in SHELLS:
