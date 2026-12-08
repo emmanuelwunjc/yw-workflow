@@ -990,31 +990,43 @@ def _skill_one_liner(skill_md):
     return ""
 
 
+def _agents_md_warning(root):
+    """Return a warning when AGENTS.md gives agy no repo rules, else None."""
+    claude_md = root / "CLAUDE.md"
+    if not ((root / ".git").exists() or claude_md.is_file()):
+        return None
+    agents_md = root / "AGENTS.md"
+    command = "cp CLAUDE.md AGENTS.md"
+    if agents_md.is_symlink():
+        problem = f"{agents_md} is a symlink, not a copy of CLAUDE.md"
+        # cp writes through a link, so remove the link first.
+        command = f"rm AGENTS.md && {command}"
+    elif not agents_md.is_file():
+        problem = f"the repo at {root} has no AGENTS.md"
+    else:
+        try:
+            text = agents_md.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return None
+        # git with core.symlinks=false writes a symlink as a file holding its target.
+        if not re.fullmatch(r"@?(\S+\.md|\S*/\S*)", text):
+            return None
+        problem = f"{agents_md} holds only a file path ({text})"
+    fix = f"In {root}, run `{command}` and commit AGENTS.md."
+    if claude_md.is_file():
+        fix += f" Until then, read {claude_md} and follow it."
+    else:
+        fix = f"Write the repo rules in {claude_md} first. " + fix
+    return f"[yw-harness] WARNING: {problem}, so agy may get no repo rules from it. {fix}"
+
+
 def _repo_bridge_messages(cwd):
-    """Build SessionStart systemMessage chunks for repo CLAUDE.md, rules, skills."""
+    """Build SessionStart chunks: AGENTS.md warning, .claude/rules, unbridged skills."""
     root = workspace_root(cwd)
     if root is None:
         return []
-    messages = []
-    claude_md = root / "CLAUDE.md"
-    agents_md = root / "AGENTS.md"
-    if claude_md.is_file():
-        try:
-            content = claude_md.read_text(encoding="utf-8")
-            stripped = content.strip()
-            same_as_agents = False
-            if agents_md.is_file():
-                try:
-                    same_as_agents = agents_md.read_text(encoding="utf-8").strip() == stripped
-                except OSError:
-                    pass
-            if stripped not in ("@AGENTS.md", "@./AGENTS.md") and not same_as_agents:
-                messages.append(
-                    f"[yw-harness] Repo instructions from {claude_md}:\n\n"
-                    + _cap_utf8(content)
-                )
-        except OSError:
-            pass
+    warning = _agents_md_warning(root)
+    messages = [warning] if warning else []
 
     claude_rules_dir = root / ".claude" / "rules"
     if claude_rules_dir.is_dir():
@@ -1137,7 +1149,7 @@ def _session_start_hook_output(script, cwd, session_id, env_extra=None,
 
 
 def session_start(data):
-    """Inject repo CLAUDE.md/rules/skills, run SessionStart hooks, check sync freshness."""
+    """Inject repo rules/skills, run SessionStart hooks, check sync freshness."""
     messages = []
     try:
         p = load_config()

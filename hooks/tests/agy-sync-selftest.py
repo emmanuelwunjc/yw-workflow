@@ -529,13 +529,42 @@ def main():
             }
         }), encoding="utf-8")
 
-        # Agy SessionStart injects CLAUDE.md, .claude/rules/r1.md, and unbridged .claude/skills index.
+        # Agy SessionStart injects .claude/rules/r1.md and the unbridged .claude/skills
+        # index, never CLAUDE.md. A repo with no AGENTS.md gets a warning.
         ss_out = run_hook(plugin_hook, "session-start", {"conversationId": "ss1", "cwd": str(demo_repo)}, env)
         joined = "\n".join(s["systemMessage"]["systemMessage"] for s in ss_out["injectSteps"])
-        assert "SENTINEL-CLAUDE-111" in joined
+        assert "SENTINEL-CLAUDE-111" not in joined, "CLAUDE.md must not be injected"
+        assert f"WARNING: the repo at {demo_repo.resolve()} has no AGENTS.md" in joined, joined
+        assert "cp CLAUDE.md AGENTS.md" in joined, joined
         assert "SENTINEL-RULE-222" in joined
         assert "demo-sk" in joined
         assert "sync drift" not in joined.lower()
+
+        # AGENTS.md that holds only a path (a symlink checked out with
+        # core.symlinks=false) warns too. A real copy is silent.
+        agents_copy = demo_repo / "AGENTS.md"
+        for cid, text, warns in (
+            ("ss1-path", "CLAUDE.md", True),
+            ("ss1-dir-path", "../shared/rules\n", True),
+            ("ss1-copy", (demo_repo / "CLAUDE.md").read_text(encoding="utf-8"), False),
+        ):
+            agents_copy.write_text(text, encoding="utf-8")
+            out = run_hook(plugin_hook, "session-start", {"conversationId": cid, "cwd": str(demo_repo)}, env)
+            got = "\n".join(s["systemMessage"]["systemMessage"] for s in out["injectSteps"])
+            assert ("holds only a file path" in got) is warns, (cid, got)
+            assert ("WARNING" in got) is warns, (cid, got)
+            assert "SENTINEL-CLAUDE-111" not in got, (cid, got)
+        agents_copy.unlink()
+
+        # A symlinked AGENTS.md warns, live or broken, and the fix removes the link
+        # first: `cp` onto a link to CLAUDE.md fails.
+        for cid, target in (("ss1-link", "CLAUDE.md"), ("ss1-dangling", "gone.md")):
+            agents_copy.symlink_to(target)
+            out = run_hook(plugin_hook, "session-start", {"conversationId": cid, "cwd": str(demo_repo)}, env)
+            got = "\n".join(s["systemMessage"]["systemMessage"] for s in out["injectSteps"])
+            assert "is a symlink" in got and "WARNING" in got, (cid, got)
+            assert "rm AGENTS.md && cp CLAUDE.md AGENTS.md" in got, (cid, got)
+            agents_copy.unlink()
 
         # Pointer CLAUDE.md (`@AGENTS.md`) is skipped on SessionStart.
         ptr_repo = home / "repos" / "ptr-app"
