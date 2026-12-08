@@ -22,6 +22,8 @@ Checks, each one because something actually broke:
      (or with no trunk to compare), it is at or ahead of the last tag, if
      there is one. `claude plugin update` keys off the version, so a stale
      one is uninstallable in place.
+  6. AGENTS.md is a plain, byte-identical copy of CLAUDE.md, so agy and Claude
+     Code read the same repo rules.
 
 This file is past the module size limit, and it stays this size on purpose.
 Every check traces to a defect that shipped, and a reviewer judged that worth
@@ -428,6 +430,16 @@ hygiene_tail = (hygiene_res.stderr or hygiene_res.stdout or "").strip().splitlin
 check("skills/orca-bot/test_memory_hygiene.py passes",
       hygiene_res.returncode == 0,
       hygiene_tail[-1] if hygiene_tail else "")
+
+# 4f. agy reads AGENTS.md and Claude Code reads CLAUDE.md. A copy, because a
+# symlink checks out as a text file holding only "CLAUDE.md" when git has
+# core.symlinks=false (seen on Windows, 2026-12-07), and git status stays clean.
+print("AGENTS.md is a copy of CLAUDE.md")
+pair = [ROOT / "CLAUDE.md", ROOT / "AGENTS.md"]
+check("AGENTS.md equals CLAUDE.md",
+      all(f.is_file() and not f.is_symlink() for f in pair)
+      and pair[0].read_bytes() == pair[1].read_bytes(),
+      "make AGENTS.md a plain copy: cp CLAUDE.md AGENTS.md")
 
 # 5. A version that never moves is a plugin that never updates: `claude plugin
 # update` keys off it, so an edited repo whose version is unchanged installs as
