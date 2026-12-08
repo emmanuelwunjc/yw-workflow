@@ -1,7 +1,7 @@
 {
-  "idle_close_hours": 2,
+  "idle_close_hours": 0.5,
   "stuck_nudge_hours": 72,
-  "orphan_idle_hours": 2,
+  "orphan_idle_hours": 0.5,
   "remove_after_days": 2,
   "max_removes_per_apply": 150,
   "failed_retry_hours": 24,
