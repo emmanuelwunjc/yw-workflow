@@ -344,6 +344,73 @@ ebig.append_entries(*({"type": "progress", "pad": pad} for _ in range(15)))
 check("pre: >TAIL_BYTES same-turn retry without delivery still has stable key",
       ebig.run_pre("orca bot new-chat")[0] is None)
 
+# Reply-first stall: the turn and command shapes of the two stuck Home Chats.
+ESC = "──── From: TERM_1 (term_1) [HIGH] (escalation) ────\nSubject: Blocked"
+for label, prompt in (
+    ("escalation mail", ESC),
+    ("orca note plus escalation", "[Orca: Item 1 is In progress.]\n" + ESC),
+    ("stop hook feedback", "Stop hook feedback:\nContext is past the limit."),
+    ("task notification", "<task-notification>\n<task-id>a1</task-id>"),
+):
+    es = Env(LIMIT + 50000, chat_age_hours=5, prompt=prompt)
+    es.handoff()
+    check("pre: no-reply turn (%s) allows new-chat" % label,
+          es.run_pre("orca bot new-chat")[0] is None)
+
+ALIAS = 'O="${ORCA_CLI_COMMAND:-orca}"; '
+PIPED = 'orca orchestration reply --id msg_1 --body "PASS" 2>&1 | tail -1'
+SENT = "Sent; Orca Cloud will post it to the Slack thread in #twenty."
+for label, cmd, res, want in (
+    ("piped reply with messageId", PIPED, "messageId=msg_9", None),
+    ("piped bot reply with Sent", 'orca bot reply --text a | tail -2', SENT, None),
+    ("$O alias", ALIAS + '$O orchestration reply --id m --body b | tail -1',
+     "messageId=msg_9", None),
+    ("quoted ${O} alias", ALIAS + '"${O}" orchestration reply --id m --body b',
+     "messageId=msg_9", None),
+    ("piped reply error", PIPED, "error: runtime_error: Message not found", "deny"),
+    ("unknown alias", '$X orchestration reply --id m --body b', "messageId=msg_9", "deny"),
+    ("proof without a reply command", 'cat log | grep reply', "messageId=msg_9", "deny"),
+):
+    es = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+    es.handoff()
+    es.add_reply_tool(cmd, result=res)
+    got = es.run_pre("orca bot new-chat")[0]
+    check("pre: %s -> %s" % (label, want or "allow"), got == want, repr(got))
+
+for label, res, want in (("messageId", "messageId=msg_9", None),
+                         ("error", "error: bad", "deny")):
+    es = Env(LIMIT + 50000, chat_age_hours=5, prompt="hi")
+    es.handoff()
+    es.append_entries(
+        {"type": "USER_INPUT", "step_index": 1, "content": "What is the plan?"},
+        {"type": "PLANNER_RESPONSE", "tool_calls": [
+            {"name": "run_command", "args": {"CommandLine": PIPED}}]},
+        {"type": "GENERIC", "content": "Command exited with code 0.\n"
+         "Command output:\n" + res})
+    got = es.run_pre("orca bot new-chat")[0]
+    check("pre: agy piped reply with %s" % label, got == want, repr(got))
+
+# One-shot override, visible in the command.
+for cmd, want in (
+    ("YW_SKIP_REPLY_GUARD=1 orca bot new-chat", None),
+    ("YW_SKIP_REPLY_GUARD=0 orca bot new-chat", "deny"),
+    ("YW_SKIP_REPLY_GUARD=1 true; orca bot new-chat", "deny"),
+    ("orca bot new-chat # YW_SKIP_REPLY_GUARD=1", "deny"),
+):
+    es = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+    es.handoff()
+    got = es.run_pre(cmd)[0]
+    check("pre: override %r" % cmd, got == want, repr(got))
+es = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+check("pre: override does not skip the handoff guard",
+      es.run_pre("YW_SKIP_REPLY_GUARD=1 orca bot new-chat")[0] == "deny")
+
+es = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+es.handoff()
+(es.home / ".claude").write_text("not a folder\n")
+check("pre: state that cannot be saved never blocks forever",
+      es.run_pre("orca bot new-chat")[0] is None)
+
 # SessionStart injection (#458).
 e = Env(10000, chat_age_hours=0)
 e.handoff(content="# Prior state\nStep 1: check PRs\n")
