@@ -8,6 +8,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import shutil
 import tempfile
 import time
 import unittest
@@ -465,6 +466,15 @@ class Start(Placement):
             self.assertEqual((code, started[-1:]), (0, ["mac"]), out)
             self.assertIn("EG377 start failed", out)
         self.assertEqual(self.ledger().count("\tstart\tEG377\tfailed\t"), 3)
+
+    def test_slow_eg377_start_gets_term_on_its_group(self):
+        self.cfg["eg377_start_timeout_seconds"] = 2
+        marker = Path(tempfile.mkdtemp()) / "term"
+        self.addCleanup(shutil.rmtree, marker.parent)
+        # A shell waits for its child before the trap, so the child must get TERM too.
+        script = f"trap 'echo x > {marker}; exit 143' TERM; sleep 30"
+        code, started, out = self.start(["bash", "-c", script, "--on", "EG377"], terminals=40)
+        self.assertEqual((code, started, marker.exists()), (0, ["mac"], True), out)
 
     def test_unmeasured_mac_tries_eg377_then_the_mac(self):
         (self.fix / "lsof_fail").write_text("")
