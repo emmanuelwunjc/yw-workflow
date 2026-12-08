@@ -627,6 +627,112 @@ def main():
                 failures.append("trial, %s: want %d got %d %s" % (tr_name, tr_want, got.returncode, got.stderr.strip()))
         ywm("trial", "stop")
 
+        # 4-round escalation proof checks (Claude Code + --agy + failover + reviewer isolation)
+        gh_esc = Path(tmp, "gh")
+        gh_esc_data = Path(tmp, "gh-esc.json")
+        gh_esc.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "data = json.load(open(os.environ['FAKE_GH_DATA']))\n"
+            "if args[:1] == ['api']:\n"
+            "    p = next((a for a in args if a.startswith('repos/')), None)\n"
+            "    if p not in data: sys.exit(1)\n"
+            "    print(json.dumps([data[p]] if '--slurp' in args else data[p]))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['issue', 'view']:\n"
+            "    k = 'issue:' + args[2]\n"
+            "    if k not in data: sys.exit(1)\n"
+            "    print(json.dumps(data[k]))\n"
+            "    sys.exit(0)\n"
+            "sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        gh_esc.chmod(0o755)
+        gh_esc_data.write_text(json.dumps({
+            "repos/o/r/pulls/43/reviews": [
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T01:00:00Z"},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z"},
+                {"state": "COMMENTED", "body": "REVIEW 0", "submitted_at": "2026-12-07T03:00:00Z"},
+            ],
+            "repos/o/r/pulls/44/reviews": [
+                {"state": "COMMENTED", "body": "BLOCK 2", "submitted_at": "2026-12-07T01:00:00Z"},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z"},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T03:00:00Z"},
+                {"state": "COMMENTED", "body": "REVIEW 0", "submitted_at": "2026-12-07T04:00:00Z"},
+            ],
+            "issue:600": {"body": "Split follow-up.\nParent PR: #44\n"},
+        }), encoding="utf-8")
+        esc_env = {"FAKE_GH_DATA": str(gh_esc_data)}
+
+        def ywm_esc(*args):
+            r = subprocess.run([sys.executable, YW_MODELS, *args], env=dict(env, **esc_env), capture_output=True, text=True)
+            if r.returncode != 0:
+                failures.append("yw-models %s failed: %s" % (" ".join(args), r.stderr or r.stdout))
+
+        def check_esc(label, want, cmd, agy=False):
+            nonlocal extra_cases
+            extra_cases += 1
+            if agy:
+                got = subprocess.run(
+                    [sys.executable, HOOK, "--agy"], env=dict(env, **esc_env), capture_output=True, text=True, cwd=tmp,
+                    input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd, "Cwd": tmp}}}),
+                )
+                deny = bool(got.stdout.strip()) and json.loads(got.stdout).get("decision") == "deny"
+                got_code = BLOCK if deny else ALLOW
+                if got.returncode != 0 or got_code != want or "Traceback" in got.stderr:
+                    failures.append("esc agy %s: want %d got %d out=%r err=%r" % (label, want, got_code, got.stdout, got.stderr))
+            else:
+                got = run("Bash", {"command": cmd}, extra_env=esc_env)
+                if got.returncode != want or "Traceback" in got.stderr or (
+                        want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
+                    failures.append("esc %s: want %d got %d %s" % (label, want, got.returncode, got.stderr.strip()))
+
+        ywm("use", "claude", "--no-automations")
+        check_esc("opus worker without proof blocked", BLOCK, CREATE % ("w-1", PLAN))
+        check_esc("opus launch without proof blocked", BLOCK, "orca agent launch --agent claude " + PLAN)
+        check_esc("round-3 PR direct --pr blocked", BLOCK, CREATE % ("w-1", PLAN) + " --pr 43 --repo o/r")
+        ywm_esc("flags", "worker", "--pr", "43", "--repo", "o/r")
+        check_esc("round-3 PR after flags still blocked", BLOCK, CREATE % ("w-1", PLAN))
+
+        ywm_esc("flags", "worker", "--pr", "44", "--repo", "o/r")
+        check_esc("reviewer opus still blocked even with worker proof", BLOCK, CREATE % ("review-1", PLAN))
+        check_esc("round-4 PR proof allows opus worker once", ALLOW, CREATE % ("w-1", PLAN))
+        check_esc("consumed proof blocks second unproved opus worker", BLOCK, CREATE % ("w-1", PLAN))
+
+        ywm_esc("flags", "worker", "--pr", "44", "--repo", "o/r")
+        check_esc("round-4 PR proof allows remote worker-start", ALLOW,
+                  "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent claude --model opus --spec x")
+        check_esc("round-4 PR direct --pr recount allows without stored proof", ALLOW,
+                  CREATE % ("w-1", PLAN) + " --pr 44 --repo o/r")
+
+        ywm_esc("flags", "worker", "--ticket", "600", "--repo", "o/r")
+        check_esc("mismatched ticket blocked against ticket-600 proof", BLOCK,
+                  CREATE % ("loop-99-1", PLAN))
+        check_esc("matching ticket-600 allowed against proof", ALLOW,
+                  CREATE % ("loop-600-1", PLAN))
+
+        # Failover blocks escalated opus even with 4-round proof or --pr 44
+        ywm_esc("flags", "worker", "--pr", "44", "--repo", "o/r")
+        ywm("failover", "worker", "--no-automations")
+        check_esc("failover blocks escalated opus even with proof", BLOCK, CREATE % ("w-1", PLAN))
+        check_esc("failover blocks escalated opus even with --pr 44", BLOCK, CREATE % ("w-1", PLAN) + " --pr 44 --repo o/r")
+        ywm("reset", "--no-automations")
+        check_esc("reset clears pre-failover escalation proof", BLOCK, CREATE % ("w-1", PLAN))
+
+        # Antigravity agy-week and agy-claude routes (via --agy and Bash)
+        ywm("use", "agy-week", "--no-automations")
+        check_esc("agy-week neon worker without proof blocked", BLOCK, CREATE_AGY % ("w-1", AGY), agy=True)
+        ywm_esc("flags", "worker", "--pr", "44", "--repo", "o/r")
+        check_esc("agy-week neon worker with 4-round proof allowed via --agy", ALLOW, CREATE_AGY % ("w-1", AGY), agy=True)
+        ywm("use", "agy-claude", "--no-automations")
+        check_esc("agy-claude opus worker without proof blocked", BLOCK, CREATE_AGY % ("w-1", AGY_CLAUDE_OPUS))
+        ywm_esc("flags", "worker", "--pr", "44", "--repo", "o/r")
+        check_esc("agy-claude opus worker with 4-round proof allowed", ALLOW, CREATE_AGY % ("w-1", AGY_CLAUDE_OPUS))
+        ywm("use", "claude", "--no-automations")
+        gh_esc.unlink()
+        gh_esc_data.unlink()
+
         # Expired until falls back to previous preset (claude)
         state_file = Path(tmp, ".yw-models.json")
         state_file.write_text(json.dumps({
