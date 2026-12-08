@@ -34,6 +34,7 @@ is a sub-issue of a tracker or of anything under it, at any depth, and none is a
 row in a tracker body or a layer body. A P3 issue stays open with its `P3`
 label and no tracker parent. Do not close it. Do not relabel it. Do not add it
 by hand, e.g. with `gh issue create --parent` or `--add-sub-issue`.
+An issue labeled `P3` and another priority too, e.g. `P1`, counts as P3.
 
 `tracker_p3.py` holds the rule, and the sync script runs it:
 
@@ -47,15 +48,13 @@ by hand, e.g. with `gh issue create --parent` or `--add-sub-issue`.
 - `--counts` and `--order` leave P3 tickets out.
 
 A row is a table line, a list item, or a line that starts with an issue
-reference. It is cut when the first issue it names is P3, and either that
-reference leads the row (e.g. `| #12 | after #5 |`) or every issue it names is
-P3. Any other row that names a P3, e.g. `- Docs: #12, then #5` with a P2 `#5`,
-is printed and left for a hand edit.
+reference. It is cut only when every issue it names is P3. A row that also names
+other work, e.g. `- #12 blocks #5` with a P2 `#5`, is printed and left for a
+hand edit.
 
-The bodies read are the tracker's and each layer's. A layer here is a direct
-sub-issue that has sub-issues, or an issue titled `Layer: ...`. An issue
-labeled `tracker` counts too. A repo with `body: none` still gets its P3 rows
-cut by `--apply`.
+The bodies read are the tracker's and that of every issue under it that has
+sub-issues, at any depth, plus each one titled `Layer: ...` or labeled
+`tracker`. A repo with `body: none` still gets its P3 rows cut by `--apply`.
 
 For a tracker with no map file, name the top issue. Dry run first:
 

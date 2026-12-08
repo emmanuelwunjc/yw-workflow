@@ -226,6 +226,49 @@ def test_a_direct_sub_issue_with_sub_issues_is_a_layer_whatever_its_title():
     assert code == 0 and hub.issues[("o/r", 4)]["body"] == "", (code, out)
 
 
+def test_a_row_that_also_names_other_work_is_never_cut_whatever_leads_it():
+    rows = ["- #12 blocks #5", "| #12 | #5 | #13 |", "- #5 then #12",
+            "- #12 see o/private#7"]  # a 404 in another repo may be work we cannot read
+    hub = tree("\n".join(rows + ["| #12 | #13 |", "- #12 fixed, no #404"]))
+    hub.add(5, "P2")
+    hub.add(12, "P3")
+    hub.add(13, "P3")
+    for flags in (["--sync", "--apply"], ["--p3", "--apply"]):
+        code, out = run(hub, *flags)
+        assert hub.issues[("o/r", 1)]["body"].split("\n") == rows, (code, out, hub.issues[("o/r", 1)])
+        for row in rows:
+            assert f"Edit it by hand: {row}" in out, (row, out)
+
+
+def test_the_body_of_every_parent_is_read_at_any_depth():
+    hub = tree()
+    hub.add(4, parent=3, body="- #10\n- keep")  # depth 3, a plain parent
+    hub.add(6, parent=4)
+    hub.add(10, "P3")
+    hub.issues[("o/r", 3)]["body"] = "- #10"     # depth 2, a plain parent
+    code, out = run(hub, "--p3", "--apply")
+    assert code == 0 and "P3 read-back: 2 unlinked" in out, (code, out)
+    assert (hub.issues[("o/r", 3)]["body"], hub.issues[("o/r", 4)]["body"]) == ("", "- keep"), out
+
+
+def test_the_body_of_a_p3_parent_and_of_what_leaves_with_it_is_not_edited():
+    hub = tree()
+    hub.add(4, "P3", parent=2, body="- #10")
+    hub.add(5, parent=4, body="- #10")
+    hub.add(6, parent=5)
+    hub.add(10, "P3")
+    code, out = run(hub, "--p3", "--apply")
+    assert code == 0 and 4 not in hub.kids(2), (code, out)
+    assert hub.issues[("o/r", 4)]["body"] == hub.issues[("o/r", 5)]["body"] == "- #10", out
+
+
+def test_p3_with_another_priority_counts_as_p3():
+    hub = tree()
+    hub.add(4, "P1", "P3", parent=2)
+    code, out = run(hub, "--p3", "--apply")
+    assert code == 0 and hub.kids(2) == [3], (code, out)
+
+
 def test_p3_label_added_later_takes_the_issue_out_on_the_next_sync():
     hub = tree()
     code, out = run(hub, "--sync", "--apply")

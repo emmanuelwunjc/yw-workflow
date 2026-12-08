@@ -9,14 +9,15 @@ that list. With apply=True it also unlinks each sub-issue, cuts each body row,
 reads the tree back, and raises RuntimeError if a P3 is still there.
 
 A row is a table line, a list item, or a line that starts with an issue
-reference. It is cut when the first issue it names is P3, and either that
-reference leads the row or every issue the row names is P3. Any other row that
-names a P3 is printed and left alone, so a row of other work is never cut.
-Fenced code is not read.
+reference. It is cut only when every issue it names is P3. A row that also
+names other work is printed for a hand edit and left alone. A reference to
+another repo that GitHub answers 404 counts as other work. Fenced code is not
+read.
 
-Bodies read: the tracker, and each issue under it that is a layer (a direct
-sub-issue with sub-issues of its own, or titled as a layer) or is labeled
-tracker. The body of a work ticket is never edited.
+Bodies read: the tracker, each issue under it that has sub-issues, at any
+depth, and each one titled as a layer or labeled tracker. A P3 issue, and what
+leaves the tree with it, is not a tracker body, so it is not edited. Nor is the
+body of a work ticket with no sub-issues.
 
 gh is a function that takes the arguments of `gh api` and returns its stdout.
 """
@@ -33,7 +34,6 @@ NODE = ("{number, id, state, title, body, labels: [.labels[].name], "
 REF = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b"
                  r"|(?<![\w&/#])([\w.-]+/[\w.-]+)?#(\d+)\b")
 ROW = re.compile(r"\s*(?:\||[-*+]\s|\d+[.)]\s)")
-LEAD = re.compile(r"\s*(?:\|\s*|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?[*_\[~]*")  # before a leading ref
 FENCE = re.compile(r"\s*(?:```|~~~)")
 
 
@@ -69,11 +69,6 @@ def rows_of(body, repo):
             yield line.rstrip("\r"), named
 
 
-def leads(line):
-    """True when the row opens with an issue reference."""
-    return bool(REF.match(line, LEAD.match(line).end()))
-
-
 def read_issue(gh, repo, number):
     """One issue, or None when GitHub has no issue of that number. Other errors raise."""
     try:
@@ -107,7 +102,7 @@ def scan(gh, repo, tracker, layer_titles=()):
     if root is None:
         raise ValueError(f"{repo}#{tracker}: no such issue, so no tree to check.")
     findings, notes, cache = [], [], {}
-    queue, seen = [(repo, root, 0)], {(repo, tracker)}
+    queue, seen = [(repo, root, False)], {(repo, tracker)}  # False: it stays in the tree
 
     def found(kind, item_repo, item, parent_repo, parent, **extra):
         findings.append({"kind": kind, "repo": item_repo, "number": item["number"],
@@ -115,12 +110,13 @@ def scan(gh, repo, tracker, layer_titles=()):
                          "parent_repo": parent_repo, "parent": parent, "tracker": tracker, **extra})
 
     while queue:
-        node_repo, node, depth = queue.pop(0)
+        node_repo, node, leaves = queue.pop(0)
         number = node["number"]
-        holds_rows = (depth == 0 or (depth == 1 and node.get("subs"))
-                      or node["title"].startswith(LAYER_PREFIX)
-                      or node["title"] in layer_titles
-                      or any(n.lower() == "tracker" for n in node["labels"]))
+        is_root = (node_repo, number) == (repo, tracker)
+        holds_rows = not leaves and (is_root or node.get("subs")
+                                     or node["title"].startswith(LAYER_PREFIX)
+                                     or node["title"] in layer_titles
+                                     or any(n.lower() == "tracker" for n in node["labels"]))
         for line, named in rows_of(node.get("body"), node_repo) if holds_rows else ():
             for key in named:
                 if key not in cache:
@@ -130,14 +126,15 @@ def scan(gh, repo, tracker, layer_titles=()):
             held = [(key, item) for key, item in real if is_p3(item)]
             if not held:
                 continue
-            key, item = held[0]
-            if key == named[0] and (leads(line) or len(held) == len(real)):
+            unread = any(cache[key] is None and key[0] != node_repo for key in named)
+            if len(held) == len(real) and not unread:
+                key, item = held[0]
                 found("body row", key[0], item, node_repo, number, line=line)
             else:
                 names = ", ".join(f"{k[0]}#{k[1]}" for k, _ in held)
                 notes.append(f"{node_repo}#{number} body: a row about other work names P3 "
                              f"{names}. Not cut. Edit it by hand: {line}")
-        if not (depth == 0 or node.get("subs")):
+        if not (is_root or node.get("subs")):
             continue
         for kid in sub_issues(gh, node_repo, number):
             kid_repo = repo_of(kid, node_repo)
@@ -148,7 +145,7 @@ def scan(gh, repo, tracker, layer_titles=()):
                                  "sub-issues. They leave the tree with it.")
             if (kid_repo, kid["number"]) not in seen:
                 seen.add((kid_repo, kid["number"]))
-                queue.append((kid_repo, kid, depth + 1))
+                queue.append((kid_repo, kid, leaves or is_p3(kid)))
     return findings, notes
 
 
