@@ -14,6 +14,9 @@ on:
 permissions:
   contents: read
   issues: write
+  # The P3 check reads each issue a body row names, and some are pull requests.
+  # Without this the read is HTTP 403 and the sync writes nothing.
+  pull-requests: read
 
 # One run at a time, so two runs cannot race on one layer. GitHub keeps only
 # the newest pending run in the group and cancels older pending ones. Each run
