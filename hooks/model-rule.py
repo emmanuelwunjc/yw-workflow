@@ -193,16 +193,22 @@ def scan(text):
     return "".join(out), bodies
 
 
-def segments(words):
-    """The simple commands: the words between two operators."""
+def _segment_ops(words):
+    """Yield (segment, trailing_operator_word) pairs for simple commands."""
     current = []
     for word in words:
         if word and set(word) <= OPERATORS:
-            yield current
+            yield current, word
             current = []
         else:
             current.append(word)
-    yield current
+    yield current, ""
+
+
+def segments(words):
+    """The simple commands: the words between two operators."""
+    for seg, _ in _segment_ops(words):
+        yield seg
 
 
 ENV_VALUE_FLAGS = ("-u", "-C", "-S", "--unset", "--chdir", "--split-string")
@@ -271,8 +277,10 @@ def _orca_calls_ctx(command, depth=0, exported_esc=None):
     # A heredoc body is data, unless a shell reads it.
     text = HEREDOC.sub(lambda m: m.group(0) if reads_shell(m["head"])
                        else m["head"] + m["tail"], text)
-    text, inner = scan(text)
-    for segment in segments(tokens(text)):
+    text, scan_bodies = scan(text)
+    inner = [(body, exported_esc) for body in scan_bodies]
+    env_stack = []
+    for segment, op in _segment_ops(tokens(text)):
         exported_esc = _update_exported_escalate(segment, exported_esc)
         positions = command_positions(segment)
         for i in positions:
@@ -282,12 +290,18 @@ def _orca_calls_ctx(command, depth=0, exported_esc=None):
                 if pair in STARTS:
                     yield pair, segment[i + 3:], _leading_escalate(segment, i, exported_esc)
         if any(os.path.basename(segment[i]) in SHELLS for i in positions):
-            inner += [segment[j + 1] for j in range(len(segment) - 1) if SHELL_C.match(segment[j])]
+            inner += [(segment[j + 1], exported_esc)
+                      for j in range(len(segment) - 1) if SHELL_C.match(segment[j])]
         if positions and segment[positions[0]] == "eval":
-            inner.append(" ".join(segment[positions[0] + 1:]))
-    for body in inner:
+            inner.append((" ".join(segment[positions[0] + 1:]), exported_esc))
+        for ch in op:
+            if ch == "(":
+                env_stack.append(exported_esc)
+            elif ch == ")" and env_stack:
+                exported_esc = env_stack.pop()
+    for body, sub_esc in inner:
         if depth < 3 and SUBCOMMAND.search(body):
-            yield from _orca_calls_ctx(body, depth + 1, exported_esc=exported_esc)
+            yield from _orca_calls_ctx(body, depth + 1, exported_esc=sub_esc)
 
 
 def orca_calls(command, depth=0):
@@ -459,25 +473,84 @@ def _project_repo_for_name(name):
     return None
 
 
+def _orca_repos():
+    orca_bin = os.environ.get("ORCA_CLI_COMMAND", "orca")
+    try:
+        out = subprocess.run(
+            [orca_bin, "repo", "list", "--json"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except Exception:
+        return []
+    if out.returncode != 0 or not out.stdout.strip():
+        return []
+    try:
+        data = json.loads(out.stdout)
+    except Exception:
+        return []
+    repos = (data.get("result") or {}).get("repos") if isinstance(data, dict) else None
+    return repos if isinstance(repos, list) else []
+
+
+def _orca_repo_slug(item):
+    gri = item.get("gitRemoteIdentity") or {}
+    for cand in (gri.get("remoteUrl"), gri.get("canonicalKey")):
+        if isinstance(cand, str):
+            repo = _github_repo_from_url(cand)
+            if repo:
+                return repo
+    return _git_origin_repo(item.get("path")) if item.get("path") else None
+
+
+def _resolve_repo_id(repo_id):
+    if not repo_id:
+        return None
+    repo = _project_repo_for_id(repo_id)
+    if repo:
+        return repo
+    for item in _orca_repos():
+        if isinstance(item, dict) and item.get("id") == repo_id:
+            return _orca_repo_slug(item)
+    return None
+
+
+def _resolve_repo_name(name, remote):
+    if not name:
+        return None
+    repo = _project_repo_for_name(name)
+    if repo or remote:
+        return repo
+    for item in _orca_repos():
+        if isinstance(item, dict) and item.get("displayName") == name:
+            return _orca_repo_slug(item)
+    return None
+
+
 def _target_workspace_repo(found, cwd):
-    raw_repo = found.get("--repo", "")
-    if raw_repo:
-        if raw_repo.startswith("id:"):
-            return _project_repo_for_id(raw_repo[3:])
-        if raw_repo.startswith("path:"):
-            return _git_origin_repo(raw_repo[5:])
-        if raw_repo.startswith("name:"):
-            return _project_repo_for_name(raw_repo[5:])
-        return raw_repo if ("/" in raw_repo and ":" not in raw_repo) else None
+    remote = ("--on" in found) or ("--environment" in found) or ("--pairing-code" in found)
     wt = found.get("--worktree", "")
-    if wt and wt not in ("active", "current"):
-        if wt.startswith("path:"):
-            return _git_origin_repo(wt[5:])
-        if wt.startswith("id:"):
-            rest = wt[3:]
-            repo_id, _, wt_path = rest.partition("::")
-            return _git_origin_repo(wt_path) if (wt_path and os.path.isdir(wt_path)) else _project_repo_for_id(repo_id)
-    return _git_origin_repo(cwd)
+    raw_repo = found.get("--repo", "")
+    if raw_repo and wt in ("", "new-child", "new-top-level"):
+        if raw_repo.startswith("id:"):
+            return _resolve_repo_id(raw_repo[3:])
+        if raw_repo.startswith("path:"):
+            return None if remote else _git_origin_repo(raw_repo[5:])
+        if raw_repo.startswith("name:"):
+            return _resolve_repo_name(raw_repo[5:], remote)
+        if "/" in raw_repo and ":" not in raw_repo:
+            repo = re.sub(r"\.git$", "", raw_repo.strip(), flags=re.I)
+            return repo if re.match(r"^[^/\s]+/[^/\s]+$", repo) else None
+        return None
+    if wt in ("", "active", "current"):
+        if found.get("--project") or found.get("--project-host-setup"):
+            return None
+        return None if remote else _git_origin_repo(cwd)
+    if wt.startswith("path:"):
+        return None if remote else _git_origin_repo(wt[5:])
+    if wt.startswith("id:"):
+        repo_id, _, _ = wt[3:].partition("::")
+        return _resolve_repo_id(repo_id)
+    return None
 
 
 def _escalation_decision(called, found, keys, esc_ref, cwd, effective, require_surface=True):

@@ -419,6 +419,13 @@ CHAT_ROLE_BASH = [
 ]
 
 
+REPOS = {"result": {"repos": [
+    {"id": "64ed486f-0085-477a-9d9f-a4552aef276f", "path": "/remote/twenty", "displayName": "twenty-orca",
+     "gitRemoteIdentity": {"canonicalKey": "github.com/georgetown-mdi-gates4/twenty",
+                           "remoteUrl": "https://github.com/georgetown-mdi-gates4/twenty.git"}},
+]}}
+
+
 def main():
     failures = []
     extra_cases = 0
@@ -430,7 +437,8 @@ def main():
             "case \"$1 $2\" in\n"
             "  'bot list') echo '%s' ;;\n"
             "  'automations list') echo '%s' ;;\n"
-            "esac\n" % (json.dumps(BOTS), json.dumps(LIST))
+            "  'repo list') echo '%s' ;;\n"
+            "esac\n" % (json.dumps(BOTS), json.dumps(LIST), json.dumps(REPOS))
         )
         orca.chmod(0o755)
         env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ.get("PATH", ""))
@@ -733,14 +741,46 @@ def main():
                   "env YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", PLAN)))
         check_esc("4 rounds allowed after export", ALLOW,
                   "export YW_ESCALATE=o/r#44; " + (CREATE % ("w-1", PLAN)))
+        check_esc("subshell export does not leak after closing paren", BLOCK,
+                  "(export YW_ESCALATE=o/r#44); " + (CREATE % ("w-1", PLAN)))
+        check_esc("subshell export overwrite does not leak outside", ALLOW,
+                  "export YW_ESCALATE=o/r#44; (export YW_ESCALATE=other/repo#99); " + (CREATE % ("w-1", PLAN)))
         check_esc("non-leading YW_ESCALATE ignored and blocked", BLOCK,
                   "timeout 60 YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", PLAN)))
         check_esc("4 rounds allowed on agent launch via --worktree path", ALLOW,
                   "YW_ESCALATE=o/r#44 orca agent launch --agent claude --worktree path:" + str(esc_repo) + " " + PLAN, cwd=tmp)
         check_esc("4 rounds allowed on remote worker-start", ALLOW,
                   "YW_ESCALATE=o/r#44 orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent claude --model opus --spec x")
+        check_esc("remote worker-start resolves twenty id via orca repo list", ALLOW,
+                  "YW_ESCALATE=georgetown-mdi-gates4/twenty#2701 orca orchestration worker-start --on EG377 --worktree id:64ed486f-0085-477a-9d9f-a4552aef276f::/remote/w-1 --agent claude --model opus --spec x", cwd=tmp)
+        check_esc("id:<repo-id>::<path> uses repo id, not local path", BLOCK,
+                  "YW_ESCALATE=o/r#44 orca orchestration worker-start --on EG377 --worktree id:rid-twenty::" + str(esc_repo) + " --agent claude --model opus --spec x", want_text="does not match target workspace repo")
+        check_esc("remote worker-start --on without --worktree fails closed", BLOCK,
+                  "YW_ESCALATE=o/r#44 orca orchestration worker-start --on EG377 --agent claude --model opus --spec x", want_text="cannot determine the target workspace repo")
+        check_esc("remote worker-start --environment without --worktree fails closed", BLOCK,
+                  "YW_ESCALATE=o/r#44 orca orchestration worker-start --environment EG377 --agent claude --model opus --spec x", want_text="cannot determine the target workspace repo")
+        check_esc("remote new-child without --repo fails closed", BLOCK,
+                  "YW_ESCALATE=o/r#44 orca orchestration worker-start --on EG377 --worktree new-child --agent claude --model opus --spec x",
+                  want_text="cannot determine the target workspace repo")
+        check_esc("remote new-top-level without --repo fails closed", BLOCK,
+                  "YW_ESCALATE=o/r#44 orca orchestration worker-start --on EG377 --worktree new-top-level --agent claude --model opus --spec x",
+                  want_text="cannot determine the target workspace repo")
+        check_esc("remote new-child with --repo id:twenty allowed", ALLOW,
+                  "YW_ESCALATE=georgetown-mdi-gates4/twenty#2701 orca orchestration worker-start --on EG377 --worktree new-child --repo id:rid-twenty --agent claude --model opus --spec x",
+                  cwd=tmp)
+        for sel_name, sel_val in (
+            ("name:", "name:w-1"), ("branch:", "branch:feat/x"), ("issue:", "issue:44"),
+            ("identity:", "identity:abc"), ("folder:", "folder:f-1"), ("bare path", "/tmp/other-ws"),
+        ):
+            check_esc("unsupported --worktree %s fails closed" % sel_name, BLOCK,
+                      "YW_ESCALATE=o/r#44 orca agent launch --agent claude --worktree " + sel_val + " " + PLAN,
+                      want_text="cannot determine the target workspace repo")
         check_esc("projects.json --repo id matches twenty repo", ALLOW,
                   "YW_ESCALATE=georgetown-mdi-gates4/twenty#2701 " + (CREATE % ("w-1", "--repo id:rid-twenty " + PLAN)), cwd=tmp)
+        check_esc("--repo name:twenty matches twenty repo", ALLOW,
+                  "YW_ESCALATE=georgetown-mdi-gates4/twenty#2701 " + (CREATE % ("w-1", "--repo name:twenty " + PLAN)), cwd=tmp)
+        check_esc("--repo owner/name.git strips .git suffix", ALLOW,
+                  "YW_ESCALATE=georgetown-mdi-gates4/twenty#2701 " + (CREATE % ("w-1", "--repo georgetown-mdi-gates4/twenty.git " + PLAN)), cwd=tmp)
         check_esc("projects.json --repo id refuses foreign YW_ESCALATE repo", BLOCK,
                   "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", "--repo id:rid-twenty " + PLAN)), cwd=tmp, want_text="does not match target workspace repo")
         check_esc("wrong model blocked with YW_ESCALATE", BLOCK,
