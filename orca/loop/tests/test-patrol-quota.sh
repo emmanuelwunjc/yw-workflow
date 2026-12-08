@@ -386,5 +386,24 @@ out=$(run_precheck --project alpha); rc=$?
 check "stopped reviewer claims reviewing_prs and suppresses PR_NEEDS_REVIEW" \
   "$rc:$(grep -c '^QUOTA_LIMIT reviewer .* term term_rev21' <<<"$out"):$(grep -c '^PR_NEEDS_REVIEW PR #21:' <<<"$out")" "0:1:0"
 
+# 15. Antigravity native agy quota banner -> QUOTA_LIMIT agent antigravity quota agy
+reset_healthy
+cat > "$T/ps.json" <<JSON
+{"result": {"truncated": false, "worktrees": [
+  {"path": "$T/ws/w1", "branch": "refs/heads/feat/w1", "displayName": "W1",
+   "linkedItems": [{"provider": "github", "type": "issue", "number": 10}],
+   "preview": "Model quota reached. Resets in 2 hours.",
+   "agents": [{"agentType": "antigravity", "model": "gemini-4-hydrogen", "state": "idle", "address": "term_agy_q", "dispatchId": "d1",
+               "taskTitle": "active item", "prompt": "work #10"}]}
+]}}
+JSON
+cat > "$T/term/term_agy_q.json" <<'JSON'
+{"result": {"terminal": {"handle": "term_agy_q", "source": "screen", "status": "running",
+  "tail": ["Model quota reached for gemini-4-hydrogen.", "Resets at 6pm (America/New_York)."]}}}
+JSON
+out=$(run_precheck --project alpha); rc=$?
+check "antigravity native agy quota banner emits QUOTA_LIMIT with quota agy" \
+  "$rc:$(grep -c '^QUOTA_LIMIT item #1 ticket #10 branch feat/w1 .* term term_agy_q agent antigravity quota agy' <<<"$out")" "0:1"
+
 [ $fail = 0 ] && echo "test-patrol-quota ok"
 exit $fail

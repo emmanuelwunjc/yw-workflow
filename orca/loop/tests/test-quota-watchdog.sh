@@ -273,8 +273,8 @@ cat > "$T/chats/Claude Bot.json" <<JSON
 JSON
 out_act=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_act=$?
 check "failover helper exits 0" "$rc_act" "0"
-check "failover helper flipped yw-models overrides to antigravity" \
-  "$(jq -r '[.overrides.worker.agent, .overrides.reviewer.agent, .overrides.automation.agent] | join(",")' "$HOME/.yw-models.json")" \
+check "failover helper flipped claude yw-models overrides to antigravity" \
+  "$(jq -r '[.overrides.cli.agent, .overrides.subagent.agent, .overrides.automation.agent] | join(",")' "$HOME/.yw-models.json")" \
   "antigravity,antigravity,antigravity"
 check "failover helper updated runsIn=new automation and skipped Quota watchdog" \
   "$(grep -c '^automations edit a_new --agent antigravity --model gemini-pro-orchestrator-neon$' "$T/orca.log"):$(grep -c '^automations edit a_qw ' "$T/orca.log")" \
@@ -430,7 +430,7 @@ cat > "$T/chats/Claude Bot.json" <<JSON
 JSON
 out_b5_all=$(AUTOS_EDIT_FAIL=1 python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_b5_all=$?
 check "B5: failed yw-models failover all exits 1, records failure in alert, and leaves chat unhandled" \
-  "$rc_b5_all:$(grep -c 'failover all failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(jq -r '(.handled_chats // {}) | length' "$T/home/logs/quota-watchdog-state.json")" \
+  "$rc_b5_all:$(grep -c 'failover all.*failed' "$T/orca.log" | awk '{print ($1>0)?1:0}'):$(jq -r '(.handled_chats // {}) | length' "$T/home/logs/quota-watchdog-state.json")" \
   "1:1:0"
 
 setup_watchdog_env
@@ -753,7 +753,7 @@ JSON
 : > "$T/orca.log"
 out_19=$(python3 -I "$HERE/quota_watchdog_failover.py" 2>&1); rc_19=$?
 check "19: recent Anthropic hit still flips claude roles to antigravity and alerts for Claude Bot" \
-  "$rc_19:$(jq -r '[.overrides.worker.agent, .overrides.reviewer.agent, .overrides.automation.agent] | join(",")' "$HOME/.yw-models.json"):$(grep -c '^ALERT_SENT item #501 bots=Claude Bot$' <<<"$out_19")" \
+  "$rc_19:$(jq -r '[.overrides.cli.agent, .overrides.subagent.agent, .overrides.automation.agent] | join(",")' "$HOME/.yw-models.json"):$(grep -c '^ALERT_SENT item #501 bots=Claude Bot$' <<<"$out_19")" \
   "0:antigravity,antigravity,antigravity:1"
 
 # 20. Paired-server bots (server entry) are skipped in precheck and failover alerts
