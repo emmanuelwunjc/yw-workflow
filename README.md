@@ -9,7 +9,7 @@ An engineering workflow and multi-agent orchestration platform for Claude Code, 
 
 ## Why yw-workflow
 
-- **Deterministic guardrails:** Sixteen runtime hooks (`hooks/hooks.json`) and a reusable GitHub Actions composite check (`.github/actions/guards/`) enforce git branch safety, branch naming, PR review checks, secret and PII scanning, prose style, and context handover.
+- **Deterministic guardrails:** Seventeen runtime hooks (`hooks/hooks.json`) and a reusable GitHub Actions composite check (`.github/actions/guards/`) enforce git branch safety, branch naming, PR review checks, secret and PII scanning, prose style, and context handover.
 - **Autonomous multi-agent loop:** `orca/loop/` drives scheduled and event-based issue triage, merge-trial clash checks, parallel worktree dispatch, PR review routing, and terminal and workspace cleanup.
 - **Unified model and tool control:** `tools/yw-models` switches role-based agent, model, and effort presets across Claude Code, `agy`, and Orca; `agy/sync.py` keeps rules, skills, MCP servers, and bots aligned.
 - **Four-axis GitHub tracking and cap tuning:** `tools/label_sync.py` standardizes priority (`P0`..`P3`), type, area, and status labels across repositories; `tools/yw-caps` tunes worker, PR, agent, and terminal caps safely.
@@ -19,7 +19,7 @@ An engineering workflow and multi-agent orchestration platform for Claude Code, 
 Pick one install mode (both read the default `main` branch; installing both creates duplicate skills):
 
 ```bash
-# Full platform: 18 skills, 16 hooks, and 4 role agents (recommended)
+# Full platform: 18 skills, 17 hooks, and 4 role agents (recommended)
 claude plugin marketplace add emmanuelwunjc/yw-workflow
 claude plugin install yw-workflow@yw-workflow
 
@@ -27,7 +27,7 @@ claude plugin install yw-workflow@yw-workflow
 npx skills add emmanuelwunjc/yw-workflow -g --skill '*' -y
 ```
 
-Restart Claude Code after installing. `npx skills add` installs the 18 skills alone and skips the 16 hooks; `skills/orca-bot`, `skills/orca-loop`, `skills/space-cleanup`, and `skills/needs-you` also expect an Orca runtime.
+Restart Claude Code after installing. `npx skills add` installs the 18 skills alone and skips the 17 hooks; `skills/orca-bot`, `skills/orca-loop`, `skills/space-cleanup`, and `skills/needs-you` also expect an Orca runtime.
 
 Optional CLI and cross-tool sync setup:
 
@@ -94,7 +94,7 @@ flowchart LR
 ```
 
 1. **Plan & Track:** `grill` resolves decisions one checkbox at a time. Multi-session work moves to `wayfinder` for a GitHub Issues decision map, `goal-tracker` for dated progress tracking, and `tools/label_sync.py` for four-axis labels.
-2. **Build & Review:** `git-worktrees` isolates concurrent work under `.worktrees/`. `ship-loop` drives test-first implementation through independent `fresh-eye` review rounds, backed by 16 hooks locally and `.github/actions/guards/` in CI.
+2. **Build & Review:** `git-worktrees` isolates concurrent work under `.worktrees/`. `ship-loop` drives test-first implementation through independent `fresh-eye` review rounds, backed by 17 hooks locally and `.github/actions/guards/` in CI.
 3. **Orchestrate & Sync:** `pm` coordinates single-session batches through Orca workers or fallback subagents. `orca-loop` and `orca-bot` automate multi-repo patrols, while `tools/yw-models`, `tools/yw-caps`, and `agy/sync.py` manage presets, caps, and Claude Code / `agy` parity.
 4. **Continuity:** `handoff` keeps `docs/HANDOFF.md` current without merge conflicts (`## Handoff notes` in PR bodies, rewritten in place on handoff branches), reinforced by `handoff-freshness.py`, `context-handoff.py`, and `bot-handover.py`.
 
@@ -103,7 +103,7 @@ flowchart LR
 | Subsystem | Entry point | Purpose | Guide |
 |---|---|---|---|
 | **Skills & Role Agents** | `skills/*/SKILL.md`, `agents/*.md` | 18 workflow skills and 4 specialized subagent roles (`builder`, `reviewer`, `fixer`, `documenter`) | [Skills](#skills) |
-| **Runtime & CI Guards** | `hooks/hooks.json`, `.github/actions/guards/` | 16 Claude Code / `agy` hooks (plus `no-email-send.py` and `no-close-needs-owner.py`) and reusable GitHub Actions PR guards | [`docs/HOOKS.md`](docs/HOOKS.md) |
+| **Runtime & CI Guards** | `hooks/hooks.json`, `.github/actions/guards/` | 17 Claude Code / `agy` hooks (plus `no-email-send.py` and `no-close-needs-owner.py`) and reusable GitHub Actions PR guards | [`docs/HOOKS.md`](docs/HOOKS.md) |
 | **Orca Autonomous Loop** | `orca/loop/`, `skills/orca-bot/` | Free-ticket ranking, merge-trial clash check, patrol precheck, cap tuning, terminal watcher, and cleanup | [`orca/README.md`](orca/README.md) |
 | **Agy Cross-Tool Sync** | `agy/sync.py`, `agy/harness.json` | Bidirectional sync across global configs, Orca bots, agent scripts, and local repos | [`agy/README.md`](agy/README.md) |
 | **Model, Cap & Label Tools** | `tools/yw-models`, `tools/yw-caps`, `tools/label_sync.py` | Preset-driven model routing, loop cap presets, and 4-axis GitHub label taxonomy enforcement | [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) |
@@ -135,7 +135,7 @@ Each row carries the skill's `**In one line:**` summary. Invoke any skill namesp
 
 ## Hooks
 
-Each hook exists because a rule broke and prose was not enough. The 16 hooks wired in `hooks/hooks.json` ship with the plugin install; full rules, CI checks, and `.handrail.toml` settings live in [`docs/HOOKS.md`](docs/HOOKS.md).
+Each hook exists because a rule broke and prose was not enough. The 17 hooks wired in `hooks/hooks.json` ship with the plugin install; full rules, CI checks, and `.handrail.toml` settings live in [`docs/HOOKS.md`](docs/HOOKS.md).
 
 | | | |
 |---|---|---|
@@ -144,6 +144,7 @@ Each hook exists because a rule broke and prose was not enough. The 16 hooks wir
 | **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` when a PR changes 25+ lines of code files (e.g. `.py`, `.sh`, `.yml`) and has no review. Override: `export SKIP_REVIEW_GATE=1;` in front of the command. |
 | **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs, and triage AI disclaimers out of published text and commit messages. Also blocks `@anthropic.com` co-author trailers and reads message files named after git/gh flags. CI also scans published text: see [CI guards](docs/HOOKS.md#ci-guards). |
 | **zsh-trap-guard.py** | PreToolUse | Blocks two zsh traps in Bash commands, e.g. `$s:refs` (write `${s}:refs`) and unquoted `for v in $VAR`. |
+| **tmp-body-guard.py** | PreToolUse | Blocks a `gh` or `git commit` body file at a fixed shared temp path, e.g. `/tmp/pr.md`. Use `mktemp`. |
 | **slack-language.py** | PreToolUse | Off by default. When on, blocks an `orca slack post` with text in a disallowed script, e.g. Chinese. |
 | **model-rule.py** | PreToolUse, `Bash` and `Agent` | Enforces the agent, model, effort, and surface of each role from the active preset in `~/.yw-models.json` (switched with `yw-models`). |
 | **pii-env-guard.py** | PreToolUse, `Write`, `Edit`, `NotebookEdit`, `Bash` | Blocks real email addresses, GCP billing IDs, concrete GCP service accounts, private key headers, raw API tokens, and hardcoded sensitive env assignments before writes or commits. |
@@ -209,7 +210,7 @@ yw-workflow/
 ├── agents/               # Role definitions (builder, reviewer, fixer, documenter)
 ├── agy/                  # Bidirectional Claude Code and Antigravity CLI sync
 ├── docs/                 # Hook manual, handoff state, ADRs, and frozen decisions
-├── hooks/                # 16 wired hooks, helpers, hooks.json, and tests/
+├── hooks/                # 17 wired hooks, helpers, hooks.json, and tests/
 ├── orca/loop/            # Autonomous Orca work-loop scripts and tests/
 ├── skills/               # 17 workflow skills (including orca-loop symlink)
 └── tools/                # check-repo.py, yw-models, yw-caps, label_sync.py, ticket_parts.py

@@ -98,7 +98,7 @@ def _render_bot_notes(bot_name):
         "- Local bot skills live in `.agents/skills` (mirrored from `.claude/skills`).\n"
         "- Global `yw-harness` runs portable guards (`english-only`, `no-ai-attribution`, "
         "`git-safety-guard`, `no-email-send`, `require-code-review`, `slack-language`, "
-        "`github-pause`, `zsh-trap-guard`, `model-rule`, `pii-env-guard`, Stop guards) "
+        "`github-pause`, `zsh-trap-guard`, `tmp-body-guard`, `model-rule`, `pii-env-guard`, Stop guards) "
         "and dynamically dispatches repo/bot `.claude/settings.json` hooks.\n"
         "- Pass `BypassSandbox: true` on `run_command` calls that invoke `orca`, `gh`, "
         "or network CLIs.\n"
