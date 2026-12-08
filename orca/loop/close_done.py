@@ -46,9 +46,10 @@ class Keep(Exception):
     pass
 
 
-def orca(*args):
+def orca(*args, env=ENV, timeout=120):
+    """One `orca ... --json` call. skills/space-cleanup imports this, so keep env and timeout open."""
     try:
-        out = subprocess.run(["orca", *args, "--json"], capture_output=True, text=True, env=ENV, timeout=120)
+        out = subprocess.run(["orca", *args, "--json"], capture_output=True, text=True, env=env, timeout=timeout)
         reply = json.loads(out.stdout)
         if out.returncode or reply.get("ok") is False:
             raise ValueError((out.stderr or out.stdout).strip()[-200:])
