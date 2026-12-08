@@ -58,8 +58,7 @@ _BRANCH_MOVE_FLAGS = {"-m", "-M", "--move", "-c", "-C", "--copy"}
 _PUSH_VFLAGS = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 
 
-def load_spec(path=DATA_FILE):
-    data = json.loads(path.read_text(encoding="utf-8"))
+def build_spec(data):
     types_alt = "|".join(re.escape(t) for t in data["types"])
     ticket = data["ticket_pattern"]
     s = data["slug"]
@@ -73,6 +72,10 @@ def load_spec(path=DATA_FILE):
         "format_help": data["format_help"],
         "example": data["example"],
     }
+
+
+def load_spec(path=DATA_FILE):
+    return build_spec(json.loads(path.read_text(encoding="utf-8")))
 
 
 def is_valid_branch(name, spec):

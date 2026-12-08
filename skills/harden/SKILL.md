@@ -221,7 +221,7 @@ account and credited them with the commit.
 
 ```bash
 PRE_PROBE=$(git rev-parse origin/main)
-git switch -c probe/branch-protection origin/main
+git switch -c chore/probe-branch-protection-rules origin/main
 git commit --allow-empty -m "chore: probe branch protection"
 git push origin HEAD:main
 ```
@@ -230,7 +230,7 @@ Confirm the remote refuses the push. When refused, clean up the local
 throwaway branch and commit:
 
 ```bash
-git switch - && git branch -D probe/branch-protection
+git switch - && git branch -D chore/probe-branch-protection-rules
 ```
 
 If the push is unexpectedly accepted, fix the protection payload first (for
@@ -241,7 +241,7 @@ probe branch:
 
 ```bash
 git push --force-with-lease origin "$PRE_PROBE:main"
-git switch - && git branch -D probe/branch-protection
+git switch - && git branch -D chore/probe-branch-protection-rules
 ```
 
 If rewriting `main` is off the table for a non-empty probe commit, run
