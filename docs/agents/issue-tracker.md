@@ -65,6 +65,13 @@ Use one shared four-axis label system across repositories (canonical data in `to
 | Area (single) | `area:<name>` | Repo-specific component or domain area (`1D76DB`). |
 | Status guardrails | `needs-owner`, `tracker`, `blocked` | `needs-owner`: waits on owner yes or choice. `tracker`: parent tracking issue. `blocked`: waits on an external dependency or prerequisite. |
 
+**P3 and trackers** (owner rule 2026-12-08, every repo). A tracker never holds P3 work. No P3 issue is a sub-issue of a tracker, a layer under a tracker, or a row in a tracker body, at any depth. P3 issues stay open with their `P3` label and no tracker parent. This also holds for an issue that gets `P3` after it joined a tree. The goal-tracker sync enforces it (`skills/goal-tracker/tracker_p3.py`):
+
+```bash
+GITHUB_REPOSITORY=<owner/repo> python3 skills/goal-tracker/tracker_sync.py --p3 --tracker <n>          # dry run
+GITHUB_REPOSITORY=<owner/repo> python3 skills/goal-tracker/tracker_sync.py --p3 --tracker <n> --apply  # unlink, then read back
+```
+
 Retired GitHub defaults: `accessibility`, `good first issue`, `help wanted`, `lane`. Legacy type labels (`bug`, `enhancement`, `documentation`, `housekeeping`) are retired once migrated to `type:*` (`type:nit` splits deferred review nits out of legacy `housekeeping`).
 
 Patrol and sweep order:

@@ -18,6 +18,8 @@ only the groups, never the body. Pure functions only.
 """
 import fnmatch
 
+import tracker_p3
+
 # The markers of the old bar block, kept only so shape() can find and cut it.
 START, END = "<!-- tracker-progress:start -->", "<!-- tracker-progress:end -->"
 ELI5, GOAL = "ELI5:", "Goal:"
@@ -60,9 +62,9 @@ def skip_warning(item, exempt=(), other_slices=()):
 
 
 def group(title, kids, exempt=()):
-    """A group from a layer's sub-issues, skipping any with an exempt label."""
+    """A group from a layer's sub-issues, skipping P3 ones and any with an exempt label."""
     tickets = [(k["number"], k["state"]) for k in kids
-               if not exempt_labels(k.get("labels", ()), exempt)]
+               if not exempt_labels(k.get("labels", ()), exempt) and not tracker_p3.is_p3(k)]
     return {"title": title, "tickets": tickets}
 
 

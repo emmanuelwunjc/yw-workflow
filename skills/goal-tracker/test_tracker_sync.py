@@ -390,11 +390,16 @@ def test_slice_label_not_in_the_map_warns_that_it_is_not_in_the_map():
 # The coverage check: an open issue with no slice: label is invisible to every tracker
 
 def run_main(argv, open_issues, map_text=HEAD + '  "slice:core": "Layer: Core"\n', config_path=None):
-    """Run main() with every gh read stubbed. Returns (exit code, stdout)."""
+    """Run main() with every gh read stubbed. Returns (exit code, stdout).
+
+    The P3 check is off here. test_tracker_p3.py runs main() with it on.
+    """
     def rows(path):
         return open_issues if "state=open" in path else []
     saved, saved_argv = tracker_sync.rows, sys.argv
+    saved_p3 = tracker_sync.tracker_p3.enforce
     tracker_sync.rows = rows
+    tracker_sync.tracker_p3.enforce = lambda *args, **kwargs: []
     sys.argv = ["tracker_sync.py", *argv, "--config", config_path or map_file(map_text)]
     os.environ["GITHUB_REPOSITORY"] = "o/r"
     out = io.StringIO()
@@ -403,6 +408,7 @@ def run_main(argv, open_issues, map_text=HEAD + '  "slice:core": "Layer: Core"\n
             code = tracker_sync.main()
     finally:
         tracker_sync.rows, sys.argv = saved, saved_argv
+        tracker_sync.tracker_p3.enforce = saved_p3
     return code, out.getvalue()
 
 

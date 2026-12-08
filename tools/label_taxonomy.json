@@ -14,7 +14,7 @@
     },
     "P3": {
       "color": "C5DEF5",
-      "description": "Low-priority, nits, or deferred: skipped by automatic patrol"
+      "description": "Low priority, nits, deferred: skipped by patrol, never under a tracker"
     }
   },
   "type": {

@@ -3,7 +3,7 @@ name: ship-loop
 description: Run work as a closing loop instead of a trailing-off one. Ticket, branch, implement test-first, dispatch an independent review, fix what blocks, file what does not, and repeat until a review round comes back clean. Use when asked to "run the loop", "keep going until it's right", "loop until the feedback is perfect", "babysit this to done", or when handed a backlog of tickets to work through. Also use to decide what happens to review findings.
 origin: authored
 tags: [workflow, review, tdd, subagents, loop, tickets]
-version: 1.5.7
+version: 1.5.8
 ---
 
 # Ship loop
@@ -227,7 +227,7 @@ pattern came back before its general fix. That housekeeping ticket goes first
 
 Then post the verdict where the change lives, including what you did not fix.
 
-When filing deferred review nits as tickets, label them with `P3`, `type:nit`, and `area:<name>` (splitting review nits out of legacy `housekeeping`). Automatic patrol skips `P3` so nits wait cleanly in the backlog while `P0` through `P2` work ships.
+When filing deferred review nits as tickets, label them with `P3`, `type:nit`, and `area:<name>` (splitting review nits out of legacy `housekeeping`). Automatic patrol skips `P3` so nits wait cleanly in the backlog while `P0` through `P2` work ships. Give a `P3` ticket no tracker parent and no row in a tracker body: a tracker never holds P3 work (skill `goal-tracker`).
 
 ## 6. Loop
 
@@ -261,7 +261,9 @@ A loop stops at four rounds. A change of direction does not restart this
 count. If round 4 still has blocking findings, do not start round 5. Ship the
 part that passed and put the rest, with its open findings, into a new ticket.
 The ticket names the round-4 sha, or the branch if you keep it, so the removed
-work can still be found after a squash merge deletes the branch. E.g. a branch
+work can still be found after a squash merge deletes the branch. Include a
+`Parent PR: #<n>` line (e.g. `Parent PR: #123`) in the follow-up ticket body so
+later worker starts inherit the four-round escalation. E.g. a branch
 with a hook fix and a README section merges the part whose findings are fixed.
 The split makes a new commit, so it gets one review of the split's diff
 (`git diff <round-4-sha>..<split-sha>`), outside the count. That review checks
