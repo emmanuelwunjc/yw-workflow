@@ -5,6 +5,7 @@ Reads allowed types, label-to-type mappings, and slug bounds from
 hooks/branch_names.json so rules live in one place.
 """
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
@@ -14,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_FILE = ROOT / "hooks" / "branch_names.json"
+GUARD_FILE = ROOT / "hooks" / "branch-name-guard.py"
 _PAD_WORDS = ("work", "item", "task")
 
 
@@ -78,13 +80,11 @@ def make_slug(title, cfg):
     return "-".join(words)
 
 
-def _branch_regex(cfg):
-    types_alt = "|".join(re.escape(t) for t in cfg["types"])
-    ticket = cfg["ticket_pattern"]
-    s = cfg["slug"]
-    w1, w = s["word_first_pattern"], s["word_pattern"]
-    rmin, rmax = int(s["min_words"]) - 1, int(s["max_words"]) - 1
-    return re.compile(rf"^(?:{types_alt})/(?:{ticket}-)?(?P<slug>{w1}(?:-{w}){{{rmin},{rmax}}})$")
+def _load_guard():
+    spec = importlib.util.spec_from_file_location("branch_name_guard", GUARD_FILE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def derive_branch(title, labels, ticket=None, cfg=None):
@@ -93,8 +93,8 @@ def derive_branch(title, labels, ticket=None, cfg=None):
     btype = pick_type(labels, cfg)
     slug = make_slug(title, cfg)
     branch = f"{btype}/{ticket}-{slug}" if ticket else f"{btype}/{slug}"
-    m = _branch_regex(cfg).match(branch)
-    if not m or len(m.group("slug")) > int(cfg["slug"]["max_length"]):
+    guard = _load_guard()
+    if not guard.is_valid_branch(branch, guard.build_spec(cfg)):
         raise ValueError(f"derived branch '{branch}' does not match branch_names.json")
     return branch
 
