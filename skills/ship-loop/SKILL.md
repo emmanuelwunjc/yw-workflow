@@ -3,7 +3,7 @@ name: ship-loop
 description: Run work as a closing loop instead of a trailing-off one. Ticket, branch, implement test-first, dispatch an independent review, fix what blocks, file what does not, and repeat until a review round comes back clean. Use when asked to "run the loop", "keep going until it's right", "loop until the feedback is perfect", "babysit this to done", or when handed a backlog of tickets to work through. Also use to decide what happens to review findings.
 origin: authored
 tags: [workflow, review, tdd, subagents, loop, tickets]
-version: 1.5.7
+version: 1.5.8
 ---
 
 # Ship loop
@@ -227,7 +227,7 @@ pattern came back before its general fix. That housekeeping ticket goes first
 
 Then post the verdict where the change lives, including what you did not fix.
 
-When filing deferred review nits as tickets, label them with `P3`, `type:nit`, and `area:<name>` (splitting review nits out of legacy `housekeeping`). Automatic patrol skips `P3` so nits wait cleanly in the backlog while `P0` through `P2` work ships.
+When filing deferred review nits as tickets, label them with `P3`, `type:nit`, and `area:<name>` (splitting review nits out of legacy `housekeeping`). Automatic patrol skips `P3` so nits wait cleanly in the backlog while `P0` through `P2` work ships. Give a `P3` ticket no tracker parent and no row in a tracker body: a tracker never holds P3 work (skill `goal-tracker`).
 
 ## 6. Loop
 

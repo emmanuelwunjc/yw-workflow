@@ -3,7 +3,7 @@ name: goal-tracker
 description: Set up a pinned goal tracker issue that holds an ELI5 and the goal with its due date, backed by layer sub-issues, one slice label per work issue, and a sync script that keeps the tickets in order. Use when the owner asks for a "north star tracker", a "pinned tracker", a "goal tracker", to "track a project to done", to "make this issue a tracker", or to follow the "tracker style", or when a backlog serves one goal with a target date and more than one part.
 origin: authored
 tags: [github-issues, tracker, sub-issues, progress, planning]
-version: 1.4.1
+version: 1.5.0
 ---
 
 # Goal tracker
@@ -16,14 +16,57 @@ The pattern comes from the tracker of edsim-paper, a private repo, read
 2026-11-15. The code beside this file is a general copy of its code:
 
 - `tracker_sync.py`: the sync logic.
+- `tracker_p3.py`: the rule that no P3 work is under a tracker.
+- `test_tracker_p3.py`: its offline self-check, with a fake `gh`.
 - `tracker_progress.py`: the rule for the top issue body, the group counts,
   and the start order.
-- `test_tracker_sync.py`: its offline self-check. CI runs it through
+- `test_tracker_sync.py`: its offline self-check. CI runs both tests through
   `hooks/tests/goal-tracker-selftest.py`.
 - `tracker.yml`: the optional workflow.
 - `tracker-layers.yml`: a template of the label-to-layer map.
 
 `docs/DECISIONS.md` (2026-11-15) says why the copy lives here.
+
+## No P3 work, ever
+
+A tracker never holds P3 work (owner rule 2026-12-08, every repo). No P3 issue
+is a sub-issue of a tracker or of anything under it, at any depth, and none is a
+row in a tracker body or a layer body. A P3 issue stays open with its `P3`
+label and no tracker parent. Do not close it. Do not relabel it. Do not add it
+by hand, e.g. with `gh issue create --parent` or `--add-sub-issue`.
+
+`tracker_p3.py` holds the rule, and the sync script runs it:
+
+- It never adds a P3 issue. `--migrate --label <N>=...` on a P3 issue exits 1
+  before it writes anything. A P3 with a `slice:` label is left where it is.
+- Each `--sync`, `--migrate` and `--p3` run reads the whole tree and prints each
+  P3 sub-issue and body row. It changes nothing about them without `--apply`.
+- `--apply` unlinks each one, cuts each row, reads the tree back, and exits 1 if
+  a P3 is still there. This also takes out an issue that got the `P3` label
+  after it joined the tree.
+- `--counts` and `--order` leave P3 tickets out.
+
+A row is a table line, a list item, or a line that starts with an issue
+reference. It is cut when the first issue it names is P3, and either that
+reference leads the row (e.g. `| #12 | after #5 |`) or every issue it names is
+P3. Any other row that names a P3, e.g. `- Docs: #12, then #5` with a P2 `#5`,
+is printed and left for a hand edit.
+
+The bodies read are the tracker's and each layer's. A layer here is a direct
+sub-issue that has sub-issues, or an issue titled `Layer: ...`. An issue
+labeled `tracker` counts too. A repo with `body: none` still gets its P3 rows
+cut by `--apply`.
+
+For a tracker with no map file, name the top issue. Dry run first:
+
+    GITHUB_REPOSITORY=<owner>/<repo> python3 tools/tracker_sync.py --p3 --tracker <n>
+    GITHUB_REPOSITORY=<owner>/<repo> python3 tools/tracker_sync.py --p3 --tracker <n> --apply
+
+Undo one unlink (`<id>` from `gh api repos/<owner>/<repo>/issues/<child> --jq .id`):
+
+    gh api -X POST repos/<owner>/<repo>/issues/<parent>/sub_issues -F sub_issue_id=<id>
+
+A cut row is in the edit history of the issue body, and in the run's output.
 
 ## When a repo gets one
 
@@ -207,7 +250,7 @@ layers by title.
 
 ### 5. One `slice:` label per issue
 
-Give every work issue exactly one `slice:` label, e.g. `slice:docs`. Make
+Give every work issue that is not P3 exactly one `slice:` label, e.g. `slice:docs`. Make
 each label before the migration, with a description. The migration uses the
 description as the body of the new layer issue.
 
@@ -245,7 +288,7 @@ Any other line, or a key given twice, stops the script with its line number.
 
 Copy from this folder, once per repo:
 
-- `tracker_sync.py` and `tracker_progress.py` to `tools/`.
+- `tracker_sync.py`, `tracker_progress.py` and `tracker_p3.py` to `tools/`.
 - `tracker.yml` to `.github/workflows/tracker.yml`, only if the owner said
   yes in step 1.
 
@@ -267,11 +310,11 @@ Each `--sync` run puts the whole tracker in order:
 - Then it checks the top issue body (step 3). It cuts an old bar block, and it
   refuses a body with other text or with no ELI5 line. It never writes bars.
 
-The workflow is optional. It runs `--sync` on each of its five issue events.
+The workflow is optional. It runs `--sync --apply` on each of its five issue events.
 Without it, run the script by hand from the repo root after issues change:
 
     python3 tools/tracker_sync.py --sync --dry-run
-    python3 tools/tracker_sync.py --sync
+    python3 tools/tracker_sync.py --sync --apply
 
 The first time, make the layers with the migration. Run each step dry first.
 The first dry run lists each issue under the top issue that has no `slice:`
@@ -303,7 +346,7 @@ After it syncs, each `--sync` run lists each open issue of the repo with no
 
     #581 has no slice: label (Cut scripts/person_match_eval.py below the module size limit)
 
-It skips the top issue, each layer, and each issue with a `tracker` label. Add other labels to skip as an `exempt:` list at the end of the map file (exact names or `*` wildcards, case-insensitive). Exempt tickets are left unmoved by `--sync`, excluded from `--counts` and `--order`, and skipped here:
+It skips the top issue, each layer, each P3 issue, and each issue with a `tracker` label. Add other labels to skip as an `exempt:` list at the end of the map file (exact names or `*` wildcards, case-insensitive). Exempt tickets are left unmoved by `--sync`, excluded from `--counts` and `--order`, and skipped here:
 
     exempt:
       - "wayfinder:map"

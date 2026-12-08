@@ -3,7 +3,7 @@ name: fresh-eye
 description: Dispatch an independent adversarial reviewer that did not write the code, in an isolated git worktree, to try to break a change rather than agree with it. Use before merging anything non-trivial, when asked for "a fresh eye", "a second opinion", "review this properly", "try to break this", or when you have just finished work and are about to call it done. Also use on the FIX for a previous review, because that is where the next defect usually is.
 origin: authored
 tags: [review, quality, adversarial, worktree]
-version: 1.10.0
+version: 1.11.0
 ---
 
 # Fresh eye
@@ -221,6 +221,8 @@ Everything else becomes a ticket, written agent-ready in the five parts of
 criteria as checkable boxes, and literal verification commands. The author files
 these tickets, from the nit list in the reviewer's comment. The reviewer files
 none. A nit that lives only in a review comment dies when the branch merges.
+A P3 ticket gets no tracker parent and no row in a tracker body: a tracker
+never holds P3 work.
 
 If a finding is deliberately not acted on, say so with the reason. "Considered
 and rejected" and "never noticed" look identical six months later, and only one
@@ -367,6 +369,10 @@ function, or line number, it belongs in Agent-facing specifics instead.
         outside the repo (such as a registry, cloud resource, or app config)
         name its undo command, and was the undo run once? A missing undo is
         BLOCKING.
+    11. A tracker never holds P3 work. Does the change, or a command or ticket
+        plan in it, put a P3 issue under a tracker, as a sub-issue at any depth
+        or as a body row? That is BLOCKING. A nit ticket is P3: it gets no
+        tracker parent.
 
     Start with one decision line: BLOCK n if you found a blocking finding,
     else REVIEW n if a call only a person can make is open, else PASS.
