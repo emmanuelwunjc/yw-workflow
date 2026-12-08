@@ -30,7 +30,7 @@ case "$1 $2" in
         p=${2#*matching-refs/heads/}
         (cd "$T/refs" && find . -mindepth 1 -type d -empty | sed 's|^\./||') |
           jq -Rsc --arg p "$p" '[split("\n")[] | select(startswith($p) and . != "") | {ref: ("refs/heads/" + .)}]' ;;
-      */compare/*) echo '[]' ;;
+      */compare/*) echo '["scripts/old.py"]' ;;
     esac ;;
   *) echo "fake gh: unknown call $*" >&2; exit 1 ;;
 esac
@@ -96,7 +96,10 @@ check "start after the sweep's take: no second branch" "$(developed)" 0
 check "start after the sweep's take: same branch" "$(arg --branch)" "$B"
 
 reset; mkdir -p "$T/refs/ticket-8"
-check "old unlinked ticket-<n>: the free check reads it as taken" "$(taken 8)" "TAKEN: #8 ticket-8"
+check "old unlinked ticket-<n>: the free check reads it as taken" \
+  "$(bash "$HERE/free_tickets.sh" | grep '^OLD')" "OLD: #8 ticket-8"
+check "old unlinked ticket-<n>: it holds no files and no worker slot" \
+  "$(bash "$HERE/free_tickets.sh" | grep -E '^(TAKEN|BUSY|WORKERS)')" "WORKERS: 0/8"
 check "old unlinked ticket-<n>: not FREE" "$(free 8)" 0
 check "old unlinked ticket-<n>: another ticket stays FREE" "$(free 9)" 1
 check "old unlinked ticket-<n>: take refuses" "$(take 8 >/dev/null; echo $?)" 1
@@ -114,6 +117,11 @@ echo '[{"number":60,"headRefName":"fix/7-first-try-here","closingIssuesReference
 check "an open PR closes the ticket: take refuses" "$(take 7 >/dev/null; echo $?)" 1
 check "an open PR closes the ticket: a fix start joins its branch" \
   "$(start 7):$(developed):$(arg --branch)" "0:0:fix/7-first-try-here"
+
+reset
+echo '[{"number":61,"headRefName":"x;id","closingIssuesReferences":[{"number":7}],"isCrossRepository":true,"files":[],"isDraft":false}]' > "$T/prs.json"
+check "a fork PR's branch never reaches the brief" \
+  "$(start 7):$(arg --branch):$(grep -c 'x;id' "$T/start-args")" "0:$B:0"
 
 reset; mkdir -p "$T/refs/$B"
 check "the derived name already on GitHub: take refuses, so no work is reset" "$(take 7 >/dev/null; echo $?):$(developed)" "1:0"
