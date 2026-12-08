@@ -59,8 +59,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "hooks"))
 sys.path.insert(0, str(ROOT / "tools"))
-import handrail_config
-import yw_models
+IMPORT_ERROR = None
+try:
+    import handrail_config
+    import yw_models
+except Exception as exc:
+    if __name__ != "__main__":
+        raise
+    IMPORT_ERROR = exc  # main() raises it, so hook_io.run can block
 try:
     import hook_io
 except Exception:  # a hook copied without it must still guard
@@ -598,6 +604,8 @@ def check_agy(payload, home=None, effective=None, on=None):
 
 
 def main(argv=None):
+    if IMPORT_ERROR:
+        raise IMPORT_ERROR
     args = sys.argv[1:] if argv is None else argv
     agy_mode = "--agy" in args
     try:
@@ -625,8 +633,9 @@ def main(argv=None):
 
 
 def guarded(event):
-    """A call this hook can block: an orca command or a fork subagent."""
-    return bool(re.search(r"\borca\b|ORCA_CLI_COMMAND|\bfork\b", json.dumps(event.get("tool_input"))))
+    """A call this hook can block: an agent start or a fork subagent."""
+    text = json.dumps(event.get("tool_input"))
+    return bool(SUBCOMMAND.search(text) or '"fork"' in text)
 
 
 if __name__ == "__main__":
