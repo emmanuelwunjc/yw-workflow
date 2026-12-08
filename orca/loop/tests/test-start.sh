@@ -14,6 +14,14 @@ case " $* " in
   *" pr list "* | *"/git/matching-refs/"*) echo '[]' ;;
   *" --json labels,title "*)
     if [ -f "$T/issue-json" ]; then cat "$T/issue-json"; else echo '{"labels":[{"name":"type:bug"}],"title":"Missing data line"}'; fi ;;
+  *" --json body "*)
+    if [ -f "$T/issue-body" ]; then cat "$T/issue-body"; else echo '{"body":""}'; fi ;;
+  *"/pulls/"*"/reviews "*)
+    pr=$(echo "$*" | sed -n 's#.*pulls/\([0-9]*\)/reviews.*#\1#p')
+    f="$T/reviews-$pr.json"
+    [ -f "$f" ] || f="$T/reviews-json"
+    raw=$([ -f "$f" ] && cat "$f" || echo '[]')
+    if [[ " $* " == *" --slurp "* ]]; then echo "[$raw]"; else echo "$raw"; fi ;;
   *) cat "$T/comments" 2>/dev/null ;;
 esac
 exit 0
@@ -404,4 +412,87 @@ rm -rf "$T/create-args" "$T/locks"
 START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-701 >/dev/null 2>>"$T/err"
 check "start.sh pr-<n>: passes conforming --branch" "$(grep -A1 -x -- --branch "$T/create-args" | tail -1)" "chore/701-review-pull-request"
 check "start.sh pr-<n>: keeps loop-pr701-* --name" "$(grep -A1 -x -- --name "$T/create-args" | tail -1 | grep -c '^loop-pr701-')" 1
+
+# 4-round escalation (#596): round-4 PR escalates, round-3 does not, follow-up inherits, trial skipped, failover wins
+echo '[{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 2","submitted_at":"2026-12-07T01:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 1","submitted_at":"2026-12-07T02:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"REVIEW 0","submitted_at":"2026-12-07T03:00:00Z"}]' > "$T/reviews-43.json"
+echo '[{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 3","submitted_at":"2026-12-07T01:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 2","submitted_at":"2026-12-07T02:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"REVIEW 0","submitted_at":"2026-12-07T03:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 1","submitted_at":"2026-12-07T04:00:00Z"}]' > "$T/reviews-44.json"
+cat > "$T/esc-projects.json" <<J
+{"projects": {
+  "twenty": {"repo": "o/twenty", "orca_repo_id": "rid-twenty"},
+  "alpha":  {"repo": "o/alpha",  "orca_repo_id": "rid-alpha"}}}
+J
+export PROJECTS_JSON=$T/esc-projects.json
+python3 "$HERE/../../tools/yw_models.py" use claude --no-automations >/dev/null
+rm -rf "$T/create-args" "$T/locks" "$BOT_HOME/logs"
+bash "$HERE/start.sh" --project alpha --pr 43 - "$T/spec" >/dev/null 2>>"$T/err"
+check "round-3 PR stays on claude sonnet and writes no escalation.log" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
+
+rm -f "$T/create-args"
+bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
+check "round-4 PR escalates claude sonnet -> opus" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal')" 1
+check "round-4 PR logs one line to escalation.log" \
+  "$(grep -c 'project=alpha ticket=- pr=44 rounds=4 agent=claude model=opus effort=- escalated$' "$BOT_HOME/logs/escalation.log")" 1
+
+# Reviewer on round-4 PR stays unescalated and writes no escalation.log entry
+rm -f "$T/create-args" "$T/locks"
+START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-44 >/dev/null 2>>"$T/err"
+check "reviewer on round-4 PR stays on sonnet and writes no escalation line" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal'):$(wc -l < "$BOT_HOME/logs/escalation.log" | tr -d ' ')" "1:1"
+
+# Follow-up ticket naming Parent PR: #44 inherits escalation
+echo '{"body":"## ELI5\nFollow-up work.\n\nParent PR: #44\n"}' > "$T/issue-body"
+echo '{"labels":[{"name":"type:bug"}],"title":"Follow up open findings"}' > "$T/issue-json"
+rm -rf "$T/create-args" "$T/locks"
+START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 600 600 >/dev/null 2>>"$T/err"
+check "follow-up ticket inherits Parent PR #44 escalation" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal'):$(grep -c 'project=alpha ticket=600 pr=44 rounds=4 agent=claude model=opus effort=- escalated$' "$BOT_HOME/logs/escalation.log")" "1:1"
+rm -f "$T/issue-body"
+
+# Antigravity routes: agy-week -> gemini-4-neon high; agy-claude -> claude-opus-5-5-high
+python3 "$HERE/../../tools/yw_models.py" use agy-week --no-automations >/dev/null
+rm -f "$T/create-args"
+bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
+check "round-4 PR under agy-week escalates to gemini-4-neon high terminal" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-neon --effort high --surface terminal')" 1
+python3 "$HERE/../../tools/yw_models.py" use agy-claude --no-automations >/dev/null
+rm -f "$T/create-args"
+bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
+check "round-4 PR under agy-claude escalates to claude-opus-5-5-high terminal" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model claude-opus-5-5-high --surface terminal')" 1
+
+# builder-ab trial: escalated start uses no trial slot; failover wins and logs both
+python3 "$HERE/../../tools/yw_models.py" use claude --no-automations >/dev/null
+python3 "$HERE/../../tools/yw_models.py" trial start builder-ab >/dev/null
+rm -rf "$T/create-args" "$BOT_HOME/logs"
+bash "$HERE/start.sh" --project twenty --pr 44 201 "$T/spec" >/dev/null 2>>"$T/err"
+check "twenty round-4 escalated start skips builder-ab trial slot and logs to escalation.log" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal'):$(python3 "$HERE/../../tools/yw_models.py" trial status --json | jq -r .position):$([ -f "$BOT_HOME/logs/builder-ab.log" ] && echo 1 || echo 0):$(grep -c 'project=twenty ticket=201 pr=44 rounds=4 agent=claude model=opus effort=- escalated$' "$BOT_HOME/logs/escalation.log")" "1:0:0:1"
+
+python3 "$HERE/../../tools/yw_models.py" failover worker --no-automations >/dev/null
+rm -f "$T/create-args"
+bash "$HERE/start.sh" --project twenty --pr 44 202 "$T/spec" >/dev/null 2>>"$T/err"
+check "failover wins over round-4 escalation and logs failover won" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal'):$(python3 "$HERE/../../tools/yw_models.py" trial status --json | jq -r .position):$(grep -c 'project=twenty ticket=202 pr=44 rounds=4 agent=antigravity model=gemini-4-hydrogen effort=high failover (won over escalation)$' "$BOT_HOME/logs/escalation.log")" "1:0:1"
+python3 "$HERE/../../tools/yw_models.py" trial stop >/dev/null
+python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
+
+# A round lookup that fails starts no worker: gh cannot read the reviews or the ticket body, or the
+# Parent PR line is unreadable.
+no_start() { # $1 = case name, rest = start.sh arguments
+  local name=$1 rc=0; shift
+  rm -rf "$T/create-args" "$T/locks"
+  START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha "$@" >/dev/null 2>&1 || rc=$?
+  check "$name: start fails, no worktree, no ticket lock" \
+    "$((rc != 0)):$([ -f "$T/create-args" ] && echo 1 || echo 0):$([ -d "$T/locks/600" ] && echo 1 || echo 0)" "1:0:0"
+}
+echo 'not json' > "$T/reviews-45.json"
+no_start "gh fails on the review read" --pr 45 - "$T/spec"
+echo 'not json' > "$T/issue-body"
+no_start "gh fails on the ticket body read" 7 "$T/spec" 600 600
+echo '{"body":"Parent PR: #abc\n"}' > "$T/issue-body"
+no_start "unreadable Parent PR line" 7 "$T/spec" 600 600
+rm -f "$T/issue-body"
+
 [ $fail = 0 ] || cat "$T/err"; exit $fail

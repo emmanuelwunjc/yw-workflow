@@ -254,7 +254,25 @@ def is_failover_active(effective, role, catalog=None):
     return yw_models_pool.is_failover_override(catalog if catalog is not None else load_catalog(), effective, role)
 
 
-def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=None):
+def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=None, rounds=0):
+    """Pick role flags. At ESCALATE_THRESHOLD rounds a worker gets the escalated model.
+
+    An escalated pick advances no trial. A failover override wins over escalation.
+    """
+    stuck = role == "worker" and rounds >= ESCALATE_THRESHOLD
+    if stuck:
+        effective = load_effective(home=home, today=today)
+        if not is_failover_active(effective, role):
+            spec, changed = escalate_spec(effective, pick_role_spec(effective, role, seed=seed, agent=agent))
+            if changed:
+                return {"spec": spec, "source": "escalation", "label": "", "slot": None, "count": None,
+                        "escalated": True, "failover_won": False}
+    picked = _pick_normal_spec(role, project, seed, agent, home, today)
+    failover_won = stuck and is_failover_active(load_effective(home=home, today=today), role)
+    return dict(picked, escalated=False, failover_won=failover_won)
+
+
+def _pick_normal_spec(role, project, seed, agent, home, today):
     """Pick role flags, atomically advancing an active project trial when matched."""
     catalog = load_catalog()
     effective = load_effective(home=home, today=today)

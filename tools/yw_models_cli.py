@@ -7,7 +7,7 @@ Usage:
   yw-models set <role> <agent> <model> [effort] [surface] [--surface <chat|terminal>] [--no-automations] [--dry-run]
   yw-models tier <role> <effort|-> [--no-automations] [--dry-run]
   yw-models reset [role] [--no-automations] [--dry-run]
-  yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--json]
+  yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--pr <n>] [--ticket <n>] [--repo <owner/repo>] [--json]
   yw-models failover <role|all> [--quota anthropic|third-party] [--no-automations] [--dry-run]
   yw-models trial start <name> [--project <name>] [--count <n>] [--role <role>] [--after <agent> <model> [effort] [surface]] [--dry-run]
   yw-models trial set-after <agent> <model> [effort] [surface] [--dry-run]
@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import review_rounds
 import yw_models
 import yw_models_sync
 
@@ -264,9 +265,19 @@ def cmd_show(args):
 
 def cmd_flags(args):
     project, seed, pick, as_json, pos, i = None, None, None, False, [], 0
+    numbers, repo = {"--pr": None, "--ticket": None}, None
     while i < len(args):
         arg = args[i]
-        if arg == "--project":
+        if arg in numbers:
+            val = args[i + 1] if i + 1 < len(args) else ""
+            if not val.isdigit() or int(val) == 0:
+                sys.exit("yw-models flags: %s needs a positive number" % arg)
+            numbers[arg], i = int(val), i + 2
+        elif arg == "--repo":
+            if i + 1 >= len(args):
+                sys.exit("yw-models flags: --repo needs a value")
+            repo, i = args[i + 1], i + 2
+        elif arg == "--project":
             if i + 1 >= len(args):
                 sys.exit("yw-models flags: --project needs a value")
             project, i = args[i + 1], i + 2
@@ -292,12 +303,21 @@ def cmd_flags(args):
             pos.append(arg)
             i += 1
     if len(pos) != 1:
-        sys.exit("usage: yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--json]")
-    role = pos[0]
+        sys.exit("usage: yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--pr <n>] [--ticket <n>] [--repo <owner/repo>] [--json]")
+    role, pr, ticket = pos[0], numbers["--pr"], numbers["--ticket"]
+    found = {"pr": None, "rounds": 0}
+    if role == "worker" and (pr or ticket):
+        if not repo:
+            sys.exit("yw-models flags: --pr and --ticket need --repo <owner/repo>")
+        try:
+            found = review_rounds.resolve_round_count(repo, pr=pr, ticket=ticket)
+        except review_rounds.RoundLookupError as exc:
+            sys.exit(str(exc))
     try:
-        picked = yw_models.pick_flags_spec(role, project=project, seed=seed, agent=pick)
+        picked = yw_models.pick_flags_spec(role, project=project, seed=seed, agent=pick, rounds=found["rounds"])
     except ValueError as exc:
         sys.exit(str(exc))
+    picked.update(found)
     flags = yw_models.role_flags(picked["spec"])
     if as_json:
         print(json.dumps({"flags": flags, **picked}))

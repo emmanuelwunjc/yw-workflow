@@ -15,6 +15,13 @@ from review_verdict import REVIEWER_LOGIN  # noqa: E402
 ESCALATE_THRESHOLD = 4
 NON_PASS_VERDICT = re.compile(r"^(?:BLOCK|REVIEW)\b")
 TRUSTED_REVIEWER_LOGINS = (REVIEWER_LOGIN,)
+# A follow-up ticket after a four-round split names its parent on its own line.
+PARENT_PR_RE = re.compile(
+    r"(?im)^[ \t]*Parent[ \t]+PR:[ \t]*(?:#|PR[ \t]*#?|https?://github\.com/([^/\s]+/[^/\s]+)/pull/)?(\d+)\b"
+)
+
+# Any line that starts like one, also as a list item or in bold.
+PARENT_PR_LINE_RE = re.compile(r"(?im)^[ \t>*_-]*Parent[ \t]+PR[ \t*_]*:.*$")
 
 
 class RoundLookupError(Exception):
@@ -74,10 +81,38 @@ def fetch_pr_reviews(repo, pr, timeout=30):
     return data
 
 
-def resolve_round_count(repo, pr, timeout=30):
-    """Return {'pr': int, 'rounds': int} for a PR."""
+def parse_parent_pr(body, repo=None):
+    """Return the PR number of a `Parent PR: #<n>` line, or None when the body has no such line.
+
+    A line that cannot be read, or names another repo, raises: 0 rounds would hide a stuck ticket.
+    """
+    for match in PARENT_PR_RE.finditer(body or ""):
+        link_repo, num = match.groups()
+        if not (link_repo and repo and link_repo.lower() != repo.lower()):
+            return int(num)
+    bad = PARENT_PR_LINE_RE.search(body or "")
+    if bad:
+        raise RoundLookupError("cannot read %r: write `Parent PR: #<n>` for a PR of %s"
+                               % (bad.group(0).strip(), repo or "this repo"))
+    return None
+
+
+def fetch_issue_body(repo, ticket, timeout=30):
+    """Fetch the body text of issue `ticket` in `repo`."""
+    data = _run_gh_json(["gh", "issue", "view", str(int(ticket)), "-R", repo, "--json", "body"], timeout=timeout)
+    if not isinstance(data, dict):
+        raise RoundLookupError("unexpected issue payload for #%s" % ticket)
+    return data.get("body") or ""
+
+
+def resolve_round_count(repo, pr=None, timeout=30, ticket=None):
+    """Return {'pr': int|None, 'rounds': int} for a PR, or for the parent PR of `ticket`."""
     if not repo or "/" not in repo:
         raise RoundLookupError("invalid repo: %r" % (repo,))
+    if pr is None and ticket is not None:
+        pr = parse_parent_pr(fetch_issue_body(repo, ticket, timeout=timeout), repo=repo)
+    if pr is None:
+        return {"pr": None, "rounds": 0}
     pr_num = int(pr)
     rounds = count_non_pass_rounds(fetch_pr_reviews(repo, pr_num, timeout=timeout))
     return {"pr": pr_num, "rounds": rounds}
