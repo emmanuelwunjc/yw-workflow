@@ -9,7 +9,8 @@ Usage:
   yw-models reset [role] [--no-automations] [--dry-run]
   yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--json]
   yw-models failover <role|all> [--quota anthropic|third-party] [--no-automations] [--dry-run]
-  yw-models trial start <name> [--project <name>] [--count <n>] [--role <role>] [--dry-run]
+  yw-models trial start <name> [--project <name>] [--count <n>] [--role <role>] [--after <agent> <model> [effort] [surface]] [--dry-run]
+  yw-models trial set-after <agent> <model> [effort] [surface] [--dry-run]
   yw-models trial stop [--dry-run]
   yw-models trial status [--json]
 """
@@ -226,6 +227,10 @@ def _print_table(effective):
         for idx, slot in enumerate(tr["roles"], 1):
             print("  slot %d: %s (%s, quota %s)" % (
                 idx, yw_models.format_short(slot), slot["surface"], yw_models.role_quota(slot, effective)))
+        if tr.get("after"):
+            after = tr["after"]
+            print("  after: %s (%s, quota %s)" % (
+                yw_models.format_short(after), after["surface"], yw_models.role_quota(after, effective)))
     if effective["subagent_types"]:
         print("\nSubagent type overrides:")
         for name in effective["subagent_types"]:
@@ -384,6 +389,23 @@ def _apply_role_side_effects(role, effective, apply_auto=True, dry_run=False):
     return rc
 
 
+def _build_role_spec(spec_args, role, default_surface, allowed_efforts, surface_flag=None):
+    """Build and validate a 4-field role spec from [agent, model, effort?, surface?]."""
+    agent, model = spec_args[0], spec_args[1]
+    effort = "" if len(spec_args) < 3 or spec_args[2] == "-" else spec_args[2]
+    surface = surface_flag or (spec_args[3] if len(spec_args) == 4 else default_surface)
+    if surface not in yw_models.SURFACES:
+        sys.exit("invalid surface: %s (expected one of: %s)" % (surface, ", ".join(yw_models.SURFACES)))
+    try:
+        return yw_models.validate_role(
+            {"agent": agent, "model": model, "effort": effort, "surface": surface},
+            role,
+            allowed_efforts=allowed_efforts,
+        )
+    except ValueError as exc:
+        sys.exit(str(exc))
+
+
 def cmd_set(args):
     surface_flag, apply_auto, dry_run, pos, i = None, True, False, [], 0
     while i < len(args):
@@ -406,31 +428,22 @@ def cmd_set(args):
     if len(pos) < 3 or len(pos) > 5:
         sys.exit("usage: yw-models set <role> <agent> <model> [effort] [surface] [--surface <chat|terminal>] [--no-automations] [--dry-run]")
 
-    role, agent, model = pos[0], pos[1], pos[2]
-    effort = "" if len(pos) < 4 or pos[3] == "-" else pos[3]
+    role = pos[0]
     catalog = yw_models.load_catalog()
     if role not in catalog["roles"]:
         sys.exit("unknown role: %s (expected one of: %s)" % (role, ", ".join(catalog["roles"])))
     with yw_models.state_lock():
         effective = yw_models.load_effective()
-        surface = surface_flag or (pos[4] if len(pos) == 5 else effective["roles"][role]["surface"])
-        if surface not in yw_models.SURFACES:
-            sys.exit("invalid surface: %s (expected one of: %s)" % (surface, ", ".join(yw_models.SURFACES)))
-
         allowed_efforts = catalog.get("efforts") or None
         state = _load_mutable_state(catalog, effective)
         overrides = dict(state.get("overrides") or {})
-        try:
-            overrides[role] = yw_models.validate_role(
-                {"agent": agent, "model": model, "effort": effort, "surface": surface},
-                role,
-                allowed_efforts=allowed_efforts,
-            )
-        except ValueError as exc:
-            sys.exit(str(exc))
+        overrides[role] = _build_role_spec(
+            pos[1:], role, effective["roles"][role]["surface"], allowed_efforts, surface_flag=surface_flag
+        )
         state["overrides"] = overrides
         yw_models.clear_pool_override(state, role)
         updated_eff = yw_models.resolve(catalog, state)
+        surface = overrides[role]["surface"]
         if dry_run:
             print("[dry-run] Would set %s -> %s (%s)." % (role, yw_models.format_short(overrides[role]), surface))
         else:
@@ -629,7 +642,7 @@ def cmd_reset(args):
 
 
 def _trial_start(args):
-    project, count, role, dry_run, pos, i = None, None, None, False, [], 0
+    project, count, role, after_args, dry_run, pos, i = None, None, None, None, False, [], 0
     while i < len(args):
         arg = args[i]
         if arg in ("--project", "--count", "--role"):
@@ -652,6 +665,19 @@ def _trial_start(args):
             else:
                 role = val
             i += 1
+        elif arg == "--after":
+            if after_args is not None:
+                sys.exit("yw-models trial start: --after given more than once")
+            after_args = []
+            i += 1
+            while i < len(args) and len(after_args) < 4:
+                nxt = args[i]
+                if nxt != "-" and nxt.startswith("-"):
+                    break
+                after_args.append(nxt)
+                i += 1
+            if len(after_args) < 2:
+                sys.exit("yw-models trial start: --after needs <agent> <model> [effort] [surface]")
         elif arg == "--dry-run":
             dry_run, i = True, i + 1
         elif arg.startswith("-"):
@@ -660,7 +686,7 @@ def _trial_start(args):
             pos.append(arg)
             i += 1
     if len(pos) != 1:
-        sys.exit("usage: yw-models trial start <name> [--project <name>] [--count <n>] [--role <role>] [--dry-run]")
+        sys.exit("usage: yw-models trial start <name> [--project <name>] [--count <n>] [--role <role>] [--after <agent> <model> [effort] [surface]] [--dry-run]")
     name = pos[0]
     catalog = yw_models.load_catalog()
     trials = catalog.get("trials") or {}
@@ -689,8 +715,12 @@ def _trial_start(args):
     with yw_models.state_lock():
         effective = yw_models.load_effective()
         state = _load_mutable_state(catalog, effective)
-        overrides = dict(state.get("overrides") or {})
         role_key = validated["role"]
+        if after_args is not None:
+            default_surface = catalog["presets"][effective["preset"]]["roles"][role_key]["surface"]
+            after_spec = _build_role_spec(after_args, role_key, default_surface, allowed_efforts)
+            validated = dict(validated, after=after_spec)
+        overrides = dict(state.get("overrides") or {})
         if role_key in overrides:
             if yw_models.yw_models_pool.is_failover_override(catalog, effective, role_key):
                 kept_failover = True
@@ -706,14 +736,69 @@ def _trial_start(args):
             yw_models.save_state(state)
     slots_txt = " -> ".join(yw_models.format_short(s) for s in validated["roles"])
     prefix = "[dry-run] Would start" if dry_run else "Started"
-    print("%s trial %s for %s (%s, 0/%d): %s." % (
-        prefix, name, validated["project"], validated["role"], validated["count"], slots_txt))
+    after_txt = (
+        "; after -> %s (%s)" % (yw_models.format_short(validated["after"]), validated["after"]["surface"])
+        if validated.get("after") else ""
+    )
+    print("%s trial %s for %s (%s, 0/%d): %s%s." % (
+        prefix, name, validated["project"], validated["role"], validated["count"], slots_txt, after_txt))
     if kept_failover:
         print("Note: active failover override on %s remains in place; trial waits until `yw-models reset %s`." % (
             validated["role"], validated["role"]))
     elif removed_override is not None:
         print("Note: cleared prior %s override (%s)." % (
             validated["role"], yw_models.format_short(effective["roles"][validated["role"]])))
+    return 0
+
+
+def _trial_set_after(args):
+    surface_flag, dry_run, pos, i = None, False, [], 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--surface":
+            if i + 1 >= len(args):
+                sys.exit("yw-models trial set-after: --surface needs chat or terminal")
+            surface_flag, i = args[i + 1], i + 2
+        elif arg.startswith("--surface="):
+            surface_flag, i = arg.split("=", 1)[1], i + 1
+        elif arg == "--dry-run":
+            dry_run, i = True, i + 1
+        elif arg != "-" and arg.startswith("-"):
+            sys.exit("unknown flag: %s" % arg)
+        else:
+            pos.append(arg)
+            i += 1
+    if len(pos) < 2 or len(pos) > 4:
+        sys.exit("usage: yw-models trial set-after <agent> <model> [effort] [surface] [--dry-run]")
+    catalog = yw_models.load_catalog()
+    allowed_efforts = catalog.get("efforts") or None
+    with yw_models.state_lock():
+        effective = yw_models.load_effective()
+        state = _load_mutable_state(catalog, effective)
+        raw_trial = state.get("trial")
+        if not isinstance(raw_trial, dict):
+            sys.exit("No active trial.")
+        try:
+            validated_trial = yw_models.yw_models_pool.validate_trial(
+                raw_trial, set(catalog["roles"]), yw_models.validate_role, allowed_efforts
+            )
+        except ValueError as exc:
+            sys.exit(str(exc))
+        if validated_trial["position"] >= validated_trial["count"]:
+            tr_name = validated_trial.get("name") or "custom"
+            sys.exit("Trial %s is already complete (%d/%d)." % (
+                tr_name, validated_trial["position"], validated_trial["count"]))
+        role_key = validated_trial["role"]
+        default_surface = catalog["presets"][effective["preset"]]["roles"][role_key]["surface"]
+        after_spec = _build_role_spec(pos, role_key, default_surface, allowed_efforts, surface_flag=surface_flag)
+        state["trial"] = dict(validated_trial, after=after_spec)
+        if not dry_run:
+            yw_models.save_state(state)
+    tr_name = validated_trial.get("name") or "custom"
+    prefix = "[dry-run] Would set after for" if dry_run else "Set after for"
+    print("%s trial %s (%s, %d/%d) -> %s (%s)." % (
+        prefix, tr_name, role_key, validated_trial["position"], validated_trial["count"],
+        yw_models.format_short(after_spec), after_spec["surface"]))
     return 0
 
 
@@ -762,20 +847,25 @@ def _trial_status(args):
         name, trial["project"], trial["role"], trial["position"], trial["count"], status))
     for idx, slot in enumerate(trial["roles"], 1):
         print("  slot %d: %s (%s)" % (idx, yw_models.format_short(slot), slot["surface"]))
+    if trial.get("after"):
+        after = trial["after"]
+        print("  after: %s (%s)" % (yw_models.format_short(after), after["surface"]))
     return 0
 
 
 def cmd_trial(args):
     if not args:
-        sys.exit("usage: yw-models trial <start|stop|status> ...")
+        sys.exit("usage: yw-models trial <start|set-after|stop|status> ...")
     sub = args[0]
     if sub == "start":
         return _trial_start(args[1:])
+    if sub == "set-after":
+        return _trial_set_after(args[1:])
     if sub == "stop":
         return _trial_stop(args[1:])
     if sub == "status":
         return _trial_status(args[1:])
-    sys.exit("usage: yw-models trial <start|stop|status> ...")
+    sys.exit("usage: yw-models trial <start|set-after|stop|status> ...")
 
 
 def main(argv=None):

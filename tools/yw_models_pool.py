@@ -110,6 +110,9 @@ def validate_trial(raw_trial, valid_roles, validate_role_fn, allowed_efforts=Non
             raise ValueError("trial name must be a string")
         if name:
             out["name"] = name
+    after = raw_trial.get("after")
+    if after is not None:
+        out["after"] = validate_role_fn(after, "trial:%s:after" % role, allowed_efforts)
     return out
 
 
