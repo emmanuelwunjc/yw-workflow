@@ -184,11 +184,27 @@ A repo that keeps its own body by hand adds the line `body: none` to the map
 file (step 6). Then `--sync` never reads or writes the body. The moves, the
 layer states, `--order` and `--counts` work as before.
 
+#### Closed work
+
+GitHub lets a parent hold 100 sub-issues. When a layer or the top issue would
+pass 90, `--sync` moves its closed sub-issues into an issue titled `Closed work
+of #<n>`, then `Closed work of #<n> (2)` when that one holds 100. Each part is a
+sub-issue of the top issue. Nobody edits a part by hand.
+
+- Open work never moves into a part. A reopened ticket goes back to its layer.
+- An issue with sub-issues, a P3 issue and an exempt one never move into a part.
+- On a top issue that holds 100, one closed sub-issue moves into the new part
+  before the part is linked. If none can leave, no part is made.
+- A part that a failed run left open and unlinked is linked or used again.
+- A closed ticket from outside a full parent stays unlinked. This saves writes.
+- A parent that cannot take more gives a warning line, and the run still passes.
+
 #### Counts
 
 `--counts` prints one line per layer, in the order of the map file, and writes
 nothing. A start-order reader or the loop can use it. It reads the layer
-issues, never the body:
+issues and the closed-work parts, never the body. A ticket in a part counts in
+the layer of its `slice:` label:
 
     python3 tools/tracker_sync.py --counts
     Layer: Docs: 3 of 7 closed
@@ -296,7 +312,8 @@ Any other line, or a key given twice, stops the script with its line number.
 
 Copy from this folder, once per repo:
 
-- `tracker_sync.py`, `tracker_progress.py` and `tracker_p3.py` to `tools/`.
+- `tracker_sync.py`, `tracker_progress.py`, `tracker_p3.py` and
+  `tracker_closed.py` to `tools/`.
 - `tracker.yml` to `.github/workflows/tracker.yml`, only if the owner said
   yes in step 1.
 
@@ -311,6 +328,8 @@ Each `--sync` run puts the whole tracker in order:
 - It closes each layer whose issues are all closed, and reopens it if not.
   A layer with no issues left to count (P3 and exempt ones do not count) keeps
   its state: no ticket was finished.
+- It moves closed sub-issues out of a full layer or top issue (step 3,
+  "Closed work").
 - It leaves any issue with an exempt label or a `slice:` label in another
   tracker's map unmoved and prints a warning naming the issue and the label.
   Sibling tracker maps beside `--config` (and any `--other-config` paths) are
@@ -354,7 +373,7 @@ After it syncs, each `--sync` run lists each open issue of the repo with no
 
     #581 has no slice: label (Cut scripts/person_match_eval.py below the module size limit)
 
-It skips the top issue, each layer, each P3 issue, and each issue with a `tracker` label. Add other labels to skip as an `exempt:` list at the end of the map file (exact names or `*` wildcards, case-insensitive). Exempt tickets are left unmoved by `--sync`, excluded from `--counts` and `--order`, and skipped here:
+It skips the top issue, each layer, each closed-work part, each P3 issue, and each issue with a `tracker` label. Add other labels to skip as an `exempt:` list at the end of the map file (exact names or `*` wildcards, case-insensitive). Exempt tickets are left unmoved by `--sync`, excluded from `--counts` and `--order`, and skipped here:
 
     exempt:
       - "wayfinder:map"
