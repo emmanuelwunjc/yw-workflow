@@ -31,6 +31,8 @@ Each line starts with `CLOSE`, `NUDGE`, `STOP`, `REMOVE` or `REPORT`. The last l
 | Remove a worktree (`orca worktree rm`, no `--force`) | No terminal, clean, every commit pushed, PR merged or no PR, quiet for `remove_after_days` | Main worktree. Bot home. An ignored file that is not in `disposable_ignored`. A nested worktree in `.claude/worktrees` |
 | Report an automation | It repeats, starts a new chat each run and has no precheck | It only reports. No `orca` command closes a bot chat |
 
+"Quiet" counts the workspace times and the agent state times. When every agent is done, it ignores terminal output, because a finished screen keeps redrawing. In every other workspace, output counts too.
+
 Untracked or changed files do not keep a terminal open, because a close deletes no file. An open dispatch and a missing `worker_done` do not keep it open either.
 
 "A commit exists only on this machine" means: ahead of the upstream branch. With no upstream, it means not on the default branch. A detached HEAD can also be on any remote branch. A commit that is the head of a merged PR counts as pushed.

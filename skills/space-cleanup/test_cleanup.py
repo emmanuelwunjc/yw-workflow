@@ -175,14 +175,28 @@ class Close(Base):
         self.put("ws.json", rows + [child, term])
         self.put("terms.json", [{"worktreeId": term["worktreeId"], "handle": "term_x", "lastOutputAt": NOW}])
         code, out = self.run_it()
-        self.assertEqual(self.planned(out, "CLOSE"), ["dirty", "folder", "quiet"], out)
+        self.assertEqual(self.planned(out, "CLOSE"), ["dirty", "folder", "output", "quiet", "termoutput"], out)
         self.assertNotIn("shell", self.planned(out, "CLOSE"), "no agent row is not a finished agent")
         self.assertEqual((code, self.calls("terminal close"), self.ledger()), (0, [], ""), "a dry run acts")
         code, out = self.run_it("--apply")
         self.assertEqual(code, 0, out)
-        self.assertEqual(len(self.calls("terminal close --worktree id:r::")), 3, out)
-        self.assertEqual(self.ledger().count("\tclose\t"), 3)
+        self.assertEqual(len(self.calls("terminal close --worktree id:r::")), 5, out)
+        self.assertEqual(self.ledger().count("\tclose\t"), 5)
         self.assertNotIn("keep", self.ledger())
+
+    def test_done_agent_ignores_terminal_output(self):
+        """A finished TUI keeps redrawing, so only the other times count for a done agent."""
+        rows = []
+        for name, hours in (("done3h", 3), ("done1h", 1)):
+            at = int((time.time() - hours * 3600) * 1000)
+            row = self.ws(self.tree(name), lastOutputAt=NOW)
+            row["agents"][0].update(updatedAt=at, stateStartedAt=at)
+            rows.append(row)
+        self.put("ws.json", rows)
+        self.put("terms.json", [{"worktreeId": r["worktreeId"], "handle": r["agents"][0]["address"],
+                                 "lastOutputAt": NOW} for r in rows])
+        out = self.run_it()[1]
+        self.assertEqual(self.planned(out, "CLOSE"), ["done3h"], out)
 
     def test_squash_merged_head_is_pushed(self):
         path = self.tree("squashed", 1)

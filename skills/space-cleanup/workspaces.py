@@ -46,9 +46,12 @@ def terminals_of(w, snap):
 
 def quiet_hours(w, snap, now=None):
     """Hours since the newest sign of life. None when Orca gives no time at all."""
-    times = [w.get("lastActivityAt"), w.get("lastOutputAt"), w.get("createdAt")]
+    times = [w.get("lastActivityAt"), w.get("createdAt")]
     times += [a.get(k) for a in agents(w) for k in ("updatedAt", "stateStartedAt")]
-    times += [t.get("lastOutputAt") for t in terminals_of(w, snap)]
+    # A finished TUI keeps redrawing, so output is no sign of life once every agent is done.
+    # With no agent row (a user shell, a dev server) output still counts.
+    if not (any(agents(w)) and all_done(w)):
+        times += [w.get("lastOutputAt")] + [t.get("lastOutputAt") for t in terminals_of(w, snap)]
     newest = max((t for t in times if t), default=None)
     return None if newest is None else ((now or time.time()) - newest / 1000) / HOUR
 
