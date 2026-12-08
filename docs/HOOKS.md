@@ -17,6 +17,9 @@ yw-models set worker claude sonnet - terminal
 yw-models tier orchestrator high
 yw-models reset worker
 yw-models reset
+yw-models trial start builder-ab
+yw-models trial status
+yw-models trial stop
 ```
 
 Each preset maps nine roles (`cli`, `orchestrator`, `bot`, `plan`, `grill`,
@@ -56,8 +59,7 @@ and `surface`, and `yw-models show` prints a `QUOTA` column (`agy` or
 `~/.gemini/antigravity-cli/settings.json` (using display model mappings from
 `tools/models.json`), validates target JSON before writing, creates at most one
 `<file>.bak-YYYY-MM-DD` backup per day, preserves unrelated keys (including
-billing flags), and skips unchanged writes. `use`, `set`, `tier` and `reset`
-all accept `--dry-run`.
+billing flags), and skips unchanged writes. `use`, `set`, `tier`, `reset`, `trial start`, and `trial stop` all accept `--dry-run`. `yw-models trial start builder-ab` runs a 10-start alternating `worker` trial for `twenty`, logs each trial or failover start to `$BOT_HOME/logs/builder-ab.log` (e.g. `~/.orca/bots/yw-workflow/logs/builder-ab.log`), and returns to the active preset after 10 starts. Trial arms alternate strictly by start order regardless of ticket kind, so compare ticket kinds from the log afterwards.
 
 Workspace names map to roles: `orchestrator-...`, `orch-...`, `coordinator-...`
 and `coord-...` are `orchestrator`, `cli-...` is `cli`, `plan-...` is `plan`,
