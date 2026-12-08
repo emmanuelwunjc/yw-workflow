@@ -82,9 +82,15 @@ def main():
     check("Parent PR line forms",
           [parse("x\nParent PR: #44\n"), parse("parent pr: PR #7"),
            parse("Parent PR: https://github.com/o/r/pull/9", "o/r")] == [44, 7, 9])
-    check("no Parent PR line, prose mention, and other-repo URL -> None",
-          [parse(""), parse("see the Parent PR: #4"),
-           parse("Parent PR: https://github.com/x/y/pull/9", "o/r")] == [None, None, None])
+    check("no Parent PR line and a prose mention -> None",
+          [parse(""), parse("see the Parent PR: #4")] == [None, None])
+    for bad in ("Parent PR: #07x", "Parent PR: #abc", "Parent PR:", "- Parent PR: #7", "**Parent PR:** #7",
+                "Parent PR: https://github.com/x/y/pull/7"):
+        try:
+            got = parse(bad, "o/r")
+        except review_rounds.RoundLookupError:
+            got = "raised"
+        check("unreadable Parent PR line raises: %r" % bad, got == "raised", got)
 
     # 2. End-to-end resolve_round_count via fake gh (paginated + errors)
     with tempfile.TemporaryDirectory() as tmp:

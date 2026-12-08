@@ -20,6 +20,9 @@ PARENT_PR_RE = re.compile(
     r"(?im)^[ \t]*Parent[ \t]+PR:[ \t]*(?:#|PR[ \t]*#?|https?://github\.com/([^/\s]+/[^/\s]+)/pull/)?(\d+)\b"
 )
 
+# Any line that starts like one, also as a list item or in bold.
+PARENT_PR_LINE_RE = re.compile(r"(?im)^[ \t>*_-]*Parent[ \t]+PR[ \t*_]*:.*$")
+
 
 class RoundLookupError(Exception):
     """Raised when GitHub review metadata cannot be read or parsed."""
@@ -79,11 +82,18 @@ def fetch_pr_reviews(repo, pr, timeout=30):
 
 
 def parse_parent_pr(body, repo=None):
-    """Return the PR number of a `Parent PR: #<n>` line, or None."""
+    """Return the PR number of a `Parent PR: #<n>` line, or None when the body has no such line.
+
+    A line that cannot be read, or names another repo, raises: 0 rounds would hide a stuck ticket.
+    """
     for match in PARENT_PR_RE.finditer(body or ""):
         link_repo, num = match.groups()
         if not (link_repo and repo and link_repo.lower() != repo.lower()):
             return int(num)
+    bad = PARENT_PR_LINE_RE.search(body or "")
+    if bad:
+        raise RoundLookupError("cannot read %r: write `Parent PR: #<n>` for a PR of %s"
+                               % (bad.group(0).strip(), repo or "this repo"))
     return None
 
 

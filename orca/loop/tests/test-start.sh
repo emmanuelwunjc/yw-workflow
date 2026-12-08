@@ -10,6 +10,8 @@ mkdir "$T/bin"
 cat > "$T/bin/gh" <<'GH'
 #!/bin/bash
 case " $* " in
+  *" issue develop "* | *" -X DELETE "*) ;;
+  *" pr list "* | *"/git/matching-refs/"*) echo '[]' ;;
   *" --json labels,title "*)
     if [ -f "$T/issue-json" ]; then cat "$T/issue-json"; else echo '{"labels":[{"name":"type:bug"}],"title":"Missing data line"}'; fi ;;
   *" --json body "*)
@@ -475,5 +477,22 @@ check "failover wins over round-4 escalation and logs failover won" \
   "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal'):$(python3 "$HERE/../../tools/yw_models.py" trial status --json | jq -r .position):$(grep -c 'project=twenty ticket=202 pr=44 rounds=4 agent=antigravity model=gemini-4-hydrogen effort=high failover (won over escalation)$' "$BOT_HOME/logs/escalation.log")" "1:0:1"
 python3 "$HERE/../../tools/yw_models.py" trial stop >/dev/null
 python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
+
+# A round lookup that fails starts no worker: gh cannot read the reviews or the ticket body, or the
+# Parent PR line is unreadable.
+no_start() { # $1 = case name, rest = start.sh arguments
+  local name=$1 rc=0; shift
+  rm -rf "$T/create-args" "$T/locks"
+  START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha "$@" >/dev/null 2>&1 || rc=$?
+  check "$name: start fails, no worktree, no ticket lock" \
+    "$((rc != 0)):$([ -f "$T/create-args" ] && echo 1 || echo 0):$([ -d "$T/locks/600" ] && echo 1 || echo 0)" "1:0:0"
+}
+echo 'not json' > "$T/reviews-45.json"
+no_start "gh fails on the review read" --pr 45 - "$T/spec"
+echo 'not json' > "$T/issue-body"
+no_start "gh fails on the ticket body read" 7 "$T/spec" 600 600
+echo '{"body":"Parent PR: #abc\n"}' > "$T/issue-body"
+no_start "unreadable Parent PR line" 7 "$T/spec" 600 600
+rm -f "$T/issue-body"
 
 [ $fail = 0 ] || cat "$T/err"; exit $fail
