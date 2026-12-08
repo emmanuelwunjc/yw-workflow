@@ -117,7 +117,7 @@ def _extract_item_number(stdout):
     raise RuntimeError("orca bot item add response missing item number")
 
 
-def _alert_copy(pending, has_failures):
+def _alert_copy(pending, has_failures, quota_scope=None):
     if pending and has_failures:
         return (
             "Quota watchdog: failover failed and Claude bot Home Chats need switch",
@@ -129,6 +129,12 @@ def _alert_copy(pending, has_failures):
             "Quota watchdog: switch Claude bot Home Chats to Antigravity Gemini",
             "Switch listed Claude bot Home Chats to Antigravity Gemini in Orca bot settings?",
             ("Switched in Orca UI", "Keep on Claude"),
+        )
+    if quota_scope == "agy" and not has_failures:
+        return (
+            "Quota watchdog: agy quota exhausted, workers failed over to Claude",
+            "Acknowledge agy quota failover to Claude?",
+            ("Acknowledged", "Reset to Antigravity"),
         )
     return (
         "Quota watchdog: automated failover failed",
@@ -154,10 +160,12 @@ def _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_rc, fo
     if fo_ok and not failed_terminals:
         if quota_scope == "third-party":
             lines.append("Automated failover flipped agy-Claude `yw-models` roles and `runsIn=new` automations.")
+        elif quota_scope == "agy":
+            lines.append("Automated failover flipped Antigravity (`agy` quota) `yw-models` roles and `runsIn=new` automations to Claude.")
         else:
             lines.append("Automated failover flipped `yw-models` roles and `runsIn=new` automations.")
     if not fo_ok:
-        cmd_label = "yw-models failover all --quota third-party" if quota_scope == "third-party" else "yw-models failover all"
+        cmd_label = f"yw-models failover all --quota {quota_scope}" if quota_scope in ("third-party", "agy", "anthropic") else "yw-models failover all"
         lines.append(f"WARNING: {cmd_label} failed (exit {fo_rc}: {fo_err}); roles and `runsIn=new` automations may remain on Claude.")
     for path, role, trc, detail in failed_terminals:
         lines.append(f"WARNING: terminal failover failed for {path} ({role}, exit {trc}: {detail}).")
@@ -207,7 +215,7 @@ def _flush_owed_alerts(state, queue, state_path, for_bot, timeout_secs, now):
             print(f"ALERT_DEDUPED item #{alert_item} bots={','.join(pending_bots)}")
             continue
 
-        default_copy = _alert_copy(pending_bots, has_failures)
+        default_copy = _alert_copy(pending_bots, has_failures, quota_scope=entry.get("quota_scope"))
         title = entry.get("title") or default_copy[0]
         comment = entry["comment"]
         ask = entry.get("ask") or default_copy[1]
@@ -279,7 +287,7 @@ def main(argv):
     rc, fo_ok, now = 0, True, _utc_iso()
     if stops or chat_hits or args.force:
         quotas = {s.get("quota") for s in stops if s.get("quota")} | {c.get("quota") for c in chat_hits if c.get("quota")}
-        quota_scope = "third-party" if quotas == {"third-party"} else None
+        quota_scope = next(iter(quotas)) if len(quotas) == 1 and quotas <= {"third-party", "anthropic", "agy"} else None
         fo_cmd = [sys.executable, "-I", os.path.join(TOOLS, "yw_models.py"), "failover", "all"]
         if quota_scope:
             fo_cmd += ["--quota", quota_scope]
@@ -320,13 +328,13 @@ def main(argv):
         state["last_hit_at"] = now
         state["last_failover"] = {"terminals": term_results, "bot_chats": len(chat_hits), "failover_all_ok": fo_ok}
         has_failures = (not fo_ok) or bool(failed_terminals)
-        if pending_bots or has_failures:
+        if pending_bots or has_failures or quota_scope == "agy":
             comment = _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_proc.returncode, fo_err, failed_terminals, quota_scope=quota_scope)
-            title, ask, options = _alert_copy(pending_bots, has_failures)
+            title, ask, options = _alert_copy(pending_bots, has_failures, quota_scope=quota_scope)
             queue.append({
                 "title": title, "comment": comment, "ask": ask,
                 "options": list(options), "pending_bots": pending_bots, "has_failures": has_failures,
-                "chat_hits": chat_hits, "failover_ok": fo_ok,
+                "quota_scope": quota_scope, "chat_hits": chat_hits, "failover_ok": fo_ok,
             })
         elif fo_ok and chat_hits:
             quota_watchdog.record_handled_chats(state, chat_hits)

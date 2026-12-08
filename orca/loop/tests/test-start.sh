@@ -227,7 +227,7 @@ esac
 ORCA
 echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
 rm -f "$T/start-args"; bash "$HERE/start.sh" --project alpha 7 "$T/spec" > "$T/out" 2>>"$T/err"
-check "terminal: create asks for the claude CLI in a terminal" "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal')" 1
+check "terminal: create asks for the pinned CLI in a terminal" "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal')" 1
 check "terminal: create makes a top-level workspace" "$(grep -c -x -- --no-parent "$T/create-args")" 1
 check "terminal: worker-start uses that terminal" "$(grep -A1 -x -- --terminal "$T/start-args" | tail -1)" term_cli
 check "terminal: worker-start opens no chat (no --agent)" "$(grep -c -x -- --agent "$T/start-args")" 0
@@ -236,8 +236,8 @@ check "terminal: prints dispatchId and workspace" "$(grep -c -e '^dispatchId=d$'
 # Active preset agy-week switches worker flags to Antigravity without editing start.sh.
 python3 "$HERE/../../tools/yw_models.py" use agy-week --no-automations >/dev/null
 rm -f "$T/create-args"; bash "$HERE/start.sh" --project alpha 7 "$T/spec" >/dev/null 2>>"$T/err"
-check "agy-week preset: create asks for antigravity gemini-4-hydrogen high terminal" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal')" 1
+check "agy-week preset: create asks for antigravity gemini-4-hydrogen medium terminal" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal')" 1
 # Reviewer starts (pr-<n>) use the reviewer role, separate from the worker role.
 python3 "$HERE/../../tools/yw_models.py" set reviewer claude opus - terminal >/dev/null
 rm -rf "$T/create-args" "$T/locks"; START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-701 >/dev/null 2>>"$T/err"
@@ -255,17 +255,17 @@ for step in 1 2; do
 done
 rm -f "$T/create-args"
 START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-701 >/dev/null 2>>"$T/err"
-hyb_rev=$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal')
+hyb_rev=$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal')
 for step in 3 4; do
   rm -f "$T/create-args"
   START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" >/dev/null 2>>"$T/err"
   agents_seq="$agents_seq $(grep -A1 -x -- --agent "$T/create-args" | tail -1)"
 done
-check "hybrid preset: consecutive worker starts alternate evenly (missing LOCKS, empty \$3)" \
-  "$(echo "$agents_seq" | xargs)" "claude antigravity claude antigravity"
-check "hybrid preset: pr-<n> reviewer stays claude sonnet terminal" "$hyb_rev" 1
+check "hybrid preset: consecutive worker starts stay pinned to antigravity (no claude pool)" \
+  "$(echo "$agents_seq" | xargs)" "antigravity antigravity antigravity antigravity"
+check "hybrid preset: pr-<n> reviewer stays antigravity gemini-4-hydrogen medium terminal" "$hyb_rev" 1
 rm -f "$HOME/.yw-models.json"
-# builder-ab trial: twenty-only alternation (Sonnet high first), Builder line in spec, builder-ab.log, failover, stop after 10
+# Pinned worker and reviewer ignore builder-ab trial and stay on antigravity hydrogen medium; --quota agy failover flips to claude
 cat > "$T/trial-projects.json" <<J
 {"projects": {
   "twenty": {"repo": "o/twenty", "orca_repo_id": "rid-twenty"},
@@ -274,84 +274,23 @@ J
 ORIG_PROJECTS_JSON=$PROJECTS_JSON
 export PROJECTS_JSON=$T/trial-projects.json
 python3 "$HERE/../../tools/yw_models.py" use claude --no-automations >/dev/null
-python3 "$HERE/../../tools/yw_models.py" set reviewer claude sonnet high --no-automations >/dev/null
 python3 "$HERE/../../tools/yw_models.py" trial start builder-ab >/dev/null
 echo '{"result":{"worktree":{"path":"/w/y","branch":"refs/heads/ticket-101"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
 rm -rf "$T/locks" "$T/create-args" "$T/start-args" "$BOT_HOME/logs"
 bash "$HERE/start.sh" --project twenty 101 "$T/spec" >/dev/null 2>>"$T/err"
-check "trial 1/10: uses claude sonnet high" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --effort high --surface terminal')" 1
-check "trial 1/10: spec carries Builder line" \
-  "$(grep -c -x 'Builder: claude / sonnet / high' "$T/start-args")" 1
-check "trial 1/10: logged to builder-ab.log" \
-  "$(grep -c 'project=twenty ticket=101 branch=ticket-101 agent=claude model=sonnet effort=high trial 1/10$' "$BOT_HOME/logs/builder-ab.log")" 1
-
-echo '{"result":{"worktree":{"path":"/w/y","branch":"refs/heads/ticket-102"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
-rm -f "$T/create-args" "$T/start-args"
+check "pinned twenty worker ignores trial and uses antigravity hydrogen medium" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal')" 1
+check "pinned twenty worker does not write builder-ab.log" \
+  "$([ -f "$BOT_HOME/logs/builder-ab.log" ] && echo 1 || echo 0)" 0
+python3 "$HERE/../../tools/yw_models.py" failover worker --quota agy --no-automations >/dev/null
+rm -f "$T/create-args"
 bash "$HERE/start.sh" --project twenty 102 "$T/spec" >/dev/null 2>>"$T/err"
-check "trial 2/10: uses antigravity gemini-4-hydrogen high" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal')" 1
-check "trial 2/10: spec carries Builder line" \
-  "$(grep -c -x 'Builder: antigravity / gemini-4-hydrogen / high' "$T/start-args")" 1
-check "trial 2/10: logged to builder-ab.log" \
-  "$(grep -c 'project=twenty ticket=102 branch=ticket-102 agent=antigravity model=gemini-4-hydrogen effort=high trial 2/10$' "$BOT_HOME/logs/builder-ab.log")" 1
-
-# Reviewer and other project (beta) are unaffected and do not consume slots or write builder-ab.log
-rm -f "$T/create-args" "$T/start-args"
-START_LOCKS="$T/locks" bash "$HERE/start.sh" --project twenty - "$T/adversarial.txt" pr-701 >/dev/null 2>>"$T/err"
-check "trial: twenty reviewer stays claude sonnet high" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --effort high --surface terminal')" 1
-check "trial: twenty reviewer gets no Builder line" \
-  "$(grep -c '^Builder:' "$T/start-args")" 0
-rm -f "$T/create-args" "$T/start-args"
-bash "$HERE/start.sh" --project beta 103 "$T/spec" >/dev/null 2>>"$T/err"
-check "trial: beta stays on claude preset (no effort)" \
+check "failover --quota agy flips worker to claude sonnet terminal" \
   "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal')" 1
-check "trial: reviewer and beta wrote no builder-ab.log lines" \
-  "$(wc -l < "$BOT_HOME/logs/builder-ab.log" | tr -d ' ')" 2
-
-# Two parallel starts on twenty take distinct slots (3/10 and 4/10)
-START_LOCKS="$T/locks" bash "$HERE/start.sh" --project twenty 104 "$T/spec" >/dev/null 2>>"$T/err" &
-START_LOCKS="$T/locks" bash "$HERE/start.sh" --project twenty 105 "$T/spec" >/dev/null 2>>"$T/err" &
-wait
-check "trial parallel starts: both logged as 3/10 and 4/10" \
-  "$(grep -c 'trial 3/10$' "$BOT_HOME/logs/builder-ab.log"):$(grep -c 'trial 4/10$' "$BOT_HOME/logs/builder-ab.log")" "1:1"
-
-# Failover logs failover and does not advance trial slot; reset resumes at 5/10
-python3 "$HERE/../../tools/yw_models.py" failover worker --no-automations >/dev/null
-rm -f "$T/create-args"
-bash "$HERE/start.sh" --project twenty 106 "$T/spec" >/dev/null 2>>"$T/err"
-check "trial failover: uses agy-week worker" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal')" 1
-check "trial failover: logs failover and keeps position at 4" \
-  "$(grep -c 'project=twenty ticket=106 .* agent=antigravity model=gemini-4-hydrogen effort=high failover$' "$BOT_HOME/logs/builder-ab.log"):$(python3 "$HERE/../../tools/yw_models.py" trial status --json | jq -r .position)" "1:4"
 python3 "$HERE/../../tools/yw_models.py" reset worker --no-automations >/dev/null
-
-# Exhaust slots 5..10; 11th start goes back to active preset and logs nothing
-for s in 107 108 109 110 111 112; do
-  bash "$HERE/start.sh" --project twenty "$s" "$T/spec" >/dev/null 2>>"$T/err"
-done
-rm -f "$T/create-args"
-bash "$HERE/start.sh" --project twenty 113 "$T/spec" >/dev/null 2>>"$T/err"
-check "trial after 10: 11th start returns to claude preset and does not log" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal'):$(wc -l < "$BOT_HOME/logs/builder-ab.log" | tr -d ' ')" "1:11"
-
-# Failed start after slot advance logs failed in builder-ab.log so there are no gaps
-python3 "$HERE/../../tools/yw_models.py" trial start builder-ab >/dev/null
-rm -f "$BOT_HOME/logs/builder-ab.log"
-touch "$T/start-fails"
-bash "$HERE/start.sh" --project twenty 114 "$T/spec" >/dev/null 2>>"$T/err"
-rc_fail1=$?
-rm -f "$T/start-fails"
-check "trial failed worker-start: exit 1 and logs trial 1/10 failed" \
-  "$rc_fail1:$(grep -c 'project=twenty ticket=114 .* agent=claude model=sonnet effort=high trial 1/10 failed$' "$BOT_HOME/logs/builder-ab.log")" "1:1"
-echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"structured","handle":"structworker_x"}}}}' > "$T/create-out"
-bash "$HERE/start.sh" --project twenty 115 "$T/spec" >/dev/null 2>>"$T/err"
-rc_fail2=$?
-echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
-check "trial failed worktree launch: exit 1 and logs trial 2/10 failed" \
-  "$rc_fail2:$(grep -c 'project=twenty ticket=115 .* agent=antigravity model=gemini-4-hydrogen effort=high trial 2/10 failed$' "$BOT_HOME/logs/builder-ab.log")" "1:1"
 python3 "$HERE/../../tools/yw_models.py" trial stop >/dev/null
+rm -f "$T/create-args" "$T/start-args" "$BOT_HOME/logs/builder-ab.log"
+echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
 
 export PROJECTS_JSON=$ORIG_PROJECTS_JSON
 rm -f "$HOME/.yw-models.json" "$BOT_HOME/logs/builder-ab.log"
@@ -425,57 +364,48 @@ export PROJECTS_JSON=$T/esc-projects.json
 python3 "$HERE/../../tools/yw_models.py" use claude --no-automations >/dev/null
 rm -rf "$T/create-args" "$T/locks" "$BOT_HOME/logs"
 bash "$HERE/start.sh" --project alpha --pr 43 - "$T/spec" >/dev/null 2>>"$T/err"
-check "round-3 PR stays on claude sonnet and writes no escalation.log" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
+check "round-3 PR stays on pinned antigravity hydrogen medium and writes no escalation.log" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
 
 rm -f "$T/create-args"
 bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
-check "round-4 PR escalates claude sonnet -> opus" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal')" 1
-check "round-4 PR logs one line to escalation.log" \
-  "$(grep -c 'project=alpha ticket=- pr=44 rounds=4 agent=claude model=opus effort=- escalated$' "$BOT_HOME/logs/escalation.log")" 1
+check "round-4 PR stays on pinned antigravity hydrogen medium (no 4-round escalation)" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
 
-# Reviewer on round-4 PR stays unescalated and writes no escalation.log entry
+# Reviewer on round-4 PR stays on pinned antigravity hydrogen medium and writes no escalation.log entry
 rm -f "$T/create-args" "$T/locks"
 START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-44 >/dev/null 2>>"$T/err"
-check "reviewer on round-4 PR stays on sonnet and writes no escalation line" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal'):$(wc -l < "$BOT_HOME/logs/escalation.log" | tr -d ' ')" "1:1"
+check "reviewer on round-4 PR stays on pinned antigravity hydrogen medium and writes no escalation line" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
 
-# Follow-up ticket naming Parent PR: #44 inherits escalation
+# Follow-up ticket naming Parent PR: #44 also stays pinned (no escalation)
 echo '{"body":"## ELI5\nFollow-up work.\n\nParent PR: #44\n"}' > "$T/issue-body"
 echo '{"labels":[{"name":"type:bug"}],"title":"Follow up open findings"}' > "$T/issue-json"
 rm -rf "$T/create-args" "$T/locks"
 START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 600 600 >/dev/null 2>>"$T/err"
-check "follow-up ticket inherits Parent PR #44 escalation" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal'):$(grep -c 'project=alpha ticket=600 pr=44 rounds=4 agent=claude model=opus effort=- escalated$' "$BOT_HOME/logs/escalation.log")" "1:1"
+check "follow-up ticket with Parent PR #44 stays pinned (no escalation)" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
 rm -f "$T/issue-body"
 
-# Antigravity routes: agy-week -> gemini-4-neon high; agy-claude -> claude-opus-5-5-high
+# Antigravity routes: agy-week and agy-claude both stay pinned on hydrogen medium (no 4-round escalation)
 python3 "$HERE/../../tools/yw_models.py" use agy-week --no-automations >/dev/null
-rm -f "$T/create-args"
+rm -f "$T/create-args" "$BOT_HOME/logs/escalation.log"
 bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
-check "round-4 PR under agy-week escalates to gemini-4-neon high terminal" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-neon --effort high --surface terminal')" 1
+check "round-4 PR under agy-week stays on gemini-4-hydrogen medium terminal (no escalation)" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
 python3 "$HERE/../../tools/yw_models.py" use agy-claude --no-automations >/dev/null
 rm -f "$T/create-args"
 bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
-check "round-4 PR under agy-claude escalates to claude-opus-5-5-high terminal" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model claude-opus-5-5-high --surface terminal')" 1
+check "round-4 PR under agy-claude stays on gemini-4-hydrogen medium terminal (no escalation)" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
 
-# builder-ab trial: escalated start uses no trial slot; failover wins and logs both
-python3 "$HERE/../../tools/yw_models.py" use claude --no-automations >/dev/null
-python3 "$HERE/../../tools/yw_models.py" trial start builder-ab >/dev/null
-rm -rf "$T/create-args" "$BOT_HOME/logs"
-bash "$HERE/start.sh" --project twenty --pr 44 201 "$T/spec" >/dev/null 2>>"$T/err"
-check "twenty round-4 escalated start skips builder-ab trial slot and logs to escalation.log" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal'):$(python3 "$HERE/../../tools/yw_models.py" trial status --json | jq -r .position):$([ -f "$BOT_HOME/logs/builder-ab.log" ] && echo 1 || echo 0):$(grep -c 'project=twenty ticket=201 pr=44 rounds=4 agent=claude model=opus effort=- escalated$' "$BOT_HOME/logs/escalation.log")" "1:0:0:1"
-
-python3 "$HERE/../../tools/yw_models.py" failover worker --no-automations >/dev/null
-rm -f "$T/create-args"
+# --quota agy failover on round-4 PR uses claude sonnet and writes no escalation.log
+python3 "$HERE/../../tools/yw_models.py" use hybrid --no-automations >/dev/null
+python3 "$HERE/../../tools/yw_models.py" failover worker --quota agy --no-automations >/dev/null
+rm -f "$T/create-args" "$BOT_HOME/logs/escalation.log"
 bash "$HERE/start.sh" --project twenty --pr 44 202 "$T/spec" >/dev/null 2>>"$T/err"
-check "failover wins over round-4 escalation and logs failover won" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal'):$(python3 "$HERE/../../tools/yw_models.py" trial status --json | jq -r .position):$(grep -c 'project=twenty ticket=202 pr=44 rounds=4 agent=antigravity model=gemini-4-hydrogen effort=high failover (won over escalation)$' "$BOT_HOME/logs/escalation.log")" "1:0:1"
-python3 "$HERE/../../tools/yw_models.py" trial stop >/dev/null
+check "failover --quota agy on round-4 PR uses claude sonnet and logs failover won" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal'):$(grep -c 'project=twenty ticket=202 pr=44 rounds=4 agent=claude model=sonnet effort=- failover (won over escalation)$' "$BOT_HOME/logs/escalation.log")" "1:1"
 python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
 
 # A round lookup that fails starts no worker: gh cannot read the reviews or the ticket body, or the

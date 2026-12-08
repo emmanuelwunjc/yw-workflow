@@ -17,7 +17,7 @@ import subprocess
 import time
 
 LOOSE_RE = re.compile(
-    r"usage limit|hit your .{0,16}limit|out of (?:extra )?usage|(?:5-hour|weekly|session) limit|limit (?:reached|will reset)|third-party quota|quota reached",
+    r"usage limit|hit your .{0,16}limit|out of (?:extra )?usage|(?:5-hour|weekly|session) limit|limit (?:reached|will reset)|third-party quota|model quota|quota (?:limit )?(?:reached|exhausted)|out of (?:agy )?quota|reached your .{0,16}quota",
     re.I,
 )
 BANNER_RE = re.compile(
@@ -27,6 +27,11 @@ BANNER_RE = re.compile(
 )
 AGY_THIRD_PARTY_BANNER_RE = re.compile(
     r"third-party quota reached.{0,200}?(?:\bresets?\b|\bwill reset\b|\btry again\b)",
+    re.I,
+)
+AGY_QUOTA_BANNER_RE = re.compile(
+    r"(?:model quota|quota (?:limit )?(?:reached|exhausted)|out of (?:agy )?quota|you(?:'ve| have) reached your (?:daily |weekly |model )?quota)"
+    r".{0,200}?(?:\bresets?\b|\bwill reset\b|\btry again\b)",
     re.I,
 )
 NOISE_RE = re.compile(
@@ -132,17 +137,35 @@ def scan(worktrees, timeout_secs=None):
                             for s in _strings(src))
             if not LOOSE_RE.search(hot):
                 continue
-            banner_re = AGY_THIRD_PARTY_BANNER_RE if agent_type == "antigravity" else BANNER_RE
+            if agent_type == "antigravity":
+                banner_re = AGY_THIRD_PARTY_BANNER_RE
+                matched_quota = "third-party"
+            else:
+                banner_re = BANNER_RE
+                matched_quota = "anthropic"
             verdict = None
             if handle.startswith("term_") and reads_left > 0 and time.monotonic() < budget:
                 reads_left -= 1
                 verdict = confirm(handle, per_read, banner_re)
+                if not verdict and agent_type == "antigravity":
+                    agy_verdict = confirm(handle, per_read, AGY_QUOTA_BANNER_RE)
+                    if agy_verdict:
+                        verdict = True
+                        matched_quota = "agy"
             if verdict is None:
                 verdict = (
                     is_banner(tail_lines(w.get("preview")), banner_re)
                     or is_banner(tail_lines(a.get("agentWait")), banner_re)
                     or is_banner(tail_lines(a.get("lastAssistantMessage")), banner_re)
                 )
+                if not verdict and agent_type == "antigravity":
+                    verdict = (
+                        is_banner(tail_lines(w.get("preview")), AGY_QUOTA_BANNER_RE)
+                        or is_banner(tail_lines(a.get("agentWait")), AGY_QUOTA_BANNER_RE)
+                        or is_banner(tail_lines(a.get("lastAssistantMessage")), AGY_QUOTA_BANNER_RE)
+                    )
+                    if verdict:
+                        matched_quota = "agy"
             if verdict:
                 disp = w.get("displayName") or ""
                 branch = (w.get("branch") or "").replace("refs/heads/", "", 1)
@@ -160,7 +183,7 @@ def scan(worktrees, timeout_secs=None):
                     "branch": branch,
                     "term": handle or pane,
                     "agent": agent_type,
-                    "quota": "third-party" if agent_type == "antigravity" else "anthropic",
+                    "quota": matched_quota,
                     "issue": (_issues(w, a) or [None])[0],
                     "dispatch": a.get("dispatchId") or "",
                     "title": title.strip().splitlines()[0] if title.strip() else "",

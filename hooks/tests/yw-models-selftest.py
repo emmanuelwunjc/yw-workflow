@@ -102,14 +102,15 @@ def main():
             m_role = re.search(r"^%s\b.*$" % role, r.stdout, re.M)
             check("show lists role " + role, m_role is not None, r.stdout)
             if m_role and quota_col >= 0:
+                want_q = "agy" if role in ("worker", "reviewer") else "anthropic"
                 check("show aligns QUOTA for " + role,
-                      m_role.group(0)[quota_col:].strip() == "anthropic", m_role.group(0))
+                      m_role.group(0)[quota_col:].strip() == want_q, m_role.group(0))
 
         rj = run("show", "--json")
         data = json.loads(rj.stdout) if rj.returncode == 0 else {}
         check("show --json default is claude", data.get("preset") == "claude", rj.stdout)
-        check("show --json default roles carry quota anthropic",
-              all(data.get("roles", {}).get(rn, {}).get("quota") == "anthropic"
+        check("show --json default roles carry expected quotas",
+              all(data.get("roles", {}).get(rn, {}).get("quota") == ("agy" if rn in ("worker", "reviewer") else "anthropic")
                   for rn in ("cli", "orchestrator", "bot", "plan", "grill", "worker", "reviewer", "subagent", "automation")),
               data.get("roles"))
         raw_cat = yw_models.load_catalog()
@@ -130,8 +131,9 @@ def main():
 
         # 2. flags subcommand (including cli and orchestrator)
         rf = run("flags", "worker")
-        check("flags worker in claude",
-              rf.returncode == 0 and rf.stdout.splitlines() == ["--agent", "claude", "--model", "sonnet", "--surface", "terminal"],
+        check("flags worker in claude stays pinned to antigravity hydrogen medium",
+              rf.returncode == 0 and rf.stdout.splitlines() == [
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal"],
               rf.stdout)
         rf_g = run("flags", "grill")
         check("flags grill in claude",
@@ -173,11 +175,11 @@ def main():
 
         rf_agy = run("flags", "worker")
         check("flags worker in agy-week",
-              rf_agy.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal"],
+              rf_agy.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal"],
               rf_agy.stdout)
         rf_rev = run("flags", "reviewer")
         check("flags reviewer in agy-week",
-              rf_rev.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal"],
+              rf_rev.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal"],
               rf_rev.stdout)
         rf_bot = run("flags", "bot")
         check("flags bot in agy-week",
@@ -255,7 +257,14 @@ def main():
                       "quota": "agy",
                   },
                   show_3t["roles"][role_name])
-        for role_name in ("worker", "reviewer", "cli", "subagent"):
+        for role_name in ("worker", "reviewer"):
+            check("agy-3tier Tier 3 " + role_name,
+                  show_3t["roles"][role_name] == {
+                      "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal",
+                      "quota": "agy",
+                  },
+                  show_3t["roles"][role_name])
+        for role_name in ("cli", "subagent"):
             check("agy-3tier Tier 3 " + role_name,
                   show_3t["roles"][role_name] == {
                       "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal",
@@ -316,21 +325,27 @@ def main():
                       "quota": "agy",
                   },
                   show_ac["roles"][role_name])
-        for role_name in ("worker", "reviewer", "subagent"):
-            check("agy-claude sonnet terminal " + role_name,
+        for role_name in ("worker", "reviewer"):
+            check("agy-claude pinned " + role_name,
                   show_ac["roles"][role_name] == {
-                      "agent": "antigravity", "model": "claude-sonnet-5-5-high", "effort": "", "surface": "terminal",
+                      "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal",
                       "quota": "agy",
                   },
                   show_ac["roles"][role_name])
+        check("agy-claude sonnet terminal subagent",
+              show_ac["roles"]["subagent"] == {
+                  "agent": "antigravity", "model": "claude-sonnet-5-5-high", "effort": "", "surface": "terminal",
+                  "quota": "agy",
+              },
+              show_ac["roles"]["subagent"])
         check("agy-claude Plan subagent uses claude-opus-5-5-high terminal",
               yw_models.subagent_spec(show_ac, "Plan") == {
                   "agent": "antigravity", "model": "claude-opus-5-5-high", "effort": "", "surface": "terminal"
               },
               yw_models.subagent_spec(show_ac, "Plan"))
-        check("flags worker in agy-claude",
+        check("flags worker in agy-claude stays pinned to antigravity hydrogen medium",
               run("flags", "worker").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "claude-sonnet-5-5-high", "--surface", "terminal"])
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal"])
         check("flags cli in agy-claude",
               run("flags", "cli").stdout.splitlines() == [
                   "--agent", "antigravity", "--model", "claude-opus-5-5-high", "--surface", "terminal"])
@@ -368,16 +383,16 @@ def main():
         for bak_f in agy_cfg_early.parent.glob("settings.json.bak-*"):
             bak_f.unlink()
 
-        # 3e. hybrid preset and role_pools (worker split pool, flags --seed/--pick, show, state overrides)
+        # 3e. hybrid preset (no Claude half of pool: worker/reviewer pinned to antigravity hydrogen medium)
         if log.exists():
             log.unlink()
         r_hyb = run("use", "hybrid")
         check("use hybrid exits 0", r_hyb.returncode == 0, r_hyb.stderr)
         show_hyb = json.loads(run("show", "--json").stdout)
-        check("hybrid resolves with worker role_pools and strict 4 FIELDS on roles",
+        check("hybrid resolves with empty role_pools and strict 4 FIELDS on roles",
               show_hyb.get("preset") == "hybrid"
               and show_hyb.get("automations_follow_bot") is True
-              and len(show_hyb.get("role_pools", {}).get("worker", [])) == 2
+              and show_hyb.get("role_pools") == {}
               and tuple(yw_models.resolve(raw_cat, {"preset": "hybrid"})["roles"]["worker"].keys()) == yw_models.FIELDS,
               show_hyb)
         for role_name in ("cli", "orchestrator", "plan", "grill"):
@@ -392,55 +407,58 @@ def main():
                       "agent": "claude", "model": "opus", "effort": "", "surface": "chat", "quota": "anthropic",
                   },
                   show_hyb["roles"][role_name])
-        for role_name in ("worker", "reviewer", "subagent"):
-            check("hybrid sonnet terminal " + role_name,
+        for role_name in ("worker", "reviewer"):
+            check("hybrid antigravity hydrogen medium terminal " + role_name,
                   show_hyb["roles"][role_name] == {
-                      "agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "quota": "anthropic",
+                      "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal", "quota": "agy",
                   },
                   show_hyb["roles"][role_name])
+        check("hybrid sonnet terminal subagent",
+              show_hyb["roles"]["subagent"] == {
+                  "agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "quota": "anthropic",
+              },
+              show_hyb["roles"]["subagent"])
         check("hybrid Plan subagent uses claude opus terminal",
               yw_models.subagent_spec(show_hyb, "Plan") == {
                   "agent": "claude", "model": "opus", "effort": "", "surface": "terminal",
               },
               yw_models.subagent_spec(show_hyb, "Plan"))
         show_hyb_txt = run("show").stdout
-        check("hybrid show prints Role pools block with weights and quotas",
-              "Role pools:" in show_hyb_txt
-              and "weight 1" in show_hyb_txt
-              and "anthropic" in show_hyb_txt
-              and "agy" in show_hyb_txt,
+        check("hybrid show omits Role pools block when unpooled",
+              "Role pools:" not in show_hyb_txt
+              and "gemini-4-hydrogen" in show_hyb_txt,
               show_hyb_txt)
         eff_hyb = yw_models.resolve(raw_cat, {"preset": "hybrid"})
-        check("role_specs returns 2-entry pool for hybrid worker and 1-entry for reviewer",
-              len(yw_models.role_specs(eff_hyb, "worker")) == 2
+        check("role_specs returns 1-entry antigravity medium for hybrid worker and reviewer",
+              yw_models.role_specs(eff_hyb, "worker") == [eff_hyb["roles"]["worker"]]
               and yw_models.role_specs(eff_hyb, "reviewer") == [eff_hyb["roles"]["reviewer"]],
               yw_models.role_specs(eff_hyb, "worker"))
-        check("bare flags worker in hybrid stays backward-compatible",
+        check("bare flags worker in hybrid returns antigravity hydrogen medium",
               run("flags", "worker").stdout.splitlines() == [
-                  "--agent", "claude", "--model", "sonnet", "--surface", "terminal",
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal",
               ])
-        check("flags worker --seed 0 selects claude",
+        check("flags worker --seed 0 selects antigravity hydrogen medium",
               run("flags", "worker", "--seed", "0").stdout.splitlines() == [
-                  "--agent", "claude", "--model", "sonnet", "--surface", "terminal",
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal",
               ])
-        check("flags worker --seed 1 selects antigravity",
+        check("flags worker --seed 1 selects antigravity hydrogen medium",
               run("flags", "worker", "--seed", "1").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal",
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal",
               ])
-        check("flags worker --pick claude selects claude",
-              run("flags", "worker", "--pick", "claude").stdout.splitlines() == [
-                  "--agent", "claude", "--model", "sonnet", "--surface", "terminal",
-              ])
-        check("flags worker --pick antigravity selects antigravity",
+        check("flags worker --pick claude fails in hybrid (no claude pool)",
+              run("flags", "worker", "--pick", "claude").returncode != 0)
+        check("flags worker --pick antigravity selects antigravity hydrogen medium",
               run("flags", "worker", "--pick", "antigravity").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal",
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal",
               ])
         check("flags worker --pick unknown fails", run("flags", "worker", "--pick", "codex").returncode != 0)
         check("pick_role_spec deterministic for string seeds",
               yw_models.pick_role_spec(eff_hyb, "worker", seed="ticket-562")
               == yw_models.pick_role_spec(eff_hyb, "worker", seed="ticket-562"))
-        # Weighted selection (2:1) distributes deterministically over numeric seeds 0..5
-        weighted_eff = yw_models.resolve(raw_cat, {
+        # Weighted selection (2:1) distributes deterministically over numeric seeds 0..5 on unpinned role/catalog
+        unpinned_cat = json.loads(json.dumps(raw_cat))
+        unpinned_cat.pop("pinned_roles", None)
+        weighted_eff = yw_models.resolve(unpinned_cat, {
             "preset": "claude",
             "role_pools": {
                 "worker": [
@@ -453,6 +471,19 @@ def main():
         check("weighted pool 2:1 picks 4 claude and 2 antigravity across 0..5",
               picks_6.count("claude") == 4 and picks_6.count("antigravity") == 2,
               picks_6)
+        # Pinned worker ignores user-state role_pools even before clear_pool_override
+        pinned_pool_eff = yw_models.resolve(raw_cat, {
+            "preset": "hybrid",
+            "role_pools": {
+                "worker": [
+                    {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "weight": 1},
+                ],
+            },
+        })
+        check("pinned worker ignores user-state role_pools",
+              pinned_pool_eff["role_pools"] == {}
+              and yw_models.pick_role_spec(pinned_pool_eff, "worker", seed="0") == raw_cat["pinned_roles"]["worker"],
+              pinned_pool_eff)
         # Pool validation failures
         for bad_pool in (
             {"nope": [{"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal"}]},
@@ -476,9 +507,9 @@ def main():
                 {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal", "weight": 1},
             ]},
         }))
-        check("user-state role_pools overrides preset pool",
+        check("user-state role_pools ignored for pinned worker",
               run("flags", "worker", "--seed", "0").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-neon", "--effort", "high", "--surface", "terminal",
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal",
               ])
         run("set", "worker", "claude", "haiku", "--no-automations")
         saved_after_set = json.loads(hyb_state.read_text())
@@ -546,80 +577,40 @@ def main():
         check("trial status --json reports active trial",
               json.loads(run("trial", "status", "--json").stdout).get("project") == "twenty")
 
-        # Unrelated project, bare flags without --project, and reviewer stay unchanged and consume no slot
-        r_other = run("flags", "worker", "--project", "beta", "--json")
-        r_bare = run("flags", "worker", "--json")
-        r_rev_tr = run("flags", "reviewer", "--project", "twenty", "--json")
-        d_other = json.loads(r_other.stdout)
-        d_bare = json.loads(r_bare.stdout)
-        d_rev_tr = json.loads(r_rev_tr.stdout)
-        check("other project beta unaffected and consumes no slot",
-              d_other["spec"] == {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal"}
-              and d_other["label"] == ""
+        # Pinned worker ignores active trial on real catalog; generic trial alternation tested on unpinned catalog
+        d_other = json.loads(run("flags", "worker", "--project", "beta", "--json").stdout)
+        d_bare = json.loads(run("flags", "worker", "--json").stdout)
+        d_rev_tr = json.loads(run("flags", "reviewer", "--project", "twenty", "--json").stdout)
+        d_pinned_tr = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
+        want_pinned_w = raw_cat["pinned_roles"]["worker"]
+        check("other project beta stays pinned and consumes no slot",
+              d_other["spec"] == want_pinned_w and d_other["label"] == ""
               and json.loads(state_path.read_text())["trial"]["position"] == 0,
               d_other)
-        check("bare flags worker unaffected and consumes no slot",
-              d_bare["spec"] == {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal"}
-              and d_bare["label"] == ""
+        check("bare flags worker stays pinned and consumes no slot",
+              d_bare["spec"] == want_pinned_w and d_bare["label"] == ""
               and json.loads(state_path.read_text())["trial"]["position"] == 0,
               d_bare)
-        check("twenty reviewer stays claude sonnet high and consumes no slot",
+        check("twenty reviewer keeps override and consumes no slot",
               d_rev_tr["spec"] == {"agent": "claude", "model": "sonnet", "effort": "high", "surface": "terminal"}
               and d_rev_tr["label"] == ""
               and json.loads(state_path.read_text())["trial"]["position"] == 0,
               d_rev_tr)
+        check("pinned worker stays on antigravity hydrogen medium even during active trial",
+              d_pinned_tr["spec"] == want_pinned_w and d_pinned_tr["label"] == ""
+              and json.loads(state_path.read_text())["trial"]["position"] == 0,
+              d_pinned_tr)
 
-        # Two concurrent flags lookups for twenty take different slots (1/10 and 2/10)
-        p1 = subprocess.Popen([CLI, "flags", "worker", "--project", "twenty", "--json"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        p2 = subprocess.Popen([CLI, "flags", "worker", "--project", "twenty", "--json"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        o1, e1 = p1.communicate(timeout=15)
-        o2, e2 = p2.communicate(timeout=15)
-        d1, d2 = json.loads(o1), json.loads(o2)
-        labels_12 = sorted([d1["label"], d2["label"]])
-        agents_12 = sorted([d1["spec"]["agent"], d2["spec"]["agent"]])
-        check("two concurrent starts take distinct slots 1/10 and 2/10",
-              p1.returncode == 0 and p2.returncode == 0
-              and labels_12 == ["trial 1/10", "trial 2/10"]
-              and agents_12 == ["antigravity", "claude"],
-              (d1, d2, e1, e2))
-
-        # Failover during active trial: logs failover, uses agy-week worker, consumes no slot, reset resumes
-        r_fo_tr = run("failover", "worker", "--no-automations")
+        # Failover --quota agy during active trial: uses claude failover, consumes no slot
+        r_fo_tr = run("failover", "worker", "--quota", "agy", "--no-automations")
         d_fo_tr = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
-        check("failover during trial uses agy-week worker, returns label failover, keeps position 2",
+        want_fo_w = raw_cat["presets"][raw_cat["failover_presets"]["antigravity"]]["roles"]["worker"]
+        check("failover --quota agy during trial uses claude worker and keeps position 0",
               r_fo_tr.returncode == 0
-              and d_fo_tr["spec"] == {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal"}
-              and d_fo_tr["label"] == "failover"
-              and d_fo_tr["source"] == "failover"
-              and json.loads(state_path.read_text())["trial"]["position"] == 2,
+              and d_fo_tr["spec"] == want_fo_w
+              and json.loads(state_path.read_text())["trial"]["position"] == 0,
               (d_fo_tr, state_path.read_text()))
         run("reset", "worker", "--no-automations")
-
-        # Remaining 8 slots (3/10 .. 10/10) alternate claude/sonnet/high and agy/gemini-4-hydrogen/high
-        seq_rest = []
-        for _ in range(8):
-            seq_rest.append(json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout))
-        want_seq = [
-            ("claude", "sonnet", "high", "trial 3/10"),
-            ("antigravity", "gemini-4-hydrogen", "high", "trial 4/10"),
-            ("claude", "sonnet", "high", "trial 5/10"),
-            ("antigravity", "gemini-4-hydrogen", "high", "trial 6/10"),
-            ("claude", "sonnet", "high", "trial 7/10"),
-            ("antigravity", "gemini-4-hydrogen", "high", "trial 8/10"),
-            ("claude", "sonnet", "high", "trial 9/10"),
-            ("antigravity", "gemini-4-hydrogen", "high", "trial 10/10"),
-        ]
-        got_seq = [(d["spec"]["agent"], d["spec"]["model"], d["spec"]["effort"], d["label"]) for d in seq_rest]
-        check("slots 3..10 alternate Sonnet high and Hydrogen high", got_seq == want_seq, got_seq)
-
-        # 11th start falls back to active preset (claude/sonnet/"") and position stays 10
-        d_after = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
-        check("11th start after trial finishes falls back to active preset",
-              d_after["spec"] == {"agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal"}
-              and d_after["label"] == ""
-              and d_after["source"] == "preset"
-              and json.loads(state_path.read_text())["trial"]["position"] == 10,
-              d_after)
 
         # trial stop clears trial from state; invalid trials rejected
         r_tr_stop = run("trial", "stop")
@@ -629,15 +620,15 @@ def main():
 
         # Active failover override before trial start is kept in place and keeps winning
         run("use", "claude", "--no-automations")
-        run("failover", "worker", "--no-automations")
+        run("failover", "worker", "--quota", "agy", "--no-automations")
         r_tr_keep_fo = run("trial", "start", "builder-ab")
         st_keep_fo = json.loads(state_path.read_text())
         d_keep_fo = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
         check("trial start keeps active failover override and failover wins",
               r_tr_keep_fo.returncode == 0
               and "active failover override" in r_tr_keep_fo.stdout
-              and st_keep_fo.get("overrides", {}).get("worker", {}).get("agent") == "antigravity"
-              and d_keep_fo["label"] == "failover"
+              and st_keep_fo.get("overrides", {}).get("worker", {}).get("agent") == "claude"
+              and d_keep_fo["spec"]["agent"] == "claude"
               and json.loads(state_path.read_text())["trial"]["position"] == 0,
               (r_tr_keep_fo.stdout, st_keep_fo, d_keep_fo))
         run("trial", "stop")
@@ -681,69 +672,31 @@ def main():
               "after: antigravity / gemini-4-hydrogen / effort high (terminal, quota agy)" in run("show").stdout)
         check("trial status --json includes after spec",
               (json.loads(run("trial", "status", "--json").stdout) or {}).get("after") == want_after)
-        d_s1 = json.loads(run("flags", "worker", "--project", "twenty", "--seed", "0", "--json").stdout)
-        check("slot 1/2 does not write worker override yet",
-              d_s1["label"] == "trial 1/2"
-              and "worker" not in json.loads(state_path.read_text()).get("overrides", {}),
-              d_s1)
-        d_s2 = json.loads(run("flags", "worker", "--project", "twenty", "--seed", "0", "--json").stdout)
-        st_s2 = json.loads(state_path.read_text())
-        check("slot 2/2 (last slot) writes overrides[worker] = after in same locked write",
-              d_s2["label"] == "trial 2/2"
-              and d_s2["spec"] == want_after
-              and st_s2["trial"]["position"] == 2
-              and st_s2.get("overrides", {}).get("worker") == want_after,
-              (d_s2, st_s2))
-        d_post = json.loads(run("flags", "worker", "--project", "twenty", "--seed", "0", "--json").stdout)
-        d_post_bare = json.loads(run("flags", "worker", "--json").stdout)
-        check("next pick after last slot returns after override (even under hybrid --seed 0)",
-              d_post["spec"] == want_after
-              and d_post["label"] == ""
-              and d_post["source"] == "override"
-              and d_post_bare["spec"] == want_after
-              and d_post_bare["source"] == "override",
-              (d_post, d_post_bare))
-        check("trial set-after on complete trial fails",
-              run("trial", "set-after", "claude", "sonnet").returncode != 0)
         run("trial", "stop")
         check("trial set-after with no active trial fails",
               run("trial", "set-after", "claude", "sonnet").returncode != 0)
         run("reset", "--no-automations")
 
-        # trial set-after on a running trial keeps position and takes effect on last slot
+        # trial set-after on a running trial keeps position
         run("use", "hybrid", "--no-automations")
         run("trial", "start", "builder-ab", "--count", "3")
-        d_r1 = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
-        check("running trial advances to position 1 before set-after",
-              d_r1["label"] == "trial 1/3" and json.loads(state_path.read_text())["trial"]["position"] == 1)
         r_sa_dry = run("trial", "set-after", "antigravity", "gemini-4-hydrogen", "high", "--dry-run")
         st_sa_dry = json.loads(state_path.read_text())
         check("trial set-after --dry-run keeps state and position untouched",
               r_sa_dry.returncode == 0
               and "[dry-run]" in r_sa_dry.stdout
               and "after" not in st_sa_dry["trial"]
-              and st_sa_dry["trial"]["position"] == 1,
+              and st_sa_dry["trial"]["position"] == 0,
               r_sa_dry.stdout + str(st_sa_dry))
         r_sa = run("trial", "set-after", "antigravity", "gemini-4-hydrogen", "high")
         st_sa = json.loads(state_path.read_text())
         check("trial set-after updates running trial without touching position",
               r_sa.returncode == 0
-              and st_sa["trial"]["position"] == 1
+              and st_sa["trial"]["position"] == 0
               and st_sa["trial"].get("after") == want_after,
               r_sa.stdout + r_sa.stderr + "\n" + str(st_sa))
         check("trial status after set-after shows after spec",
               "after: antigravity / gemini-4-hydrogen / effort high (terminal)" in run("trial", "status").stdout)
-        d_r2 = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
-        d_r3 = json.loads(run("flags", "worker", "--project", "twenty", "--json").stdout)
-        d_r4 = json.loads(run("flags", "worker", "--project", "twenty", "--seed", "0", "--json").stdout)
-        check("running trial finishes at 3/3 then returns after override",
-              d_r2["label"] == "trial 2/3"
-              and d_r3["label"] == "trial 3/3"
-              and json.loads(state_path.read_text()).get("overrides", {}).get("worker") == want_after
-              and d_r4["spec"] == want_after
-              and d_r4["label"] == ""
-              and d_r4["source"] == "override",
-              (d_r2, d_r3, d_r4))
         run("trial", "stop")
         run("reset", "--no-automations")
 
@@ -754,10 +707,10 @@ def main():
         po1, pe1 = pr1.communicate(timeout=15)
         po2, pe2 = pr2.communicate(timeout=15)
         pd1, pd2 = json.loads(po1), json.loads(po2)
-        check("concurrent race on last slot gives one trial 1/1 and one after override",
+        check("concurrent pinned lookups ignore trial and both return pinned spec",
               pr1.returncode == 0 and pr2.returncode == 0
-              and sorted([pd1["label"], pd2["label"]]) == ["", "trial 1/1"]
-              and sorted([pd1["source"], pd2["source"]]) == ["override", "trial"],
+              and pd1["spec"] == want_pinned_w and pd2["spec"] == want_pinned_w
+              and json.loads(state_path.read_text())["trial"]["position"] == 0,
               (pd1, pd2, pe1, pe2))
         run("trial", "stop")
         check("trial start --after with too few args fails",
@@ -768,48 +721,38 @@ def main():
               run("trial", "set-after", "antigravity", "gemini-4-hydrogen", "high", "web").returncode != 0)
         run("reset", "--no-automations")
 
-        # 3g. escalations mapping in tools/models.json
+        # 3g. escalations mapping in tools/models.json (worker/reviewer pinned to hydrogen medium do not escalate)
         eff_claude = yw_models.resolve(yw_models.load_catalog(), {"preset": "claude"})
         esc_c, ch_c = yw_models.escalate_spec(eff_claude, eff_claude["roles"]["worker"])
-        check("claude worker escalates sonnet -> opus",
-              ch_c and esc_c == {"agent": "claude", "model": "opus", "effort": "", "surface": "terminal"}, esc_c)
+        check("pinned worker does not escalate at 4 rounds",
+              not ch_c and esc_c == want_pinned_w, esc_c)
         eff_agy = yw_models.resolve(yw_models.load_catalog(), {"preset": "agy-week"})
         esc_a, ch_a = yw_models.escalate_spec(eff_agy, eff_agy["roles"]["worker"])
-        check("agy-week worker escalates hydrogen -> gemini-4-neon high terminal",
-              ch_a and esc_a == {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"}, esc_a)
+        check("agy-week worker does not escalate hydrogen at 4 rounds",
+              not ch_a and esc_a == {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal"}, esc_a)
         eff_ac = yw_models.resolve(yw_models.load_catalog(), {"preset": "agy-claude"})
-        esc_ac, ch_ac = yw_models.escalate_spec(eff_ac, eff_ac["roles"]["worker"])
-        check("agy-claude worker escalates claude-sonnet-5-5-high -> claude-opus-5-5-high",
+        esc_ac, ch_ac = yw_models.escalate_spec(eff_ac, eff_ac["roles"]["subagent"])
+        check("agy-claude subagent escalates claude-sonnet-5-5-high -> claude-opus-5-5-high",
               ch_ac and esc_ac == {"agent": "antigravity", "model": "claude-opus-5-5-high", "effort": "", "surface": "terminal"}, esc_ac)
         esc_unmap, ch_u = yw_models.escalate_spec(eff_claude, {"agent": "claude", "model": "haiku", "effort": "", "surface": "terminal"})
         check("unmapped worker spec stays unchanged",
               not ch_u and esc_unmap["model"] == "haiku", esc_unmap)
 
-        # 3h. pick_flags_spec escalates at 4 rounds, uses no trial slot, and yields to failover
+        # 3h. pick_flags_spec never escalates pinned worker/reviewer at 4 rounds, and yields to --quota agy failover
         def pick(rounds, role="worker"):
             return yw_models.pick_flags_spec(role, project="twenty", home=tmp, rounds=rounds)
 
-        def position():
-            return json.loads(state_path.read_text())["trial"]["position"]
-
         run("reset", "--no-automations")
         run("use", "claude", "--no-automations")
-        run("trial", "start", "builder-ab")
         p4 = pick(4)
-        check("4 rounds: opus, escalated, no trial slot",
-              p4["spec"]["model"] == "opus" and p4["escalated"] and p4["label"] == "" and position() == 0, p4)
-        p3 = pick(3)
-        check("3 rounds: normal trial start takes a slot",
-              p3["spec"]["model"] == "sonnet" and not p3["escalated"] and position() == 1, p3)
+        check("4 rounds: pinned worker stays on antigravity hydrogen medium (not escalated)",
+              p4["spec"] == want_pinned_w and not p4["escalated"], p4)
         rv = pick(4, role="reviewer")
-        check("a reviewer is never escalated", rv["spec"]["model"] == "sonnet" and not rv["escalated"], rv)
-        run("failover", "worker", "--no-automations")
+        check("a reviewer is never escalated", rv["spec"] == want_pinned_w and not rv["escalated"], rv)
+        run("failover", "worker", "--quota", "agy", "--no-automations")
         pf = pick(4)
-        check("failover wins over escalation",
-              pf["spec"]["model"] == "gemini-4-hydrogen" and pf["failover_won"] and not pf["escalated"]
-              and position() == 1, pf)
-        check("3 rounds under failover is no failover win", not pick(3)["failover_won"])
-        run("trial", "stop")
+        check("failover --quota agy stays on claude sonnet at 4 rounds",
+              pf["spec"]["agent"] == "claude" and not pf["escalated"], pf)
         run("reset", "--no-automations")
         run("set", "worker", "claude", "haiku", "--no-automations")
         pu = pick(4)
@@ -844,8 +787,8 @@ def main():
         check("expired on until date falls back to claude", "Active preset: claude" in rs.stdout, rs.stdout)
         check("expired show reminds to rerun use with CLI defaults",
               "yw-models use claude" in rs.stdout and "CLI defaults" in rs.stdout, rs.stdout)
-        check("expired flags use fallback preset",
-              run("flags", "worker").stdout.splitlines() == ["--agent", "claude", "--model", "sonnet", "--surface", "terminal"])
+        check("expired flags use fallback preset for cli",
+              run("flags", "cli").stdout.splitlines() == ["--agent", "claude", "--model", "opus", "--surface", "terminal"])
 
         # 5a. single-role reset after expiration clears stale until and overrides
         r_rst_exp = run("reset", "worker")
@@ -963,7 +906,7 @@ def main():
         r_bad = run("flags", "worker")
         check("corrupt state falls back without traceback",
               r_bad.returncode == 0 and "Traceback" not in r_bad.stderr
-              and r_bad.stdout.splitlines() == ["--agent", "claude", "--model", "sonnet", "--surface", "terminal"],
+              and r_bad.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal"],
               r_bad.stderr)
 
         # 10. Interactive CLI JSON syncing, billing key preservation, backups, idempotency, dry-run
