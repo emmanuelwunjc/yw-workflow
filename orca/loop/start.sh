@@ -3,8 +3,9 @@
 #   (DRY=1: command only)
 # "--name <workspace>" names the new workspace. Without it the name is loop-<tag>-<time>-<pid>.
 # "--on <env>" starts the worker on that paired Orca server (`orca host list`), with one
-#   `worker-start --on` call that also makes the workspace. The Run and the lock stay here. Orca then has
-#   no --item link, no terminal surface choice, and no brief check or close watcher from this script.
+#   `worker-start --on` call that also makes the workspace. The Run and the lock stay here. Orca takes no
+#   --item there, so the item is linked after the start (`orca bot item link`; a failed link warns, exit 0).
+#   There is no terminal surface choice, and no brief check or close watcher from this script.
 #   The repo id on <env> is orca_repo_ids.<env> of the project, else the one repo that
 #   `orca repo list --environment <env>` shows with the project's GitHub repo.
 # "pr-<n>" (reviewer starts) takes locks/pr-<n>-<spec file name>, so two sweeps start one reviewer of
@@ -271,12 +272,17 @@ if [ -n "$ON" ]; then
   for ((i = 0; i < ${#ROLE_FLAGS[@]}; i++)); do
     if [ "${ROLE_FLAGS[i]}" = --surface ]; then i=$((i + 1)); else RFLAGS+=("${ROLE_FLAGS[i]}"); fi
   done
-  [ ${#ITEM[@]} = 0 ] || echo "item $1 is not linked: Orca takes no --item with --on" >&2
   out=$(orca orchestration worker-start --on "$ON" --worktree new-top-level --repo "$REPO" --name "$NAME" \
     "${RFLAGS[@]}" --spec "$SPEC" 2>&1) || fail "worker-start on $ON failed, lock dropped. Check $ON for a worker in $NAME: $out"
   echo "$out" | grep -o 'dispatchId=[^ ]*' || echo "$out"
   echo "workspace=$NAME on $ON"
   started
+  # Orca takes no --item with --on, so link the dispatch now. The worker runs, so a failure only warns.
+  if [ ${#ITEM[@]} -gt 0 ]; then
+    did=$(echo "$out" | grep -o 'dispatchId=[^ ]*' | head -1); did=${did#dispatchId=}
+    { [ -n "$did" ] && orca bot item link "$1" "dispatch:$did" >/dev/null 2>&1; } \
+      || echo "item $1 is not linked: run \`orca bot item link $1 dispatch:${did:-<id>}\`" >&2
+  fi
   exit 0
 fi
 cr=$(orca worktree create --repo "$REPO" --name "$NAME" --branch "$branch" --no-parent \

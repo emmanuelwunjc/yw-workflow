@@ -58,7 +58,7 @@ export BOT_HOME=~/.orca/bots/<bot>
 LOOP=<yw-workflow>/orca/loop
 NAME=loop-652-$(date +%s)
 python3 <this folder>/start_worker.py \
-  --eg377 bash "$LOOP/start.sh" --project <p> --on EG377 --name "$NAME" - <spec-file> 652 652 \
+  --eg377 bash "$LOOP/start.sh" --project <p> --on EG377 --name "$NAME" <item> <spec-file> 652 652 \
   --mac bash "$LOOP/start.sh" --project <p> --name "$NAME" <item> <spec-file> 652 652
 ```
 

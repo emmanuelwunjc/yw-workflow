@@ -529,6 +529,7 @@ case "$1 $2" in
     echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
   "worktree ps") echo '{"result":{"worktrees":[]}}' ;;
   "terminal read") echo '{"result":{"terminal":{"source":"screen","tail":["\u276f"]}}}' ;;
+  "bot item") printf '%s\n' "$@" > "$T/link-args"; [ ! -f "$T/link-fails" ] || exit 1 ;;
   "repo list") printf '%s\n' "$@" > "$T/list-args"; cat "$T/repos" ;;
   "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; [ ! -f "$T/hang" ] || { touch "$T/hanging"; sleep 30; }
     [ ! -f "$T/start-fails" ] || exit 1
@@ -544,7 +545,7 @@ repo() { echo "{\"id\":\"$1\",\"gitRemoteIdentity\":{\"canonicalKey\":\"github.c
 arg() { grep -A1 -x -- "$1" "$T/${2:-start-args}" 2>/dev/null | tail -1; }
 held() { [ -d "$T/locks/652" ] && echo kept || echo dropped; }
 on() { # $1 = projects file, rest = start.sh arguments. Prints the exit code.
-  local p=$1; shift; rm -rf "$T/locks" "$T/calls" "$T/start-args" "$T/create-args" "$T/list-args"
+  local p=$1; shift; rm -rf "$T/locks" "$T/calls" "$T/start-args" "$T/create-args" "$T/list-args" "$T/link-args"
   PROJECTS_JSON=$T/$p START_LOCKS="$T/locks" bash "$HERE/start.sh" "$@" > "$T/out" 2>&1; echo $?
 }
 check "--name: exit 0" "$(on on.json --name my-name 7 "$T/spec" 652 652)" 0
@@ -558,7 +559,12 @@ check "--on reaches worker-start" "$(arg --on):$(arg --worktree):$(arg --name)" 
 check "--on: repo id from projects.json, with no listing" "$(arg --repo):$([ -f "$T/list-args" ] && echo listed || echo none)" "id:rid-eg:none"
 check "--on: model flags, and no flag Orca refuses" "$(grep -cxE -- '--agent|--model' "$T/start-args"):$(grep -cxE -- '--surface|--item|--terminal' "$T/start-args")" "2:0"
 check "--on: no local workspace" "$([ -f "$T/create-args" ] && echo made || echo none)" none
-check "--on: says the item is not linked, keeps the lock" "$(grep -c 'item 7 is not linked' "$T/out"):$(held)" "1:kept"
+check "--on: links the item to the dispatch, keeps the lock" "$(tr '\n' ' ' < "$T/link-args"):$(held)" "bot item link 7 dispatch:d :kept"
+touch "$T/link-fails"
+check "--on: a failed link warns, exit 0, keeps the lock" \
+  "$(on on.json --on EG377 7 "$T/spec" 652 652):$(grep -c 'item 7 is not linked' "$T/out"):$(held)" "0:1:kept"
+rm -f "$T/link-fails"
+check "--on with item -: no link" "$(on on.json --on EG377 - "$T/spec"):$([ -f "$T/link-args" ] && echo linked || echo none)" "0:none"
 
 echo "{\"result\":{\"repos\":[$(repo rid-other o/beta),$(repo rid-listed O/Alpha)]}}" > "$T/repos"
 check "--on=<env>: exit 0" "$(on noid.json --on=EG377 --name=my-name - "$T/spec")" 0
