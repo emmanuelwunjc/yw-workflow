@@ -47,6 +47,9 @@ echo "\$*" >> "$T/gh.log"
 case "\$1 \$2" in
   "pr list") cat "\${PRS:-$T/prs.json}" ;;
   "api graphql") [ -n "\${GQL_FAIL:-}" ] && { echo "gh: FORBIDDEN" >&2; exit 1; }; cat "\${GQL:-$T/gql.json}" ;;
+  "api repos/"*/git/matching-refs/*) echo '[]' ;;
+  "api repos/"*/pulls/*/reviews) [ -n "\${REVIEWS_FAIL:-}" ] && { echo "gh: timeout" >&2; exit 1; }
+    n=\${2%/reviews}; echo "[\$(cat "$T/reviews-\${n##*/}.json" 2>/dev/null || echo '[]')]" ;;
   "api repos/"*) b=\${2##*...}; cat "$T/compare-\$b.json" ;;
   *) echo "fake gh: unknown call \$*" >&2; exit 1 ;;
 esac
@@ -266,7 +269,7 @@ done
 bash "$D/slot.sh" 20 >/dev/null 2>&1 && { echo "FAIL: slot.sh with two projects and no --project must exit 1"; fail=1; }
 : > "$T/gh.log"
 want "--project beta: beta's worker cap" "$(bash "$D/free_tickets.sh" --project beta | grep '^WORKERS')" "WORKERS: 1/5"
-want "--project beta: gh reads beta's repo only" "$(grep -c 'o/alpha\|name=alpha' "$T/gh.log"):$(grep -c 'o/beta\|name=beta' "$T/gh.log")" "0:3"
+want "--project beta: gh reads beta's repo only" "$(grep -c 'o/alpha\|name=alpha' "$T/gh.log"):$(grep -c 'o/beta\|name=beta' "$T/gh.log")" "0:5"
 want "--project alpha: alpha's worker cap" "$(bash "$D/free_tickets.sh" --project alpha | grep '^WORKERS')" "WORKERS: 1/8"
 # LIVE counts only the workspaces under the named project's root: f is beta's, a h i m are alpha's.
 want "--project beta: LIVE reads beta's workspace root" \
@@ -347,6 +350,61 @@ g checkout -q main; src 9 7 1; g commit -qam moved; g checkout -qb p64; src 9 7 
 g update-ref refs/pull/64/head HEAD; pr 64 "$(g rev-parse HEAD)" | jq -s . > "$T/prs-moved.json"
 want "trial: the base branch is fetched again, so a stale clone reads the new main" "$(marks "$(trial "$T/prs-moved.json")")" \
   "$(printf 'CLASH: #30 PR #64 pkg/foo.py\nTRIAL-CLEAN: #5 pkg/foo.py PR #64\nTRIAL-CLEAN: #10 pkg/foo.py PR #64')"
+
+# A PR that passed review blocks nothing: with PR 60 passed, the trial never reads it (no CLASH line).
+# reviews <pr> "<first line>[@login]" ...: the PR's reviews, oldest first.
+reviews() { local pr=$1 i=0 r l; shift; for r in "$@"; do i=$((i+1)); l='yiming-reviewer[bot]'; [[ $r == *@* ]] && l=${r##*@}
+    jq -nc --argjson i $i --arg b "${r%@*}" --arg l "$l" \
+      '{id: $i, user: {login: $l}, state: "COMMENTED", body: $b, submitted_at: "2026-12-07T0\($i):00:00Z"}'
+  done | jq -sc . > "$T/reviews-$pr.json"; }
+passes() { grep -E '^(CLASH|TRIAL-CLEAN|UNKNOWN|PASSED|PASS_HOLDER)' <<<"$1"; }
+reviews 60 PASS
+want "trial: a passed PR clashes with no ticket" "$(passes "$(trial)")" \
+  "$(printf 'PASSED: pkg/doc.md PR #60\nPASSED: pkg/foo.py PR #60\nPASS_HOLDER: #5 over PR #60\nPASS_HOLDER: #10 over PR #60\nPASS_HOLDER: #3 over PR #60\nPASS_HOLDER: #30 over PR #60')"
+rm "$T/reviews-60.json"
+
+# PASS holder (twenty sweeps with free tickets and slots that started none): a file held only by PRs whose
+# latest trusted verdict is PASS is no clash. PR 60 holds scripts/a.py, the branch of #20 scripts/b.py.
+export PROJECTS_JSON=$T/alpha.json
+echo '["scripts/b.py"]' > "$T/compare-ticket-20.json"
+jq '(.[].data.repository.issues.nodes[] | select(.number == 5)).body = "Files: scripts/a.py"
+  | (.[].data.repository.issues.nodes[] | select(.number == 10)).body = "Files: scripts/b.py"' "$T/gql.json" > "$T/gql-p.json"
+holder() { passes "$(GQL=$T/gql-p.json PRS=${1:-$T/prs.json} bash "$D/free_tickets.sh" 2>&1)"; }
+passed=$(printf 'PASSED: scripts/a.py PR #60\nPASS_HOLDER: #5 over PR #60')
+reviews 60 PASS
+want "PASS holder: its file is no clash, and the ticket that names it says so" "$(holder)" "$passed"
+want "PASS holder: the BUSY lines do not change" "$(GQL=$T/gql-p.json lines BUSY)" \
+  "$(printf 'BUSY: scripts/a.py PR #60\nBUSY: scripts/b.py #20 branch ticket-20')"
+reviews 60 "BLOCK 1" PASS
+want "PASS holder: a PASS after a BLOCK counts" "$(holder)" "$passed"
+reviews 60 PASS "BLOCK 1@someone"
+want "PASS holder: another login's BLOCK is no trusted verdict" "$(holder)" "$passed"
+reviews 60
+want "in review: no verdict holds" "$(holder)" ""
+reviews 60 PASS "BLOCK 1"
+want "a later BLOCK after a PASS holds" "$(holder)" ""
+reviews 60 PASS "REVIEW 0"
+want "a later REVIEW after a PASS holds" "$(holder)" ""
+reviews 60 PASS@someone
+want "an untrusted-login PASS holds" "$(holder)" ""
+reviews 60 PASS
+out=$(REVIEWS_FAIL=1 GQL=$T/gql-p.json bash "$D/free_tickets.sh" 2>&1); rc=$?
+want "a gh failure holds, says why, and the check goes on" \
+  "$rc:$(passes "$out" | sed 's/^\(UNKNOWN: PR #60\).*/\1/'):$(grep -c '^FREE: #5$' <<<"$out")" "0:UNKNOWN: PR #60:1"
+# Every holder must have passed: a second PR in review, or a taken branch, keeps the file.
+jq '. + [{number: 62, headRefName: "h62", isDraft: false, files: [{path: "scripts/a.py"}]}]' "$T/prs.json" > "$T/prs-2h.json"
+want "a second holder in review holds the file" "$(holder "$T/prs-2h.json")" ""
+reviews 62 PASS
+want "two passed holders: both are named" "$(holder "$T/prs-2h.json")" \
+  "$(printf 'PASSED: scripts/a.py PR #60, PR #62\nPASS_HOLDER: #5 over PR #60\nPASS_HOLDER: #5 over PR #62')"
+rm "$T/reviews-62.json"
+echo '["scripts/a.py"]' > "$T/compare-ticket-20.json"
+want "a taken branch that changes the file holds it" "$(holder)" ""
+echo '["scripts/b.py"]' > "$T/compare-ticket-20.json"
+# gh pr list cuts a PR's files at 100: an unpassed PR that long may hold any file.
+jq '. + [{number: 62, headRefName: "h62", isDraft: false, files: [range(100) | {path: "x/\(.)"}]}]' "$T/prs.json" > "$T/prs-long.json"
+want "an unpassed PR with a cut file list holds every file" "$(holder "$T/prs-long.json")" ""
+rm "$T/reviews-60.json"
 
 # 4-axis taxonomy: P0 > P1 > P2 > unprioritized (mvp < other < nits), and skip P3, type:planning, blocked, needs-owner, tracker.
 jq '.projects.alpha.labels = {"work": "type:", "skip": []}' "$T/alpha.json" > "$T/tax.json"
