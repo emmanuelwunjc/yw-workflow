@@ -6,7 +6,8 @@ using a stable turn key (`uuid` / `step_index` / prompt hash, never a tail line
 index that shifts once the file exceeds TAIL_BYTES), checks whether an earlier
 tool call in the turn already succeeded on `orca bot reply`, `orca orchestration
 reply`, or `orca orchestration send`, and classifies turns whose prompt is only
-Orca nudges or non-question agent mail so `orca bot new-chat` is allowed.
+Orca nudges, harness notes, or mail that asks for no answer, so `orca bot
+new-chat` is allowed.
 """
 import hashlib
 import json
@@ -23,7 +24,11 @@ _ORCA_NOTICE_PREFIXES = (
     "[Your SOUL.md",
     "[Your memory/",
 )
-_NO_REPLY_MAIL_TYPES = {"status", "worker_done", "merge_ready"}
+_NO_REPLY_MAIL_TYPES = {"status", "worker_done", "merge_ready", "escalation"}
+# Prompts the harness writes itself: nobody is waiting for an answer to them.
+_HARNESS_PREFIXES = ("Stop hook feedback:", "<task-notification>")
+# What Orca prints only when a reply or send went out.
+_SENT_PROOF = re.compile(r"^\s*(?:messageId=msg_|Sent; Orca Cloud will post)", re.MULTILINE)
 
 
 def _tool_result_text(block):
@@ -38,9 +43,14 @@ def _tool_result_text(block):
     return ""
 
 
-def _turn_reply_delivered(entries, invokes_reply_fn):
-    """True when an earlier tool call in this turn succeeded on Orca reply/send."""
-    pending_cc = set()
+def _turn_reply_delivered(entries, reply_kind_fn):
+    """True when an earlier tool call in this turn succeeded on Orca reply/send.
+
+    `reply_kind_fn(cmd)` is True when the command's exit code is the reply's,
+    False when a pipe or `;` hides it (then only Orca's own output counts),
+    and None when the command sends nothing.
+    """
+    pending_cc = {}
     pending_agy = []
     for entry in entries:
         etype = entry.get("type")
@@ -49,8 +59,9 @@ def _turn_reply_delivered(entries, invokes_reply_fn):
                 if (isinstance(block, dict) and block.get("type") == "tool_use"
                         and block.get("name") == "Bash"):
                     cmd = (block.get("input") or {}).get("command") or ""
-                    if invokes_reply_fn(cmd) and block.get("id"):
-                        pending_cc.add(block["id"])
+                    kind = reply_kind_fn(cmd)
+                    if kind is not None and block.get("id"):
+                        pending_cc[block["id"]] = kind
         elif etype == "user":
             content = (entry.get("message") or {}).get("content")
             if not isinstance(content, list):
@@ -61,27 +72,33 @@ def _turn_reply_delivered(entries, invokes_reply_fn):
                 tid = block.get("tool_use_id")
                 if tid not in pending_cc:
                     continue
-                pending_cc.discard(tid)
+                exit_shown = pending_cc.pop(tid)
                 txt = _tool_result_text(block).lstrip()
-                if block.get("is_error") is not True and not txt.startswith(("error:", "PreToolUse:")):
+                if txt.startswith("PreToolUse:"):
+                    continue
+                if _SENT_PROOF.search(txt) or (
+                        exit_shown and block.get("is_error") is not True
+                        and not txt.startswith("error:")):
                     return True
         elif etype == "PLANNER_RESPONSE":
             for tc in entry.get("tool_calls") or []:
                 if isinstance(tc, dict):
                     cmd = (tc.get("args") or {}).get("CommandLine") or ""
                     pending_agy.append(
-                        tc.get("name") == "run_command" and invokes_reply_fn(cmd)
+                        reply_kind_fn(cmd) if tc.get("name") == "run_command" else None
                     )
         elif etype == "GENERIC" and pending_agy:
-            if pending_agy.pop(0):
+            exit_shown = pending_agy.pop(0)
+            if exit_shown is not None:
                 txt = str(entry.get("content") or "")
-                if ("Command exited with code 0." in txt
+                if _SENT_PROOF.search(txt) or (
+                        exit_shown and "Command exited with code 0." in txt
                         and not re.search(r"\nCommand output:\s*\nerror:", txt)):
                     return True
     return False
 
 
-def current_turn_info(transcript_path, invokes_reply_fn):
+def current_turn_info(transcript_path, reply_kind_fn):
     """Return `(turn_key, blocks, reply_delivered)` for the active turn."""
     if not isinstance(transcript_path, str) or not transcript_path:
         return "session", [], False
@@ -137,7 +154,7 @@ def current_turn_info(transcript_path, invokes_reply_fn):
     if last is None:
         return "session", [], False
     pos, key, blocks = last
-    return key, blocks, _turn_reply_delivered(entries[pos + 1:], invokes_reply_fn)
+    return key, blocks, _turn_reply_delivered(entries[pos + 1:], reply_kind_fn)
 
 
 def _consume_orca_notices(text):
@@ -174,6 +191,8 @@ def _consume_orca_notices(text):
 
 
 def _block_owes_no_reply(text):
+    if text.lstrip().startswith(_HARNESS_PREFIXES):
+        return True
     m = _MAIL_HEADER_RE.search(text)
     if m:
         _, rest = _consume_orca_notices(text[:m.start()])
@@ -186,7 +205,8 @@ def _block_owes_no_reply(text):
 
 
 def turn_owes_no_reply(blocks):
-    """True when every prompt block is only Orca nudges or non-question mail."""
+    """True when every prompt block is a harness note, an Orca nudge, or mail
+    that asks for no answer."""
     non_empty = [b for b in blocks if b and b.strip()]
     return bool(non_empty) and all(_block_owes_no_reply(b) for b in non_empty)
 
