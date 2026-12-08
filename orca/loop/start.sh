@@ -3,6 +3,8 @@
 # "pr-<n>" (reviewer starts) takes locks/pr-<n>-<spec file name>, so two sweeps start one reviewer of
 #   that spec per PR. The lock stays after the start. It drops when the PR has a review newer than the
 #   lock, or the lock is 3 hours old.
+# "--pr <n>" names the PR that this worker fixes. At 4 non-PASS review rounds on it (or on the "Parent PR:"
+#   of <ticket>), tools/yw_models.py gives the escalated model, and one line goes to escalation.log.
 # "-" starts the worker with no item link (reviewers), so the item gets no link mail.
 # Makes a new workspace in the project's Orca repo (orca_repo_id), outside any parent, with the active
 # role's agent, model, effort and surface from tools/yw_models.py in a terminal, starts the worker in that
@@ -141,7 +143,7 @@ fi
 # workspace with the CLI in a terminal, then start the worker in that terminal (--terminal keeps
 # worker_done mail and the --item link).
 # A start that does not finish drops the ticket lock, and removes the workspace it made.
-b_agent= b_model= b_effort= b_label= b_escalated=0 b_failover_won=0 b_rounds=0 b_esc_pr=- b_proof_id= wbranch= ITEM_NUM=${1:--}
+b_agent= b_model= b_effort= b_label= b_escalated=0 b_failover_won=0 b_rounds=0 b_esc_pr=- wbranch= ITEM_NUM=${1:--}
 ab_log() {
   [ -n "${b_label:-}" ] || return 0
   local ab_file=${BUILDER_AB_LOG:-$BOT_HOME/logs/builder-ab.log}
@@ -149,7 +151,7 @@ ab_log() {
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) project=$PROJECT ticket=${TK:-$ITEM_NUM} branch=${wbranch:--} agent=$b_agent model=$b_model effort=$b_effort $b_label${1:+ $1}" >> "$ab_file"
 }
 esc_log() {
-  [ "$b_escalated" = 1 ] || { [ "$b_failover_won" = 1 ] && [ "${b_rounds:-0}" -ge 4 ]; } || return 0
+  [ "$b_escalated" = 1 ] || [ "$b_failover_won" = 1 ] || return 0
   local ab_file=${BUILDER_AB_LOG:-$BOT_HOME/logs/builder-ab.log}
   local esc_file=${ESCALATION_LOG:-$(dirname "$ab_file")/escalation.log}
   local status="escalated"
@@ -157,8 +159,7 @@ esc_log() {
   mkdir -p "$(dirname "$esc_file")"
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) project=$PROJECT ticket=${TK:-$ITEM_NUM} pr=$b_esc_pr rounds=$b_rounds agent=$b_agent model=$b_model effort=$b_effort $status${1:+ $1}" >> "$esc_file"
 }
-clear_proof() { [ -n "${b_proof_id:-}" ] && python3 -I "$LOOP/../../tools/yw_models.py" clear-proof "$b_proof_id" >/dev/null 2>&1 || true; }
-fail() { clear_proof; ab_log failed; esc_log failed; [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1; echo "$1"; exit 1; }
+fail() { ab_log failed; esc_log failed; [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1; echo "$1"; exit 1; }
 tag=${TK:-${PRN:+pr$PRN}}; [ -z "$tag" ] && [ -n "$PR_FIX" ] && tag="pr$PR_FIX"; wpath=
 ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
 mkdir -p "$LOCKS"
@@ -185,22 +186,17 @@ flags_json=$(python3 -I "$LOOP/../../tools/yw_models.py" flags "${FLAGS_ARGS[@]}
 ROLE_FLAGS=()
 while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done < <(python3 -c 'import json, sys; print("\n".join(json.loads(sys.argv[1])["flags"]))' "$flags_json")
 [ ${#ROLE_FLAGS[@]} -gt 0 ] || fail "empty model flags for $ROLE"
-read -r b_agent b_model b_effort b_escalated b_failover_won b_rounds b_esc_pr b_proof_id b_label < <(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); s = d["spec"]; print(s["agent"], s["model"], s["effort"] or "-", "1" if d.get("escalated") else "0", "1" if d.get("failover_won") else "0", d.get("rounds") or 0, d.get("pr") or "-", d.get("proof_id") or "-", d.get("label") or "")' "$flags_json")
-[ "$b_proof_id" = - ] && b_proof_id=
+read -r b_agent b_model b_effort b_escalated b_failover_won b_rounds b_esc_pr b_label < <(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); s = d["spec"]; print(s["agent"], s["model"], s["effort"] or "-", "1" if d.get("escalated") else "0", "1" if d.get("failover_won") else "0", d.get("rounds") or 0, d.get("pr") or "-", d.get("label") or "")' "$flags_json")
 [ "$ROLE" = worker ] && SPEC="$SPEC"$'\n\n'"Builder: $b_agent / $b_model / $b_effort"
 if [ -n "${TK:-}" ]; then
   branch=$(python3 -I "$LOOP/branch_name.py" --repo "$R" --ticket "$TK") || fail "could not derive branch name for #$TK"
 elif [ -n "${PRN:-}" ]; then
   branch="chore/${PRN}-review-pull-request"
-elif [ -n "${PR_FIX:-}" ]; then
-  branch=$(gh pr view "$PR_FIX" -R "$R" --json headRefName --jq .headRefName 2>/dev/null || true)
-  [ -n "$branch" ] || branch="fix/${PR_FIX}-fix-pr-review"
 else
   branch="chore/loop-worker-task-branch"
 fi
 cr=$(orca worktree create --repo "$REPO" --name "loop-${tag:+$tag-}$(date +%s)-$$" --branch "$branch" --no-parent \
   "${ROLE_FLAGS[@]}" --json) || fail "worktree create failed, no worker started: $cr"
-clear_proof
 read -r term wpath wbranch < <(python3 -c '
 import sys, json
 r = json.loads(sys.argv[1])["result"]; o = (r.get("launch") or {}).get("outcome") or {}

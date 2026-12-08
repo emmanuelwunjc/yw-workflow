@@ -7,7 +7,7 @@ Usage:
   yw-models set <role> <agent> <model> [effort] [surface] [--surface <chat|terminal>] [--no-automations] [--dry-run]
   yw-models tier <role> <effort|-> [--no-automations] [--dry-run]
   yw-models reset [role] [--no-automations] [--dry-run]
-  yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--pr <n>] [--ticket <n>] [--repo <owner/repo>] [--no-proof] [--json]
+  yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--pr <n>] [--ticket <n>] [--repo <owner/repo>] [--json]
   yw-models failover <role|all> [--quota anthropic|third-party] [--no-automations] [--dry-run]
   yw-models trial start <name> [--project <name>] [--count <n>] [--role <role>] [--after <agent> <model> [effort] [surface]] [--dry-run]
   yw-models trial set-after <agent> <model> [effort] [surface] [--dry-run]
@@ -16,7 +16,6 @@ Usage:
 """
 import datetime
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -264,69 +263,38 @@ def cmd_show(args):
     return 0
 
 
-def _parse_pos_int(raw, flag_name):
-    try:
-        val = int(raw)
-    except ValueError:
-        sys.exit("yw-models flags: %s needs a positive integer, got %r" % (flag_name, raw))
-    if val <= 0:
-        sys.exit("yw-models flags: %s needs a positive integer, got %r" % (flag_name, raw))
-    return val
-
-
-def _infer_github_repo():
-    try:
-        out = subprocess.run(
-            ["git", "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=5,
-        )
-    except Exception:
-        return None
-    if out.returncode != 0:
-        return None
-    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", out.stdout.strip())
-    return m.group(1) if m else None
-
-
 def cmd_flags(args):
-    project, seed, pick, pr, ticket, repo = None, None, None, None, None, None
-    record_proof, as_json, pos, i = True, False, [], 0
+    project, seed, pick, as_json, pos, i = None, None, None, False, [], 0
+    numbers, repo = {"--pr": None, "--ticket": None}, None
     while i < len(args):
         arg = args[i]
-        if arg in ("--project", "--seed", "--pick", "--pr", "--ticket", "--repo"):
+        if arg in numbers:
+            val = args[i + 1] if i + 1 < len(args) else ""
+            if not val.isdigit() or int(val) == 0:
+                sys.exit("yw-models flags: %s needs a positive number" % arg)
+            numbers[arg], i = int(val), i + 2
+        elif arg == "--repo":
             if i + 1 >= len(args):
-                sys.exit("yw-models flags: %s needs a value" % arg)
-            val = args[i + 1]
-            if arg == "--project":
-                project = val
-            elif arg == "--seed":
-                seed = val
-            elif arg == "--pick":
-                pick = val
-            elif arg == "--pr":
-                pr = _parse_pos_int(val, "--pr")
-            elif arg == "--ticket":
-                ticket = _parse_pos_int(val, "--ticket")
-            else:
-                repo = val
-            i += 2
-        elif arg.startswith(("--project=", "--seed=", "--pick=", "--pr=", "--ticket=", "--repo=")):
-            key, val = arg.split("=", 1)
-            if key == "--project":
-                project = val
-            elif key == "--seed":
-                seed = val
-            elif key == "--pick":
-                pick = val
-            elif key == "--pr":
-                pr = _parse_pos_int(val, "--pr")
-            elif key == "--ticket":
-                ticket = _parse_pos_int(val, "--ticket")
-            else:
-                repo = val
-            i += 1
-        elif arg == "--no-proof":
-            record_proof, i = False, i + 1
+                sys.exit("yw-models flags: --repo needs a value")
+            repo, i = args[i + 1], i + 2
+        elif arg == "--project":
+            if i + 1 >= len(args):
+                sys.exit("yw-models flags: --project needs a value")
+            project, i = args[i + 1], i + 2
+        elif arg.startswith("--project="):
+            project, i = arg.split("=", 1)[1], i + 1
+        elif arg == "--seed":
+            if i + 1 >= len(args):
+                sys.exit("yw-models flags: --seed needs a value")
+            seed, i = args[i + 1], i + 2
+        elif arg.startswith("--seed="):
+            seed, i = arg.split("=", 1)[1], i + 1
+        elif arg == "--pick":
+            if i + 1 >= len(args):
+                sys.exit("yw-models flags: --pick needs an agent name")
+            pick, i = args[i + 1], i + 2
+        elif arg.startswith("--pick="):
+            pick, i = arg.split("=", 1)[1], i + 1
         elif arg == "--json":
             as_json, i = True, i + 1
         elif arg.startswith("-"):
@@ -335,48 +303,27 @@ def cmd_flags(args):
             pos.append(arg)
             i += 1
     if len(pos) != 1:
-        sys.exit("usage: yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--pr <n>] [--ticket <n>] [--repo <owner/repo>] [--no-proof] [--json]")
-    role = pos[0]
-    rounds = None
-    resolved_pr = pr
-    if role == "worker" and (pr is not None or ticket is not None):
-        target_repo = repo or _infer_github_repo()
-        if not target_repo or "/" not in target_repo:
-            sys.exit("yw-models flags: --pr/--ticket requires --repo <owner/repo>")
+        sys.exit("usage: yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--pr <n>] [--ticket <n>] [--repo <owner/repo>] [--json]")
+    role, pr, ticket = pos[0], numbers["--pr"], numbers["--ticket"]
+    found = {"pr": None, "rounds": 0}
+    if role == "worker" and (pr or ticket):
+        if not repo:
+            sys.exit("yw-models flags: --pr and --ticket need --repo <owner/repo>")
         try:
-            info = review_rounds.resolve_round_count(target_repo, pr=pr, ticket=ticket)
+            found = review_rounds.resolve_round_count(repo, pr=pr, ticket=ticket)
         except review_rounds.RoundLookupError as exc:
             sys.exit(str(exc))
-        rounds = info["rounds"]
-        resolved_pr = info["pr"]
-        repo = target_repo
     try:
-        picked = yw_models.pick_flags_spec(
-            role,
-            project=project,
-            seed=seed,
-            agent=pick,
-            rounds=rounds,
-            repo=repo,
-            pr=resolved_pr,
-            ticket=ticket,
-            record_proof=record_proof,
-        )
+        picked = yw_models.pick_flags_spec(role, project=project, seed=seed, agent=pick, rounds=found["rounds"])
     except ValueError as exc:
         sys.exit(str(exc))
+    picked.update(found)
     flags = yw_models.role_flags(picked["spec"])
     if as_json:
         print(json.dumps({"flags": flags, **picked}))
     else:
         for token in flags:
             print(token)
-    return 0
-
-
-def cmd_clear_proof(args):
-    if len(args) != 1 or not args[0]:
-        sys.exit("usage: yw-models clear-proof <proof-id>")
-    yw_models.remove_escalation_proof(args[0])
     return 0
 
 
@@ -439,8 +386,6 @@ def cmd_use(args):
         else:
             yw_models.save_state(new_state)
             print("Switched to preset %s%s." % (preset, suffix))
-    if not dry_run:
-        yw_models.clear_escalation_proofs()
 
     cli_rc = _report_cli_sync(effective, dry_run=dry_run)
     auto_rc, bots = _report_automations(effective, dry_run=dry_run) if apply_auto else (0, None)
@@ -524,8 +469,6 @@ def cmd_set(args):
         else:
             yw_models.save_state(state)
             print("Set %s -> %s (%s)." % (role, yw_models.format_short(overrides[role]), surface))
-    if not dry_run:
-        yw_models.clear_escalation_proofs()
     return _apply_role_side_effects(role, updated_eff, apply_auto=apply_auto, dry_run=dry_run)
 
 
@@ -580,8 +523,6 @@ def cmd_failover(args):
                 yw_models.save_state(state)
             print("%sFailover %s -> %s." % ("[dry-run] Would run " if dry_run else "", role, yw_models.format_short(spec)))
             updated_eff = yw_models.resolve(catalog, state)
-    if not dry_run:
-        yw_models.clear_escalation_proofs()
     if role == "all":
         cli_rc = _report_cli_sync(updated_eff, dry_run=dry_run)
         auto_rc, bots = _report_automations(updated_eff, dry_run=dry_run) if apply_auto else (0, None)
@@ -635,8 +576,6 @@ def cmd_tier(args):
             yw_models.save_state(state)
             print("Set %s effort -> %s (%s, %s)." % (
                 role, label, yw_models.format_short(overrides[role]), spec["surface"]))
-    if not dry_run:
-        yw_models.clear_escalation_proofs()
     return _apply_role_side_effects(role, updated_eff, apply_auto=apply_auto, dry_run=dry_run)
 
 
@@ -691,32 +630,29 @@ def cmd_reset(args):
                         role, yw_models.format_short(spec), spec["surface"], updated_eff["preset"]))
                 else:
                     print("Role %s already matches preset %s." % (role, updated_eff["preset"]))
-        else:
-            cleared = sorted(overrides)
-            had_pools = yw_models.clear_pool_override(state)
-            state.pop("overrides", None)
-            updated_eff = yw_models.resolve(catalog, state)
-            if dry_run:
-                if cleared:
-                    print("[dry-run] Would reset overrides (%s) to preset %s." % (
-                        ", ".join(cleared), updated_eff["preset"]))
-                elif had_pools:
-                    print("[dry-run] Would reset role_pools to preset %s." % updated_eff["preset"])
-                else:
-                    print("[dry-run] No overrides to reset (active preset: %s)." % updated_eff["preset"])
+            return _apply_role_side_effects(role, updated_eff, apply_auto=apply_auto, dry_run=dry_run)
+
+        cleared = sorted(overrides)
+        had_pools = yw_models.clear_pool_override(state)
+        state.pop("overrides", None)
+        updated_eff = yw_models.resolve(catalog, state)
+        if dry_run:
+            if cleared:
+                print("[dry-run] Would reset overrides (%s) to preset %s." % (
+                    ", ".join(cleared), updated_eff["preset"]))
+            elif had_pools:
+                print("[dry-run] Would reset role_pools to preset %s." % updated_eff["preset"])
             else:
-                if cleared or had_pools or effective["expired"]:
-                    yw_models.save_state(state)
-                if cleared:
-                    print("Reset overrides (%s) to preset %s." % (", ".join(cleared), updated_eff["preset"]))
-                elif had_pools:
-                    print("Reset role_pools to preset %s." % updated_eff["preset"])
-                else:
-                    print("No overrides to reset (active preset: %s)." % updated_eff["preset"])
-    if not dry_run:
-        yw_models.clear_escalation_proofs()
-    if role is not None:
-        return _apply_role_side_effects(role, updated_eff, apply_auto=apply_auto, dry_run=dry_run)
+                print("[dry-run] No overrides to reset (active preset: %s)." % updated_eff["preset"])
+        else:
+            if cleared or had_pools or effective["expired"]:
+                yw_models.save_state(state)
+            if cleared:
+                print("Reset overrides (%s) to preset %s." % (", ".join(cleared), updated_eff["preset"]))
+            elif had_pools:
+                print("Reset role_pools to preset %s." % updated_eff["preset"])
+            else:
+                print("No overrides to reset (active preset: %s)." % updated_eff["preset"])
 
     cli_rc = _report_cli_sync(updated_eff, dry_run=dry_run)
     auto_rc, bots = _report_automations(updated_eff, dry_run=dry_run) if apply_auto else (0, None)
@@ -964,7 +900,6 @@ def main(argv=None):
         "tier": cmd_tier,
         "reset": cmd_reset,
         "flags": cmd_flags,
-        "clear-proof": cmd_clear_proof,
         "failover": cmd_failover,
         "trial": cmd_trial,
     }

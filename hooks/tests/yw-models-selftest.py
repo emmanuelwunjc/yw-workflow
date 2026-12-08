@@ -768,127 +768,57 @@ def main():
               run("trial", "set-after", "antigravity", "gemini-4-hydrogen", "high", "web").returncode != 0)
         run("reset", "--no-automations")
 
-        # 3g. 4-round escalation across routes, trial skip, failover precedence, and proof lifecycle
-        fake_gh = Path(tmp, "gh")
-        gh_data_path = Path(tmp, "gh-data.json")
-        fake_gh.write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
-            "args = sys.argv[1:]\n"
-            "data = json.load(open(os.environ['FAKE_GH_DATA']))\n"
-            "if args[:1] == ['api']:\n"
-            "    p = next((a for a in args if a.startswith('repos/')), None)\n"
-            "    if p not in data: sys.exit(1)\n"
-            "    print(json.dumps([data[p]] if '--slurp' in args else data[p]))\n"
-            "    sys.exit(0)\n"
-            "if args[:2] == ['issue', 'view']:\n"
-            "    k = 'issue:' + args[2]\n"
-            "    if k not in data: sys.exit(1)\n"
-            "    print(json.dumps(data[k]))\n"
-            "    sys.exit(0)\n"
-            "sys.exit(2)\n",
-            encoding="utf-8",
-        )
-        fake_gh.chmod(0o755)
-        gh_data_path.write_text(json.dumps({
-            "repos/o/r/pulls/43/reviews": [
-                {"state": "COMMENTED", "body": "BLOCK 2", "submitted_at": "2026-12-07T01:00:00Z"},
-                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z"},
-                {"state": "COMMENTED", "body": "REVIEW 0", "submitted_at": "2026-12-07T03:00:00Z"},
-                {"state": "PENDING", "body": "BLOCK 1", "submitted_at": None},
-            ],
-            "repos/o/r/pulls/44/reviews": [
-                {"state": "COMMENTED", "body": "BLOCK 3", "submitted_at": "2026-12-07T01:00:00Z"},
-                {"state": "COMMENTED", "body": "BLOCK 2", "submitted_at": "2026-12-07T02:00:00Z"},
-                {"state": "COMMENTED", "body": "REVIEW 0", "submitted_at": "2026-12-07T03:00:00Z"},
-                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T04:00:00Z"},
-            ],
-            "repos/o/r/pulls/569/reviews": [
-                {"state": "COMMENTED", "body": "BLOCK 3", "submitted_at": "2026-12-07T01:00:00Z"},
-                {"state": "COMMENTED", "body": "BLOCK 2", "submitted_at": "2026-12-07T02:00:00Z"},
-                {"state": "COMMENTED", "body": "BLOCK 2", "submitted_at": "2026-12-07T03:00:00Z"},
-                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T04:00:00Z"},
-                {"state": "COMMENTED", "body": "PASS", "submitted_at": "2026-12-07T05:00:00Z"},
-            ],
-            "issue:600": {"body": "Split follow-up.\nParent PR: #569\n"},
-            "issue:601": {"body": "Normal ticket.\n"},
-        }), encoding="utf-8")
-        esc_env = dict(env, FAKE_GH_DATA=str(gh_data_path))
+        # 3g. escalations mapping in tools/models.json
+        eff_claude = yw_models.resolve(yw_models.load_catalog(), {"preset": "claude"})
+        esc_c, ch_c = yw_models.escalate_spec(eff_claude, eff_claude["roles"]["worker"])
+        check("claude worker escalates sonnet -> opus",
+              ch_c and esc_c == {"agent": "claude", "model": "opus", "effort": "", "surface": "terminal"}, esc_c)
+        eff_agy = yw_models.resolve(yw_models.load_catalog(), {"preset": "agy-week"})
+        esc_a, ch_a = yw_models.escalate_spec(eff_agy, eff_agy["roles"]["worker"])
+        check("agy-week worker escalates hydrogen -> gemini-4-neon high terminal",
+              ch_a and esc_a == {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"}, esc_a)
+        eff_ac = yw_models.resolve(yw_models.load_catalog(), {"preset": "agy-claude"})
+        esc_ac, ch_ac = yw_models.escalate_spec(eff_ac, eff_ac["roles"]["worker"])
+        check("agy-claude worker escalates claude-sonnet-5-5-high -> claude-opus-5-5-high",
+              ch_ac and esc_ac == {"agent": "antigravity", "model": "claude-opus-5-5-high", "effort": "", "surface": "terminal"}, esc_ac)
+        esc_unmap, ch_u = yw_models.escalate_spec(eff_claude, {"agent": "claude", "model": "haiku", "effort": "", "surface": "terminal"})
+        check("unmapped worker spec stays unchanged",
+              not ch_u and esc_unmap["model"] == "haiku", esc_unmap)
 
-        def run_esc(*args):
-            return subprocess.run([CLI, *args], env=esc_env, capture_output=True, text=True)
+        # 3h. pick_flags_spec escalates at 4 rounds, uses no trial slot, and yields to failover
+        def pick(rounds, role="worker"):
+            return yw_models.pick_flags_spec(role, project="twenty", home=tmp, rounds=rounds)
 
-        run("use", "claude", "--no-automations")
-        r_3 = json.loads(run_esc("flags", "worker", "--pr", "43", "--repo", "o/r", "--json").stdout)
-        check("round-3 PR stays on sonnet and writes no proof",
-              r_3["spec"]["model"] == "sonnet" and not r_3["escalated"] and r_3["proof_id"] is None
-              and not yw_models.proof_path(tmp).exists(),
-              r_3)
-        r_4 = json.loads(run_esc("flags", "worker", "--pr", "44", "--repo", "o/r", "--json").stdout)
-        check("round-4 PR escalates claude sonnet -> opus and writes proof",
-              r_4["spec"] == {"agent": "claude", "model": "opus", "effort": "", "surface": "terminal"}
-              and r_4["escalated"] is True and r_4["source"] == "escalation" and bool(r_4["proof_id"])
-              and yw_models.proof_path(tmp).exists(),
-              r_4)
-        check("clear-proof removes escalation proof",
-              run("clear-proof", r_4["proof_id"]).returncode == 0 and not yw_models.proof_path(tmp).exists())
+        def position():
+            return json.loads(state_path.read_text())["trial"]["position"]
 
-        # Follow-up ticket inherits parent PR count; normal ticket does not; reviewer stays unescalated
-        r_t600 = json.loads(run_esc("flags", "worker", "--ticket", "600", "--repo", "o/r", "--json").stdout)
-        check("follow-up ticket 600 inherits Parent PR #569 escalation",
-              r_t600["spec"]["model"] == "opus" and r_t600["escalated"] is True and r_t600["pr"] == 569,
-              r_t600)
-        run("clear-proof", r_t600["proof_id"])
-        r_t601 = json.loads(run_esc("flags", "worker", "--ticket", "601", "--repo", "o/r", "--json").stdout)
-        check("normal ticket 601 stays on sonnet",
-              r_t601["spec"]["model"] == "sonnet" and r_t601["escalated"] is False, r_t601)
-        r_rev4 = json.loads(run_esc("flags", "reviewer", "--pr", "44", "--repo", "o/r", "--json").stdout)
-        check("reviewer role never escalates on round-4 PR",
-              r_rev4["spec"]["model"] == "sonnet" and r_rev4["escalated"] is False, r_rev4)
-
-        # antigravity routes: agy-week -> gemini-4-neon high terminal; agy-claude -> claude-opus-5-5-high; unmapped stays unchanged
-        run("use", "agy-week", "--no-automations")
-        r_agy4 = json.loads(run_esc("flags", "worker", "--pr", "44", "--repo", "o/r", "--json").stdout)
-        check("round-4 PR escalates agy-week hydrogen -> gemini-4-neon high terminal",
-              r_agy4["spec"] == {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"}
-              and r_agy4["escalated"] is True,
-              r_agy4)
-        run("clear-proof", r_agy4["proof_id"])
-        run("use", "agy-claude", "--no-automations")
-        r_ac4 = json.loads(run_esc("flags", "worker", "--pr", "44", "--repo", "o/r", "--json").stdout)
-        check("round-4 PR escalates agy-claude sonnet -> claude-opus-5-5-high",
-              r_ac4["spec"] == {"agent": "antigravity", "model": "claude-opus-5-5-high", "effort": "", "surface": "terminal"}
-              and r_ac4["escalated"] is True,
-              r_ac4)
-        run("clear-proof", r_ac4["proof_id"])
-        run("set", "worker", "claude", "haiku", "--no-automations")
-        r_unmapped = json.loads(run_esc("flags", "worker", "--pr", "44", "--repo", "o/r", "--json").stdout)
-        check("unmapped worker spec stays unchanged on round-4 PR",
-              r_unmapped["spec"]["model"] == "haiku" and r_unmapped["escalated"] is False, r_unmapped)
         run("reset", "--no-automations")
-
-        # builder-ab trial: round-4 escalation uses no trial slot; failover wins over escalation
         run("use", "claude", "--no-automations")
         run("trial", "start", "builder-ab")
-        r_esc_tr = json.loads(run_esc("flags", "worker", "--project", "twenty", "--pr", "44", "--repo", "o/r", "--json").stdout)
-        tr_st = json.loads(run("trial", "status", "--json").stdout)
-        check("round-4 escalated start does not advance builder-ab trial",
-              r_esc_tr["spec"]["model"] == "opus" and r_esc_tr["escalated"] is True
-              and r_esc_tr["slot"] is None and tr_st["position"] == 0,
-              (r_esc_tr, tr_st))
-        run("clear-proof", r_esc_tr["proof_id"])
+        p4 = pick(4)
+        check("4 rounds: opus, escalated, no trial slot",
+              p4["spec"]["model"] == "opus" and p4["escalated"] and p4["label"] == "" and position() == 0, p4)
+        p3 = pick(3)
+        check("3 rounds: normal trial start takes a slot",
+              p3["spec"]["model"] == "sonnet" and not p3["escalated"] and position() == 1, p3)
+        rv = pick(4, role="reviewer")
+        check("a reviewer is never escalated", rv["spec"]["model"] == "sonnet" and not rv["escalated"], rv)
         run("failover", "worker", "--no-automations")
-        r_fo_esc = json.loads(run_esc("flags", "worker", "--project", "twenty", "--pr", "44", "--repo", "o/r", "--json").stdout)
-        tr_st2 = json.loads(run("trial", "status", "--json").stdout)
-        check("failover wins over round-4 escalation and keeps trial position",
-              r_fo_esc["spec"] == {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal"}
-              and r_fo_esc["escalated"] is False and r_fo_esc["failover_won"] is True
-              and r_fo_esc["label"] == "failover" and tr_st2["position"] == 0,
-              (r_fo_esc, tr_st2))
+        pf = pick(4)
+        check("failover wins over escalation",
+              pf["spec"]["model"] == "gemini-4-hydrogen" and pf["failover_won"] and not pf["escalated"]
+              and position() == 1, pf)
+        check("3 rounds under failover is no failover win", not pick(3)["failover_won"])
         run("trial", "stop")
         run("reset", "--no-automations")
-        fake_gh.unlink()
-        gh_data_path.unlink()
+        run("set", "worker", "claude", "haiku", "--no-automations")
+        pu = pick(4)
+        check("a spec with no escalation target stays as it is",
+              pu["spec"]["model"] == "haiku" and not pu["escalated"], pu)
+        run("reset", "--no-automations")
+        check("flags --pr without --repo fails", run("flags", "worker", "--pr", "44").returncode != 0)
+        check("flags --pr rejects a non-number",
+              run("flags", "worker", "--pr", "x", "--repo", "o/r").returncode != 0)
 
         # 4. use claude edits only automations with agentSetup and skips ones already on bot default
         log.unlink()

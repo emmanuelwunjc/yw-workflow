@@ -12,8 +12,6 @@ import os
 import re
 import sys
 import tempfile
-import time
-import uuid
 from pathlib import Path
 
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
@@ -24,8 +22,6 @@ from yw_models_pool import allowed_role_specs, clear_pool_override, pick_role_sp
 
 DATA_FILE = Path(__file__).resolve().with_name("models.json")
 STATE_NAME = ".yw-models.json"
-PROOF_NAME = ".yw-models-escalations.json"
-PROOF_TTL_SECS = 900
 ESCALATE_THRESHOLD = 4
 FIELDS = ("agent", "model", "effort", "surface")
 SURFACES = ("chat", "terminal")
@@ -258,187 +254,30 @@ def is_failover_active(effective, role, catalog=None):
     return yw_models_pool.is_failover_override(catalog if catalog is not None else load_catalog(), effective, role)
 
 
-def proof_path(home=None):
-    return Path(home or Path.home()) / PROOF_NAME
+def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=None, rounds=0):
+    """Pick role flags. At ESCALATE_THRESHOLD rounds a worker gets the escalated model.
+
+    An escalated pick advances no trial. A failover override wins over escalation.
+    """
+    stuck = role == "worker" and rounds >= ESCALATE_THRESHOLD
+    if stuck:
+        effective = load_effective(home=home, today=today)
+        if not is_failover_active(effective, role):
+            spec, changed = escalate_spec(effective, pick_role_spec(effective, role, seed=seed, agent=agent))
+            if changed:
+                return {"spec": spec, "source": "escalation", "label": "", "slot": None, "count": None,
+                        "escalated": True, "failover_won": False}
+    picked = _pick_normal_spec(role, project, seed, agent, home, today)
+    failover_won = stuck and is_failover_active(load_effective(home=home, today=today), role)
+    return dict(picked, escalated=False, failover_won=failover_won)
 
 
-def _load_proofs_unlocked(home=None, now=None):
-    path = proof_path(home)
-    if not path.exists():
-        return [], False
-    ts = time.time() if now is None else float(now)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return [], True
-    if not isinstance(raw, list):
-        return [], True
-    kept = []
-    changed = False
-    for entry in raw:
-        if not isinstance(entry, dict):
-            changed = True
-            continue
-        exp = entry.get("expires_at")
-        rounds = entry.get("rounds")
-        spec = entry.get("spec")
-        if (not isinstance(exp, (int, float)) or exp <= ts
-                or not isinstance(rounds, int) or rounds < ESCALATE_THRESHOLD
-                or not isinstance(spec, dict) or not all(k in spec for k in FIELDS)):
-            changed = True
-            continue
-        kept.append(entry)
-    return kept, changed
-
-
-def _save_proofs_unlocked(proofs, home=None):
-    target = proof_path(home)
-    if not proofs:
-        try:
-            target.unlink()
-        except FileNotFoundError:
-            pass
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".yw-models-esc.", dir=str(target.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(proofs, handle, indent=2)
-            handle.write("\n")
-        os.replace(tmp, target)
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
-def record_escalation_proof(spec, repo=None, pr=None, ticket=None, rounds=0, home=None, ttl_secs=PROOF_TTL_SECS, now=None):
-    """Record a short-lived escalation proof under state_lock(home) and return its id."""
-    ts = time.time() if now is None else float(now)
-    proof_id = uuid.uuid4().hex
-    entry = {
-        "id": proof_id,
-        "spec": {k: spec[k] for k in FIELDS},
-        "repo": repo,
-        "pr": int(pr) if pr is not None else None,
-        "ticket": int(ticket) if ticket is not None else None,
-        "rounds": int(rounds),
-        "expires_at": ts + ttl_secs,
-    }
-    with state_lock(home):
-        proofs, _ = _load_proofs_unlocked(home=home, now=ts)
-        proofs = proofs[-31:] + [entry]
-        _save_proofs_unlocked(proofs, home=home)
-    return proof_id
-
-
-def remove_escalation_proof(proof_id, home=None):
-    """Remove a proof entry by id under state_lock(home)."""
-    if not proof_id:
-        return False
-    with state_lock(home):
-        proofs, dirty = _load_proofs_unlocked(home=home)
-        kept = [p for p in proofs if p.get("id") != proof_id]
-        if len(kept) != len(proofs) or dirty:
-            _save_proofs_unlocked(kept, home=home)
-            return len(kept) != len(proofs)
-    return False
-
-
-def clear_escalation_proofs(home=None):
-    """Remove all stored escalation proofs under state_lock(home)."""
-    with state_lock(home):
-        _save_proofs_unlocked([], home=home)
-
-
-def _proof_matches_spec(spec, agent, model, effort="", surface="", require_surface=True):
-    if agent != spec["agent"]:
-        return False
-    if not is_model(model, spec["model"], spec["agent"]):
-        return False
-    if spec["effort"] and effort != spec["effort"]:
-        return False
-    if require_surface and surface != spec["surface"]:
-        return False
-    return True
-
-
-def _proof_matches_target(proof, pr=None, ticket=None):
-    p_pr, p_ticket = proof.get("pr"), proof.get("ticket")
-    if pr is not None:
-        if p_pr is not None:
-            return int(pr) == int(p_pr)
-        if p_ticket is not None:
-            return False
-    if ticket is not None and p_ticket is not None:
-        return int(ticket) == int(p_ticket)
-    return True
-
-
-def consume_escalation_proof(agent, model, effort="", surface="", pr=None, ticket=None,
-                             home=None, now=None, require_surface=True):
-    """Consume and return True if an active escalation proof matches the worker flags and target."""
-    ts = time.time() if now is None else float(now)
-    with state_lock(home):
-        proofs, dirty = _load_proofs_unlocked(home=home, now=ts)
-        for idx, proof in enumerate(proofs):
-            if (_proof_matches_spec(proof["spec"], agent, model, effort=effort, surface=surface, require_surface=require_surface)
-                    and _proof_matches_target(proof, pr=pr, ticket=ticket)):
-                kept = proofs[:idx] + proofs[idx + 1:]
-                _save_proofs_unlocked(kept, home=home)
-                return True
-        if dirty:
-            _save_proofs_unlocked(proofs, home=home)
-    return False
-
-
-def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=None,
-                    rounds=None, repo=None, pr=None, ticket=None, record_proof=True):
-    """Pick role flags, applying 4-round escalation (without trial advance) or project trial."""
+def _pick_normal_spec(role, project, seed, agent, home, today):
+    """Pick role flags, atomically advancing an active project trial when matched."""
     catalog = load_catalog()
     effective = load_effective(home=home, today=today)
     if role not in effective["roles"]:
         raise ValueError("unknown role: %s (expected one of: %s)" % (role, ", ".join(effective["role_order"])))
-    if role == "worker" and rounds is not None and int(rounds) >= ESCALATE_THRESHOLD:
-        round_count = int(rounds)
-        if yw_models_pool.is_failover_override(catalog, effective, role):
-            is_trial = bool(project and not agent and yw_models_pool.trial_active(effective.get("trial"), project=project, role=role))
-            return {
-                "spec": dict(effective["roles"][role]),
-                "source": "failover",
-                "label": "failover" if is_trial else "",
-                "slot": None,
-                "count": None,
-                "escalated": False,
-                "failover_won": True,
-                "rounds": round_count,
-                "pr": pr,
-                "ticket": ticket,
-                "proof_id": None,
-            }
-        base_spec = pick_role_spec(effective, role, seed=seed, agent=agent)
-        esc_spec, did_escalate = escalate_spec(effective, base_spec)
-        proof_id = None
-        if did_escalate and record_proof:
-            proof_id = record_escalation_proof(
-                esc_spec, repo=repo, pr=pr, ticket=ticket, rounds=round_count, home=home
-            )
-        source = "escalation" if did_escalate else ("override" if role in effective["overrides"] else "preset")
-        return {
-            "spec": esc_spec,
-            "source": source,
-            "label": "",
-            "slot": None,
-            "count": None,
-            "escalated": did_escalate,
-            "failover_won": False,
-            "rounds": round_count,
-            "pr": pr,
-            "ticket": ticket,
-            "proof_id": proof_id,
-        }
     if project and not agent and yw_models_pool.trial_active(effective.get("trial"), project=project, role=role):
         with state_lock(home):
             state = load_state(home)
@@ -453,12 +292,6 @@ def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=
                         "label": "failover" if is_fo else "",
                         "slot": None,
                         "count": None,
-                        "escalated": False,
-                        "failover_won": is_fo,
-                        "rounds": int(rounds) if rounds is not None else 0,
-                        "pr": pr,
-                        "ticket": ticket,
-                        "proof_id": None,
                     }
                 pos = trial["position"]
                 slots = trial["roles"]
@@ -476,28 +309,10 @@ def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=
                     "label": "trial %d/%d" % (slot, count),
                     "slot": slot,
                     "count": count,
-                    "escalated": False,
-                    "failover_won": False,
-                    "rounds": int(rounds) if rounds is not None else 0,
-                    "pr": pr,
-                    "ticket": ticket,
-                    "proof_id": None,
                 }
     spec = pick_role_spec(effective, role, seed=seed, agent=agent)
     source = "override" if role in effective["overrides"] else "preset"
-    return {
-        "spec": spec,
-        "source": source,
-        "label": "",
-        "slot": None,
-        "count": None,
-        "escalated": False,
-        "failover_won": False,
-        "rounds": int(rounds) if rounds is not None else 0,
-        "pr": pr,
-        "ticket": ticket,
-        "proof_id": None,
-    }
+    return {"spec": spec, "source": source, "label": "", "slot": None, "count": None}
 
 
 def role_flags(role_cfg):
