@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """A repo root that `agy/sync.py --apply` accepts, for self-tests that apply.
 
 sync.py refuses a linked worktree and a plugin cache copy. A self-test run from
