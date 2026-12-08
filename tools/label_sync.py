@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Sync and audit the 4-axis GitHub label taxonomy via the gh CLI."""
+"""Sync and audit the 4-axis GitHub label taxonomy via the gh CLI.
+
+Rule of the priority axis: a tracker never holds P3 work. No P3 issue is a
+sub-issue or a body row anywhere in a tracker tree. skills/goal-tracker/
+(tracker_p3.py) enforces it. This script does not check it.
+"""
 import argparse
 import json
 import os
