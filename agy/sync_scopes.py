@@ -902,7 +902,7 @@ def plan_repos(conf, state, global_plan=None):
     plan["units"].append(make_unit(
         "repos", "coverage", bridge_status,
         f"{active_count} active repo(s), {archive_count} archive/vendor; "
-        f"{claude_md_count} CLAUDE.md and {repo_hooks_count} repo hook config(s) "
+        f"{claude_md_count} CLAUDE.md file(s); {repo_hooks_count} repo hook config(s) "
         + ("covered by global yw-harness with clean git status"
            if harness_ready else "awaiting global yw-harness install"),
     ))
