@@ -346,9 +346,16 @@ check("pre: >TAIL_BYTES same-turn retry without delivery still has stable key",
 
 # Reply-first stall: the turn and command shapes of the two stuck Home Chats.
 ESC = "──── From: TERM_1 (term_1) [HIGH] (escalation) ────\nSubject: Blocked"
+# An escalation is often a worker asking for help, so it still owes a reply.
 for label, prompt in (
-    ("escalation mail", ESC),
-    ("orca note plus escalation", "[Orca: Item 1 is In progress.]\n" + ESC),
+    ("Blocked escalation", ESC),
+    ("orca note plus Blocked escalation", "[Orca: Item 1 is In progress.]\n" + ESC),
+):
+    es = Env(LIMIT + 50000, chat_age_hours=5, prompt=prompt)
+    es.handoff()
+    got = es.run_pre("orca bot new-chat")[0]
+    check("pre: %s blocks new-chat" % label, got == "deny", repr(got))
+for label, prompt in (
     ("stop hook feedback", "Stop hook feedback:\nContext is past the limit."),
     ("task notification", "<task-notification>\n<task-id>a1</task-id>"),
 ):
@@ -369,6 +376,13 @@ for label, cmd, res, want in (
      "messageId=msg_9", None),
     ("piped reply error", PIPED, "error: runtime_error: Message not found", "deny"),
     ("unknown alias", '$X orchestration reply --id m --body b', "messageId=msg_9", "deny"),
+    ("error line before an old messageId", "orca bot reply hi | tail -1; cat log",
+     "error: x\nmessageId=msg_old", "deny"),
+    ("error line after a Sent line", "orca bot reply hi | tail -1; cat log",
+     SENT + "\nerror: x", "deny"),
+    ("capital Error line", PIPED, "Error: x\nmessageId=msg_old", "deny"),
+    ("failed JSON envelope", PIPED, '{\n  "ok": false\n}\nmessageId=msg_old', "deny"),
+    ("exit 0 with a later error line", "orca bot reply hi", "note\nerror: x", "deny"),
     ("proof without a reply command", 'cat log | grep reply', "messageId=msg_9", "deny"),
 ):
     es = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
@@ -378,7 +392,9 @@ for label, cmd, res, want in (
     check("pre: %s -> %s" % (label, want or "allow"), got == want, repr(got))
 
 for label, res, want in (("messageId", "messageId=msg_9", None),
-                         ("error", "error: bad", "deny")):
+                         ("error", "error: bad", "deny"),
+                         ("error then old messageId",
+                          "error: bad\nmessageId=msg_old", "deny")):
     es = Env(LIMIT + 50000, chat_age_hours=5, prompt="hi")
     es.handoff()
     es.append_entries(
@@ -396,6 +412,9 @@ for cmd, want in (
     ("YW_SKIP_REPLY_GUARD=0 orca bot new-chat", "deny"),
     ("YW_SKIP_REPLY_GUARD=1 true; orca bot new-chat", "deny"),
     ("orca bot new-chat # YW_SKIP_REPLY_GUARD=1", "deny"),
+    ('orca bot new-chat --note "YW_SKIP_REPLY_GUARD=1"', "deny"),
+    ("orca bot new-chat YW_SKIP_REPLY_GUARD=1", "deny"),
+    ("FOO=1 YW_SKIP_REPLY_GUARD=1 orca bot new-chat", None),
 ):
     es = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
     es.handoff()
@@ -409,6 +428,11 @@ es = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
 es.handoff()
 (es.home / ".claude").write_text("not a folder\n")
 check("pre: state that cannot be saved never blocks forever",
+      es.run_pre("orca bot new-chat")[0] is None)
+es = Env(LIMIT + 50000, chat_age_hours=5, prompt="What is the plan?")
+es.handoff()
+(es.home / ".claude" / "state" / "bot-handover" / "s1").mkdir(parents=True)
+check("pre: a failed state write fails open on the reply-first block",
       es.run_pre("orca bot new-chat")[0] is None)
 
 # SessionStart injection (#458).

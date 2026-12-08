@@ -7,6 +7,7 @@ and capping oversized content with untrusted-note framing). Also guards
 `orca bot new-chat` on PreToolUse (`Bash`) against missing handoffs and
 pending owner replies.
 """
+import itertools
 import json
 import os
 import re
@@ -283,12 +284,18 @@ def reply_command_kind(command):
     return found
 
 
+def _env_prefix(segment):
+    """The `NAME=value` words before the executable of a shell segment."""
+    return list(itertools.takewhile(_ENV_ASSIGN.fullmatch, segment))
+
+
 def skips_reply_guard(command):
-    """True when every `orca bot new-chat` call carries SKIP_REPLY_GUARD."""
+    """True when every `orca bot new-chat` call sets SKIP_REPLY_GUARD in its
+    env prefix. The same text as an argument does not count."""
     orca_names = {"orca", Path(os.environ.get("ORCA_CLI_COMMAND") or "orca").name}
     calls = [seg for seg in _split_shell_segments(command) or []
              if _segment_orca_subcommand(seg, orca_names) == ("bot", "new-chat")]
-    return bool(calls) and all(SKIP_REPLY_GUARD in seg for seg in calls)
+    return bool(calls) and all(SKIP_REPLY_GUARD in _env_prefix(seg) for seg in calls)
 
 
 def current_turn_info(transcript_path):

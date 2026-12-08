@@ -24,11 +24,15 @@ _ORCA_NOTICE_PREFIXES = (
     "[Your SOUL.md",
     "[Your memory/",
 )
-_NO_REPLY_MAIL_TYPES = {"status", "worker_done", "merge_ready", "escalation"}
+# Not `escalation`: that is often a blocked worker asking for help.
+_NO_REPLY_MAIL_TYPES = {"status", "worker_done", "merge_ready"}
 # Prompts the harness writes itself: nobody is waiting for an answer to them.
 _HARNESS_PREFIXES = ("Stop hook feedback:", "<task-notification>")
 # What Orca prints only when a reply or send went out.
 _SENT_PROOF = re.compile(r"^\s*(?:messageId=msg_|Sent; Orca Cloud will post)", re.MULTILINE)
+# Orca's failure text. It outweighs any proof line: `reply | tail -1; cat log`
+# can print an error and then an old `messageId=`.
+_FAILED_SEND = re.compile(r'^\s*(?:error:|(?:\{.*)?"ok":\s*false)', re.IGNORECASE | re.MULTILINE)
 
 
 def _tool_result_text(block):
@@ -74,11 +78,10 @@ def _turn_reply_delivered(entries, reply_kind_fn):
                     continue
                 exit_shown = pending_cc.pop(tid)
                 txt = _tool_result_text(block).lstrip()
-                if txt.startswith("PreToolUse:"):
+                if txt.startswith("PreToolUse:") or _FAILED_SEND.search(txt):
                     continue
                 if _SENT_PROOF.search(txt) or (
-                        exit_shown and block.get("is_error") is not True
-                        and not txt.startswith("error:")):
+                        exit_shown and block.get("is_error") is not True):
                     return True
         elif etype == "PLANNER_RESPONSE":
             for tc in entry.get("tool_calls") or []:
@@ -91,9 +94,8 @@ def _turn_reply_delivered(entries, reply_kind_fn):
             exit_shown = pending_agy.pop(0)
             if exit_shown is not None:
                 txt = str(entry.get("content") or "")
-                if _SENT_PROOF.search(txt) or (
-                        exit_shown and "Command exited with code 0." in txt
-                        and not re.search(r"\nCommand output:\s*\nerror:", txt)):
+                if not _FAILED_SEND.search(txt) and (_SENT_PROOF.search(txt) or (
+                        exit_shown and "Command exited with code 0." in txt)):
                     return True
     return False
 
