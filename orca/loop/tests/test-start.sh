@@ -10,6 +10,8 @@ mkdir "$T/bin"
 cat > "$T/bin/gh" <<'GH'
 #!/bin/bash
 case " $* " in
+  *" issue develop "* | *" -X DELETE "*) ;;
+  *" pr list "* | *"/git/matching-refs/"*) echo '[]' ;;
   *" --json labels,title "*)
     if [ -f "$T/issue-json" ]; then cat "$T/issue-json"; else echo '{"labels":[{"name":"type:bug"}],"title":"Missing data line"}'; fi ;;
   *) cat "$T/comments" 2>/dev/null ;;

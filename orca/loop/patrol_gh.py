@@ -4,6 +4,7 @@ import json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import branch_name  # noqa: E402
 import projects  # noqa: E402
 import taxonomy  # noqa: E402
 
@@ -236,6 +237,7 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
     if gql_errors:
         raise err_cls(f"gh api graphql error: {gql_errors[0]}")
     open_issues = [n for pg in pages for n in pg["data"]["repository"]["issues"]["nodes"]]
+    old = branch_name.legacy_branches(run_json(["gh", "api", branch_name.legacy_refs_path(repo)], timeout_secs))
     prs_by_num = {p["number"]: p for p in open_prs}
     prs_by_branch = {p["headRefName"]: p for p in open_prs}
     issues_by_num = {i["number"]: i for i in open_issues}
@@ -251,6 +253,8 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
         ilabels = {l["name"] for l in (iss.get("labels") or {}).get("nodes") or []}
         is_skipped = taxonomy.is_skipped(ilabels, lbl, h["DEFAULT_HOLD_LABELS"])
         branches = [b["ref"]["name"] for b in (iss.get("linkedBranches") or {}).get("nodes") or [] if b.get("ref")]
+        if inum in old and old[inum] not in branches:
+            branches.append(old[inum])
         for b in [br for br in branches if br not in prs_by_branch]:
             taken_branches.add(b)
             if b in idx["working_branches"] or inum in idx["working_issues"]:
