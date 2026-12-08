@@ -7,6 +7,7 @@ and capping oversized content with untrusted-note framing). Also guards
 `orca bot new-chat` on PreToolUse (`Bash`) against missing handoffs and
 pending owner replies.
 """
+import itertools
 import json
 import os
 import re
@@ -34,6 +35,10 @@ REPLY_SUBCOMMANDS = {
 _MULTI_OPS = ("&&", "||", "|&", ";;", ">&", "<&", ">>", "<<")
 _EXIT_HIDING_AFTER = {"|", "||", "|&", ";", ";;", "&", ")"}
 _UNSAFE_BEFORE = {"|", "|&", "||"}
+# `O="${ORCA_CLI_COMMAND:-orca}"; $O orchestration reply` names the CLI too.
+_CLI_ALIAS = re.compile(r"([A-Za-z_]\w*)=(?:\$\{ORCA_CLI_COMMAND:-orca\}|orca)")
+# One-shot way past the reply-first block, written on the new-chat call.
+SKIP_REPLY_GUARD = "YW_SKIP_REPLY_GUARD=1"
 
 NOTE_HEADER = (
     "[bot-handover] Prior Home Chat handover note from memory/HANDOFF.md "
@@ -256,24 +261,46 @@ def _exit_code_preserved(items, seg_idx):
     return True
 
 
-def invokes_reply_command(command):
-    """True when an Orca reply/send runs with its exit code unmasked."""
+def reply_command_kind(command):
+    """None when `command` sends no Orca reply. Else True when the reply's exit
+    code is unmasked, False when another operator hides it."""
     if not isinstance(command, str) or ("reply" not in command and "send" not in command):
-        return False
+        return None
     items = _split_shell_items(command)
     if items is None:
-        return False
+        return None
     orca_names = {"orca", Path(os.environ.get("ORCA_CLI_COMMAND") or "orca").name}
+    for kind, val in items:
+        for word in val if kind == "seg" else ():
+            alias = _CLI_ALIAS.fullmatch(word)
+            if alias:
+                orca_names |= {"$" + alias[1], "${%s}" % alias[1]}
+    found = None
     for idx, (kind, val) in enumerate(items):
         if kind == "seg" and _segment_orca_subcommand(val, orca_names) in REPLY_SUBCOMMANDS:
             if _exit_code_preserved(items, idx):
                 return True
-    return False
+            found = False
+    return found
+
+
+def _env_prefix(segment):
+    """The `NAME=value` words before the executable of a shell segment."""
+    return list(itertools.takewhile(_ENV_ASSIGN.fullmatch, segment))
+
+
+def skips_reply_guard(command):
+    """True when every `orca bot new-chat` call sets SKIP_REPLY_GUARD in its
+    env prefix. The same text as an argument does not count."""
+    orca_names = {"orca", Path(os.environ.get("ORCA_CLI_COMMAND") or "orca").name}
+    calls = [seg for seg in _split_shell_segments(command) or []
+             if _segment_orca_subcommand(seg, orca_names) == ("bot", "new-chat")]
+    return bool(calls) and all(SKIP_REPLY_GUARD in _env_prefix(seg) for seg in calls)
 
 
 def current_turn_info(transcript_path):
     """Return `(turn_key, blocks, reply_delivered)` for the active turn."""
-    return _turn_info(transcript_path, invokes_reply_command)
+    return _turn_info(transcript_path, reply_command_kind)
 
 
 def _deny(reason):
@@ -310,7 +337,7 @@ def pre_tool_use_response(data, now, deps):
     elif state_obj.get("asked") and not deps["fresh_handoff"](home, cfg["handoff_glob"], 0):
         return _deny(PRE_BLOCK_HANDOFF % {"glob": cfg["handoff_glob"]})
     ch_mod = deps["context_handoff"]
-    if not state or ch_mod is None:
+    if not state or ch_mod is None or skips_reply_guard(cmd):
         return None
     turn_key, blocks, reply_delivered = current_turn_info(transcript)
     if (reply_delivered or turn_requests_new_chat("\n".join(blocks))
@@ -319,5 +346,7 @@ def pre_tool_use_response(data, now, deps):
     if state_obj.get("reply_guard_turn") != turn_key:
         state_obj["reply_guard_turn"] = turn_key
         ch_mod.write_state(state, state_obj, now)
-        return _deny(PRE_BLOCK_REPLY)
+        # A block this hook cannot remember would repeat on every retry.
+        if read_bot_state(state).get("reply_guard_turn") == turn_key:
+            return _deny(PRE_BLOCK_REPLY)
     return None
