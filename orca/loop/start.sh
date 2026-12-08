@@ -1,5 +1,13 @@
 #!/bin/bash
-# usage: start.sh [--project <name>] [--pr <n>] [--over <n>]... <item-number|-> <spec-file> [<ticket> <lane> | pr-<n>]   (DRY=1: command only)
+# usage: start.sh [--project <name>] [--on <env>] [--name <workspace>] [--pr <n>] [--over <n>]... <item-number|-> <spec-file> [<ticket> <lane> | pr-<n>]
+#   (DRY=1: command only)
+# "--name <workspace>" names the new workspace. Without it the name is loop-<tag>-<time>-<pid>.
+# "--on <env>" starts the worker on that paired Orca server (`orca host list`), with one
+#   `worker-start --on` call that also makes the workspace. The Run and the lock stay here. Orca takes no
+#   --item there, so the item is linked after the start (`orca bot item link`; a failed link warns, exit 0).
+#   There is no terminal surface choice, and no brief check or close watcher from this script.
+#   The repo id on <env> is orca_repo_ids.<env> of the project, else the one repo that
+#   `orca repo list --environment <env>` shows with the project's GitHub repo.
 # "pr-<n>" (reviewer starts) takes locks/pr-<n>-<spec file name>, so two sweeps start one reviewer of
 #   that spec per PR. The lock stays after the start. It drops when the PR has a review newer than the
 #   lock, or the lock is 3 hours old.
@@ -24,17 +32,22 @@
 #   "Ticket #<n> done" comment newer than the lock, or the lock is 3 hours old.
 #   Right before the start it re-reads the lane's "worked by" comments and `orca worktree ps`
 #   (the rule is in the comment above the held check. Sweep step 5 calls start.sh with it).
+# A run that ends before its worker started (an error, TERM or INT) drops its lock, so another start can
+# take it at once. TERM and INT must reach the process group: bash waits for a running child before its trap.
 # After the start close_done.py watches the dispatch, and closes the terminal soon after its worker_done.
 # After the start it checks the brief left the worker's input box, and sends Enter again
 # (3 tries) if not. Exit 3 means the worker started but its brief is still unsent.
 # Test: bash test-start.sh (a fake gh and orca, no network).
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 [ "$ALL_PROJECTS" = 0 ] || { echo "start.sh takes one project"; exit 2; }
-PR_FIX= POS=() OVER=()
+PR_FIX= ON= NAME= POS=() OVER=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --pr) [ $# -ge 2 ] || { echo "--pr needs a PR number" >&2; exit 2; }; PR_FIX=$2; shift 2 ;;
     --pr=*) PR_FIX=${1#*=}; shift ;;
+    --on|--name) [ $# -ge 2 ] && [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "$1 needs a name (letters, digits, . _ -)" >&2; exit 2; }
+      if [ "$1" = --on ]; then ON=$2; else NAME=$2; fi; shift 2 ;;
+    --on=*|--name=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
     --over) [ $# -ge 2 ] || { echo "--over needs a PR number" >&2; exit 2; }; OVER+=("$2"); shift 2 ;;
     --over=*) OVER+=("${1#*=}"); shift ;;
     --) shift; POS+=("$@"); break ;;
@@ -52,10 +65,10 @@ for n in ${OVER[@]+"${OVER[@]}"}; do
   case "$n" in ''|*[!0-9]*|0*) echo "--over needs a positive PR number, got: $n" >&2; exit 2 ;; esac
   [ -n "${4:-}" ] || { echo "--over needs a ticket start: start.sh --over <pr> <item> <spec> <ticket> <lane>" >&2; exit 2; }
 done
-[ -n "$2" ] || { echo "usage: start.sh [--project <name>] [--pr <n>] [--over <n>]... <item> <spec-file> [<ticket> <lane> | pr-<n>]"; exit 2; }
+[ -n "$2" ] || { echo "usage: start.sh [--project <name>] [--on <env>] [--name <workspace>] [--pr <n>] [--over <n>]... <item> <spec-file> [<ticket> <lane> | pr-<n>]"; exit 2; }
 [ -s "$2" ] || { echo "spec file is missing or empty: $2 (no worker started)"; exit 2; }
 [ -z "$3" ] || [ -n "$4" ] || [[ "$3" =~ ^pr-[0-9]+$ ]] || { echo "a ticket needs its lane: start.sh <item> <spec> <ticket> <lane>"; exit 2; }
-REPO=id:$(pget orca_repo_id) || exit 2
+[ -n "$ON" ] || REPO=id:$(pget orca_repo_id) || exit 2
 R=$(pget repo) || exit 2
 RULES=$(python3 -I "$LOOP/projects.py" get "$PROJECT" worker_rules 2>/dev/null) || RULES=
 case "$RULES" in "" | /*) ;; *) RULES=$BOT_HOME/$RULES ;; esac
@@ -67,6 +80,19 @@ SPEC="$(cat "$2"; sed -e "s#~/.orca/bots/<bot>#$BOT_HOME#g" "$LOOP/worker-rules.
 ITEM=(--item "$1"); [ "$1" = - ] && ITEM=()
 if [ -n "$DRY" ]; then echo "worker-start ${ITEM[*]} (spec $(echo "$SPEC" | wc -l) lines)"; exit 0; fi
 
+# A repo id is local to one Orca server, so a start on <env> needs that server's own id.
+if [ -n "$ON" ]; then
+  rid=$(python3 -I "$LOOP/projects.py" get "$PROJECT" "orca_repo_ids.$ON" 2>/dev/null) || rid=
+  [ -n "$rid" ] || rid=$(orca repo list --environment "$ON" --json 2>/dev/null | python3 -c '
+import sys, json
+want = "github.com/" + sys.argv[1].lower()
+ids = [r["id"] for r in json.load(sys.stdin)["result"]["repos"]
+       if ((r.get("gitRemoteIdentity") or {}).get("canonicalKey") or "").lower() == want]
+print(ids[0] if len(ids) == 1 else "")' "$R" 2>/dev/null) || rid=
+  [ -n "$rid" ] || { echo "no Orca repo id for $R on $ON: set orca_repo_ids.$ON of project $PROJECT in projects.json. \`orca repo list --environment $ON\` did not show exactly one repo of $R (no worker started)"; exit 2; }
+  REPO=id:$rid
+fi
+
 # The sweep read the verdicts a while ago: a PR may have a newer BLOCK now.
 for n in ${OVER[@]+"${OVER[@]}"}; do
   python3 -I "$LOOP/../../tools/review_rounds.py" --repo "$R" --pr "$n" --latest-pass \
@@ -74,11 +100,16 @@ for n in ${OVER[@]+"${OVER[@]}"}; do
 done
 
 . "$LOOP/atomic-mkdir.sh"
+# The lock this run holds with no started worker. Empty after the start, so the lock then stays.
+HELD_LOCK=
+trap '[ -z "$HELD_LOCK" ] || rm -rf "$HELD_LOCK"' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 take_lock() { # $1 = lock dir, $2 = busy label, $3 = spec file
   local rc=0
   atomic_mkdir "$1" || rc=$?
   case $rc in
-    0) echo "$3 $(date -u +%FT%TZ) pid $$" > "$1/owner" ;;
+    0) HELD_LOCK=$1; echo "$3 $(date -u +%FT%TZ) pid $$" > "$1/owner" ;;
     2) echo "$2: locked by $(cat "$1/owner" 2>/dev/null) (no worker started)"; exit 1 ;;
     *) echo "$2: could not take lock (no worker started)"; exit 1 ;;
   esac
@@ -122,7 +153,7 @@ for line in sys.stdin:
     fi
   fi
   take_lock "$L" "#$TK" "$2"
-  refuse() { rm -rf "$L"; echo "#$TK: $1 (no worker started)"; exit 1; }
+  refuse() { echo "#$TK: $1 (no worker started)"; exit 1; }
   # Re-read the lane and orca worktree ps. The ticket is held when:
   #   - a "worked by" comment with no later "done" is under 3 hours old, or
   #   - such a comment is older, but an agent (working or done) still names #<ticket>, or
@@ -159,7 +190,7 @@ fi
 # worker-start --agent opens a chat (structworker_*, pty:no) and has no --surface flag. So: make the
 # workspace with the CLI in a terminal, then start the worker in that terminal (--terminal keeps
 # worker_done mail and the --item link).
-# A start that does not finish drops the ticket lock, and removes the workspace it made.
+# A start that does not finish drops the ticket lock (the EXIT trap), and removes the workspace it made.
 b_agent= b_model= b_effort= b_label= b_escalated=0 b_failover_won=0 b_rounds=0 b_esc_pr=- wbranch= ITEM_NUM=${1:--}
 ab_log() {
   [ -n "${b_label:-}" ] || return 0
@@ -177,7 +208,7 @@ esc_log() {
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) project=$PROJECT ticket=${TK:-$ITEM_NUM} pr=$b_esc_pr rounds=$b_rounds agent=$b_agent model=$b_model effort=$b_effort $status${1:+ $1}" >> "$esc_file"
 }
 fail() {
-  ab_log failed; esc_log failed; [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1
+  ab_log failed; esc_log failed; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1
   # Free only the branch this run linked. A branch the caller linked is the caller's to free.
   [ "$how" != took ] || gh api -X DELETE "repos/$R/git/refs/heads/$held" >/dev/null 2>&1 || echo "could not delete $held: free #$TK by hand"
   echo "$1"; exit 1
@@ -227,7 +258,34 @@ if [ ${#OVER[@]} -gt 0 ]; then
     SPEC="$SPEC"$'\n\n'"You start from $BASE. PR #$n holds files you change and has passed review. After it merges, rebase onto $BASE before you open your own PR."
   done
 fi
-cr=$(orca worktree create --repo "$REPO" --name "loop-${tag:+$tag-}$(date +%s)-$$" --branch "$branch" --no-parent \
+NAME=${NAME:-loop-${tag:+$tag-}$(date +%s)-$$}
+# After a started worker: the lock stays, and the start is logged.
+started() {
+  HELD_LOCK=
+  for n in ${OVER[@]+"${OVER[@]}"}; do echo "PASS_HOLDER: #$TK over PR #$n"; done
+  ab_log
+  esc_log
+}
+if [ -n "$ON" ]; then
+  # worker-start makes the remote workspace itself. It takes no --surface.
+  RFLAGS=()
+  for ((i = 0; i < ${#ROLE_FLAGS[@]}; i++)); do
+    if [ "${ROLE_FLAGS[i]}" = --surface ]; then i=$((i + 1)); else RFLAGS+=("${ROLE_FLAGS[i]}"); fi
+  done
+  out=$(orca orchestration worker-start --on "$ON" --worktree new-top-level --repo "$REPO" --name "$NAME" \
+    "${RFLAGS[@]}" --spec "$SPEC" 2>&1) || fail "worker-start on $ON failed, lock dropped. Check $ON for a worker in $NAME: $out"
+  echo "$out" | grep -o 'dispatchId=[^ ]*' || echo "$out"
+  echo "workspace=$NAME on $ON"
+  started
+  # Orca takes no --item with --on, so link the dispatch now. The worker runs, so a failure only warns.
+  if [ ${#ITEM[@]} -gt 0 ]; then
+    did=$(echo "$out" | grep -o 'dispatchId=[^ ]*' | head -1); did=${did#dispatchId=}
+    { [ -n "$did" ] && orca bot item link "$1" "dispatch:$did" >/dev/null 2>&1; } \
+      || echo "item $1 is not linked: run \`orca bot item link $1 dispatch:${did:-<id>}\`" >&2
+  fi
+  exit 0
+fi
+cr=$(orca worktree create --repo "$REPO" --name "$NAME" --branch "$branch" --no-parent \
   "${ROLE_FLAGS[@]}" --json) || fail "worktree create failed, no worker started: $cr"
 read -r term wpath wbranch < <(python3 -c '
 import sys, json
@@ -243,9 +301,7 @@ out=$(orca orchestration worker-start "${ITEM[@]}" --terminal "$term" --spec "$S
 ws=$(echo "$out" | grep -o 'workspace=[^ ]*' | sed 's/.*:://')
 [ -n "$ws" ] || fail "worker-start failed, $wpath removed, lock dropped: $out"
 echo "$out" | grep -o 'dispatchId=[^ ]*'; echo "workspace=$ws"
-for n in ${OVER[@]+"${OVER[@]}"}; do echo "PASS_HOLDER: #$TK over PR #$n"; done
-ab_log
-esc_log
+started
 # Orca keeps a terminal it did not make, so the loop closes it itself after worker_done (close_done.py).
 did=$(echo "$out" | grep -o 'dispatchId=[^ ]*' | head -1); did=${did#dispatchId=}
 { [ -n "$did" ] && python3 -I "$LOOP/close_done.py" start "$did" "$term"; } \
