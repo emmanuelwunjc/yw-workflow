@@ -25,7 +25,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/model-rule.py"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/model-rule.py",
+            "timeout": 45
           }
         ]
       },

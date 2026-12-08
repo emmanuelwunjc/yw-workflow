@@ -73,7 +73,7 @@ accepts both Claude Code payloads (`Bash`, `Monitor`, `Agent`) and agy payloads
 start scripts fall back to the earlier preset on that date; run `yw-models use
 <preset>` then to update CLI defaults, Orca automations and bot settings.
 Switch the hook off with `[rules] model_rule = false` in `~/.handrail.toml`.
-To allow an escalated worker on a PR with 4 or more non-PASS review verdicts, prefix the command with `YW_ESCALATE=<owner/repo>#<pr-number>`: `hooks/model-rule.py` recounts those verdicts with `gh` (failing closed on errors) and checks the command against the `escalations` map in `tools/models.json`.
+To allow an escalated worker on a PR with 4 or more non-PASS review verdicts, prefix the command with `YW_ESCALATE=<owner/repo>#<pr-number>`: `hooks/model-rule.py` checks that the PR repo matches the target workspace repo, recounts trusted reviewer verdicts with `gh` (failing closed on errors), and checks the command against the `escalations` map in `tools/models.json`. A `PASS` does not reset the round count: work that used 4 rounds keeps escalating.
 
 ## Hooks
 

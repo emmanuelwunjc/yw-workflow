@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Count non-PASS PR review rounds and resolve parent PRs on split follow-up tickets."""
+"""Count non-PASS PR review rounds from trusted reviewer logins."""
 import argparse
 import json
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+from review_verdict import REVIEWER_LOGIN  # noqa: E402
 
 ESCALATE_THRESHOLD = 4
 NON_PASS_VERDICT = re.compile(r"^(?:BLOCK|REVIEW)\b")
-PARENT_PR_RE = re.compile(
-    r"(?im)^[ \t]*Parent[ \t]+PR:[ \t]*(?:#|PR[ \t]*#?|https?://github\.com/([^/\s]+/[^/\s]+)/pull/)?(\d+)\b"
-)
+TRUSTED_REVIEWER_LOGINS = (REVIEWER_LOGIN,)
 
 
 class RoundLookupError(Exception):
-    """Raised when GitHub review or issue metadata cannot be read or parsed."""
+    """Raised when GitHub review metadata cannot be read or parsed."""
 
 
 def first_line(review):
@@ -22,8 +26,9 @@ def first_line(review):
     return (review.get("body") or "").split("\n", 1)[0].rstrip("\r")
 
 
-def count_non_pass_rounds(reviews):
-    """Count submitted PR reviews whose first line starts with BLOCK or REVIEW."""
+def count_non_pass_rounds(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
+    """Count submitted PR reviews from trusted logins starting with BLOCK or REVIEW."""
+    trusted = set(trusted_logins)
     count = 0
     for rev in reviews:
         if not isinstance(rev, dict):
@@ -34,19 +39,12 @@ def count_non_pass_rounds(reviews):
             continue
         if "submittedAt" in rev and rev.get("submittedAt") is None:
             continue
+        login = (rev.get("user") or {}).get("login")
+        if login not in trusted:
+            continue
         if NON_PASS_VERDICT.match(first_line(rev)):
             count += 1
     return count
-
-
-def parse_parent_pr(body, repo=None):
-    """Return parent PR number from a `Parent PR: #<n>` line, or None."""
-    for match in PARENT_PR_RE.finditer(body or ""):
-        link_repo, num = match.group(1), match.group(2)
-        if link_repo and repo and link_repo.lower() != repo.lower():
-            continue
-        return int(num)
-    return None
 
 
 def _run_gh_json(cmd, timeout=30):
@@ -76,44 +74,23 @@ def fetch_pr_reviews(repo, pr, timeout=30):
     return data
 
 
-def fetch_issue_body(repo, ticket, timeout=30):
-    """Fetch the body text of `ticket` in `repo` (`owner/name`)."""
-    data = _run_gh_json(
-        ["gh", "issue", "view", str(int(ticket)), "-R", repo, "--json", "body"],
-        timeout=timeout,
-    )
-    if not isinstance(data, dict):
-        raise RoundLookupError("unexpected issue payload for #%s" % ticket)
-    body = data.get("body")
-    return body if isinstance(body, str) else ""
-
-
-def resolve_round_count(repo, pr=None, ticket=None, timeout=30):
-    """Return {'pr': int|None, 'parent_pr': int|None, 'rounds': int} for a PR or split ticket."""
+def resolve_round_count(repo, pr, timeout=30):
+    """Return {'pr': int, 'rounds': int} for a PR."""
     if not repo or "/" not in repo:
         raise RoundLookupError("invalid repo: %r" % (repo,))
-    if pr is not None:
-        pr_num = int(pr)
-        rounds = count_non_pass_rounds(fetch_pr_reviews(repo, pr_num, timeout=timeout))
-        return {"pr": pr_num, "parent_pr": None, "rounds": rounds}
-    if ticket is not None:
-        parent_pr = parse_parent_pr(fetch_issue_body(repo, int(ticket), timeout=timeout), repo=repo)
-        if parent_pr is None:
-            return {"pr": None, "parent_pr": None, "rounds": 0}
-        rounds = count_non_pass_rounds(fetch_pr_reviews(repo, parent_pr, timeout=timeout))
-        return {"pr": parent_pr, "parent_pr": parent_pr, "rounds": rounds}
-    return {"pr": None, "parent_pr": None, "rounds": 0}
+    pr_num = int(pr)
+    rounds = count_non_pass_rounds(fetch_pr_reviews(repo, pr_num, timeout=timeout))
+    return {"pr": pr_num, "rounds": rounds}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", required=True, help="GitHub owner/repo")
-    ap.add_argument("--pr", type=int, help="PR number to count non-PASS rounds on")
-    ap.add_argument("--ticket", type=int, help="Follow-up ticket number that may name Parent PR")
+    ap.add_argument("--pr", type=int, required=True, help="PR number to count non-PASS rounds on")
     ap.add_argument("--json", action="store_true", help="Emit JSON result")
     args = ap.parse_args(argv)
     try:
-        res = resolve_round_count(args.repo, pr=args.pr, ticket=args.ticket)
+        res = resolve_round_count(args.repo, args.pr)
     except (RoundLookupError, ValueError) as exc:
         sys.stderr.write("review_rounds: %s\n" % exc)
         return 1
