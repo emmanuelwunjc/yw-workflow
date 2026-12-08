@@ -67,7 +67,8 @@ starts, so a sync run by another `python3` is not plugin drift.
 
 At each Claude Code session start, `hooks/agy-repo-bridge.py` prints one warning
 when the installed `hook.py` or `hooks.json` differs from the running plugin. It
-changes nothing. It does not see whether the clone is behind: agy runs guards and
+changes nothing. With no agy install (no plugin folder) it says nothing. It does
+not see whether the clone is behind: agy runs guards and
 skills from the clone, so pull it after each release.
 
 Compatibility wrappers:

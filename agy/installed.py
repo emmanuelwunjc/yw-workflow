@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 HOOK_KEY = "yw-guards"
+CACHE_PARTS = (".claude", "plugins", "cache")  # where Claude Code unpacks plugins
 _PROBE = "import sys; print(sys.version_info[0])"
 
 
@@ -51,7 +52,7 @@ def disposable_copy(root):
     agy runs the guards from the folder that installed it, so that folder must last.
     """
     root = Path(root).resolve()
-    if any(pair == ("plugins", "cache") for pair in zip(root.parts, root.parts[1:])):
+    if CACHE_PARTS in zip(root.parts, root.parts[1:], root.parts[2:]):
         return "a plugin cache copy"
     try:
         link = (root / ".git").read_text(encoding="utf-8").strip()

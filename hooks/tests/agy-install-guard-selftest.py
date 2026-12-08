@@ -33,9 +33,9 @@ def sync(root, env, *args):
     return run([sys.executable, root / "agy" / "sync.py", *args], env)
 
 
-def bridge(root, env):
+def bridge(root, env, cwd=None):
     done = run([sys.executable, root / "hooks" / "agy-repo-bridge.py"], env,
-               stdin=json.dumps({"source": "startup", "cwd": env["HOME"]}))
+               stdin=json.dumps({"source": "startup", "cwd": str(cwd or env["HOME"])}))
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout) if done.stdout.strip() else {}
     return out.get("hookSpecificOutput", {}).get("additionalContext", ""), out.get("systemMessage", "")
@@ -99,6 +99,11 @@ def main():
             assert f"{clone_cmd} --apply --scope global" in done.stderr, done.stderr
             assert snapshot(gemini) == before, f"{kind}: a refused apply wrote files"
             assert sync(copy, env, "--check", *GLOBAL).returncode == 1, f"{kind}: --check must still run"
+
+        # Only Claude's own cache is refused: a clone may sit under any plugins/cache.
+        nested = copy_repo(tmp / "code" / "plugins" / "cache" / "yw-workflow")
+        done = sync(nested, make_home(tmp / "nested"), "--apply", *GLOBAL)
+        assert done.returncode == 0, done.stdout + done.stderr
 
         # No install yet, or an install that already points at a copy: refuse, name no copy.
         bare = make_home(tmp / "bare")
@@ -188,6 +193,16 @@ def main():
             assert shown == lines[0], "the owner must see the line too"
             assert str(cache) not in context, context
             assert snapshot(plugin) == before, "SessionStart must warn only"
+
+        # An unreadable harness.json drops the mismatch check only.
+        (home / "CLAUDE.md").write_text(RULES + "- More drift.\n", encoding="utf-8")
+        (home / "repo").mkdir()
+        (home / "repo" / "AGENTS.md").write_text("# Bridged rule\n", encoding="utf-8")
+        (cache / "agy" / "harness.json").write_text("{not json", encoding="utf-8")
+        context, _ = bridge(cache, env, cwd=home / "repo")
+        assert "# Bridged rule" in context, context
+        assert "sync drift" in context and "primary yw-workflow clone" in context, context
+        assert LAG not in context, context
 
         shutil.rmtree(plugin)
         context, shown = bridge(cache, env)
