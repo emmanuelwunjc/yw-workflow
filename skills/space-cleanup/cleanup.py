@@ -63,6 +63,20 @@ def nudged(cfg):
         return set()
 
 
+def failed_removes(cfg):
+    """path -> time of each failed removal that still waits for its next try."""
+    try:
+        rows = json.loads((state_dir(cfg) / "failed_removes.json").read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+    return {path: at for path, at in rows.items() if time.time() - at < cfg["failed_retry_hours"] * 3600}
+
+
+def not_failed(snap, cfg):
+    skip = failed_removes(cfg)
+    return {**snap, "worktrees": [w for w in snap["worktrees"] if w.get("path") not in skip]}
+
+
 def log(cfg, action, target, result, detail=""):
     path = state_dir(cfg) / "ledger.tsv"
     if path.exists() and path.stat().st_size >= cfg["ledger_max_bytes"]:
@@ -102,7 +116,7 @@ def precheck(cfg):
             return 0
     except Exception as why:  # unreadable leases must not hide rule 5
         print(f"orphan check failed: {why}", file=sys.stderr)
-    return 0 if any_match(ws.removable, snap, cfg) else 1
+    return 0 if any_match(ws.removable, not_failed(snap, cfg), cfg) else 1
 
 
 class Run:
@@ -160,7 +174,7 @@ class Run:
             self.act("stop", path, f"pid {pid}", end)
 
     def remove(self):
-        snap = snapshot()
+        snap = not_failed(snapshot(), self.cfg)
         found = select(ws.removable, snap, self.cfg)
         limit = self.cfg["max_removes_per_apply"]
         if len(found) > limit:
@@ -175,8 +189,10 @@ class Run:
             w = now.get(w["worktreeId"])
             if w and ws.removable(w, fresh, self.cfg):
                 # No --force, and no time limit: a cut removal leaves half a folder.
-                self.act("remove", w["path"], "", lambda w=w: (
-                    orca("worktree", "rm", "--worktree", f"id:{w['worktreeId']}", timeout=None) is not None, ""))
+                if not self.act("remove", w["path"], "", lambda w=w: (
+                        orca("worktree", "rm", "--worktree", f"id:{w['worktreeId']}", timeout=None) is not None, "")):
+                    rows = {**failed_removes(self.cfg), w["path"]: time.time()}
+                    (state_dir(self.cfg) / "failed_removes.json").write_text(json.dumps(rows))
 
     def report(self):
         try:

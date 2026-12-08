@@ -4,6 +4,7 @@
   "orphan_idle_hours": 2,
   "remove_after_days": 2,
   "max_removes_per_apply": 50,
+  "failed_retry_hours": 24,
   "min_gap_minutes": 60,
   "swap_used_percent": 70,
   "compressor_percent": 35,

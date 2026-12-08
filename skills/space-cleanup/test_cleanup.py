@@ -156,7 +156,8 @@ class Close(Base):
                 self.ws(self.tree("ahead", push=True)), self.ws(self.tree("dirty")),
                 self.ws(self.root / "bots" / "b", kind="folder-workspace"),
                 self.ws(self.root / "chat", kind="folder-workspace", botHome=True),
-                self.ws(self.root / "folder", kind="folder-workspace", state=None)]
+                self.ws(self.root / "folder", kind="folder-workspace"),
+                self.ws(self.root / "shell", kind="folder-workspace", state=None)]
         child = self.ws(self.tree("child"))
         child["agents"][0]["children"] = [{"state": "working"}]
         term = self.ws(self.tree("termoutput"))
@@ -169,6 +170,7 @@ class Close(Base):
         self.put("terms.json", [{"worktreeId": term["worktreeId"], "handle": "term_x", "lastOutputAt": NOW}])
         code, out = self.run_it()
         self.assertEqual(self.planned(out, "CLOSE"), ["dirty", "folder", "quiet"], out)
+        self.assertNotIn("shell", self.planned(out, "CLOSE"), "no agent row is not a finished agent")
         self.assertEqual((code, self.calls("terminal close"), self.ledger()), (0, [], ""), "a dry run acts")
         code, out = self.run_it("--apply")
         self.assertEqual(code, 0, out)
@@ -313,6 +315,28 @@ class Remove(Base):
         self.cfg["max_removes_per_apply"] = 1
         self.run_it("--apply")
         self.assertEqual(len(self.calls("worktree rm")), 1)
+
+
+class FailedRemove(Base):
+    """A removal that fails waits, and the next targets get their turn."""
+
+    def test_failed_target_is_skipped_for_a_time(self):
+        self.cfg["max_removes_per_apply"] = 1
+        rows = [self.ws(self.tree(n), live=0) for n in ("a", "b")]
+        self.put("ws.json", rows)
+        self.put("fail.json", ["worktree rm"])
+        tried = []
+        for _ in range(2):
+            self.assertEqual(self.run_it("--apply")[0], 1)
+            tried += self.calls("worktree rm")
+        self.assertEqual(len(set(tried)), 2, tried)
+        (self.root / "state" / "last_apply").unlink()
+        self.assertEqual(self.run_it("--precheck"), (1, ""), "a skipped target is no work")
+        self.run_it("--apply")
+        self.assertEqual(self.calls("worktree rm"), [])
+        self.cfg["failed_retry_hours"] = 0
+        (self.root / "state" / "last_apply").unlink()
+        self.assertEqual(self.run_it("--precheck")[0], 0, "the wait passed")
 
 
 class ReportAndPrecheck(Base):

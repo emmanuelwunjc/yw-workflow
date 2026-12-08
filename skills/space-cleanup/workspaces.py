@@ -111,7 +111,8 @@ def unpushed(path, cfg):
 
 def closable(w, snap, cfg):
     """Rules 1 and 2."""
-    if not w.get("liveTerminalCount") or bot_home(w, cfg) or not all_done(w):
+    # No agent row is a user shell or a dev server, so it is not a finished agent.
+    if not w.get("liveTerminalCount") or bot_home(w, cfg) or not any(agents(w)) or not all_done(w):
         return False
     quiet = quiet_hours(w, snap)
     if quiet is None or quiet < cfg["idle_close_hours"]:

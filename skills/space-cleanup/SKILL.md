@@ -25,7 +25,7 @@ Each line starts with `CLOSE`, `NUDGE`, `STOP`, `REMOVE` or `REPORT`. The last l
 
 | Action | When | Never when |
 |---|---|---|
-| Close all terminals of a workspace | Every agent is done and the workspace is quiet for `idle_close_hours` | Bot home. An agent works or waits. A commit exists only on this machine |
+| Close all terminals of a workspace | It has an agent, every agent is done and it is quiet for `idle_close_hours` | No agent (a user shell or a dev server). Bot home. An agent works or waits. A commit exists only on this machine |
 | Nudge an agent once | Not done, not waiting, quiet for `stuck_nudge_hours` | It never closes the agent |
 | Stop a process | Orca started it, no terminal or chat holds it, idle for `orphan_idle_hours`. TERM first, KILL if it still runs | It, a parent or a child has a tty or a live chat lease. The leases cannot be read |
 | Remove a worktree (`orca worktree rm`, no `--force`) | No terminal, clean, every commit pushed, PR merged or no PR, quiet for `remove_after_days` | Main worktree. Bot home. An ignored file that is not in `disposable_ignored`. A nested worktree in `.claude/worktrees` |
@@ -57,7 +57,7 @@ The precheck costs no tokens. It exits 0 only when there is something to do, and
 - Every number and list is in `config.json` beside this file. To keep your own values through plugin updates, copy it and set `SPACE_CLEANUP_CONFIG` to the copy.
 - The ledger is `~/.orca/space-cleanup/ledger.tsv`: time, action, target, `ok` or `failed`, note. One old file is kept.
 - To nudge an agent again, delete its line in `nudged.txt` beside the ledger.
-- One apply removes at most `max_removes_per_apply` worktrees. The next run takes more.
+- One apply removes at most `max_removes_per_apply` worktrees. The next run takes more. A removal that fails waits `failed_retry_hours` before its next try.
 - macOS and Linux only. Orca on this machine only, so run it on each machine.
 
 ## Beside skill orca-loop
