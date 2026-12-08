@@ -25,9 +25,9 @@ Each line starts with `CLOSE`, `NUDGE`, `STOP`, `REMOVE` or `REPORT`. The last l
 
 | Action | When | Never when |
 |---|---|---|
-| Close all terminals of a workspace | It has an agent, every agent is done and it is quiet for `idle_close_hours` | No agent (a user shell or a dev server). Bot home. An agent works or waits. A commit exists only on this machine |
-| Nudge an agent once | Not done, not waiting, quiet for `stuck_nudge_hours` | It never closes the agent |
-| Stop a process | Orca started it, no terminal or chat holds it, idle for `orphan_idle_hours`. TERM first, KILL if it still runs | It, a parent or a child has a tty or a live chat lease. The leases cannot be read |
+| Close all terminals of a workspace | It has an agent, every agent is done and it is quiet for `idle_close_hours` (default 30 minutes) | No agent (a user shell or a dev server). Bot home. An agent works or waits. A commit exists only on this machine |
+| Nudge an agent once | Not done, not waiting, quiet for `stuck_nudge_hours` (default 72 hours) | It never closes the agent |
+| Stop a process | Orca started it, no terminal or chat holds it, idle for `orphan_idle_hours` (default 30 minutes). TERM first, KILL if it still runs | It, a parent or a child has a tty or a live chat lease. The leases cannot be read |
 | Remove a worktree (`orca worktree rm`, no `--force`) | No terminal, clean, every commit pushed, PR merged or no PR, quiet for `remove_after_days` | Main worktree. Bot home. An ignored file that is not in `disposable_ignored`. A nested worktree in `.claude/worktrees` |
 | Report an automation | It repeats, starts a new chat each run and has no precheck | It only reports. No `orca` command closes a bot chat |
 

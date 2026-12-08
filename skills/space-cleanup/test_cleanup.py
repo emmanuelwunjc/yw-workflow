@@ -187,8 +187,8 @@ class Close(Base):
     def test_done_agent_ignores_terminal_output(self):
         """A finished TUI keeps redrawing, so only the other times count for a done agent."""
         rows = []
-        for name, hours in (("done3h", 3), ("done1h", 1)):
-            at = int((time.time() - hours * 3600) * 1000)
+        for name, minutes in (("done45m", 45), ("done15m", 15)):
+            at = int((time.time() - minutes * 60) * 1000)
             row = self.ws(self.tree(name), lastOutputAt=NOW)
             row["agents"][0].update(updatedAt=at, stateStartedAt=at)
             rows.append(row)
@@ -196,7 +196,19 @@ class Close(Base):
         self.put("terms.json", [{"worktreeId": r["worktreeId"], "handle": r["agents"][0]["address"],
                                  "lastOutputAt": NOW} for r in rows])
         out = self.run_it()[1]
-        self.assertEqual(self.planned(out, "CLOSE"), ["done3h"], out)
+        self.assertEqual(self.planned(out, "CLOSE"), ["done45m"], out)
+
+    def test_done_agent_30_minute_boundary(self):
+        """A done agent quiet for 31 minutes closes and one quiet for 29 minutes stays."""
+        rows = []
+        for name, minutes in (("quiet31m", 31), ("quiet29m", 29)):
+            at = int((time.time() - minutes * 60) * 1000)
+            row = self.ws(self.tree(name), lastActivityAt=at, createdAt=at)
+            row["agents"][0].update(updatedAt=at, stateStartedAt=at)
+            rows.append(row)
+        self.put("ws.json", rows)
+        out = self.run_it()[1]
+        self.assertEqual(self.planned(out, "CLOSE"), ["quiet31m"], out)
 
     def test_squash_merged_head_is_pushed(self):
         path = self.tree("squashed", 1)
