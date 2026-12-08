@@ -14,8 +14,6 @@ case " $* " in
     if [ -f "$T/issue-json" ]; then cat "$T/issue-json"; else echo '{"labels":[{"name":"type:bug"}],"title":"Missing data line"}'; fi ;;
   *" --json body "*)
     if [ -f "$T/issue-body" ]; then cat "$T/issue-body"; else echo '{"body":""}'; fi ;;
-  *" --json headRefName "*)
-    if [ -f "$T/pr-branch" ]; then cat "$T/pr-branch"; else echo ""; fi ;;
   *"/pulls/"*"/reviews "*)
     pr=$(echo "$*" | sed -n 's#.*pulls/\([0-9]*\)/reviews.*#\1#p')
     f="$T/reviews-$pr.json"
@@ -414,8 +412,8 @@ check "start.sh pr-<n>: passes conforming --branch" "$(grep -A1 -x -- --branch "
 check "start.sh pr-<n>: keeps loop-pr701-* --name" "$(grep -A1 -x -- --name "$T/create-args" | tail -1 | grep -c '^loop-pr701-')" 1
 
 # 4-round escalation (#596): round-4 PR escalates, round-3 does not, follow-up inherits, trial skipped, failover wins
-echo '[{"state":"COMMENTED","body":"BLOCK 2","submitted_at":"2026-12-07T01:00:00Z"},{"state":"COMMENTED","body":"BLOCK 1","submitted_at":"2026-12-07T02:00:00Z"},{"state":"COMMENTED","body":"REVIEW 0","submitted_at":"2026-12-07T03:00:00Z"}]' > "$T/reviews-43.json"
-echo '[{"state":"COMMENTED","body":"BLOCK 3","submitted_at":"2026-12-07T01:00:00Z"},{"state":"COMMENTED","body":"BLOCK 2","submitted_at":"2026-12-07T02:00:00Z"},{"state":"COMMENTED","body":"REVIEW 0","submitted_at":"2026-12-07T03:00:00Z"},{"state":"COMMENTED","body":"BLOCK 1","submitted_at":"2026-12-07T04:00:00Z"}]' > "$T/reviews-44.json"
+echo '[{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 2","submitted_at":"2026-12-07T01:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 1","submitted_at":"2026-12-07T02:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"REVIEW 0","submitted_at":"2026-12-07T03:00:00Z"}]' > "$T/reviews-43.json"
+echo '[{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 3","submitted_at":"2026-12-07T01:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 2","submitted_at":"2026-12-07T02:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"REVIEW 0","submitted_at":"2026-12-07T03:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 1","submitted_at":"2026-12-07T04:00:00Z"}]' > "$T/reviews-44.json"
 cat > "$T/esc-projects.json" <<J
 {"projects": {
   "twenty": {"repo": "o/twenty", "orca_repo_id": "rid-twenty"},
@@ -423,15 +421,15 @@ cat > "$T/esc-projects.json" <<J
 J
 export PROJECTS_JSON=$T/esc-projects.json
 python3 "$HERE/../../tools/yw_models.py" use claude --no-automations >/dev/null
-rm -rf "$T/create-args" "$T/locks" "$BOT_HOME/logs" "$HOME/.yw-models-escalations.json"
+rm -rf "$T/create-args" "$T/locks" "$BOT_HOME/logs"
 bash "$HERE/start.sh" --project alpha --pr 43 - "$T/spec" >/dev/null 2>>"$T/err"
 check "round-3 PR stays on claude sonnet and writes no escalation.log" \
   "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
 
 rm -f "$T/create-args"
 bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
-check "round-4 PR escalates claude sonnet -> opus and cleans up proof" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal'):$([ -f "$HOME/.yw-models-escalations.json" ] && echo 1 || echo 0)" "1:0"
+check "round-4 PR escalates claude sonnet -> opus" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --surface terminal')" 1
 check "round-4 PR logs one line to escalation.log" \
   "$(grep -c 'project=alpha ticket=- pr=44 rounds=4 agent=claude model=opus effort=- escalated$' "$BOT_HOME/logs/escalation.log")" 1
 
