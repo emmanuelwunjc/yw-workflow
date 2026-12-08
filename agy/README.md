@@ -56,6 +56,21 @@ Flags:
 | `--config PATH` | default `agy/harness.json` | Override the declarative config file. |
 | `--json` | | Emit machine-readable JSON (never prints secret values). |
 
+`--apply` runs only from a primary clone. agy runs the guards from the folder
+that installed it, so a copy under the plugin cache or a linked worktree exits
+`3`, writes nothing and prints the command for the clone (read from the installed
+`paths.json` `sync_script`). `--check` and `--dry-run` run anywhere, but compare
+agy against the folder they run from.
+
+A Python already recorded in the installed `hooks.json` is kept while it still
+starts, so a sync run by another `python3` is not plugin drift.
+
+At each Claude Code session start, `hooks/agy-repo-bridge.py` prints one warning
+when the installed `hook.py` or `hooks.json` differs from the running plugin. It
+changes nothing. With no agy install (no plugin folder) it says nothing. It does
+not see whether the clone is behind: agy runs guards and
+skills from the clone, so pull it after each release.
+
 Compatibility wrappers:
 
 - `python3 agy/install.py` runs `python3 agy/sync.py --apply --scope global`.
@@ -76,6 +91,7 @@ from their `.bak-<date>` copies.
 | `rules.py` | Fence-aware rule splitter, idempotent writer, and `agy -> cc` reassembler |
 | `hook.py` | Global `agy` lifecycle adapter (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) plus dynamic repo `.claude/settings.json` dispatch |
 | `sync.py` | Unified bidirectional CLI entrypoint |
+| `installed.py` | Facts about the installed plugin: hook spec, which copies may apply, the clone command |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
 | `sync_scopes.py` | Scopes 2, 3, and 4 (`bots`, `agents`, `repos`) |
@@ -86,6 +102,7 @@ Self-tests:
 ```bash
 ./hooks/tests/agy-harness-selftest.py
 ./hooks/tests/agy-sync-selftest.py
+./hooks/tests/agy-install-guard-selftest.py
 ```
 
 ## Profiles
