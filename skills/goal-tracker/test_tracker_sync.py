@@ -982,6 +982,16 @@ def test_a_full_tracker_with_nothing_to_free_makes_no_part():
     assert not parts_of(fake), "no part without a slot for it"
 
 
+def test_a_closed_empty_layer_never_moves_into_closed_work():
+    # e.g. every ticket left it as P3. It is the one closed leaf of a full tracker.
+    fake = tracker_with_layer()
+    fake.issues[LAYER]["state"] = "closed"
+    for n in range(4000, 4099):
+        fake.add(n, f"other{n}", "open", parent=TOP)
+    run_fake(fake, "--sync")
+    assert fake.parent(LAYER) == TOP, "a layer stays a child of the tracker"
+
+
 def test_closed_work_moves_out_of_a_full_layer():
     fake = tracker_with_layer()
     open_work = list(range(100, 105))
