@@ -72,6 +72,7 @@ DEFAULTS = {
     "bot_handover": True,
     "bot_delegation_guard": True,
     "zsh_traps": True,
+    "tmp_body_path": True,
     # Off by default, the owner's call on 2026-11-24: a team writing Slack in
     # more than one language would otherwise be blocked on every post.
     "slack_language": False,
