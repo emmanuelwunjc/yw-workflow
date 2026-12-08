@@ -116,20 +116,27 @@ def _repo_messages(cwd):
 
 
 def _installed():
-    """agy/installed.py of the running plugin, and the agy plugin folder it installs into."""
-    sys.dont_write_bytecode = True
-    sys.path.insert(0, str(AGY_SOURCE))
-    import installed
+    """agy/installed.py of the running plugin and the agy plugin folder it installs into.
 
-    conf = json.loads((AGY_SOURCE / "harness.json").read_text(encoding="utf-8"))
-    return installed, Path(conf["plugin_dir"]).expanduser()
+    None when either cannot be read, so the other messages still print.
+    """
+    try:
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(AGY_SOURCE))
+        import installed
+
+        conf = json.loads((AGY_SOURCE / "harness.json").read_text(encoding="utf-8"))
+        return installed, Path(conf["plugin_dir"]).expanduser()
+    except (ImportError, SyntaxError, OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _lag_message():
     """One line when the installed agy hook.py or hooks spec is not this plugin's. Warns only."""
-    installed, plugin_dir = _installed()
-    if not plugin_dir.is_dir():
+    found = _installed()
+    if not found or not found[1].is_dir():
         return None
+    installed, plugin_dir = found
     differ = []
     try:
         if (plugin_dir / "hook.py").read_text(encoding="utf-8") != (AGY_SOURCE / "hook.py").read_text(encoding="utf-8"):
@@ -183,8 +190,10 @@ def _freshness_message():
     if not drifted:
         return None
     sample = ", ".join(drifted[:4]) + (f" (+{len(drifted) - 4} more)" if len(drifted) > 4 else "")
-    installed, plugin_dir = _installed()
-    command = installed.clone_command(plugin_dir, "--check --scope global")
+    args = "--check --scope global"
+    found = _installed()
+    command = (found[0].clone_command(found[1], args) if found
+               else f"`python3 agy/sync.py {args}` from your primary yw-workflow clone")
     return (
         f"[agy-repo-bridge] Global cc/agy sync drift detected ({sample}). "
         f"Run {command}, then `--apply --scope global`."
