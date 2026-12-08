@@ -205,7 +205,67 @@ def segments(words):
     yield current
 
 
-def _orca_calls_ctx(command, depth=0):
+ENV_VALUE_FLAGS = ("-u", "-C", "-S", "--unset", "--chdir", "--split-string")
+
+
+def _leading_escalate(segment, orca_idx, exported_esc=None):
+    """Extract YW_ESCALATE from leading env assignments (or after `env` / `export`), else exported_esc."""
+    j = 0
+    found_esc = None
+    while j < orca_idx and (segment[j] in KEYWORDS or ASSIGNMENT.match(segment[j])):
+        if segment[j].startswith("YW_ESCALATE="):
+            found_esc = segment[j].split("=", 1)[1]
+        j += 1
+    if j < orca_idx and os.path.basename(segment[j]) == "env":
+        j += 1
+        while j < orca_idx:
+            word = segment[j]
+            if word == "--":
+                j += 1
+                break
+            if word in ("-u", "-C", "-S", "--unset", "--chdir", "--split-string"):
+                if word in ("-u", "--unset") and j + 1 < orca_idx and segment[j + 1] == "YW_ESCALATE":
+                    found_esc = None
+                j += 2
+                continue
+            if word.startswith("--unset="):
+                if word.split("=", 1)[1] == "YW_ESCALATE":
+                    found_esc = None
+                j += 1
+                continue
+            if word.startswith("-"):
+                j += 1
+                continue
+            break
+        while j < orca_idx and ASSIGNMENT.match(segment[j]):
+            if segment[j].startswith("YW_ESCALATE="):
+                found_esc = segment[j].split("=", 1)[1]
+            j += 1
+    return found_esc if found_esc is not None else exported_esc
+
+
+def _update_exported_escalate(segment, current):
+    """Track `export YW_ESCALATE=...` and `unset YW_ESCALATE` within one shell block."""
+    j = 0
+    while j < len(segment) and (segment[j] in KEYWORDS or ASSIGNMENT.match(segment[j])):
+        j += 1
+    if j >= len(segment):
+        return current
+    cmd = os.path.basename(segment[j])
+    args = segment[j + 1:]
+    if cmd == "export":
+        unexport = any(a == "-n" or (a.startswith("-") and not a.startswith("--") and "n" in a[1:]) for a in args)
+        for arg in args:
+            if unexport and arg.split("=", 1)[0] == "YW_ESCALATE":
+                current = None
+            elif not unexport and arg.startswith("YW_ESCALATE="):
+                current = arg.split("=", 1)[1]
+    elif cmd == "unset" and "YW_ESCALATE" in args:
+        current = None
+    return current
+
+
+def _orca_calls_ctx(command, depth=0, exported_esc=None):
     """(subcommand pair, argument list, YW_ESCALATE value or None) for each orca start."""
     text = command.replace("\\\n", " ")
     # A heredoc body is data, unless a shell reads it.
@@ -213,24 +273,21 @@ def _orca_calls_ctx(command, depth=0):
                        else m["head"] + m["tail"], text)
     text, inner = scan(text)
     for segment in segments(tokens(text)):
+        exported_esc = _update_exported_escalate(segment, exported_esc)
         positions = command_positions(segment)
         for i in positions:
             word = segment[i]
             if os.path.basename(word) == "orca" or ORCA_VAR.match(word):
                 pair = tuple(segment[i + 1:i + 3])
                 if pair in STARTS:
-                    esc_ref = None
-                    for prefix_word in segment[:i]:
-                        if prefix_word.startswith("YW_ESCALATE="):
-                            esc_ref = prefix_word.split("=", 1)[1]
-                    yield pair, segment[i + 3:], esc_ref
+                    yield pair, segment[i + 3:], _leading_escalate(segment, i, exported_esc)
         if any(os.path.basename(segment[i]) in SHELLS for i in positions):
             inner += [segment[j + 1] for j in range(len(segment) - 1) if SHELL_C.match(segment[j])]
         if positions and segment[positions[0]] == "eval":
             inner.append(" ".join(segment[positions[0] + 1:]))
     for body in inner:
         if depth < 3 and SUBCOMMAND.search(body):
-            yield from _orca_calls_ctx(body, depth + 1)
+            yield from _orca_calls_ctx(body, depth + 1, exported_esc=exported_esc)
 
 
 def orca_calls(command, depth=0):
@@ -352,7 +409,78 @@ def _unique_rendered(specs, formatter):
     return out
 
 
-def _escalation_decision(called, found, keys, esc_ref, effective, require_surface=True):
+def _github_repo_from_url(url):
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", (url or "").strip())
+    return m.group(1) if m else None
+
+
+def _git_origin_repo(path):
+    if not path or not os.path.isdir(path):
+        return None
+    try:
+        out = subprocess.run(
+            ["git", "-C", path, "remote", "get-url", "origin"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:
+        return None
+    return _github_repo_from_url(out.stdout) if out.returncode == 0 else None
+
+
+def _load_projects_entries():
+    candidates = []
+    if os.environ.get("PROJECTS_JSON"):
+        candidates.append(Path(os.environ["PROJECTS_JSON"]))
+    if os.environ.get("BOT_HOME"):
+        candidates.append(Path(os.environ["BOT_HOME"]) / "projects.json")
+    candidates.append(ROOT / "orca" / "loop" / "projects.json")
+    for path in candidates:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("projects"), dict):
+            yield from data["projects"].items()
+
+
+def _project_repo_for_id(repo_id):
+    for _, proj in _load_projects_entries():
+        if isinstance(proj, dict) and proj.get("orca_repo_id") == repo_id and proj.get("repo"):
+            return proj["repo"]
+    return None
+
+
+def _project_repo_for_name(name):
+    for key, proj in _load_projects_entries():
+        if not isinstance(proj, dict) or not proj.get("repo"):
+            continue
+        if key == name or proj["repo"].split("/")[-1] == name:
+            return proj["repo"]
+    return None
+
+
+def _target_workspace_repo(found, cwd):
+    raw_repo = found.get("--repo", "")
+    if raw_repo:
+        if raw_repo.startswith("id:"):
+            return _project_repo_for_id(raw_repo[3:])
+        if raw_repo.startswith("path:"):
+            return _git_origin_repo(raw_repo[5:])
+        if raw_repo.startswith("name:"):
+            return _project_repo_for_name(raw_repo[5:])
+        return raw_repo if ("/" in raw_repo and ":" not in raw_repo) else None
+    wt = found.get("--worktree", "")
+    if wt and wt not in ("active", "current"):
+        if wt.startswith("path:"):
+            return _git_origin_repo(wt[5:])
+        if wt.startswith("id:"):
+            rest = wt[3:]
+            repo_id, _, wt_path = rest.partition("::")
+            return _git_origin_repo(wt_path) if (wt_path and os.path.isdir(wt_path)) else _project_repo_for_id(repo_id)
+    return _git_origin_repo(cwd)
+
+
+def _escalation_decision(called, found, keys, esc_ref, cwd, effective, require_surface=True):
     """Return (handled, reason_or_None) when YW_ESCALATE is present on a non-default start."""
     if esc_ref is None:
         return False, None
@@ -364,6 +492,13 @@ def _escalation_decision(called, found, keys, esc_ref, effective, require_surfac
     if not m:
         return True, "%s: YW_ESCALATE must be <owner/repo>#<pr-number>, got %r." % (called, esc_ref)
     repo, pr_num = m.group(1), int(m.group(2))
+    target_repo = _target_workspace_repo(found, cwd)
+    if not target_repo:
+        return True, "%s: YW_ESCALATE cannot determine the target workspace repo for %s." % (called, repo)
+    if target_repo.lower() != repo.lower():
+        return True, "%s: YW_ESCALATE PR repo %s does not match target workspace repo %s." % (
+            called, repo, target_repo,
+        )
     esc_specs = []
     for spec in yw_models.allowed_role_specs(effective, "worker"):
         esc, changed = yw_models.escalate_spec(effective, spec)
@@ -409,7 +544,7 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
                 return None
         if remote:
             handled, esc_reason = _escalation_decision(
-                called, found, keys, escalate_ref, effective, require_surface=False
+                called, found, keys, escalate_ref, cwd, effective, require_surface=False
             )
             if handled:
                 return esc_reason
@@ -499,7 +634,7 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
     if any(matches_role(found, spec, require_surface=True) for spec in allowed):
         return None
     handled, esc_reason = _escalation_decision(
-        called, found, keys, escalate_ref, effective, require_surface=True
+        called, found, keys, escalate_ref, cwd, effective, require_surface=True
     )
     if handled:
         return esc_reason

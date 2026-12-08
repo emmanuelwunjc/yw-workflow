@@ -647,30 +647,62 @@ def main():
             encoding="utf-8",
         )
         gh_esc.chmod(0o755)
+        esc_repo = Path(tmp, "esc_repo")
+        esc_repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=str(esc_repo), check=True)
+        subprocess.run(["git", "remote", "add", "origin", "https://github.com/o/r.git"], cwd=str(esc_repo), check=True)
+        esc_proj_json = Path(tmp, "esc_projects.json")
+        esc_proj_json.write_text(json.dumps({
+            "projects": {
+                "demo": {"repo": "o/r", "orca_repo_id": "repo-1"},
+                "twenty": {"repo": "georgetown-mdi-gates4/twenty", "orca_repo_id": "rid-twenty"},
+            }
+        }), encoding="utf-8")
+        bot_user = {"login": "yiming-reviewer[bot]"}
         gh_esc_data.write_text(json.dumps({
             "repos/o/r/pulls/43/reviews": [
-                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T01:00:00Z"},
-                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z"},
-                {"state": "COMMENTED", "body": "REVIEW 0", "submitted_at": "2026-12-07T03:00:00Z"},
-                {"state": "PENDING", "body": "BLOCK 1", "submitted_at": None},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T01:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "REVIEW 0", "submitted_at": "2026-12-07T03:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T03:30:00Z", "user": {"login": "emmanuelwunjc"}},
+                {"state": "PENDING", "body": "BLOCK 1", "submitted_at": None, "user": bot_user},
             ],
             "repos/o/r/pulls/44/reviews": [
-                {"state": "COMMENTED", "body": "BLOCK 2", "submitted_at": "2026-12-07T01:00:00Z"},
-                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z"},
-                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T03:00:00Z"},
-                {"state": "COMMENTED", "body": "REVIEW 0", "submitted_at": "2026-12-07T04:00:00Z"},
+                {"state": "COMMENTED", "body": "BLOCK 2", "submitted_at": "2026-12-07T01:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T03:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "REVIEW 0", "submitted_at": "2026-12-07T04:00:00Z", "user": bot_user},
+            ],
+            "repos/o/r/pulls/45/reviews": [
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T01:00:00Z", "user": {"login": "emmanuelwunjc"}},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z", "user": {"login": "emmanuelwunjc"}},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T03:00:00Z", "user": {"login": "emmanuelwunjc"}},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T04:00:00Z", "user": {"login": "emmanuelwunjc"}},
+            ],
+            "repos/georgetown-mdi-gates4/twenty/pulls/2701/reviews": [
+                {"state": "COMMENTED", "body": "BLOCK 2", "submitted_at": "2026-12-07T01:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T03:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T04:00:00Z", "user": bot_user},
+            ],
+            "repos/other/repo/pulls/99/reviews": [
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T01:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T03:00:00Z", "user": bot_user},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T04:00:00Z", "user": bot_user},
             ],
         }), encoding="utf-8")
-        esc_env = {"FAKE_GH_DATA": str(gh_esc_data)}
+        esc_env = {"FAKE_GH_DATA": str(gh_esc_data), "PROJECTS_JSON": str(esc_proj_json)}
 
-        def check_esc(label, want, cmd, agy=False, extra=None, want_text=None):
+        def check_esc(label, want, cmd, agy=False, extra=None, want_text=None, cwd=None):
             nonlocal extra_cases
             extra_cases += 1
             call_env = dict(esc_env, **(extra or {}))
+            call_cwd = cwd or str(esc_repo)
             if agy:
                 got = subprocess.run(
-                    [sys.executable, HOOK, "--agy"], env=dict(env, **call_env), capture_output=True, text=True, cwd=tmp,
-                    input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd, "Cwd": tmp}}}),
+                    [sys.executable, HOOK, "--agy"], env=dict(env, **call_env), capture_output=True, text=True, cwd=call_cwd,
+                    input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd, "Cwd": call_cwd}}}),
                 )
                 parsed = json.loads(got.stdout) if got.stdout.strip() else {}
                 got_code = BLOCK if parsed.get("decision") == "deny" else ALLOW
@@ -678,7 +710,7 @@ def main():
                 if got.returncode != 0 or got_code != want or "Traceback" in got.stderr or (want_text and want_text not in reason):
                     failures.append("esc agy %s: want %d got %d out=%r err=%r" % (label, want, got_code, got.stdout, got.stderr))
             else:
-                got = run("Bash", {"command": cmd}, extra_env=call_env)
+                got = run("Bash", {"command": cmd}, cwd=call_cwd, extra_env=call_env)
                 if (got.returncode != want or "Traceback" in got.stderr
                         or (want == BLOCK and len(got.stderr.strip().splitlines()) != 1)
                         or (want_text and want_text not in got.stderr)):
@@ -687,14 +719,30 @@ def main():
         ywm("use", "claude", "--no-automations")
         check_esc("no proof blocks opus worker", BLOCK, CREATE % ("w-1", PLAN))
         check_esc("no proof blocks opus launch", BLOCK, "orca agent launch --agent claude " + PLAN)
-        check_esc("3 rounds blocked on worktree create", BLOCK,
+        check_esc("3 trusted rounds blocked (untrusted ignored)", BLOCK,
                   "YW_ESCALATE=o/r#43 " + (CREATE % ("w-1", PLAN)), want_text="3 non-PASS review rounds")
+        check_esc("4 untrusted BLOCK reviews blocked", BLOCK,
+                  "YW_ESCALATE=o/r#45 " + (CREATE % ("w-1", PLAN)), want_text="0 non-PASS review rounds")
+        check_esc("foreign repo in YW_ESCALATE refused", BLOCK,
+                  "YW_ESCALATE=other/repo#99 " + (CREATE % ("w-1", PLAN)), want_text="does not match target workspace repo")
+        check_esc("unresolved target repo refused (fail closed)", BLOCK,
+                  "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", PLAN)), cwd=tmp, want_text="cannot determine the target workspace repo")
         check_esc("4 rounds allowed on worktree create", ALLOW,
                   "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", PLAN)))
-        check_esc("4 rounds allowed on agent launch", ALLOW,
-                  "YW_ESCALATE=o/r#44 orca agent launch --agent claude " + PLAN)
+        check_esc("4 rounds allowed after env", ALLOW,
+                  "env YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", PLAN)))
+        check_esc("4 rounds allowed after export", ALLOW,
+                  "export YW_ESCALATE=o/r#44; " + (CREATE % ("w-1", PLAN)))
+        check_esc("non-leading YW_ESCALATE ignored and blocked", BLOCK,
+                  "timeout 60 YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", PLAN)))
+        check_esc("4 rounds allowed on agent launch via --worktree path", ALLOW,
+                  "YW_ESCALATE=o/r#44 orca agent launch --agent claude --worktree path:" + str(esc_repo) + " " + PLAN, cwd=tmp)
         check_esc("4 rounds allowed on remote worker-start", ALLOW,
                   "YW_ESCALATE=o/r#44 orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent claude --model opus --spec x")
+        check_esc("projects.json --repo id matches twenty repo", ALLOW,
+                  "YW_ESCALATE=georgetown-mdi-gates4/twenty#2701 " + (CREATE % ("w-1", "--repo id:rid-twenty " + PLAN)), cwd=tmp)
+        check_esc("projects.json --repo id refuses foreign YW_ESCALATE repo", BLOCK,
+                  "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", "--repo id:rid-twenty " + PLAN)), cwd=tmp, want_text="does not match target workspace repo")
         check_esc("wrong model blocked with YW_ESCALATE", BLOCK,
                   "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", "--model haiku --surface terminal")))
         check_esc("wrong effort blocked with YW_ESCALATE", BLOCK,
@@ -719,6 +767,10 @@ def main():
         check_esc("agy-week neon without proof blocked via --agy", BLOCK, CREATE_AGY % ("w-1", AGY), agy=True)
         check_esc("agy-week neon 3 rounds blocked via --agy", BLOCK,
                   "YW_ESCALATE=o/r#43 " + (CREATE_AGY % ("w-1", AGY)), agy=True, want_text="3 non-PASS review rounds")
+        check_esc("agy-week neon untrusted 4 rounds blocked via --agy", BLOCK,
+                  "YW_ESCALATE=o/r#45 " + (CREATE_AGY % ("w-1", AGY)), agy=True, want_text="0 non-PASS review rounds")
+        check_esc("agy-week neon foreign repo refused via --agy", BLOCK,
+                  "YW_ESCALATE=other/repo#99 " + (CREATE_AGY % ("w-1", AGY)), agy=True, want_text="does not match target workspace repo")
         check_esc("agy-week neon 4 rounds allowed via --agy", ALLOW,
                   "YW_ESCALATE=o/r#44 " + (CREATE_AGY % ("w-1", AGY)), agy=True)
         check_esc("agy-week wrong neon effort blocked via --agy", BLOCK,
@@ -731,6 +783,7 @@ def main():
         ywm("use", "claude", "--no-automations")
         gh_esc.unlink()
         gh_esc_data.unlink()
+        esc_proj_json.unlink()
 
         # Expired until falls back to previous preset (claude)
         state_file = Path(tmp, ".yw-models.json")
