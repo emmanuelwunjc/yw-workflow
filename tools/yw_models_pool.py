@@ -37,11 +37,13 @@ def validate_role_pools(raw_pools, valid_roles, validate_role_fn, allowed_effort
     return out
 
 
-def resolve_role_pools(preset, state, valid_roles, validate_role_fn, allowed_efforts=None, expired=False):
-    """Resolve preset role_pools merged with optional non-expired state role_pools."""
+def resolve_role_pools(preset, state, valid_roles, validate_role_fn, allowed_efforts=None, expired=False, pinned_roles=None):
+    """Resolve preset role_pools merged with optional non-expired state role_pools, excluding pinned_roles."""
     pools = validate_role_pools(preset.get("role_pools"), valid_roles, validate_role_fn, allowed_efforts)
     if not expired and state.get("role_pools"):
         pools.update(validate_role_pools(state["role_pools"], valid_roles, validate_role_fn, allowed_efforts))
+    for role in (pinned_roles or ()):
+        pools.pop(role, None)
     return pools
 
 
@@ -150,9 +152,13 @@ def trial_active(trial, project=None, role=None):
 
 
 def allowed_role_specs(effective, role):
-    """Return role_specs plus any active trial specs for `role` when not overridden."""
+    """Return role_specs plus any active trial specs for `role` when not overridden or pinned."""
     specs = [_strip_fields(s) for s in role_specs(effective, role)]
-    if trial_matches_role(effective.get("trial"), role) and role not in (effective.get("overrides") or ()):
+    if (
+        role not in (effective.get("pinned_roles") or {})
+        and trial_matches_role(effective.get("trial"), role)
+        and role not in (effective.get("overrides") or ())
+    ):
         for entry in effective["trial"]["roles"]:
             clean = _strip_fields(entry)
             if clean not in specs:
@@ -234,11 +240,16 @@ def _failover_key(catalog, spec, quota=None):
     agent = (spec or {}).get("agent") or ""
     if is_third_party(spec, catalog):
         return "%s:third-party" % agent if quota in (None, "third-party") else None
-    return agent if quota in (None, "anthropic") else None
+    expected_quota = role_quota(spec, catalog)
+    if expected_quota == "agy":
+        return agent if quota == "agy" else None
+    return agent if quota in (None, expected_quota) else None
 
 
 def failover_spec(catalog, effective, role, validate_role_fn, quota=None):
     """Spec to run `role` on after its agent/quota hits a limit, or None."""
+    if is_failover_override(catalog, effective, role):
+        return None
     specs = allowed_role_specs(effective, role)
     presets = catalog.get("failover_presets") or {}
     target = next(

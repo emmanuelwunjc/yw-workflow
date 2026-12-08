@@ -110,6 +110,15 @@ def resolve(catalog=None, state=None, today=None):
     preset = presets[active_name]
     allowed_efforts = list(catalog.get("efforts") or []) or None
     roles = {name: validate_role(preset["roles"][name], name, allowed_efforts) for name in role_names}
+    raw_pinned_roles = catalog.get("pinned_roles") or {}
+    if not isinstance(raw_pinned_roles, dict):
+        raise ValueError("pinned_roles must be a JSON object")
+    pinned_roles = {}
+    for role_name, spec in raw_pinned_roles.items():
+        if role_name not in roles:
+            raise ValueError("unknown pinned_roles role: %s" % role_name)
+        pinned_roles[role_name] = validate_role(spec, "pinned_role:%s" % role_name, allowed_efforts)
+        roles[role_name] = dict(pinned_roles[role_name])
     overrides = set()
 
     if not expired and state.get("overrides"):
@@ -140,7 +149,7 @@ def resolve(catalog=None, state=None, today=None):
         catalog.get("escalations"), validate_effort, allowed_efforts, SURFACES
     )
     role_pools = yw_models_pool.resolve_role_pools(
-        preset, state, roles, validate_role, allowed_efforts, expired=expired
+        preset, state, roles, validate_role, allowed_efforts, expired=expired, pinned_roles=pinned_roles
     )
     trials = yw_models_pool.resolve_trials(
         catalog.get("trials"), roles, validate_role, allowed_efforts
@@ -169,6 +178,7 @@ def resolve(catalog=None, state=None, today=None):
         "overrides": sorted(overrides),
         "subagent_types": subagent_types,
         "bots": bots,
+        "pinned_roles": pinned_roles,
         "pinned_automations": pinned_automations,
         "escalations": escalations,
         "presets": {k: v.get("description", "") for k, v in presets.items()},
@@ -278,7 +288,7 @@ def _pick_normal_spec(role, project, seed, agent, home, today):
     effective = load_effective(home=home, today=today)
     if role not in effective["roles"]:
         raise ValueError("unknown role: %s (expected one of: %s)" % (role, ", ".join(effective["role_order"])))
-    if project and not agent and yw_models_pool.trial_active(effective.get("trial"), project=project, role=role):
+    if project and not agent and role not in (effective.get("pinned_roles") or {}) and yw_models_pool.trial_active(effective.get("trial"), project=project, role=role):
         with state_lock(home):
             state = load_state(home)
             effective = resolve(catalog, state, today=today)
