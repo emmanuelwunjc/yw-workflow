@@ -244,23 +244,26 @@ def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=
         with state_lock(home):
             state = load_state(home)
             effective = resolve(catalog, state, today=today)
-            if role in effective["overrides"]:
-                is_fo = yw_models_pool.is_failover_override(catalog, effective, role)
-                return {
-                    "spec": dict(effective["roles"][role]),
-                    "source": "failover" if is_fo else "override",
-                    "label": "failover" if is_fo else "",
-                    "slot": None,
-                    "count": None,
-                }
             trial = effective.get("trial")
             if yw_models_pool.trial_active(trial, project=project, role=role):
+                if role in effective["overrides"]:
+                    is_fo = yw_models_pool.is_failover_override(catalog, effective, role)
+                    return {
+                        "spec": dict(effective["roles"][role]),
+                        "source": "failover" if is_fo else "override",
+                        "label": "failover" if is_fo else "",
+                        "slot": None,
+                        "count": None,
+                    }
                 pos = trial["position"]
                 slots = trial["roles"]
                 spec = dict(slots[pos % len(slots)])
                 slot = pos + 1
                 count = trial["count"]
-                state["trial"] = dict(trial, position=pos + 1)
+                state["trial"] = dict(trial, position=slot)
+                if slot >= count and trial.get("after"):
+                    state["overrides"] = dict(state.get("overrides") or {}, **{role: dict(trial["after"])})
+                    yw_models_pool.clear_pool_override(state, role)
                 save_state(state, home=home)
                 return {
                     "spec": spec,
@@ -270,7 +273,8 @@ def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=
                     "count": count,
                 }
     spec = pick_role_spec(effective, role, seed=seed, agent=agent)
-    return {"spec": spec, "source": "preset", "label": "", "slot": None, "count": None}
+    source = "override" if role in effective["overrides"] else "preset"
+    return {"spec": spec, "source": source, "label": "", "slot": None, "count": None}
 
 
 def role_flags(role_cfg):
