@@ -1,6 +1,6 @@
 {
   "name": "yw-workflow",
-  "version": "1.40.60",
+  "version": "1.40.61",
   "description": "Engineering workflow and multi-agent orchestration platform for Claude Code, Antigravity CLI, and Orca: 18 skills, 17 runtime hooks, 4 role agents, and autonomous work loops.",
   "author": {
     "name": "Yiming Wang"

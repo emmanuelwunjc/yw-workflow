@@ -49,6 +49,21 @@ python3 <this folder>/start_worker.py \
 
 When EG377 is offline, or its start fails or takes more than `eg377_start_timeout_seconds`, the helper starts the worker on the Mac at once, logs a line and never waits for EG377.
 
+A start that takes too long gets `TERM` on its process group, and `KILL` after `kill_grace_seconds`.
+
+Example with the start script of skill orca-loop. Give both commands one workspace name:
+
+```bash
+export BOT_HOME=~/.orca/bots/<bot>
+LOOP=<yw-workflow>/orca/loop
+NAME=loop-652-$(date +%s)
+python3 <this folder>/start_worker.py \
+  --eg377 bash "$LOOP/start.sh" --project <p> --on EG377 --name "$NAME" - <spec-file> 652 652 \
+  --mac bash "$LOOP/start.sh" --project <p> --name "$NAME" <item> <spec-file> 652 652
+```
+
+The shared name lets you find a late EG377 worker. It does not stop one: look on EG377 after an `EG377 start failed` line.
+
 The check can take up to 2 minutes when `lsof` is slow.
 
 The model rule applies to both commands. A refused command starts nothing (exit 2).
