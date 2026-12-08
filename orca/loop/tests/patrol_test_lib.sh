@@ -75,6 +75,7 @@ case "$1 $2" in
   "pr view") cat "$T/pr-view.json" ;;
   "issue view") cat "$T/issue-view.json" ;;
   "api graphql") cat "$T/gql.json" ;;
+  "api repos/"*/git/matching-refs/*) cat "$T/old-refs.json" 2>/dev/null || echo '[]' ;;
   "api repos/"*)
     if [[ " $* " == *".files"* ]]; then echo "[]"; exit 0; fi
     case "$2" in

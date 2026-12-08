@@ -11,6 +11,8 @@
 # under BOT_HOME). A worker_rules key whose file is missing starts nothing.
 # <lane> is the issue whose comments say "Ticket #<n> worked by" or "done". Lanes are retired: the sweep
 # passes the ticket itself (start.sh <item> <spec> <n> <n>).
+# With <ticket>, the worker works on the ticket's linked branch (branch_name.py --ensure): one the sweep
+# linked with --take, or a new conforming one. A start that fails frees only a branch it linked itself.
 # With <ticket> <lane> (the sweep always passes them), a start lock stops two sweeps from
 # starting two workers on one ticket (merge runs 36 and 37 both started #652):
 #   locks/<ticket> is taken with mkdir (atomic). It is dropped when the lane has a
@@ -130,10 +132,15 @@ ab_log() {
   [ -n "${b_label:-}" ] || return 0
   local ab_file=${BUILDER_AB_LOG:-$BOT_HOME/logs/builder-ab.log}
   mkdir -p "$(dirname "$ab_file")"
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) project=$PROJECT ticket=${TK:-$ITEM_NUM} branch=${wbranch:--} agent=$b_agent model=$b_model effort=$b_effort $b_label${1:+ $1}" >> "$ab_file"
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) project=$PROJECT ticket=${TK:-$ITEM_NUM} branch=${held:-${wbranch:--}} agent=$b_agent model=$b_model effort=$b_effort $b_label${1:+ $1}" >> "$ab_file"
 }
-fail() { ab_log failed; [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1; echo "$1"; exit 1; }
-tag=${TK:-${PRN:+pr$PRN}}; wpath=
+fail() {
+  ab_log failed; [ -n "$L" ] && rm -rf "$L"; [ -n "$wpath" ] && orca worktree rm --worktree "path:$wpath" --force >/dev/null 2>&1
+  # Free only the branch this run linked. A branch the caller linked is the caller's to free.
+  [ "$how" != took ] || gh api -X DELETE "repos/$R/git/refs/heads/$held" >/dev/null 2>&1 || echo "could not delete $held: free #$TK by hand"
+  echo "$1"; exit 1
+}
+tag=${TK:-${PRN:+pr$PRN}}; wpath= how= held=
 ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
 mkdir -p "$LOCKS"
 pool_seed=$(python3 -c '
@@ -156,7 +163,11 @@ while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done < <(python3 
 read -r b_agent b_model b_effort b_label < <(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); s = d["spec"]; print(s["agent"], s["model"], s["effort"] or "-", d.get("label") or "")' "$flags_json")
 [ "$ROLE" = worker ] && SPEC="$SPEC"$'\n\n'"Builder: $b_agent / $b_model / $b_effort"
 if [ -n "${TK:-}" ]; then
-  branch=$(python3 -I "$LOOP/branch_name.py" --repo "$R" --ticket "$TK") || fail "could not derive branch name for #$TK"
+  # The ticket's linked branch (the hold), or a new one. Orca gives a taken name a suffix and starts it
+  # at the base branch, so the brief puts the worker on the held branch itself.
+  hold=$(python3 -I "$LOOP/branch_name.py" --ensure --project "$PROJECT" --ticket "$TK") || fail "no branch for #$TK, no worker started"
+  read -r how held branch <<<"$hold"
+  SPEC="$SPEC"$'\n\n'"Your branch is \`$held\`, linked to #$TK (it marks the ticket taken). Before your first edit run \`git fetch origin $held && git switch $held && git merge --ff-only origin/$held\`. Push only to it and open the PR from it. Skip the claim step of the standing rules."
 elif [ -n "${PRN:-}" ]; then
   branch="chore/${PRN}-review-pull-request"
 else
