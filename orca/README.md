@@ -1,6 +1,6 @@
 # The Orca workflow
 
-Orca runs Claude Code and Antigravity (`agy`) sessions as workers (routed through `tools/yw_models.py`), and an Orca bot coordinates them. This folder holds the autonomous Orca orchestration layer of the standalone `yw-workflow` platform. Skill `pm` (in `skills/pm/`) runs one batch of tickets through Orca workers. Skill `orca-bot` (in `skills/orca-bot/`) holds the rules every bot follows. Skill `orca-loop` (`orca/loop/`) lets a bot run a repo's autonomous work loop, patrol precheck, and workspace cleanup without prompting.
+Orca runs Claude Code and Antigravity (`agy`) sessions as workers (routed through `tools/yw_models.py`), and an Orca bot coordinates them. This folder holds the autonomous Orca orchestration layer of the standalone `yw-workflow` platform. Skill `pm` (in `skills/pm/`) runs one batch of tickets through Orca workers. Skill `orca-bot` (in `skills/orca-bot/`) holds the rules every bot follows. Skill `space-cleanup` (in `skills/space-cleanup/`) keeps terminals, processes and old worktrees down on a whole machine. Skill `orca-loop` (`orca/loop/`) lets a bot run a repo's autonomous work loop, patrol precheck, and workspace cleanup without prompting.
 
 ## Quickstart
 

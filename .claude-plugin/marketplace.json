@@ -9,7 +9,7 @@
     {
       "name": "yw-workflow",
       "source": "./",
-      "description": "Standalone engineering workflow and multi-agent platform with 17 skills: grill, wayfinder, git-worktrees, ship-loop, fresh-eye, need-me, needs-you, harden, handoff, goal-tracker, pm, orca-bot, orca-loop, gcp-cost-audit, eli5, eli5-text and git-lanes, plus 15 runtime hooks, 4 role agents, agy sync, and Orca loops.",
+      "description": "Standalone engineering workflow and multi-agent platform with 18 skills: grill, wayfinder, git-worktrees, ship-loop, fresh-eye, need-me, needs-you, harden, handoff, goal-tracker, pm, orca-bot, orca-loop, space-cleanup, gcp-cost-audit, eli5, eli5-text and git-lanes, plus 15 runtime hooks, 4 role agents, agy sync, and Orca loops.",
       "category": "engineering",
       "keywords": [
         "workflow",

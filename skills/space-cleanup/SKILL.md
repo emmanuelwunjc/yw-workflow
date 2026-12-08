@@ -1,0 +1,71 @@
+---
+name: space-cleanup
+description: One cleanup for every Orca project and bot on a machine, to keep memory, terminals and ports down. It closes the terminals of finished quiet workspaces, nudges a stuck agent once, stops agent processes that nothing holds, removes old clean worktrees, and reports automations that pile up idle chats. Use when an Orca bot runs a space cleanup, when the machine is slow or swapping, or when the owner asks to "clean up Orca", "free memory" or "close finished terminals".
+---
+
+# Space cleanup
+
+**In one line:** Closes finished Orca terminals, stops leftover agent processes and removes old clean worktrees, for every project and bot on the machine, as a dry run unless `--apply`.
+
+## ELI5
+
+Agents leave their windows open when they finish. The windows eat memory. This tidies them up. It never closes a window where somebody still works.
+
+## Run it
+
+```bash
+python3 <this folder>/cleanup.py             # dry run: shows the plan, changes nothing
+python3 <this folder>/cleanup.py --apply     # does it
+python3 <this folder>/cleanup.py --precheck  # exit 0 when a run is worth starting
+```
+
+Each line starts with `CLOSE`, `NUDGE`, `STOP`, `REMOVE` or `REPORT`. The last line is `SUMMARY` with the counts. Exit 1 means that an action failed, and exit 3 means that another apply runs.
+
+## What it does
+
+| Action | When | Never when |
+|---|---|---|
+| Close all terminals of a workspace | Every agent is done and the workspace is quiet for `idle_close_hours` | Bot home. An agent works or waits. A commit exists only on this machine |
+| Nudge an agent once | Not done, not waiting, quiet for `stuck_nudge_hours` | It never closes the agent |
+| Stop a process | Orca started it, no terminal or chat holds it, idle for `orphan_idle_hours`. TERM first, KILL if it still runs | It, a parent or a child has a tty or a live chat lease. The leases cannot be read |
+| Remove a worktree (`orca worktree rm`, no `--force`) | No terminal, clean, every commit pushed, PR merged or no PR, quiet for `remove_after_days` | Main worktree. Bot home. An ignored file that is not in `disposable_ignored`. A nested worktree in `.claude/worktrees` |
+| Report an automation | It repeats, starts a new chat each run and has no precheck | It only reports. No `orca` command closes a bot chat |
+
+Untracked or changed files do not keep a terminal open, because a close deletes no file. An open dispatch and a missing `worker_done` do not keep it open either.
+
+"A commit exists only on this machine" means: ahead of the upstream branch. With no upstream, it means not on the default branch. A detached HEAD can also be on any remote branch. A commit that is the head of a merged PR counts as pushed.
+
+A live chat lease is a record in `agent-session-domain.db` (the Orca data folder) with a claim status other than `released`.
+
+## Schedule it
+
+Run this once per machine. Replace `<bot>` with the bot that owns the job.
+
+```bash
+SC="$HOME/.claude/plugins/marketplaces/yw-workflow/skills/space-cleanup/cleanup.py"
+orca automations create --name "Space cleanup" --bot <bot> \
+  --trigger "*/15 * * * *" \
+  --precheck "python3 '$SC' --precheck" --precheck-timeout 300 \
+  --runs-in chat \
+  --prompt "Run: python3 '$SC' --apply. It takes some minutes, so give the command a long time limit. If its exit code is 0, reply only NO_REPLY. Otherwise report each FAILED line. Do not act by hand on anything it kept."
+```
+
+The precheck costs no tokens. It exits 0 only when there is something to do, and either the last apply is `min_gap_minutes` old or memory is short (`swap_used_percent`, `compressor_percent`). A report alone does not start a run.
+
+## Settings and records
+
+- Every number and list is in `config.json` beside this file. To keep your own values through plugin updates, copy it and set `SPACE_CLEANUP_CONFIG` to the copy.
+- The ledger is `~/.orca/space-cleanup/ledger.tsv`: time, action, target, `ok` or `failed`, note. One old file is kept.
+- To nudge an agent again, delete its line in `nudged.txt` beside the ledger.
+- One apply removes at most `max_removes_per_apply` worktrees. The next run takes more.
+- macOS and Linux only. Orca on this machine only, so run it on each machine.
+
+## Beside skill orca-loop
+
+`orca/loop/cleanup.sh` is the per-project cleanup of the work loop, with item holds and sidebar status. This skill needs no `projects.json`. Schedule one of the two for terminals, so that two rules do not act on one workspace.
+
+## Test
+
+```bash
+python3 <this folder>/test_cleanup.py
+```
