@@ -154,6 +154,48 @@ Self-tests:
 - The Claude-only `claude-mem` Memory rule is omitted from generated `agy`
   rules on purpose and restored automatically on `agy -> cc` sync.
 
+## Repo rules: one file and its copy
+
+`CLAUDE.md` is the one file you edit. `AGENTS.md` is a committed,
+byte-identical copy of it, so Claude Code and `agy` read the same text. It is a
+copy and not a symlink because git with `core.symlinks=false` (seen on Windows)
+checks out a symlink as a text file that holds only `CLAUDE.md`.
+
+To adopt this in another repo, run these at the repo root on a new branch.
+
+If the repo has `CLAUDE.md` and no `AGENTS.md`:
+
+```bash
+cp CLAUDE.md AGENTS.md
+git add CLAUDE.md AGENTS.md
+```
+
+If `AGENTS.md` holds the rules and `CLAUDE.md` is only `@AGENTS.md` (or is
+absent):
+
+```bash
+git mv -f AGENTS.md CLAUDE.md
+cp CLAUDE.md AGENTS.md
+git add CLAUDE.md AGENTS.md
+```
+
+If both files hold rules, first move the text of `AGENTS.md` into `CLAUDE.md`
+by hand. Then run the first block.
+
+If `AGENTS.md` is a symlink:
+
+```bash
+git rm -f AGENTS.md
+cp CLAUDE.md AGENTS.md
+git add AGENTS.md
+```
+
+Then add this check to the repo's existing pre-commit hook and CI test run:
+
+```bash
+cmp -s CLAUDE.md AGENTS.md || { echo "AGENTS.md differs from CLAUDE.md: run cp CLAUDE.md AGENTS.md"; exit 1; }
+```
+
 ## Where agy reads (checked on agy 1.5.23)
 
 Sources: <https://antigravity.google/docs/rules.md>, `/skills.md`, `/hooks.md`,
