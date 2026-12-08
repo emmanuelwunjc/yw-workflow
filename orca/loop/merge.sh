@@ -4,6 +4,8 @@
 # With "review_check": true in the project's projects.json entry, it also merges only when
 # tools/review_verdict.py finds a PASS from the Reviewer bot for the change at the head (#344).
 # The key is off when missing. Turn it on only when bot:reviewer is reachable and reviews the project's PRs.
+# With the key off, the caller vouches for the head merge.sh reads first (the passed head). A later head,
+# e.g. after the update from main, merges only with the same change or a Reviewer bot PASS (#628).
 # Usage: merge.sh [--project <name>] [--bg] <pr> <item-number>
 # Test: bash test-merge.sh (a fake gh, no network).
 # Background: merge.sh --bg <pr> <item-number> returns at once and logs to
@@ -46,6 +48,7 @@ head_sha() { gh pr view "$PR" -R $R --json headRefOid --jq .headRefOid; }
 update_and_wait() {
   local old out n i
   old=$(head_sha)
+  [ -n "${PASSED+set}" ] || PASSED=$old
   if out=$(gh pr update-branch "$PR" -R $R 2>&1) && ! grep -q "already up-to-date" <<<"$out"; then
     for i in $(seq 1 30); do [ "$(head_sha)" != "$old" ] && break; sleep "${MERGE_HEAD_SECS:-2}"; done
   fi
@@ -70,6 +73,12 @@ check_and_merge() {
     REVIEWED=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R --head "$head") || {
       [ "$(head_sha)" != "$head" ] && return 1
       echo "$REVIEWED"; echo "the merge check refused #$PR: not merged"; exit 1; }
+  elif [ "$head" != "$PASSED" ]; then
+    out=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R --head "$head" --passed "$PASSED") || {
+      [ "$(head_sha)" != "$head" ] && return 1
+      echo "$out"
+      echo "#$PR moved from the passed head $PASSED to $head, with no same change and no PASS for the new head: not merged. Review $head, then run merge.sh again"
+      exit 1; }
   fi
   out=$(gh pr merge "$PR" -R $R --squash --match-head-commit "$head" 2>&1) && return 0
   echo "$out"
