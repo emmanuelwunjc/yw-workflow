@@ -164,6 +164,9 @@ WIRED = [
     ("check-repo fails when orca/README.md drops a link",
      "(loop/stall.sh)", "orca/README.md", 1,
      "FAIL orca/README.md links loop/stall.sh"),
+    # AGENTS.md is a committed copy of CLAUDE.md, and the two must not drift.
+    ("check-repo fails when AGENTS.md differs from CLAUDE.md",
+     "# yw-workflow\n", "AGENTS.md", 1, "FAIL AGENTS.md equals CLAUDE.md"),
 ]
 for name, drop, path, want_code, want_text in WIRED:
     code, out = check_repo_in_copy(drop, path)
