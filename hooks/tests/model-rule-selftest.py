@@ -627,6 +627,111 @@ def main():
                 failures.append("trial, %s: want %d got %d %s" % (tr_name, tr_want, got.returncode, got.stderr.strip()))
         ywm("trial", "stop")
 
+        # 4-round escalation exemption via YW_ESCALATE=<owner/repo>#<pr-number> (Claude Code + --agy)
+        gh_esc = Path(tmp, "gh")
+        gh_esc_data = Path(tmp, "gh-esc.json")
+        gh_esc.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "if os.environ.get('FAKE_GH_FAIL'):\n"
+            "    sys.stderr.write('gh timed out\\n')\n"
+            "    sys.exit(1)\n"
+            "args = sys.argv[1:]\n"
+            "data = json.load(open(os.environ['FAKE_GH_DATA']))\n"
+            "if args[:1] == ['api']:\n"
+            "    p = next((a for a in args if a.startswith('repos/')), None)\n"
+            "    if p not in data: sys.exit(1)\n"
+            "    print(json.dumps([data[p]] if '--slurp' in args else data[p]))\n"
+            "    sys.exit(0)\n"
+            "sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        gh_esc.chmod(0o755)
+        gh_esc_data.write_text(json.dumps({
+            "repos/o/r/pulls/43/reviews": [
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T01:00:00Z"},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z"},
+                {"state": "COMMENTED", "body": "REVIEW 0", "submitted_at": "2026-12-07T03:00:00Z"},
+                {"state": "PENDING", "body": "BLOCK 1", "submitted_at": None},
+            ],
+            "repos/o/r/pulls/44/reviews": [
+                {"state": "COMMENTED", "body": "BLOCK 2", "submitted_at": "2026-12-07T01:00:00Z"},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z"},
+                {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T03:00:00Z"},
+                {"state": "COMMENTED", "body": "REVIEW 0", "submitted_at": "2026-12-07T04:00:00Z"},
+            ],
+        }), encoding="utf-8")
+        esc_env = {"FAKE_GH_DATA": str(gh_esc_data)}
+
+        def check_esc(label, want, cmd, agy=False, extra=None, want_text=None):
+            nonlocal extra_cases
+            extra_cases += 1
+            call_env = dict(esc_env, **(extra or {}))
+            if agy:
+                got = subprocess.run(
+                    [sys.executable, HOOK, "--agy"], env=dict(env, **call_env), capture_output=True, text=True, cwd=tmp,
+                    input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd, "Cwd": tmp}}}),
+                )
+                parsed = json.loads(got.stdout) if got.stdout.strip() else {}
+                got_code = BLOCK if parsed.get("decision") == "deny" else ALLOW
+                reason = parsed.get("reason", "")
+                if got.returncode != 0 or got_code != want or "Traceback" in got.stderr or (want_text and want_text not in reason):
+                    failures.append("esc agy %s: want %d got %d out=%r err=%r" % (label, want, got_code, got.stdout, got.stderr))
+            else:
+                got = run("Bash", {"command": cmd}, extra_env=call_env)
+                if (got.returncode != want or "Traceback" in got.stderr
+                        or (want == BLOCK and len(got.stderr.strip().splitlines()) != 1)
+                        or (want_text and want_text not in got.stderr)):
+                    failures.append("esc %s: want %d got %d %s" % (label, want, got.returncode, got.stderr.strip()))
+
+        ywm("use", "claude", "--no-automations")
+        check_esc("no proof blocks opus worker", BLOCK, CREATE % ("w-1", PLAN))
+        check_esc("no proof blocks opus launch", BLOCK, "orca agent launch --agent claude " + PLAN)
+        check_esc("3 rounds blocked on worktree create", BLOCK,
+                  "YW_ESCALATE=o/r#43 " + (CREATE % ("w-1", PLAN)), want_text="3 non-PASS review rounds")
+        check_esc("4 rounds allowed on worktree create", ALLOW,
+                  "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", PLAN)))
+        check_esc("4 rounds allowed on agent launch", ALLOW,
+                  "YW_ESCALATE=o/r#44 orca agent launch --agent claude " + PLAN)
+        check_esc("4 rounds allowed on remote worker-start", ALLOW,
+                  "YW_ESCALATE=o/r#44 orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent claude --model opus --spec x")
+        check_esc("wrong model blocked with YW_ESCALATE", BLOCK,
+                  "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", "--model haiku --surface terminal")))
+        check_esc("wrong effort blocked with YW_ESCALATE", BLOCK,
+                  "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", "--model opus --effort high --surface terminal")))
+        check_esc("cross-route model blocked with YW_ESCALATE", BLOCK,
+                  "YW_ESCALATE=o/r#44 " + (CREATE_AGY % ("w-1", AGY)))
+        check_esc("malformed YW_ESCALATE blocked", BLOCK,
+                  "YW_ESCALATE=bad " + (CREATE % ("w-1", PLAN)), want_text="<owner/repo>#<pr-number>")
+        check_esc("reviewer role stays blocked with YW_ESCALATE", BLOCK,
+                  "YW_ESCALATE=o/r#44 " + (CREATE % ("review-1", PLAN)))
+        check_esc("gh failure blocks (fail closed)", BLOCK,
+                  "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", PLAN)), extra={"FAKE_GH_FAIL": "1"}, want_text="could not verify")
+
+        # Failover blocks YW_ESCALATE
+        ywm("failover", "worker", "--no-automations")
+        check_esc("failover blocks YW_ESCALATE", BLOCK,
+                  "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", PLAN)), want_text="failover is active")
+        ywm("reset", "--no-automations")
+
+        # Antigravity agy-week and agy-claude routes (both Bash and --agy)
+        ywm("use", "agy-week", "--no-automations")
+        check_esc("agy-week neon without proof blocked via --agy", BLOCK, CREATE_AGY % ("w-1", AGY), agy=True)
+        check_esc("agy-week neon 3 rounds blocked via --agy", BLOCK,
+                  "YW_ESCALATE=o/r#43 " + (CREATE_AGY % ("w-1", AGY)), agy=True, want_text="3 non-PASS review rounds")
+        check_esc("agy-week neon 4 rounds allowed via --agy", ALLOW,
+                  "YW_ESCALATE=o/r#44 " + (CREATE_AGY % ("w-1", AGY)), agy=True)
+        check_esc("agy-week wrong neon effort blocked via --agy", BLOCK,
+                  "YW_ESCALATE=o/r#44 " + (CREATE_AGY % ("w-1", "--model gemini-4-neon --effort low --surface terminal")), agy=True)
+        check_esc("agy-week gh failure blocked via --agy", BLOCK,
+                  "YW_ESCALATE=o/r#44 " + (CREATE_AGY % ("w-1", AGY)), agy=True, extra={"FAKE_GH_FAIL": "1"}, want_text="could not verify")
+        ywm("use", "agy-claude", "--no-automations")
+        check_esc("agy-claude opus 4 rounds allowed", ALLOW,
+                  "YW_ESCALATE=o/r#44 " + (CREATE_AGY % ("w-1", AGY_CLAUDE_OPUS)))
+        ywm("use", "claude", "--no-automations")
+        gh_esc.unlink()
+        gh_esc_data.unlink()
+
         # Expired until falls back to previous preset (claude)
         state_file = Path(tmp, ".yw-models.json")
         state_file.write_text(json.dumps({
