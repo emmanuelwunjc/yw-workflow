@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Self-test of rules 1 to 6. Fake orca, gh, lsof, sysctl and vm_stat, real git repos, real processes.
+
+Run: python3 skills/space-cleanup/test_cleanup.py
+"""
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NOW = int(time.time() * 1000)
+OLD = NOW - 100 * 3600 * 1000  # 100 hours ago
+
+FAKE = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+fix, name, args = Path(os.environ["FIX"]), Path(sys.argv[0]).name, sys.argv[1:]
+def load(f, other):
+    p = fix / f
+    return json.loads(p.read_text()) if p.exists() else other
+if name == "orca":
+    args = [a for a in args if a != "--json"]
+    key = " ".join(args[:2])
+    with (fix / "calls").open("a") as f:
+        f.write(" ".join(args) + "\n")
+    if key in load("fail.json", []):
+        sys.exit(1)
+    result = {"worktree ps": {"worktrees": load("ws.json", []), "truncated": load("truncated.json", False)},
+              "terminal list": {"terminals": load("terms.json", []), "truncated": False},
+              "automations list": {"automations": load("auto.json", [])}}.get(key, {})
+    print(json.dumps({"ok": True, "result": result}))
+elif name == "gh":
+    print(json.dumps(load("prs.json", [])))
+elif name == "ps":
+    procs = load("procs.json", {})
+    if args[:1] == ["-axo"]:
+        for pid, p in procs.items():
+            if "comm=" in args[1]:
+                print(pid, p["ppid"], p.get("tty", "??"), p.get("etime", "10:00:00"), p["name"])
+            else:
+                print(pid, p.get("command", p["name"]))
+    elif args[:1] == ["eww"]:
+        print(procs.get(args[-1], {}).get("env", ""))
+    else:
+        os.execv("/bin/ps", ["ps", *args])
+elif name == "lsof":
+    p = load("procs.json", {}).get(args[2], {})
+    print("p" + args[2] + "\nn" + p.get("cwd", "/nowhere"))
+elif name == "sysctl":
+    print(load("swap.json", "total = 100.00M  used = 1.00M") if args[-1] == "vm.swapusage" else 1000000)
+elif name == "vm_stat":
+    print("(page size of 10 bytes)\nPages occupied by compressor: 1.")
+'''
+
+
+def sh(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                   check=True, capture_output=True)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.fix, bin_ = self.root / "fix", self.root / "bin"
+        self.fix.mkdir()
+        bin_.mkdir()
+        for tool in ("orca", "gh", "ps", "lsof", "sysctl", "vm_stat"):
+            (bin_ / tool).write_text(FAKE)
+            (bin_ / tool).chmod(0o755)
+        self.cfg = json.loads((HERE / "config.json").read_text())
+        self.cfg.update(state_dir=str(self.root / "state"), bots_dir=str(self.root / "bots"),
+                        orca_data_dir=str(self.root / "data"), kill_grace_seconds=1)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("ORCA_")}
+        self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix),
+                        SPACE_CLEANUP_CONFIG=str(self.root / "config.json"))
+        self.leases({})
+        self.origin = self.root / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
+        self.main = self.root / "main"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.main)], check=True, capture_output=True)
+        sh(self.main, "checkout", "-q", "-b", "main")
+        (self.main / ".gitignore").write_text("*.env\nnode_modules/\n")
+        sh(self.main, "add", ".")
+        sh(self.main, "commit", "-qm", "base")
+        sh(self.main, "push", "-q", "-u", "origin", "main")
+
+    def put(self, name, value):
+        (self.fix / name).write_text(json.dumps(value))
+
+    def leases(self, records):
+        (self.root / "data").mkdir(exist_ok=True)
+        db = sqlite3.connect(self.root / "data" / "agent-session-domain.db")
+        db.execute("create table if not exists agent_session_records (session_id text, record_json text)")
+        db.execute("delete from agent_session_records")
+        for sid, (claim, pid) in records.items():
+            record = {"updatedAt": OLD, "lease": {"claimStatus": claim, "ownerProcess": {"pid": pid}}}
+            db.execute("insert into agent_session_records values (?, ?)", (sid, json.dumps(record)))
+        db.commit()
+        db.close()
+
+    def tree(self, name, commits=0, push=False):
+        path = self.root / "ws" / name
+        sh(self.main, "worktree", "add", "-q", "--no-track", "-b", name, str(path), "origin/main")
+        for i in range(commits):
+            (path / f"f{i}").write_text("x")
+            sh(path, "add", ".")
+            sh(path, "commit", "-qm", f"c{i}")
+        if push:
+            sh(path, "push", "-q", "-u", "origin", name)
+        return path
+
+    def ws(self, path, live=1, state="done", kind="git", **extra):
+        path = Path(path)
+        row = {"worktreeId": f"r::{path}", "path": str(path), "hostId": "local", "workspaceKind": kind,
+               "liveTerminalCount": live, "lastActivityAt": OLD, "createdAt": OLD,
+               "agents": [{"state": state, "address": f"term_{path.name}", "updatedAt": OLD,
+                           "stateStartedAt": OLD}] if state else []}
+        row.update(extra)
+        return row
+
+    def run_it(self, *args):
+        (self.root / "config.json").write_text(json.dumps(self.cfg))
+        (self.fix / "calls").unlink(missing_ok=True)
+        out = subprocess.run([sys.executable, str(HERE / "cleanup.py"), *args], env=self.env,
+                             capture_output=True, text=True, timeout=120)
+        return out.returncode, out.stdout + out.stderr
+
+    def calls(self, prefix):
+        path = self.fix / "calls"
+        return [c for c in path.read_text().splitlines() if c.startswith(prefix)] if path.exists() else []
+
+    def ledger(self):
+        path = self.root / "state" / "ledger.tsv"
+        return path.read_text() if path.exists() else ""
+
+    def planned(self, out, action):
+        return sorted(Path(line.split()[1]).name for line in out.splitlines() if line.startswith(action + " "))
+
+
+class Close(Base):
+    """Rules 1 and 2."""
+
+    def test_close_and_keep(self):
+        rows = [self.ws(self.tree("quiet", 1, push=True)), self.ws(self.tree("working"), state="working"),
+                self.ws(self.tree("waiting"), state="waiting"), self.ws(self.tree("unpushed", 1)),
+                self.ws(self.tree("recent"), lastActivityAt=NOW),
+                self.ws(self.tree("output"), lastOutputAt=NOW),
+                self.ws(self.tree("ahead", push=True)), self.ws(self.tree("dirty")),
+                self.ws(self.root / "bots" / "b", kind="folder-workspace"),
+                self.ws(self.root / "chat", kind="folder-workspace", botHome=True),
+                self.ws(self.root / "folder", kind="folder-workspace"),
+                self.ws(self.root / "shell", kind="folder-workspace", state=None)]
+        child = self.ws(self.tree("child"))
+        child["agents"][0]["children"] = [{"state": "working"}]
+        term = self.ws(self.tree("termoutput"))
+        (self.root / "ws" / "dirty" / "untracked").write_text("x")
+        (self.root / "ws" / "dirty" / "a.env").write_text("x")
+        (self.root / "ws" / "dirty" / ".gitignore").write_text("changed")
+        ahead = self.root / "ws" / "ahead"
+        sh(ahead, "commit", "-qm", "local", "--allow-empty")
+        self.put("ws.json", rows + [child, term])
+        self.put("terms.json", [{"worktreeId": term["worktreeId"], "handle": "term_x", "lastOutputAt": NOW}])
+        code, out = self.run_it()
+        self.assertEqual(self.planned(out, "CLOSE"), ["dirty", "folder", "quiet"], out)
+        self.assertNotIn("shell", self.planned(out, "CLOSE"), "no agent row is not a finished agent")
+        self.assertEqual((code, self.calls("terminal close"), self.ledger()), (0, [], ""), "a dry run acts")
+        code, out = self.run_it("--apply")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.calls("terminal close --worktree id:r::")), 3, out)
+        self.assertEqual(self.ledger().count("\tclose\t"), 3)
+        self.assertNotIn("keep", self.ledger())
+
+    def test_squash_merged_head_is_pushed(self):
+        path = self.tree("squashed", 1)
+        head = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+        self.put("ws.json", [self.ws(path)])
+        self.put("prs.json", [{"number": 1, "state": "MERGED", "headRefName": "squashed", "headRefOid": head.strip()}])
+        self.assertEqual(self.planned(self.run_it()[1], "CLOSE"), ["squashed"])
+
+    def test_failure_is_logged_and_truncated_list_stops(self):
+        self.put("ws.json", [self.ws(self.tree("quiet"))])
+        self.put("fail.json", ["terminal close"])
+        code, out = self.run_it("--apply")
+        self.assertEqual(code, 1, out)
+        self.assertIn("\tclose\t", self.ledger())
+        self.assertIn("\tfailed\t", self.ledger())
+        self.put("truncated.json", True)
+        code, out = self.run_it("--apply")
+        self.assertEqual((code, self.calls("terminal close")), (1, []), out)
+
+
+class Nudge(Base):
+    """Rule 3."""
+
+    def test_one_nudge_never_a_close(self):
+        self.put("ws.json", [self.ws(self.tree("stuck"), state="working"),
+                             self.ws(self.tree("waits"), state="waiting"),
+                             self.ws(self.tree("young"), state="working", lastActivityAt=NOW)])
+        young = json.loads((self.fix / "ws.json").read_text())
+        young[2]["agents"][0]["updatedAt"] = NOW
+        self.put("ws.json", young)
+        self.run_it("--apply")
+        sent = self.calls("orchestration send")
+        self.assertEqual(len(sent), 1, sent)
+        self.assertIn("--to term_stuck", sent[0])
+        self.assertEqual(self.calls("terminal close"), [])
+        self.run_it("--apply")
+        self.assertEqual(self.calls("orchestration send"), [], "a second nudge")
+        self.assertEqual(self.ledger().count("\tnudge\t"), 1)
+
+
+class Orphans(Base):
+    """Rule 4."""
+
+    def spawn(self, ignore_term=False):
+        """A real process that init reaps, so it leaves no zombie."""
+        trap = "trap '' TERM; " if ignore_term else ""
+        out = subprocess.run(["sh", "-c", f"({trap}exec sleep 60) >/dev/null 2>&1 & echo $!"],
+                             capture_output=True, text=True, check=True)
+        pid = int(out.stdout)
+        self.addCleanup(lambda: subprocess.run(["kill", "-9", str(pid)], capture_output=True))
+        time.sleep(0.2)
+        return pid
+
+    def alive(self, pid):
+        return subprocess.run(["/bin/ps", "-p", str(pid)], capture_output=True).returncode == 0
+
+    def proc(self, sid="", term="", ppid=1, name="claude", **extra):
+        env = (f"ORCA_AGENT_SESSION_ID={sid} " if sid else "") + (f"ORCA_TERMINAL_HANDLE={term}" if term else "")
+        return {"ppid": ppid, "name": name, "env": env, "cwd": str(self.root / "ws" / "o"), **extra}
+
+    def setup_procs(self):
+        names = ["released", "stubborn", "chat", "chatparent", "tty", "liveterm", "gone", "outside", "managed", "young"]
+        pid = {n: self.spawn(ignore_term=n == "stubborn") for n in names}
+        procs = {pid["released"]: self.proc("s-released"), pid["stubborn"]: self.proc("s-stubborn"),
+                 pid["chat"]: self.proc("s-chat"), pid["chatparent"]: self.proc("s-old"),
+                 pid["tty"]: self.proc("s-tty", tty="ttys001"), pid["liveterm"]: self.proc(term="term_live"),
+                 pid["gone"]: self.proc(term="term_gone"), pid["outside"]: self.proc("s-outside", cwd="/elsewhere"),
+                 pid["managed"]: self.proc("s-managed", ppid=999999), pid["young"]: self.proc("s-young", etime="05:00")}
+        # A live chat lives under a parent whose own session is released.
+        procs[999998] = self.proc("s-chat2", ppid=pid["chatparent"])
+        self.put("procs.json", {str(k): v for k, v in procs.items()})
+        released = {s: ("released", None) for s in
+                    ("s-released", "s-stubborn", "s-old", "s-tty", "s-outside", "s-managed", "s-young")}
+        self.leases({**released, "s-chat": ("live", pid["chat"]), "s-chat2": ("live", 999998)})
+        self.put("ws.json", [self.ws(self.root / "ws" / "o", live=0, state=None, kind="folder-workspace")])
+        self.put("terms.json", [{"worktreeId": "other", "handle": "term_live"}])
+        return pid
+
+    def test_stops_orphans_only(self):
+        pid = self.setup_procs()
+        code, out = self.run_it("--apply")
+        self.assertEqual(code, 0, out)
+        dead = sorted(n for n, p in pid.items() if not self.alive(p))
+        self.assertEqual(dead, ["gone", "released", "stubborn"], out)
+        self.assertIn(f"pid {pid['stubborn']} KILL", self.ledger())
+        self.assertIn(f"pid {pid['released']} TERM", self.ledger())
+
+    def test_unreadable_leases_stop_nothing(self):
+        pid = self.setup_procs()
+        (self.root / "data" / "agent-session-domain.db").unlink()
+        code, out = self.run_it("--apply")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(all(self.alive(p) for p in pid.values()))
+        self.assertIn("\tstop\t-\tfailed", self.ledger())
+
+    def test_a_process_that_survives_kill_is_a_failure(self):
+        sys.path[:0] = [str(HERE)]
+        import processes
+        sent = []
+        real = processes.identity, processes.os.kill
+        processes.identity, processes.os.kill = lambda pid: "born", lambda pid, sig: sent.append(sig)
+        try:
+            self.assertEqual(processes.stop([5], {"kill_grace_seconds": 0}), ("failed", [5]))
+        finally:
+            processes.identity, processes.os.kill = real
+        self.assertEqual(len(sent), 2)
+
+
+class Remove(Base):
+    """Rule 5."""
+
+    def test_remove_and_keep(self):
+        names = ["merged", "nopr", "untracked", "changed", "ignored", "cache", "unpushed", "open", "closed",
+                 "recent", "livews", "busy", "mainwt", "home", "nested"]
+        paths = {n: self.tree(n, 1 if n in ("merged", "open", "closed") else 0,
+                              push=n in ("merged", "open", "closed")) for n in names}
+        (paths["untracked"] / "notes").write_text("x")
+        (paths["changed"] / ".gitignore").write_text("x")
+        (paths["ignored"] / "secret.env").write_text("x")
+        (paths["nested"] / ".claude" / "worktrees" / "agent").mkdir(parents=True)
+        (paths["cache"] / "node_modules").mkdir()
+        (paths["cache"] / "node_modules" / "x").write_text("x")
+        sh(paths["unpushed"], "commit", "-qm", "local", "--allow-empty")
+        extra = {"recent": {"lastActivityAt": NOW}, "livews": {"live": 1, "state": "working"},
+                 "busy": {"state": "working"}, "mainwt": {"isMainWorktree": True}, "home": {"botHome": True}}
+        self.put("ws.json", [self.ws(p, **{"live": 0, **extra.get(n, {})}) for n, p in paths.items()])
+        self.put("prs.json", [{"number": i, "state": s, "headRefName": n, "headRefOid": "x"}
+                              for i, (n, s) in enumerate([("merged", "MERGED"), ("open", "OPEN"), ("closed", "CLOSED")])])
+        code, out = self.run_it()
+        self.assertEqual(self.planned(out, "REMOVE"), ["cache", "merged", "nopr"], out)
+        code, out = self.run_it("--apply")
+        removed = self.calls("worktree rm")
+        self.assertEqual(len(removed), 3, out)
+        self.assertNotIn("--force", " ".join(removed))
+        self.assertEqual(self.ledger().count("\tremove\t"), 3)
+        self.cfg["max_removes_per_apply"] = 1
+        self.run_it("--apply")
+        self.assertEqual(len(self.calls("worktree rm")), 1)
+
+
+class FailedRemove(Base):
+    """A removal that fails waits, and the next targets get their turn."""
+
+    def test_failed_target_is_skipped_for_a_time(self):
+        self.cfg["max_removes_per_apply"] = 1
+        rows = [self.ws(self.tree(n), live=0) for n in ("a", "b")]
+        self.put("ws.json", rows)
+        self.put("fail.json", ["worktree rm"])
+        tried = []
+        for _ in range(2):
+            self.assertEqual(self.run_it("--apply")[0], 1)
+            tried += self.calls("worktree rm")
+        self.assertEqual(len(set(tried)), 2, tried)
+        (self.root / "state" / "last_apply").unlink()
+        self.assertEqual(self.run_it("--precheck"), (1, ""), "a skipped target is no work")
+        self.run_it("--apply")
+        self.assertEqual(self.calls("worktree rm"), [])
+        self.cfg["failed_retry_hours"] = 0
+        (self.root / "state" / "last_apply").unlink()
+        self.assertEqual(self.run_it("--precheck")[0], 0, "the wait passed")
+
+
+class ReportAndPrecheck(Base):
+    """Rule 6, the trigger and the ledger."""
+
+    def test_report(self):
+        base = {"enabled": True, "rrule": "* * * * *", "precheck": None, "bot": {"runsIn": "new"}}
+        self.put("auto.json", [dict(base, name="noisy"), dict(base, name="checked", precheck="x"),
+                               dict(base, name="onechat", bot={"runsIn": "chat"}),
+                               dict(base, name="off", enabled=False), dict(base, name="once", rrule=None),
+                               dict(base, name="noisyproject", bot=None, reuseSession=False)])
+        out = self.run_it()[1]
+        self.assertEqual([line.split("'")[1] for line in out.splitlines() if line.startswith("REPORT")],
+                         ["noisy", "noisyproject"])
+
+    def test_precheck(self):
+        self.put("ws.json", [])
+        self.put("auto.json", [{"enabled": True, "rrule": "x", "bot": {"runsIn": "new"}}])
+        self.assertEqual(self.run_it("--precheck"), (1, ""), "no target, and a report is none")
+        for rows in ([self.ws(self.tree("quiet"))], [self.ws(self.tree("old"), live=0)],
+                     [self.ws(self.tree("stuck"), state="working")]):
+            self.put("ws.json", rows)
+            self.assertEqual(self.run_it("--precheck")[0], 0, rows[0]["path"])
+        (self.root / "state").mkdir(exist_ok=True)
+        (self.root / "state" / "last_apply").write_text(str(time.time()))
+        self.assertEqual(self.run_it("--precheck"), (1, ""), "inside the gap")
+        self.put("swap.json", "total = 100.00M  used = 80.00M")
+        self.assertEqual(self.run_it("--precheck")[0], 0, "memory pressure opens the gate")
+        self.put("swap.json", "total = 100.00M  used = 1.00M")
+        (self.root / "state" / "last_apply").write_text(str(time.time() - 3700))
+        self.assertEqual(self.run_it("--precheck")[0], 0, "the gap passed")
+
+    def test_ledger_rotates(self):
+        self.cfg["ledger_max_bytes"] = 10
+        self.put("ws.json", [self.ws(self.tree("a")), self.ws(self.tree("b"))])
+        self.run_it("--apply")
+        self.assertEqual(len(self.ledger().splitlines()), 1)
+        self.assertEqual(len((self.root / "state" / "ledger.1.tsv").read_text().splitlines()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

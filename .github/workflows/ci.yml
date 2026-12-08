@@ -68,6 +68,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Orca loop self-tests
         run: bash orca/loop/selftest.sh
+      - name: Space cleanup self-test
+        run: python3 skills/space-cleanup/test_cleanup.py
 
   # Dogfood: the same action other repos consume, run against this repo's own
   # PRs. A gate nobody runs against themselves is a gate nobody has tested.
