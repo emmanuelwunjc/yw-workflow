@@ -73,6 +73,7 @@ PORTABLE_CLAUDE_HOOKS = {
     "slack-language.py",
     "github-pause.py",
     "zsh-trap-guard.py",
+    "tmp-body-guard.py",
     "model-rule.py",
     "pii-env-guard.py",
     "claude-md-guard.py",

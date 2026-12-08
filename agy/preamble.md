@@ -15,6 +15,7 @@ the yw-workflow repo.
 - Active guards in `agy` through `yw-harness`: `english-only`,
   `no-ai-attribution`, `git-safety-guard`, `branch-name-guard`, `no-email-send`,
   `require-code-review`, `slack-language`, `github-pause`, `zsh-trap-guard`,
+  `tmp-body-guard`,
   `model-rule` and `pii-env-guard` when present, repo `.claude/settings.json`
   hooks, `context-handoff`, `bot-handover`, `bot-delegation-guard`, and Stop guards (`claude-md-guard`,
   `orca-final-language`, `issue-first-guard`, `handoff-freshness`, and

@@ -366,6 +366,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
                     ("require-code-review.py", "require_review", True),
                     ("slack-language.py", "slack_language", False),
                     ("zsh-trap-guard.py", "zsh_traps", True),
+                    ("tmp-body-guard.py", "tmp_body_path", True),
                     ("pii-env-guard.py", "pii_env_guard", True),
                     ("bot-handover.py", "bot_handover", True),
                 ):
