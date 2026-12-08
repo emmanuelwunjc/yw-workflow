@@ -44,7 +44,7 @@ Projects:
 
 Free work check:
 
-- [`loop/free_tickets.py`](loop/free_tickets.py) and [`loop/free_tickets.sh`](loop/free_tickets.sh): every free ticket, best first, and the busy files. [`loop/clash_trial.py`](loop/clash_trial.py): the merge trial that can clear a busy file for a ticket.
+- [`loop/free_tickets.py`](loop/free_tickets.py) and [`loop/free_tickets.sh`](loop/free_tickets.sh): every free ticket, best first, and the busy files. [`loop/clash_trial.py`](loop/clash_trial.py): the merge trial that can clear a busy file for a ticket. A file held only by PRs whose latest trusted review verdict is `PASS` (read by [`../tools/review_rounds.py`](../tools/review_rounds.py)) blocks no ticket.
 - [`loop/slots.py`](loop/slots.py): how many workers the sweep may start now.
 - [`loop/slot.sh`](loop/slot.sh): the re-count right before one start.
 - [`loop/precheck.sh`](loop/precheck.sh): passes when a free ticket and a slot exist.
@@ -56,7 +56,7 @@ Sweep:
 - [`loop/atomic-mkdir.sh`](loop/atomic-mkdir.sh): atomic lock directory creation via Python `os.mkdir`.
 - [`loop/branch_name.py`](loop/branch_name.py): derives a conforming `<type>/<ticket>-<slug>` branch name from an issue's type label and title using `hooks/branch_names.json`. `--take` links that branch to a free ticket, which marks it taken. An old `ticket-<n>` branch also reads as taken.
 - [`loop/start-guard.sh`](loop/start-guard.sh): one sweep at a time starts workers.
-- [`loop/start.sh`](loop/start.sh): starts one worker or reviewer, behind a lock per ticket or PR, logs trial or failover starts to `$BOT_HOME/logs/builder-ab.log` (e.g. `~/.orca/bots/yw-workflow/logs/builder-ab.log`), and escalates workers (logging to `$BOT_HOME/logs/escalation.log`) when `--pr <n>` or a ticket's `Parent PR: #<n>` has 4 or more non-PASS review rounds. Trial arms alternate strictly by start order regardless of ticket kind, so compare ticket kinds from the log afterwards.
+- [`loop/start.sh`](loop/start.sh): starts one worker or reviewer, behind a lock per ticket or PR, takes `--over <n>` to start a ticket over a PR that passed review (e.g. `--over 60`), logs trial or failover starts to `$BOT_HOME/logs/builder-ab.log` (e.g. `~/.orca/bots/yw-workflow/logs/builder-ab.log`), and escalates workers (logging to `$BOT_HOME/logs/escalation.log`) when `--pr <n>` or a ticket's `Parent PR: #<n>` has 4 or more non-PASS review rounds. Trial arms alternate strictly by start order regardless of ticket kind, so compare ticket kinds from the log afterwards.
 - [`loop/failover.py`](loop/failover.py): moves a workspace whose agent terminal stopped at a usage limit to the failover agent from `tools/yw_models.py` in place, preserving git state and task context.
 - [`loop/close_done.py`](loop/close_done.py): closes the terminal of a finished worker, soon after its `worker_done`.
 - [`loop/start-grill.sh`](loop/start-grill.sh): opens a grill on a ticket as a CLI terminal using the active preset from `tools/yw_models.py`, one per ticket, only when `--owner-approved` is passed after explicit owner go-ahead.
