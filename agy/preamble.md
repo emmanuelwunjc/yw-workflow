@@ -7,10 +7,11 @@ the yw-workflow repo.
 - Where a rule says Claude Code or CLAUDE.md, it applies to you too.
 - `AskUserQuestion` is your `ask_question` tool. A subagent is `invoke_subagent`.
 - The Claude-only `claude-mem` Memory rule is omitted on purpose in this copy.
-- The `yw-harness` SessionStart hook injects the current repo's `CLAUDE.md` and
-  `.claude/rules/*.md`. If a repo `CLAUDE.md` was skipped or missing from
-  startup context, read the `CLAUDE.md` at the repo root and follow it. It wins
-  over these rules on conflict.
+- Repo rules come from the repo's committed `AGENTS.md`, a copy of its
+  `CLAUDE.md`. The `yw-harness` SessionStart hook injects only
+  `.claude/rules/*.md`. It warns when `AGENTS.md` is missing, is a symlink, or
+  holds only a file path. Then read the `CLAUDE.md` at the repo root and follow
+  it. Repo rules win over these rules on conflict.
 - Active guards in `agy` through `yw-harness`: `english-only`,
   `no-ai-attribution`, `git-safety-guard`, `branch-name-guard`, `no-email-send`,
   `require-code-review`, `slack-language`, `github-pause`, `zsh-trap-guard`,

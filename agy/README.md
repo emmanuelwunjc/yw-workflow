@@ -125,8 +125,8 @@ Self-tests:
    for hardcoded `--agent claude` or model flags, and audits Orca automations.
 4. **Repos**: discovers repos via `orca repo list --json`, separates active
    repos from `_archive` and `_vendor`, confirms global `SessionStart` and
-   dynamic `.claude/settings.json` hook dispatch cover repo `CLAUDE.md` and
-   hooks with clean `git status`, reports unbridged `.claude/skills/` and
+   dynamic `.claude/settings.json` hook dispatch cover repo rules and hooks
+   with clean `git status`, reports unbridged `.claude/skills/` and
    broken symlinks, and tracks `CLAUDE.md` and `AGENTS.md` divergence.
 
 ## Freshness triggers
@@ -135,6 +135,11 @@ Self-tests:
   `sync-state.json` on every `agy` startup. By default it warns once when drift
   appears. Setting `"auto_sync_fast_forward": true` in `harness.json` enables
   automatic fast-forward sync while still stopping on conflicts.
+- `agy/hook.py session-start` does not inject repo `CLAUDE.md`: `agy` reads
+  `AGENTS.md` itself. It warns, with the repo path and the fix, when a repo has
+  no `AGENTS.md`, or when `AGENTS.md` is a symlink or holds only a file path. It
+  still injects
+  `.claude/rules/*.md` and lists unbridged `.claude/skills/`.
 - `hooks/agy-repo-bridge.py` runs on Claude Code `SessionStart` (`startup|clear`)
   to inject repo `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, and unmirrored
   `.agents/skills/` and run the same fast drift check.
