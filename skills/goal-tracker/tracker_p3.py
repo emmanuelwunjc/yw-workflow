@@ -11,11 +11,11 @@ returns the rows left for a hand edit. check() lists what is left and writes
 nothing.
 
 A row is a table line, a list item, or a line that starts with an issue
-reference. A tracker row is a table line, or a one-line list item or bare line
-that starts with the reference. It is cut only when every issue it names is P3.
-Any other row that names P3 (it also names other work, it starts with prose, or
-its text runs over more lines) is printed for a hand edit and left alone, and
-the run is not clean. A reference reads as #N, repo#N (same owner),
+reference. A tracker row is a table line that is not a header, or a one-line
+list item or bare line that starts with the reference. It is cut only when every
+issue it names is P3. Any other row that names P3 (it also names other work, it
+is a table header, it starts with prose, or its text runs over more lines) is
+printed for a hand edit and left alone, and the run is not clean. A reference reads as #N, repo#N (same owner),
 owner/repo#N or an issue URL. In another repo, a pull request or a 404 counts as
 other work. Fenced code is not read.
 
@@ -42,6 +42,7 @@ ROW = re.compile(r"\s*(?:\||[-*+]\s|\d+[.)]\s)")
 MARKER = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?")  # and a checkbox
 LINK = re.compile(r"\[[^\]]*\]\(<?https://github\.com/[\w.-]+/[\w.-]+/issues/\d+")
 HEADING = re.compile(r"\s*#{1,6}\s")
+DELIMITER = re.compile(r"\s*[|:\s-]*-[|:\s-]*")  # the line under a table header
 FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)")
 
 
@@ -82,9 +83,9 @@ def continues(line):
 def is_tracker_row(lines, index):
     """True when cutting line index takes out one whole row and no hand-written text."""
     line = lines[index]
-    if line.lstrip().startswith("|"):
-        return True
     after = lines[index + 1] if index + 1 < len(lines) else ""
+    if line.lstrip().startswith("|"):
+        return not DELIMITER.fullmatch(after)  # cutting a header breaks the table
     if continues(after) or not leads(line[MARKER.match(line).end():]):
         return False
     if ROW.match(line):

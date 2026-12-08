@@ -48,8 +48,9 @@ An issue labeled `P3` and another priority too, e.g. `P1`, counts as P3.
 - `--counts` and `--order` leave P3 tickets out.
 
 A row is a table line, a list item, or a line that starts with an issue
-reference. `--apply` cuts only a tracker row: a table line, or a one-line list
-item or bare line that starts with the reference, e.g. `- [ ] #12 old nit`.
+reference. `--apply` cuts only a tracker row: a table line that is not a header,
+or a one-line list item or bare line that starts with the reference, e.g.
+`- [ ] #12 old nit`.
 It cuts one only when every issue it names is P3. Any other row that names P3
 is printed and left for a hand edit: one that also names other work (e.g.
 `- #12 blocks #5` with a P2 `#5`, or a pull request of another repo), one that
