@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shlex
 import sys
 from pathlib import Path
 
@@ -13,6 +12,7 @@ except ImportError:  # Python < 3.11
     tomllib = None
 
 import rules as rules_mod
+from installed import HOOK_KEY, hook_spec, python_works, spec_python
 from sync_state import (
     HERE,
     REPO_ROOT,
@@ -30,39 +30,7 @@ from sync_state import (
     validate_safe_name,
 )
 
-_PY = shlex.quote(sys.executable)
-PLUGIN_HOOK_SPEC = {
-    "SessionStart": [
-        {"type": "command", "command": f"{_PY} ./hook.py session-start", "timeout": 15}
-    ],
-    "PreInvocation": [
-        {"type": "command", "command": f"{_PY} ./hook.py pre-invocation", "timeout": 30}
-    ],
-    "PostInvocation": [
-        {"type": "command", "command": f"{_PY} ./hook.py post-invocation", "timeout": 30}
-    ],
-    "PreToolUse": [
-        {
-            "matcher": "*",
-            "hooks": [
-                {"type": "command", "command": f"{_PY} ./hook.py pre", "timeout": 60}
-            ],
-        }
-    ],
-    "PostToolUse": [
-        {
-            "matcher": "*",
-            "hooks": [
-                {"type": "command", "command": f"{_PY} ./hook.py post", "timeout": 30}
-            ],
-        }
-    ],
-    "Stop": [
-        {"type": "command", "command": f"{_PY} ./hook.py stop", "timeout": 30}
-    ],
-}
-
-MANAGED_PLUGIN_HOOK_KEY = "yw-guards"
+MANAGED_PLUGIN_HOOK_KEY = HOOK_KEY
 PORTABLE_CLAUDE_HOOKS = {
     "english-only.py",
     "no-ai-attribution.py",
@@ -1041,13 +1009,16 @@ def plan_global(
         desired_paths_json["config_path"] = str(p["config_path"])
 
     desired_hooks_doc = dict(cur_plugin_hooks) if cur_plugin_hooks is not None else {}
-    desired_hooks_doc[MANAGED_PLUGIN_HOOK_KEY] = PLUGIN_HOOK_SPEC
+    # Keep a working installed Python, so a sync run by another python3 is not drift.
+    kept = spec_python((cur_plugin_hooks or {}).get(MANAGED_PLUGIN_HOOK_KEY))
+    spec = hook_spec(kept if kept and python_works(kept) else sys.executable)
+    desired_hooks_doc[MANAGED_PLUGIN_HOOK_KEY] = spec
     desired_plugin_meta = {"name": plugin_dir.name}
     desired_hook_py = (HERE / "hook.py").read_text(encoding="utf-8")
 
     desired_plugin_bundle = {
         "plugin.json": desired_plugin_meta,
-        "hooks.json:yw-guards": PLUGIN_HOOK_SPEC,
+        "hooks.json:yw-guards": spec,
         "paths.json": desired_paths_json,
         "hook.py": desired_hook_py,
     }
