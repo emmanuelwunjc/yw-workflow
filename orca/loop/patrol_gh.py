@@ -253,15 +253,13 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
         ilabels = {l["name"] for l in (iss.get("labels") or {}).get("nodes") or []}
         is_skipped = taxonomy.is_skipped(ilabels, lbl, h["DEFAULT_HOLD_LABELS"])
         branches = [b["ref"]["name"] for b in (iss.get("linkedBranches") or {}).get("nodes") or [] if b.get("ref")]
-        if inum in old and old[inum] not in branches:
-            branches.append(old[inum])
         for b in [br for br in branches if br not in prs_by_branch]:
             taken_branches.add(b)
             if b in idx["working_branches"] or inum in idx["working_issues"]:
                 taken_held += 1
             elif not is_skipped and inum not in dead_issues:
                 findings.append(f"DEAD_WORKER ticket #{inum} branch {b}: zero working agents")
-        if (is_skipped or (iss.get("subIssues") or {}).get("totalCount", 0) > 0 or branches
+        if (is_skipped or (iss.get("subIssues") or {}).get("totalCount", 0) > 0 or branches or inum in old
                 or (iss.get("closedByPullRequestsReferences") or {}).get("totalCount", 0) > 0
                 or any((b.get("state") or "").upper() == "OPEN" for b in (iss.get("blockedBy") or {}).get("nodes") or [])):
             continue

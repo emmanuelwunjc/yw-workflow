@@ -3,10 +3,12 @@ import json, os, subprocess, sys
 # Usage: free_tickets.py [--project <name>]. The repo, labels and caps come from projects.json (projects.py).
 # It reads GitHub state and one line of a ticket, `Files:`, never other words of an issue (owner, 2026-12-02,
 # yw-workflow #389): labels, "blocked by" links, sub-issues,
-# branches linked with `gh issue develop`, old ticket-<n> branches (branch_name.py), and open PRs.
+# branches linked with `gh issue develop`, old ticket-<n> branch names (branch_name.py), and open PRs.
 # Output, in this order:
 #   CAP: <n> open PRs ...   more than pr_cap non-draft PRs are open: nothing else is printed
 #   TAKEN: #<n> <branch> [PR #<p>]  a branch linked to ticket <n>, and its open PR when it has one (slots.py reads it)
+#   OLD: #<n> <branch>      an old ticket-<n> branch with no link: the ticket is taken (never FREE). Its files
+#                           are not BUSY and it counts as no worker, so an abandoned branch holds nothing else.
 #   WORKERS: <n>/<cap>      taken tickets with no open PR yet (a linked branch that is no PR head).
 #                           slots.py adds live work and prints SLOTS: the most workers the sweep may START.
 #   NO SLICE: #<n>          an open ticket with no work label (labels.work: a prefix or a list of prefixes): reported, never started
@@ -25,7 +27,7 @@ import json, os, subprocess, sys
 # labels.last only when nothing else is free (twenty: slice:mvp-*, other slices, slice:nits).
 # The sweep drops a FREE ticket that would change a BUSY file, unless a TRIAL-CLEAN line covers it. Which
 # files a ticket will change is known only to a reader of the ticket, so this script does not guess them.
-# GitHub calls per run: 1 PR list, 1 list of old ticket-<n> refs, 1 paged GraphQL query, 1 compare per taken
+# GitHub calls per run: 1 PR list, 1 list of old ticket-<n> refs, 1 paged GraphQL query, 1 compare per linked
 # branch with no PR. A merge trial also runs 1 `git fetch` per PR it needs, in the project's git_dir.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import branch_name  # noqa: E402
@@ -93,8 +95,9 @@ def main():
         if i["subIssues"]["totalCount"]:
             continue
         branches = [b["ref"]["name"] for b in i["linkedBranches"]["nodes"] if b["ref"]]
-        if n in old and old[n] not in branches:
-            branches.append(old[n])
+        unlinked_old = n in old and old[n] not in branches
+        if unlinked_old:
+            print(f"OLD: #{n} {old[n]}")
         for b in branches:
             print(f"TAKEN: #{n} {b}" + (f" PR #{heads[b]}" if b in heads else ""))
         closing_pr = i["closedByPullRequestsReferences"]["totalCount"]
@@ -109,7 +112,7 @@ def main():
             continue
         if SLICE and not any(l.startswith(SLICE) for l in labels):
             print(f"NO SLICE: #{n}")
-        elif not (branches or closing_pr
+        elif not (branches or unlinked_old or closing_pr
                   or any(b["state"] == "OPEN" for b in i["blockedBy"]["nodes"])):
             free.append((rank(labels), n))
             bodies[n] = i.get("body") or ""

@@ -134,9 +134,10 @@ def held_branches(repo, ticket):
     if linked:
         return linked
     prs = json.loads(_gh("pr", "list", "-R", repo, "--state", "open", "--limit", "200",
-                         "--json", "closingIssuesReferences,headRefName"))
+                         "--json", "closingIssuesReferences,headRefName,isCrossRepository"))
+    # A fork's branch is not on origin, and an outsider names it: it never reaches a worker brief.
     return [p["headRefName"] for p in prs
-            if any(str(i["number"]) == ticket for i in p.get("closingIssuesReferences") or [])]
+            if not p.get("isCrossRepository") and any(str(i["number"]) == ticket for i in p.get("closingIssuesReferences") or [])]
 
 
 def take(proj, ticket):
