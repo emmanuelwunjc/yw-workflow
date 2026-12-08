@@ -286,3 +286,45 @@ def resolve_pinned_automations(raw_pinned, validate_role_fn, allowed_efforts=Non
         k: validate_role_fn(v, "pinned_automation:%s" % k, allowed_efforts)
         for k, v in (raw_pinned or {}).items()
     }
+
+
+def resolve_escalations(raw_escalations, validate_effort_fn, allowed_efforts=None, surfaces=("chat", "terminal")):
+    """Validate escalations mapping keyed by '<agent>:<model>'."""
+    if raw_escalations is None:
+        return {}
+    if not isinstance(raw_escalations, dict):
+        raise ValueError("escalations must be a JSON object")
+    out = {}
+    for key, entry in raw_escalations.items():
+        if not isinstance(key, str) or ":" not in key:
+            raise ValueError("escalation key %r must be '<agent>:<model>'" % (key,))
+        if not isinstance(entry, dict):
+            raise ValueError("escalation %s must be an object" % key)
+        agent, model = entry.get("agent"), entry.get("model")
+        if not isinstance(agent, str) or not agent or not isinstance(model, str) or not model:
+            raise ValueError("escalation %s needs agent and model" % key)
+        cleaned = {"agent": agent, "model": model}
+        if "effort" in entry and entry["effort"] is not None:
+            cleaned["effort"] = validate_effort_fn(entry["effort"], allowed_efforts)
+        if "surface" in entry and entry["surface"] is not None:
+            if entry["surface"] not in surfaces:
+                raise ValueError("escalation %s surface must be one of %s" % (key, ", ".join(surfaces)))
+            cleaned["surface"] = entry["surface"]
+        out[key] = cleaned
+    return out
+
+
+def escalate_spec(escalations, spec, fields=FIELDS):
+    """Return (escalated_spec, changed) using catalog escalations keyed by '<agent>:<model>'."""
+    base = _strip_fields(spec, fields)
+    key = "%s:%s" % (base["agent"], base["model"])
+    target = (escalations or {}).get(key)
+    if not isinstance(target, dict):
+        return base, False
+    out = {
+        "agent": target["agent"],
+        "model": target["model"],
+        "effort": target["effort"] if "effort" in target else base["effort"],
+        "surface": target["surface"] if "surface" in target else base["surface"],
+    }
+    return out, out != base

@@ -22,6 +22,7 @@ from yw_models_pool import allowed_role_specs, clear_pool_override, pick_role_sp
 
 DATA_FILE = Path(__file__).resolve().with_name("models.json")
 STATE_NAME = ".yw-models.json"
+ESCALATE_THRESHOLD = 4
 FIELDS = ("agent", "model", "effort", "surface")
 SURFACES = ("chat", "terminal")
 
@@ -135,6 +136,9 @@ def resolve(catalog=None, state=None, today=None):
         for k, v in (preset.get("bots") or {}).items()
     }
     pinned_automations = yw_models_pool.resolve_pinned_automations(catalog.get("pinned_automations"), validate_role, allowed_efforts)
+    escalations = yw_models_pool.resolve_escalations(
+        catalog.get("escalations"), validate_effort, allowed_efforts, SURFACES
+    )
     role_pools = yw_models_pool.resolve_role_pools(
         preset, state, roles, validate_role, allowed_efforts, expired=expired
     )
@@ -166,6 +170,7 @@ def resolve(catalog=None, state=None, today=None):
         "subagent_types": subagent_types,
         "bots": bots,
         "pinned_automations": pinned_automations,
+        "escalations": escalations,
         "presets": {k: v.get("description", "") for k, v in presets.items()},
     }
 
@@ -232,6 +237,21 @@ def save_state(state, home=None):
         except OSError:
             pass
         raise
+
+
+def escalate_spec(effective_or_escalations, spec):
+    """Return (escalated_spec, changed) for a base spec."""
+    escalations = (
+        effective_or_escalations.get("escalations")
+        if isinstance(effective_or_escalations, dict) and "escalations" in effective_or_escalations
+        else effective_or_escalations
+    )
+    return yw_models_pool.escalate_spec(escalations, spec, FIELDS)
+
+
+def is_failover_active(effective, role, catalog=None):
+    """True when `role` carries a failover override."""
+    return yw_models_pool.is_failover_override(catalog if catalog is not None else load_catalog(), effective, role)
 
 
 def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=None):

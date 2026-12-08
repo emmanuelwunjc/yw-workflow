@@ -768,6 +768,23 @@ def main():
               run("trial", "set-after", "antigravity", "gemini-4-hydrogen", "high", "web").returncode != 0)
         run("reset", "--no-automations")
 
+        # 3g. escalations mapping in tools/models.json
+        eff_claude = yw_models.resolve(yw_models.load_catalog(), {"preset": "claude"})
+        esc_c, ch_c = yw_models.escalate_spec(eff_claude, eff_claude["roles"]["worker"])
+        check("claude worker escalates sonnet -> opus",
+              ch_c and esc_c == {"agent": "claude", "model": "opus", "effort": "", "surface": "terminal"}, esc_c)
+        eff_agy = yw_models.resolve(yw_models.load_catalog(), {"preset": "agy-week"})
+        esc_a, ch_a = yw_models.escalate_spec(eff_agy, eff_agy["roles"]["worker"])
+        check("agy-week worker escalates hydrogen -> gemini-4-neon high terminal",
+              ch_a and esc_a == {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"}, esc_a)
+        eff_ac = yw_models.resolve(yw_models.load_catalog(), {"preset": "agy-claude"})
+        esc_ac, ch_ac = yw_models.escalate_spec(eff_ac, eff_ac["roles"]["worker"])
+        check("agy-claude worker escalates claude-sonnet-5-5-high -> claude-opus-5-5-high",
+              ch_ac and esc_ac == {"agent": "antigravity", "model": "claude-opus-5-5-high", "effort": "", "surface": "terminal"}, esc_ac)
+        esc_unmap, ch_u = yw_models.escalate_spec(eff_claude, {"agent": "claude", "model": "haiku", "effort": "", "surface": "terminal"})
+        check("unmapped worker spec stays unchanged",
+              not ch_u and esc_unmap["model"] == "haiku", esc_unmap)
+
         # 4. use claude edits only automations with agentSetup and skips ones already on bot default
         log.unlink()
         rc = run("use", "claude")
