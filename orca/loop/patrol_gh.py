@@ -4,6 +4,7 @@ import json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import branch_name  # noqa: E402
 import projects  # noqa: E402
 import taxonomy  # noqa: E402
 
@@ -236,6 +237,7 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
     if gql_errors:
         raise err_cls(f"gh api graphql error: {gql_errors[0]}")
     open_issues = [n for pg in pages for n in pg["data"]["repository"]["issues"]["nodes"]]
+    old = branch_name.legacy_branches(run_json(["gh", "api", branch_name.legacy_refs_path(repo)], timeout_secs))
     prs_by_num = {p["number"]: p for p in open_prs}
     prs_by_branch = {p["headRefName"]: p for p in open_prs}
     issues_by_num = {i["number"]: i for i in open_issues}
@@ -257,7 +259,7 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
                 taken_held += 1
             elif not is_skipped and inum not in dead_issues:
                 findings.append(f"DEAD_WORKER ticket #{inum} branch {b}: zero working agents")
-        if (is_skipped or (iss.get("subIssues") or {}).get("totalCount", 0) > 0 or branches
+        if (is_skipped or (iss.get("subIssues") or {}).get("totalCount", 0) > 0 or branches or inum in old
                 or (iss.get("closedByPullRequestsReferences") or {}).get("totalCount", 0) > 0
                 or any((b.get("state") or "").upper() == "OPEN" for b in (iss.get("blockedBy") or {}).get("nodes") or [])):
             continue

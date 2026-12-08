@@ -47,6 +47,7 @@ echo "\$*" >> "$T/gh.log"
 case "\$1 \$2" in
   "pr list") cat "\${PRS:-$T/prs.json}" ;;
   "api graphql") [ -n "\${GQL_FAIL:-}" ] && { echo "gh: FORBIDDEN" >&2; exit 1; }; cat "\${GQL:-$T/gql.json}" ;;
+  "api repos/"*/git/matching-refs/*) echo '[]' ;;
   "api repos/"*) b=\${2##*...}; cat "$T/compare-\$b.json" ;;
   *) echo "fake gh: unknown call \$*" >&2; exit 1 ;;
 esac
@@ -266,7 +267,7 @@ done
 bash "$D/slot.sh" 20 >/dev/null 2>&1 && { echo "FAIL: slot.sh with two projects and no --project must exit 1"; fail=1; }
 : > "$T/gh.log"
 want "--project beta: beta's worker cap" "$(bash "$D/free_tickets.sh" --project beta | grep '^WORKERS')" "WORKERS: 1/5"
-want "--project beta: gh reads beta's repo only" "$(grep -c 'o/alpha\|name=alpha' "$T/gh.log"):$(grep -c 'o/beta\|name=beta' "$T/gh.log")" "0:3"
+want "--project beta: gh reads beta's repo only" "$(grep -c 'o/alpha\|name=alpha' "$T/gh.log"):$(grep -c 'o/beta\|name=beta' "$T/gh.log")" "0:4"
 want "--project alpha: alpha's worker cap" "$(bash "$D/free_tickets.sh" --project alpha | grep '^WORKERS')" "WORKERS: 1/8"
 # LIVE counts only the workspaces under the named project's root: f is beta's, a h i m are alpha's.
 want "--project beta: LIVE reads beta's workspace root" \

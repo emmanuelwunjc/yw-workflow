@@ -16,6 +16,7 @@
     "type:planning": "docs"
   },
   "default_type": "feat",
+  "legacy_ticket_prefix": "ticket-",
   "ticket_pattern": "[0-9]+",
   "slug": {
     "word_first_pattern": "[a-z0-9]*[a-z][a-z0-9]*",
