@@ -55,7 +55,9 @@ case "$1 $2" in
       */pulls/*) v='{"head":{"sha":"'$head'"},"base":{"ref":"main"}}'
         # FAKE_MOVE_IN_CHECK=reviews or pulls: a push lands right after the check reads that.
         [ "${FAKE_MOVE_IN_CHECK:-}" = pulls ] && touch "$T/moved" ;;
-      */compare/*) v='{"files":[{"filename":"a","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b"}]}' ;;
+      */compare/*) line=b  # FAKE_CHANGED=1: the new head holds another change than the old one.
+        [ "${FAKE_CHANGED:-0}" = 1 ] && case "$2" in *...new) line=c ;; esac
+        v='{"files":[{"filename":"a","status":"modified","patch":"@@ -1 +1 @@\n-a\n+'$line'"}]}' ;;
     esac
     case "$*" in *--slurp*) echo "[$v]" ;; *) echo "$v" ;; esac ;;
 esac
@@ -123,6 +125,10 @@ export PROJECTS_JSON=$T/off.json
 FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "check off, no verdict: merges" 0 "merged #622"
 grep -q "/reviews" "$T/log" && { echo "FAIL the check ran with review_check off"; fail=1; }
 grep -q "merge check is off" "$T/orca.log" || { echo "FAIL the item does not say the check is off"; fail=1; }
+# The check is off, and the update gives a head with another change and no PASS (#628): stop.
+FAKE_CHANGED=1 FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+  run "check off, updated head has another change and no PASS: stops" 1 "no PASS for the new head"
+grep -q "pr merge" "$T/log" && { echo "FAIL merged an updated head with no PASS"; fail=1; }
 # The check is off and the merge fails: exit 1, never a false "merged".
 FAKE_MERGE_FAIL=1 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
   run "check off, merge fails: stops" 1 "merge of #622 failed: not merged"
