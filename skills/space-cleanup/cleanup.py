@@ -4,6 +4,7 @@
 usage: cleanup.py             dry run: print what would happen
        cleanup.py --apply     do it, and write the ledger
        cleanup.py --precheck  exit 0 when a run is worth starting (no tokens)
+       cleanup.py --placement exit 0 when the next worker fits on this machine, else it goes to EG377
 Thresholds: config.json beside this file (SPACE_CLEANUP_CONFIG names another).
 macOS and Linux only. Test: python3 test_cleanup.py
 """
@@ -96,6 +97,37 @@ def memory_pressure(cfg):
     if not (page and held and size):
         return False
     return 100 * int(page.group(1)) * int(held.group(1)) / int(size) > cfg["compressor_percent"]
+
+
+def agent_ports(cfg):
+    """Listening TCP sockets of agent processes."""
+    out = ws.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"])
+    if out is None:
+        raise Wait("lsof failed, so the agent ports are not known")
+    # ps gives the name: on macOS lsof names claude by its version number.
+    procs, found, pid = processes.table(), set(), None
+    for line in out.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n") and procs.get(pid, {}).get("name") in cfg["port_process_names"]:
+            found.add((pid, line))
+    return len(found)
+
+
+def placement(cfg):
+    ps = orca("worktree", "ps", "--limit", "100000")
+    if ps.get("truncated") is not False:
+        raise Wait("Orca cut the list, so the terminal count is not known")
+    terminals = sum(w.get("liveTerminalCount") or 0 for w in ps["worktrees"] if w.get("hostId", "local") == "local")
+    ports, short = agent_ports(cfg), memory_pressure(cfg)
+    terminal_text = f"terminals {terminals}/{cfg['live_terminals_max']}"
+    port_text = f"agent ports {ports}/{cfg['agent_ports_max']}"
+    reasons = [text for hit, text in ((short, "memory pressure is high"),
+                                      (terminals >= cfg["live_terminals_max"], terminal_text),
+                                      (ports >= cfg["agent_ports_max"], port_text)) if hit]
+    counts = f"memory pressure {'high' if short else 'normal'}, {terminal_text}, {port_text}"
+    print(f"EG377: {', '.join(reasons)} ({counts})" if reasons else f"MAC: room ({counts})")
+    return 1 if reasons else 0
 
 
 def precheck(cfg):
@@ -205,15 +237,16 @@ class Run:
 
 
 def main(argv):
-    if argv not in ([], ["--apply"], ["--precheck"]):
+    if argv not in ([], ["--apply"], ["--precheck"], ["--placement"]):
         print(__doc__, file=sys.stderr)
         return 2
     cfg = config()
-    if argv == ["--precheck"]:
+    check = {"--precheck": precheck, "--placement": placement}.get(argv[0]) if argv else None
+    if check:
         try:
-            return precheck(cfg)
-        except Exception as why:  # a broken check must not start a paid run
-            print(f"precheck failed: {why}", file=sys.stderr)
+            return check(cfg)
+        except Exception as why:  # non-zero: no paid run, and no new worker on a machine not measured
+            print(f"{argv[0][2:]} failed: {why}", file=sys.stderr)
             return 2
     work = Run(cfg, argv == ["--apply"])
     with (state_dir(cfg) / "lock").open("w") as lock:

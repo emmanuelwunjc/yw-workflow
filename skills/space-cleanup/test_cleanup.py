@@ -49,6 +49,11 @@ elif name == "ps":
         print(procs.get(args[-1], {}).get("env", ""))
     else:
         os.execv("/bin/ps", ["ps", *args])
+elif name == "lsof" and "-iTCP" in args:
+    if (fix / "lsof_fail").exists():
+        sys.exit(1)
+    for pid, addresses in load("ports.json", {}).items():
+        print("\n".join(["p" + pid] + ["f1\nn" + a for a in addresses]))
 elif name == "lsof":
     p = load("procs.json", {}).get(args[2], {})
     print("p" + args[2] + "\nn" + p.get("cwd", "/nowhere"))
@@ -375,6 +380,50 @@ class ReportAndPrecheck(Base):
         self.run_it("--apply")
         self.assertEqual(len(self.ledger().splitlines()), 1)
         self.assertEqual(len((self.root / "state" / "ledger.1.tsv").read_text().splitlines()), 1)
+
+
+class Placement(Base):
+    """Where the next worker starts."""
+
+    def place(self, terminals=39, ports=39, swap=1, load_hosts=()):
+        rows = [self.ws(self.root / "a", live=terminals - 1), self.ws(self.root / "b", live=1)]
+        rows += [self.ws(self.root / h, live=100, hostId=h) for h in load_hosts]
+        self.put("ws.json", rows)
+        self.put("swap.json", f"total = 100.00M  used = {swap}.00M")
+        self.put("procs.json", {"11": {"ppid": 1, "name": "claude"}, "12": {"ppid": 1, "name": "agy"},
+                                "13": {"ppid": 1, "name": "Google Drive"}})
+        # lsof repeats a socket per file descriptor, and other programs do not count.
+        ours = [f"*:{5000 + i}" for i in range(ports - 1)]
+        self.put("ports.json", {"11": ours + ours[:1], "12": ["*:9000"], "13": ["*:9001", "*:9002"]})
+        return self.run_it("--placement")
+
+    def test_room(self):
+        code, out = self.place(load_hosts=("runtime:eg377",))
+        self.assertEqual(code, 0, out)
+        self.assertIn("terminals 39/40, agent ports 39/40", out)
+
+    def test_each_trigger_alone(self):
+        for kwargs, reason in (({"swap": 80}, "memory pressure"), ({"terminals": 40}, "terminals 40/40"),
+                               ({"ports": 40}, "agent ports 40/40")):
+            code, out = self.place(**kwargs)
+            self.assertEqual(code, 1, out)
+            self.assertTrue(out.startswith("EG377: ") and reason in out.split(" (")[0], out)
+            self.assertEqual(out.split(" (")[0].count(","), 0, out)
+
+    def test_limits_come_from_config(self):
+        self.cfg.update(live_terminals_max=41, agent_ports_max=41)
+        self.assertEqual(self.place(terminals=40, ports=40)[0], 0)
+
+    def test_failed_count_is_not_room(self):
+        (self.fix / "lsof_fail").write_text("")
+        code, out = self.place()
+        self.assertEqual(code, 2, out)
+        (self.fix / "lsof_fail").unlink()
+        self.put("fail.json", ["worktree ps"])
+        self.assertEqual(self.place()[0], 2)
+        self.put("fail.json", [])
+        self.put("truncated.json", True)
+        self.assertEqual(self.place()[0], 2)
 
 
 if __name__ == "__main__":

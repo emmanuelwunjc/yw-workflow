@@ -1,6 +1,6 @@
 ---
 name: space-cleanup
-description: One cleanup for every Orca project and bot on a machine, to keep memory, terminals and ports down. It closes the terminals of finished quiet workspaces, nudges a stuck agent once, stops agent processes that nothing holds, removes old clean worktrees, and reports automations that pile up idle chats. Use when an Orca bot runs a space cleanup, when the machine is slow or swapping, or when the owner asks to "clean up Orca", "free memory" or "close finished terminals".
+description: One cleanup for every Orca project and bot on a machine, to keep memory, terminals and ports down. It closes the terminals of finished quiet workspaces, nudges a stuck agent once, stops agent processes that nothing holds, removes old clean worktrees, and reports automations that pile up idle chats. Use when an Orca bot runs a space cleanup, when the machine is slow or swapping, when a start path must choose between this Mac and EG377 for the next worker, or when the owner asks to "clean up Orca", "free memory" or "close finished terminals".
 ---
 
 # Space cleanup
@@ -36,6 +36,22 @@ Untracked or changed files do not keep a terminal open, because a close deletes 
 "A commit exists only on this machine" means: ahead of the upstream branch. With no upstream, it means not on the default branch. A detached HEAD can also be on any remote branch. A commit that is the head of a merged PR counts as pushed.
 
 A live chat lease is a record in `agent-session-domain.db` (the Orca data folder) with a claim status other than `released`.
+
+## Place the next worker
+
+Run this before each worker start on the Mac.
+
+```bash
+python3 <this folder>/cleanup.py --placement
+```
+
+| Exit | Meaning | Start the next worker |
+|---|---|---|
+| 0 | There is room | On the Mac |
+| 1 | Memory pressure is high, or live terminals reach `live_terminals_max`, or agent ports reach `agent_ports_max` | With `--on EG377` |
+| 2 | A count failed. The reason is on stderr | With `--on EG377` |
+
+It prints the reason and all three readings. It counts only this machine. Memory pressure is the same test as in the precheck (`swap_used_percent`, `compressor_percent`). Agent ports are the listening TCP ports of `port_process_names`. The 1-minute load does not count.
 
 ## Schedule it
 
