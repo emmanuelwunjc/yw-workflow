@@ -222,24 +222,31 @@ with tempfile.TemporaryDirectory() as tmp_str:
     ywm_cli = str(ROOT / "tools" / "yw-models")
     ywm_env = dict(os.environ, HOME=str(tmp))
     # Default claude preset: orchestrator and cli require opus terminal.
-    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --agent claude --model sonnet --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --agent claude --model opus --surface terminal") is None
-    assert call("run_command", CommandLine="orca worktree create --name cli-1 --agent claude --model sonnet --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name cli-1 --agent claude --model opus --surface terminal") is None
+    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent claude --model sonnet --surface terminal")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent claude --model opus --surface terminal") is None
+    assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model sonnet --surface terminal")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal") is None
 
     # Switch to agy-week, tier orchestrator to low, and set subagent to antigravity gemini-4-neon.
     subprocess.run([ywm_cli, "use", "agy-week", "--no-automations"], env=ywm_env, check=True, capture_output=True)
     subprocess.run([ywm_cli, "tier", "orchestrator", "low"], env=ywm_env, check=True, capture_output=True)
     subprocess.run([ywm_cli, "set", "subagent", "antigravity", "gemini-4-neon"], env=ywm_env, check=True, capture_output=True)
 
-    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --agent antigravity --model gemini-4-neon --effort high --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --agent antigravity --model gemini-4-neon --effort low --surface terminal") is None
-    assert call("run_command", CommandLine="orca worktree create --name cli-1 --agent claude --model opus --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name cli-1 --agent antigravity --model gemini-4-neon --effort high --surface terminal") is None
-    assert call("run_command", CommandLine="orca worktree create --name w-1 --agent antigravity --model gemini-4-neon --effort high --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name w-1 --agent antigravity --model gemini-4-hydrogen --effort high --surface terminal") is None
+    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent antigravity --model gemini-4-neon --effort high --surface terminal")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent antigravity --model gemini-4-neon --effort low --surface terminal") is None
+    assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent antigravity --model gemini-4-neon --effort high --surface terminal") is None
+    assert call("run_command", CommandLine="orca worktree create --name w-1 --branch feat/test-worker-role --agent antigravity --model gemini-4-neon --effort high --surface terminal")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name w-1 --branch feat/test-worker-role --agent antigravity --model gemini-4-hydrogen --effort high --surface terminal") is None
     assert call("manage_task", Action="send_input", TaskId="t1", Input="orca orchestration worker-start --spec x")["decision"] == "deny"
-    assert call("send_command_input", Input="orca worktree create --name cli-1 --agent claude --model opus --surface terminal")["decision"] == "deny"
+    assert call("send_command_input", Input="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal")["decision"] == "deny"
+
+    # 3c. Branch-name guard enforced through agy/hook.py.
+    assert call("run_command", CommandLine="git checkout -b eel")["decision"] == "deny"
+    assert call("run_command", CommandLine="git checkout -b fix/2628-missing-data-line") is None
+    assert call("run_command", CommandLine="gh issue develop 2628 --name loop-2646-read")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name eel --json")["decision"] == "deny"
+    assert call("run_command", CommandLine="orca worktree create --name loop-2628-1 --branch fix/2628-missing-data-line --json") is None
 
     # invoke_subagent enforces fork ban and agy_subagent_models (gemini-4-neon -> inherit or pro).
     assert call("invoke_subagent", TypeName="fork", Role="R", Prompt="p")["decision"] == "deny"
@@ -942,7 +949,7 @@ with tempfile.TemporaryDirectory() as cb_str:
     sample_email = "alice" + "@" + "fakecorp.com"
     assert cb_pre("write_file", Path="/workspace/out.txt", Content=f"contact: {sample_email}")["decision"] == "deny"
     assert cb_pre("run_command", CommandLine=f"git commit -m 'contact: {sample_email}'")["decision"] == "deny"
-    assert cb_pre("run_command", CommandLine="orca worktree create --name w1 --agent claude --model sonnet --surface terminal")["decision"] == "deny"
+    assert cb_pre("run_command", CommandLine="orca worktree create --name w1 --branch feat/test-core-bot-branch --agent claude --model sonnet --surface terminal")["decision"] == "deny"
 
     # Runtime ~/.handrail.toml override takes effect under both Python 3.9 and 3.11+.
     cb_hr = cb_home / ".handrail.toml"
@@ -950,7 +957,7 @@ with tempfile.TemporaryDirectory() as cb_str:
         cb_hr.read_text(encoding="utf-8").replace("model_rule = true", "model_rule = false"),
         encoding="utf-8",
     )
-    assert cb_pre("run_command", CommandLine="orca worktree create --name w1 --agent claude --model sonnet --surface terminal") is None
+    assert cb_pre("run_command", CommandLine="orca worktree create --name w1 --branch feat/test-core-bot-branch --agent claude --model sonnet --surface terminal") is None
 
     # When claude_hooks_dir is configured, handrail_config still gates issue-first, ste-guard, english-only.
     fake_cc_hooks = cb_home / "cc_hooks"
