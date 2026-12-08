@@ -12,7 +12,8 @@ hooks/branch_names.json (no copies in code). Checks:
   - orca worktree create (requires --branch matching the branch format)
 
 `repo_exceptions` in the same file lets named repos keep an old form for a time.
-The repo is read from -R, --branch-repo, GH_REPO or the folder's remote URL.
+The repo is read from -R, --branch-repo, GH_REPO or the folder's remote URL. For
+`orca worktree create --repo <name or id>` it is read from `orca repo show`.
 
 Known misses: branches made inside external scripts, git wrappers/aliases,
 or subprocess calls inside python3 -c / ssh. Switch: `[rules] branch_name_guard`.
@@ -102,6 +103,16 @@ def _remote_slug(cwd, remote="origin"):
         return _slug(remote)
     res = _git_out(cwd, "config", "--get", f"remote.{remote}.url")  # raw: no insteadOf rewrite
     return _slug(res.stdout.strip()) if res and res.returncode == 0 else ""
+
+
+def _orca_slug(selector, cwd):
+    """The repo Orca itself would pick for `--repo <selector>`; "" when it cannot say."""
+    try:
+        res = subprocess.run(["orca", "repo", "show", "--repo", selector, "--json"],
+                             capture_output=True, text=True, timeout=5, cwd=cwd if os.path.isdir(cwd) else None)
+        return _slug(json.loads(res.stdout)["result"]["repo"]["gitRemoteIdentity"]["remoteUrl"])
+    except Exception:
+        return ""
 
 
 def _allowed(name, spec, repo):
@@ -578,11 +589,14 @@ def _check_orca(args, cwd, env_vars, spec):
     resolved = _expand(branch, env_vars)
 
     def repo():
-        # `--repo path:<dir>` or no --repo (the folder). Any other selector names a repo not known here.
-        selector = _expand(_flag(rest, "--repo") or "", env_vars)
-        if selector and not selector.startswith("path:"):
+        # Another server or a --project form names a repo that cannot be read here: no exception.
+        if (_flag(rest, "--project", "--project-host-setup", "--pairing-code")
+                or _flag(rest, "--environment") not in (None, "local")):
             return ""
-        return _remote_slug(_resolve_dir(cwd, selector.removeprefix("path:")))
+        selector = _expand(_flag(rest, "--repo") or "", env_vars)
+        if not selector or selector.startswith("path:"):
+            return _remote_slug(_resolve_dir(cwd, selector.removeprefix("path:")))
+        return "" if "$" in selector else _orca_slug(selector, cwd)
 
     if not _allowed(resolved, spec, repo):
         return format_block(f"branch name '{resolved}' does not conform.", spec)

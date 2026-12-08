@@ -342,7 +342,42 @@ with tempfile.TemporaryDirectory() as tmp_str:
     check("gh -R other repo from a twenty clone", "gh issue develop 123 -R emmanuelwunjc/yw-workflow --name ticket-123", True, twenty, home)
     check("gh --branch-repo other repo", f"gh issue develop 123 -R {t} --branch-repo o/other --name ticket-123", True, twenty, home)
     check("orca --repo path: twenty", f"orca worktree create --repo path:{twenty} --branch ticket-123", False, plugin, home)
-    check("orca --repo id: names an unknown repo", "orca worktree create --repo id:abc --branch ticket-123", True, twenty, home)
+    # Orca selectors: the hook asks `orca repo show`. A fake orca answers for two registered repos.
+    fake = tmp / "bin"
+    fake.mkdir()
+    (fake / "orca").write_text(
+        "#!/bin/sh\n"
+        "[ \"$1 $2 $3 $5\" = 'repo show --repo --json' ] || exit 2\n"
+        "case \"$4\" in\n"
+        f"  twenty|name:twenty|id:rid-twenty|rid-twenty) url=https://github.com/{t}.git ;;\n"
+        "  yw-workflow|name:yw-workflow|id:rid-yw) url=https://github.com/emmanuelwunjc/yw-workflow.git ;;\n"
+        "  *) echo '{\"ok\":false,\"error\":{\"code\":\"repo_not_found\"}}'; exit 1 ;;\n"
+        "esac\n"
+        "printf '{\"ok\":true,\"result\":{\"repo\":{\"gitRemoteIdentity\":{\"remoteUrl\":\"%s\"}}}}' \"$url\"\n",
+        encoding="utf-8",
+    )
+    (fake / "orca").chmod(0o755)
+    real_path = os.environ["PATH"]
+    os.environ["PATH"] = f"{fake}{os.pathsep}{real_path}"
+    linked = tmp / "twenty-worktree"
+    git(twenty, "worktree", "add", "-q", "--detach", str(linked))
+    create = "orca worktree create --repo {} --branch ticket-5"
+    for where in (twenty, linked):
+        for sel in ("twenty", "name:twenty", "id:rid-twenty", "rid-twenty"):
+            check(f"{where.name}: --repo {sel}", create.format(sel), False, where, home)
+            check(f"{where.name}: --repo={sel}", f"orca worktree create --repo={sel} --branch ticket-5", False, where, home)
+    for sel in ("yw-workflow", "name:yw-workflow", "id:rid-yw"):
+        check(f"yw-workflow clone: --repo {sel}", create.format(sel), True, plugin, home)
+        check(f"twenty clone, other repo: --repo {sel}", create.format(sel), True, twenty, home)
+    check("the selector decides, not the folder", create.format("twenty"), False, plugin, home)
+    check("unknown selector", create.format("nosuchrepo"), True, twenty, home)
+    check("unresolved variable selector", create.format('"id:$RID"'), True, twenty, home)
+    for flag in ("--project yw-workflow", "--project-host-setup x", "--environment other", "--pairing-code orca://pair?x"):
+        check(f"repo not knowable here: {flag}", f"orca worktree create {flag} --branch ticket-5", True, twenty, home)
+    check("--environment local still resolves", "orca worktree create --environment local --repo twenty --branch ticket-5", False, plugin, home)
+    (fake / "orca").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    check("orca cannot answer: fail closed", create.format("twenty"), True, twenty, home)
+    os.environ["PATH"] = real_path
     for name in ("ticket-", "ticket-abc", "ticket-123b", "ticket-1-2", "xticket-123", "eel"):
         check(f"twenty still blocks {name}", f"git checkout -b {name}", True, twenty, home)
     check("outside any repo", "git checkout -b ticket-123", True, tmp, home)
