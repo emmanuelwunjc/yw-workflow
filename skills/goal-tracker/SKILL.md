@@ -48,9 +48,18 @@ An issue labeled `P3` and another priority too, e.g. `P1`, counts as P3.
 - `--counts` and `--order` leave P3 tickets out.
 
 A row is a table line, a list item, or a line that starts with an issue
-reference. It is cut only when every issue it names is P3. A row that also names
-other work, e.g. `- #12 blocks #5` with a P2 `#5`, is printed and left for a
-hand edit.
+reference. `--apply` cuts only a tracker row: a table line that is not a header,
+or a one-line list item or bare line that starts with the reference, e.g.
+`- [ ] #12 old nit`.
+It cuts one only when every issue it names is P3. Any other row that names P3
+is printed and left for a hand edit: one that also names other work (e.g.
+`- #12 blocks #5` with a P2 `#5`, or a pull request of another repo), one that
+starts with prose (e.g. `- Later: #12`), or one whose text runs over more
+lines. The run exits 1 while such a row is there. Fenced code is not read.
+
+`--sync` and `--migrate` check the tree again after the moves. A ticket can
+bring a P3 sub-issue or row with it. That run exits 1, and the next `--apply`
+run takes it out.
 
 The bodies read are the tracker's and that of every issue under it that has
 sub-issues, at any depth, plus each one titled `Layer: ...` or labeled
@@ -300,8 +309,8 @@ Each `--sync` run puts the whole tracker in order:
 - It moves each issue with one `slice:` label under its layer.
 - It moves an issue with no `slice:` label back under the top issue.
 - It closes each layer whose issues are all closed, and reopens it if not.
-  A layer with no issues closes at once: the script asks whether all its
-  issues are closed, and that is true of an empty layer.
+  A layer with no issues left to count (P3 and exempt ones do not count) keeps
+  its state: no ticket was finished.
 - It leaves any issue with an exempt label or a `slice:` label in another
   tracker's map unmoved and prints a warning naming the issue and the label.
   Sibling tracker maps beside `--config` (and any `--other-config` paths) are
