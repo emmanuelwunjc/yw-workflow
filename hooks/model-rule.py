@@ -85,6 +85,7 @@ PREFIX_ROLES = (
 )
 STARTS = (("orchestration", "worker-start"), ("worktree", "create"), ("agent", "launch"),
           ("automations", "create"), ("automations", "edit"))
+ESCALATE_ENV_RE = re.compile(r"^([^/\s]+/[^/\s]+)#([1-9]\d*)$")
 AUTO_EDIT_BOOL_FLAGS = frozenset({
     "--json", "--once", "--enabled", "--disabled", "--reuse-session", "--fresh-session",
 })
@@ -204,11 +205,8 @@ def segments(words):
     yield current
 
 
-def orca_calls(command, depth=0):
-    """(subcommand pair, argument list) for each orca start the command runs.
-
-    Raises ValueError when the quoting cannot be read.
-    """
+def _orca_calls_ctx(command, depth=0):
+    """(subcommand pair, argument list, YW_ESCALATE value or None) for each orca start."""
     text = command.replace("\\\n", " ")
     # A heredoc body is data, unless a shell reads it.
     text = HEREDOC.sub(lambda m: m.group(0) if reads_shell(m["head"])
@@ -221,14 +219,27 @@ def orca_calls(command, depth=0):
             if os.path.basename(word) == "orca" or ORCA_VAR.match(word):
                 pair = tuple(segment[i + 1:i + 3])
                 if pair in STARTS:
-                    yield pair, segment[i + 3:]
+                    esc_ref = None
+                    for prefix_word in segment[:i]:
+                        if prefix_word.startswith("YW_ESCALATE="):
+                            esc_ref = prefix_word.split("=", 1)[1]
+                    yield pair, segment[i + 3:], esc_ref
         if any(os.path.basename(segment[i]) in SHELLS for i in positions):
             inner += [segment[j + 1] for j in range(len(segment) - 1) if SHELL_C.match(segment[j])]
         if positions and segment[positions[0]] == "eval":
             inner.append(" ".join(segment[positions[0] + 1:]))
     for body in inner:
         if depth < 3 and SUBCOMMAND.search(body):
-            yield from orca_calls(body, depth + 1)
+            yield from _orca_calls_ctx(body, depth + 1)
+
+
+def orca_calls(command, depth=0):
+    """(subcommand pair, argument list) for each orca start the command runs.
+
+    Raises ValueError when the quoting cannot be read.
+    """
+    for pair, call_args, _ in _orca_calls_ctx(command, depth=depth):
+        yield pair, call_args
 
 
 def flags(args):
@@ -341,7 +352,45 @@ def _unique_rendered(specs, formatter):
     return out
 
 
-def problem(pair, args, cwd, effective):
+def _escalation_decision(called, found, keys, esc_ref, effective, require_surface=True):
+    """Return (handled, reason_or_None) when YW_ESCALATE is present on a non-default start."""
+    if esc_ref is None:
+        return False, None
+    if "worker" not in keys:
+        return True, "%s: YW_ESCALATE only applies to worker starts, not %s." % (called, " or ".join(keys))
+    if yw_models.is_failover_active(effective, "worker"):
+        return True, "%s: failover is active on worker, so YW_ESCALATE cannot escalate." % called
+    m = ESCALATE_ENV_RE.match(esc_ref)
+    if not m:
+        return True, "%s: YW_ESCALATE must be <owner/repo>#<pr-number>, got %r." % (called, esc_ref)
+    repo, pr_num = m.group(1), int(m.group(2))
+    esc_specs = []
+    for spec in yw_models.allowed_role_specs(effective, "worker"):
+        esc, changed = yw_models.escalate_spec(effective, spec)
+        if changed and esc not in esc_specs:
+            esc_specs.append(esc)
+    if not esc_specs:
+        return True, "%s: active worker spec has no escalation target in tools/models.json." % called
+    if not any(
+        matches_role(found, spec, require_surface=require_surface) and found.get("--effort", "") == spec["effort"]
+        for spec in esc_specs
+    ):
+        fmt = yw_models.format_flags if require_surface else format_auto_flags
+        return True, "%s: YW_ESCALATE needs %s." % (called, " or ".join(_unique_rendered(esc_specs, fmt)))
+    try:
+        import review_rounds
+        info = review_rounds.resolve_round_count(repo, pr=pr_num)
+    except Exception as exc:
+        detail = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        return True, "%s: YW_ESCALATE could not verify PR #%d rounds in %s (%s)." % (called, pr_num, repo, detail)
+    if info["rounds"] < yw_models.ESCALATE_THRESHOLD:
+        return True, "%s: PR #%d in %s has %d non-PASS review rounds (needs %d) for YW_ESCALATE." % (
+            called, pr_num, repo, info["rounds"], yw_models.ESCALATE_THRESHOLD,
+        )
+    return True, None
+
+
+def problem(pair, args, cwd, effective, escalate_ref=None):
     """The reason to block one orca call, or None."""
     if "--help" in args or "-h" in args:
         return None
@@ -359,6 +408,11 @@ def problem(pair, args, cwd, effective):
             if (remote or spec["surface"] == "chat") and matches_role(found, spec, require_surface=False):
                 return None
         if remote:
+            handled, esc_reason = _escalation_decision(
+                called, found, keys, escalate_ref, effective, require_surface=False
+            )
+            if handled:
+                return esc_reason
             return "%s on a remote server needs %s." % (
                 called, " or ".join(_unique_rendered(allowed, format_auto_flags)))
         chat_specs = [s for s in allowed if s["surface"] == "chat"]
@@ -444,6 +498,11 @@ def problem(pair, args, cwd, effective):
     allowed = [spec for k in keys for spec in yw_models.allowed_role_specs(effective, k)]
     if any(matches_role(found, spec, require_surface=True) for spec in allowed):
         return None
+    handled, esc_reason = _escalation_decision(
+        called, found, keys, escalate_ref, effective, require_surface=True
+    )
+    if handled:
+        return esc_reason
     opts = _unique_rendered(allowed, yw_models.format_flags)
     label = " or ".join(keys)
     return "%s: the %s role needs %s." % (called, label, " or ".join(opts))
@@ -451,13 +510,13 @@ def problem(pair, args, cwd, effective):
 
 def check_bash(command, cwd, effective):
     try:
-        calls = list(orca_calls(command))
+        calls = list(_orca_calls_ctx(command))
     except ValueError:
         if SUBCOMMAND.search(command):
             return ["the model rule hook cannot read the quoting of this orca command: "
                     "simplify it, e.g. put long text in a file."]
         return []
-    return [p for p in (problem(pair, args, cwd, effective) for pair, args in calls) if p]
+    return [p for p in (problem(pair, args, cwd, effective, escalate_ref=esc) for pair, args, esc in calls) if p]
 
 
 def extract_call(payload, agy_mode=False):
