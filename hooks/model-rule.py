@@ -341,7 +341,87 @@ def _unique_rendered(specs, formatter):
     return out
 
 
-def problem(pair, args, cwd, effective):
+def _parse_pos_int(raw):
+    if not raw or not str(raw).isdigit():
+        return None
+    val = int(raw)
+    return val if val > 0 else None
+
+
+def _extract_target_num(found, pattern, fields=("--name", "--worktree", "--branch")):
+    for key in fields:
+        val = found.get(key) or ""
+        if not val:
+            continue
+        tail = re.split(r"[/:]", val.rstrip("/"))[-1] if key != "--branch" else val
+        m = re.search(pattern, tail)
+        if m:
+            num = _parse_pos_int(m.group(1))
+            if num is not None:
+                return num
+    return None
+
+
+def _git_origin_repo(cwd):
+    try:
+        out = subprocess.run(
+            ["git", "-C", cwd, "remote", "get-url", "origin"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:
+        return None
+    if out.returncode != 0:
+        return None
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", out.stdout.strip())
+    return m.group(1) if m else None
+
+
+def _allow_escalated_worker(found, keys, cwd, effective, home=None, require_surface=True):
+    """Allow an escalated worker start only when failover is inactive and 4+ rounds are proven."""
+    if "worker" not in keys:
+        return False
+    if yw_models.is_failover_active(effective, "worker"):
+        return False
+    esc_specs = []
+    for spec in yw_models.allowed_role_specs(effective, "worker"):
+        esc, changed = yw_models.escalate_spec(effective, spec)
+        if changed and esc not in esc_specs:
+            esc_specs.append(esc)
+    if not any(matches_role(found, spec, require_surface=require_surface) for spec in esc_specs):
+        return False
+    pr_flag = _parse_pos_int(found.get("--pr"))
+    pr_num = pr_flag if pr_flag is not None else _extract_target_num(found, r"\bpr-?(\d+)\b", ("--name", "--worktree"))
+    ticket_num = (
+        _parse_pos_int(found.get("--issue"))
+        or _parse_pos_int(found.get("--item"))
+        or _extract_target_num(found, r"\bloop-(\d+)-", ("--name", "--worktree"))
+        or _extract_target_num(found, r"^(?:feat|fix|docs|chore|refactor|test|perf)/(\d+)-", ("--branch",))
+    )
+    if yw_models.consume_escalation_proof(
+        found.get("--agent", ""),
+        found.get("--model", ""),
+        effort=found.get("--effort", ""),
+        surface=found.get("--surface", ""),
+        pr=pr_num,
+        ticket=ticket_num,
+        home=home,
+        require_surface=require_surface,
+    ):
+        return True
+    if pr_flag is not None:
+        raw_repo = found.get("--repo", "")
+        repo = raw_repo if ("/" in raw_repo and not raw_repo.startswith(("id:", "name:", "path:"))) else _git_origin_repo(cwd)
+        if repo:
+            try:
+                import review_rounds
+                info = review_rounds.resolve_round_count(repo, pr=pr_flag)
+                return info["rounds"] >= yw_models.ESCALATE_THRESHOLD
+            except Exception:
+                return False
+    return False
+
+
+def problem(pair, args, cwd, effective, home=None):
     """The reason to block one orca call, or None."""
     if "--help" in args or "-h" in args:
         return None
@@ -358,6 +438,8 @@ def problem(pair, args, cwd, effective):
         for spec in allowed:
             if (remote or spec["surface"] == "chat") and matches_role(found, spec, require_surface=False):
                 return None
+        if remote and _allow_escalated_worker(found, keys, cwd, effective, home=home, require_surface=False):
+            return None
         if remote:
             return "%s on a remote server needs %s." % (
                 called, " or ".join(_unique_rendered(allowed, format_auto_flags)))
@@ -444,12 +526,14 @@ def problem(pair, args, cwd, effective):
     allowed = [spec for k in keys for spec in yw_models.allowed_role_specs(effective, k)]
     if any(matches_role(found, spec, require_surface=True) for spec in allowed):
         return None
+    if _allow_escalated_worker(found, keys, cwd, effective, home=home, require_surface=True):
+        return None
     opts = _unique_rendered(allowed, yw_models.format_flags)
     label = " or ".join(keys)
     return "%s: the %s role needs %s." % (called, label, " or ".join(opts))
 
 
-def check_bash(command, cwd, effective):
+def check_bash(command, cwd, effective, home=None):
     try:
         calls = list(orca_calls(command))
     except ValueError:
@@ -457,7 +541,7 @@ def check_bash(command, cwd, effective):
             return ["the model rule hook cannot read the quoting of this orca command: "
                     "simplify it, e.g. put long text in a file."]
         return []
-    return [p for p in (problem(pair, args, cwd, effective) for pair, args in calls) if p]
+    return [p for p in (problem(pair, args, cwd, effective, home=home) for pair, args in calls) if p]
 
 
 def extract_call(payload, agy_mode=False):
@@ -523,14 +607,15 @@ def evaluate(payload, home=None, effective=None, on=None, agy_mode=False):
         return {"decision": "allow"}
     if kind == "shell" and "orca" not in data and "ORCA_CLI_COMMAND" not in data:
         return {"decision": "allow"}  # the config costs a git call, so skip it when it cannot matter
+    base = Path(home) if home is not None else Path.home()
     if on is None or effective is None:
-        loaded_on, loaded_eff = settings(home=home)
+        loaded_on, loaded_eff = settings(home=base)
         on = loaded_on if on is None else on
         effective = loaded_eff if effective is None else effective
     if not on:
         return {"decision": "allow"}
     if kind == "shell":
-        found = check_bash(data, cwd, effective)
+        found = check_bash(data, cwd, effective, home=base)
         if found:
             return {"decision": "deny", "reason": "Blocked by the model rule: " + " ".join(found)}
         return {"decision": "allow"}
