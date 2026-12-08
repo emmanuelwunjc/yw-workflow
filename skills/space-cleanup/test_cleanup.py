@@ -368,7 +368,7 @@ class ReportAndPrecheck(Base):
         (self.root / "state").mkdir(exist_ok=True)
         (self.root / "state" / "last_apply").write_text(str(time.time()))
         self.assertEqual(self.run_it("--precheck"), (1, ""), "inside the gap")
-        self.put("swap.json", "total = 100.00M  used = 80.00M")
+        self.put("swap.json", "total = 100.00M  used = 91.00M")
         self.assertEqual(self.run_it("--precheck")[0], 0, "memory pressure opens the gate")
         self.put("swap.json", "total = 100.00M  used = 1.00M")
         (self.root / "state" / "last_apply").write_text(str(time.time() - 3700))
@@ -385,7 +385,7 @@ class ReportAndPrecheck(Base):
 class Placement(Base):
     """Where the next worker starts."""
 
-    def place(self, terminals=39, ports=39, swap=1, load_hosts=()):
+    def place(self, terminals=39, ports=39, swap=1, load_hosts=(), run=None):
         rows = [self.ws(self.root / "a", live=terminals - 1), self.ws(self.root / "b", live=1)]
         rows += [self.ws(self.root / h, live=100, hostId=h) for h in load_hosts]
         self.put("ws.json", rows)
@@ -395,15 +395,15 @@ class Placement(Base):
         # lsof repeats a socket per file descriptor, and other programs do not count.
         ours = [f"*:{5000 + i}" for i in range(ports - 1)]
         self.put("ports.json", {"11": ours + ours[:1], "12": ["*:9000"], "13": ["*:9001", "*:9002"]})
-        return self.run_it("--placement")
+        return (run or self.run_it)("--placement")
 
     def test_room(self):
-        code, out = self.place(load_hosts=("runtime:eg377",))
+        code, out = self.place(swap=90, load_hosts=("runtime:eg377",))
         self.assertEqual(code, 0, out)
         self.assertIn("terminals 39/40, agent ports 39/40", out)
 
     def test_each_trigger_alone(self):
-        for kwargs, reason in (({"swap": 80}, "memory pressure"), ({"terminals": 40}, "terminals 40/40"),
+        for kwargs, reason in (({"swap": 91}, "memory pressure"), ({"terminals": 40}, "terminals 40/40"),
                                ({"ports": 40}, "agent ports 40/40")):
             code, out = self.place(**kwargs)
             self.assertEqual(code, 1, out)
@@ -424,6 +424,61 @@ class Placement(Base):
         self.put("fail.json", [])
         self.put("truncated.json", True)
         self.assertEqual(self.place()[0], 2)
+
+
+class Start(Placement):
+    """start_worker.py: EG377 when the Mac is full, and the Mac when EG377 does not work."""
+
+    test_room = test_each_trigger_alone = test_limits_come_from_config = test_failed_count_is_not_room = None
+
+    def command(self, where, then=""):
+        mark = str(self.root / "started")
+        code = f"import sys; open({mark!r}, 'a').write({where!r} + ' '); {then}"
+        return [sys.executable, "-c", code] + (["--on", "EG377"] if where == "eg377" else [])
+
+    def start(self, eg377=None, **mac):
+        (self.root / "started").unlink(missing_ok=True)
+
+        def run(*_):
+            (self.root / "config.json").write_text(json.dumps(self.cfg))
+            argv = ["--eg377", *(eg377 or self.command("eg377")), "--mac", *self.command("mac")]
+            out = subprocess.run([sys.executable, str(HERE / "start_worker.py"), *argv],
+                                 env={**self.env, "HOME": str(self.root)}, capture_output=True, text=True, timeout=60)
+            return out.returncode, out.stdout + out.stderr
+
+        code, out = self.place(run=run, **mac)
+        started = self.root / "started"
+        return code, started.read_text().split() if started.exists() else [], out
+
+    def test_room_starts_on_the_mac(self):
+        self.assertEqual(self.start()[:2], (0, ["mac"]))
+        self.assertEqual(self.ledger(), "")
+
+    def test_full_mac_starts_on_eg377(self):
+        self.assertEqual(self.start(terminals=40)[:2], (0, ["eg377"]))
+
+    def test_any_eg377_failure_starts_on_the_mac(self):
+        self.cfg["eg377_start_timeout_seconds"] = 2
+        for eg377 in (self.command("eg377", "sys.exit(1)"), self.command("eg377", "import time; time.sleep(30)"),
+                      [str(self.root / "no-such-command"), "--on", "EG377"]):
+            code, started, out = self.start(eg377, terminals=40)
+            self.assertEqual((code, started[-1:]), (0, ["mac"]), out)
+            self.assertIn("EG377 start failed", out)
+        self.assertEqual(self.ledger().count("\tstart\tEG377\tfailed\t"), 3)
+
+    def test_unmeasured_mac_tries_eg377_then_the_mac(self):
+        (self.fix / "lsof_fail").write_text("")
+        self.assertEqual(self.start()[1], ["eg377"])
+        self.assertEqual(self.start(self.command("eg377", "sys.exit(1)"))[1], ["eg377", "mac"])
+
+    def test_model_rule_still_applies(self):
+        bad = ["orca", "orchestration", "worker-start", "--on", "EG377", "--agent", "nobody", "--spec", "x"]
+        code, started, out = self.start(bad, terminals=40)
+        self.assertEqual((code, started, self.calls("orchestration")), (2, [], []), out)
+        self.assertIn("model rule", out)
+
+    def test_eg377_command_must_name_a_server(self):
+        self.assertEqual(self.start(["true"])[:2], (2, []))
 
 
 if __name__ == "__main__":

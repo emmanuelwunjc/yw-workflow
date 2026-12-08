@@ -39,17 +39,31 @@ A live chat lease is a record in `agent-session-domain.db` (the Orca data folder
 
 ## Place the next worker
 
-Run this before each worker start on the Mac.
+Start each worker through the helper. It runs the check and then one of your two commands.
+
+```bash
+python3 <this folder>/start_worker.py \
+  --eg377 <your start command with --on EG377> \
+  --mac <your start command for this Mac>
+```
+
+When EG377 is offline, or its start fails or takes more than `eg377_start_timeout_seconds`, the helper starts the worker on the Mac at once, logs a line and never waits for EG377.
+
+The check can take up to 2 minutes when `lsof` is slow.
+
+The model rule applies to both commands. A refused command starts nothing (exit 2).
+
+To run the check alone:
 
 ```bash
 python3 <this folder>/cleanup.py --placement
 ```
 
-| Exit | Meaning | Start the next worker |
+| Exit | Meaning | The helper starts the worker |
 |---|---|---|
 | 0 | There is room | On the Mac |
-| 1 | Memory pressure is high, or live terminals reach `live_terminals_max`, or agent ports reach `agent_ports_max` | With `--on EG377` |
-| 2 | A count failed. The reason is on stderr | With `--on EG377` |
+| 1 | Memory pressure is high, or live terminals reach `live_terminals_max`, or agent ports reach `agent_ports_max` | On EG377, else on the Mac |
+| 2 | A count failed. The reason is on stderr | On EG377, else on the Mac |
 
 It prints the reason and all three readings. It counts only this machine. Memory pressure is the same test as in the precheck (`swap_used_percent`, `compressor_percent`). Agent ports are the listening TCP ports of `port_process_names`. The 1-minute load does not count.
 
