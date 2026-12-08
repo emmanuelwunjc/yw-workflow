@@ -180,10 +180,11 @@ In Orca, the coordinator starts the reviewer as an Orca worker.
 
 - **Role:** the worker's spec starts with the role, e.g. "Review: PR 12",
   then holds the prompt skeleton below, filled in.
-- **Worktree:** start the worker in a new worktree, e.g.
-  `orca worktree create --name <name> --no-parent --agent claude --model sonnet --surface terminal --json`,
+- **Worktree:** start the worker in a new worktree with a conforming `--branch`,
+  e.g. `orca worktree create --name <name> --branch chore/12-review-pr-worktree --no-parent --agent claude --model sonnet --surface terminal --json`,
   then `orca orchestration worker-start --terminal <term_ handle>` plus the
-  spec. Never the author's tree.
+  spec. Never the author's tree. The reviewer keeps a detached HEAD at the
+  commit under review (`git switch --detach <commit>`).
 - **Model:** a reviewer is a worker, so its terminal names `--model sonnet`
   (owner, 2026-12-02).
 - **Report:** the reviewer writes its verdict, in the shape under "Closing

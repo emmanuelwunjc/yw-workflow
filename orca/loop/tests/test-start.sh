@@ -9,7 +9,12 @@ mkdir "$T/bin"
 # waits a moment (both racers pass the re-reads first) and counts each start.
 cat > "$T/bin/gh" <<'GH'
 #!/bin/bash
-cat "$T/comments" 2>/dev/null; exit 0
+case " $* " in
+  *" --json labels,title "*)
+    if [ -f "$T/issue-json" ]; then cat "$T/issue-json"; else echo '{"labels":[{"name":"type:bug"}],"title":"Missing data line"}'; fi ;;
+  *) cat "$T/comments" 2>/dev/null ;;
+esac
+exit 0
 GH
 cat > "$T/bin/orca" <<'ORCA'
 #!/bin/bash
@@ -369,4 +374,32 @@ rm -f "$T/create-warn"
 rm "$BOT_HOME/rules-alpha.txt"
 rm -f "$T/start-args"; bash "$HERE/start.sh" --project alpha - "$T/spec" >/dev/null 2>&1
 check "a missing worker_rules file: exit 2, no start" "$?:$([ -f "$T/start-args" ] && echo started || echo none)" "2:none"
+
+# Branch derivation helper (branch_name.py) and --branch passed to orca worktree create:
+check "branch_name: type:bug -> fix" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "Missing data line" --labels "type:bug")" "fix/42-missing-data-line"
+check "branch_name: type:feature -> feat" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "Add generic count tool" --labels "type:feature,P1")" "feat/42-add-generic-count-tool"
+check "branch_name: type:docs -> docs" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "Update hook guide docs" --labels "type:docs")" "docs/42-update-hook-guide-docs"
+check "branch_name: type:nit -> chore" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "Clean up old test" --labels "type:nit")" "chore/42-clean-up-old-test"
+check "branch_name: type:planning -> docs" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "Plan new rollout steps" --labels "type:planning")" "docs/42-plan-new-rollout-steps"
+check "branch_name: missing type label defaults to feat" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "Handle edge case here" --labels "P1")" "feat/42-handle-edge-case-here"
+check "branch_name: short title padded to 3 words" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "Fix typo" --labels "type:bug")" "fix/42-fix-typo-work"
+check "branch_name: 8 words trimmed to 6" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "one two three four five six seven eight" --labels "type:feature")" "feat/42-one-two-three-four-five-six"
+check "branch_name: long 6 words trimmed to <= 50 chars" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "aaaaaaaa bbbbbbbb cccccccc dddddddd eeeeeee fffffff" --labels "type:feature")" "feat/42-aaaaaaaa-bbbbbbbb-cccccccc-dddddddd-eeeeeee"
+check "branch_name: leading digits get letter word" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "2026 audit check" --labels "type:nit")" "chore/42-task-2026-audit-check"
+check "branch_name: non-ASCII normalized to ASCII" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "Fix café résumé parsing" --labels "type:bug")" "fix/42-fix-cafe-resume-parsing"
+check "branch_name: empty title padded to 3 words" "$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "" --labels "type:nit")" "chore/42-work-item-task"
+long_slug=$(python3 -I "$HERE/branch_name.py" --ticket 42 --title "implement supercalifragilisticexpialidocious internationalization troubleshooting" --labels "type:feature")
+check "branch_name: ultra-long 3 words <= 50 char slug" "$(python3 -c 'import sys; b=sys.argv[1]; s=b.split("/",1)[1].split("-",1)[1]; print(len(s)<=50 and len(s.split("-"))==3)' "$long_slug")" "True"
+
+# start.sh passes --branch <derived> while keeping --name loop-... for the folder:
+echo "Alpha rule: read ALPHA.md first." > "$BOT_HOME/rules-alpha.txt"
+echo '{"labels":[{"name":"type:feature"}],"title":"Enforce branch naming rules via guard"}' > "$T/issue-json"
+rm -rf "$T/create-args" "$T/locks"
+START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 652 652 >/dev/null 2>>"$T/err"
+check "start.sh ticket: passes derived --branch" "$(grep -A1 -x -- --branch "$T/create-args" | tail -1)" "feat/652-enforce-branch-naming-rules-via-guard"
+check "start.sh ticket: keeps loop-652-* --name" "$(grep -A1 -x -- --name "$T/create-args" | tail -1 | grep -c '^loop-652-')" 1
+rm -rf "$T/create-args" "$T/locks"
+START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-701 >/dev/null 2>>"$T/err"
+check "start.sh pr-<n>: passes conforming --branch" "$(grep -A1 -x -- --branch "$T/create-args" | tail -1)" "chore/701-review-pull-request"
+check "start.sh pr-<n>: keeps loop-pr701-* --name" "$(grep -A1 -x -- --name "$T/create-args" | tail -1 | grep -c '^loop-pr701-')" 1
 [ $fail = 0 ] || cat "$T/err"; exit $fail

@@ -82,6 +82,7 @@ plugin path only.
 | | | |
 |---|---|---|
 | **git-safety-guard.sh** | PreToolUse, `git *` | Blocks commits straight to `main`, hook bypasses, and force-pushes to trunk, and warns on tree moves in a dirty working tree. |
+| **branch-name-guard.py** | PreToolUse | Blocks non-conforming branch names in `git checkout -b`/`-B`/`--orphan`, `git switch -c`/`-C`/`--create`/`--force-create`/`--orphan`, `git branch` create/move/copy, `git worktree add -b`/`-B`/`--orphan`, `git push` of a new branch with no upstream on the remote (existing remote branches stay allowed), `gh issue develop`, and `orca worktree create` without a conforming `--branch`. Pattern and exceptions live solely in `hooks/branch_names.json` (`<type>/<ticket>-<slug>` or `<type>/<slug>`, 3-6 word lowercase kebab-case slug up to 50 chars; exceptions: `main`, `master`, `docs/handoff-*`, `archive/*`, `dependabot/*`, `release-please--*`, `release-please/*`, `gh-readonly-queue/*`). Known misses: branches created by external scripts, git aliases or wrappers (`wt`, `lazygit`), or subprocess calls inside `python3 -c` / `ssh`. Switch: `[rules] branch_name_guard`. |
 | **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` on a 25+ line PR with no review, looked up in the repo the command targets (`cd`, `-R`, a PR URL, `GH_REPO`) rather than the folder the session started in. A merge it finds and cannot tie to a literal PR and repo is blocked with a request for `-R owner/repo`. It reads the merge from the command text, so a command that only mentions one with a number is judged as a merge, and a merge with no number is invisible to it (#17). Override: `export SKIP_REVIEW_GATE=1;` in front of the command, announced on stderr when honored. |
 | **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs and the triage skill's AI disclaimer out of anything people read, commit messages included. Also blocks a co-author trailer at an anthropic.com address. A co-author trailer that names a person passes. It also reads the message file of a git or gh command. The file must be named after its own flag (`-F path`, `--file`, `--body-file`, `--notes-file`, or `flag=path`). The hook must also find it. It reads the file as it is before the command runs, even when the same command writes or changes it. This is a best-effort check. CI also scans some published text: see [CI guards](#ci-guards) below. |
 | **zsh-trap-guard.py** | PreToolUse | The Bash tool runs commands under zsh. Blocks an unbraced `$name:` before a letter zsh reads as a modifier (`$s:refs` applies `:r`, so write `${s}:refs`), and `for v in $VAR`, which zsh does not split into words. Ignores single-quoted text and quoted heredocs. Switch: `[rules] zsh_traps`. |
@@ -235,9 +236,9 @@ branch-protection decision, and it belongs with the people who own the branch.
 **Read this first: in Claude Code, `claude-md-guard.py`, `no-ai-attribution.py`,
 `handoff-freshness.py`, `context-handoff.py`, `bot-handover.py`, `bot-delegation-guard.py`,
 `zsh-trap-guard.py`, `slack-language.py`, `model-rule.py`, `pii-env-guard.py`,
-and `no-email-send.py` consult `.handrail.toml` directly; under `agy/hook.py`,
+`branch-name-guard.py`, and `no-email-send.py` consult `.handrail.toml` directly; under `agy/hook.py`,
 all global pre, stop, and session-start guards (`em_dash`, `negation`,
-`ask_user_question`, `git_safety`, `require_review`, `ai_attribution`,
+`ask_user_question`, `git_safety`, `branch_name_guard`, `require_review`, `ai_attribution`,
 `handoff_freshness`, `handoff_shape`, `issue_first_guard`, `ste_guard`, `english_only`,
 `no_email_send`, `zsh_traps`, `slack_language`, `pii_env_guard`,
 `context_handoff`, `bot_handover`, `bot_delegation_guard`, `model_rule`) honor
@@ -249,7 +250,7 @@ separately alongside `[handoff] path` and `stray_allowlist`,
 `context-handoff.py` reads its switch and its `[context_handoff]` values,
 `bot-handover.py` reads its switch, its `[bot_handover]` values and
 the `[context_handoff]` values that set its limit,
-`zsh-trap-guard.py` reads only its switch, `slack-language.py` reads its
+`zsh-trap-guard.py` and `branch-name-guard.py` read only their switches, `slack-language.py` reads its
 switch and its `[slack_language]` values, and `pii-env-guard.py` reads its
 switch, `policy_doc`, and `[pii_env_guard] allow_patterns`.
 The other value keys below are parsed and are not yet read by any guard, so

@@ -82,7 +82,8 @@ whole briefing. Nobody writes you a separate prompt. Do these in order.
    it, tell the owner why, and stop. Else take the first two to four the
    check prints. It prints none: tell the owner, and stop. Take each
    ticket with a branch linked to it, in its own worktree (`git-worktrees`):
-   `gh issue develop <N> --name <type>/<N>-<short> --base <trunk> --checkout --worktree .worktrees/<NN>-<short>`
+   `gh issue develop <N> --name <type>/<N>-<slug> --base <trunk> --checkout --worktree .worktrees/<NN>-<slug>`
+   (`<slug>` is 3 to 6 lowercase words, max 50 chars, or derive with `orca/loop/branch_name.py`).
    The linked branch marks the ticket taken. If gh refuses, change
    nothing, stop, and tell the owner. Then run `gh issue develop --list <N>`.
    It lists a branch other than yours: another session took the ticket at
@@ -121,7 +122,9 @@ within hours. Derive them with `gh issue list` and the scripts in the repo.
   started hold no uncommitted work.** That is each Agent-tool worktree it dispatched
   and each worktree it made. For each one with uncommitted work, message its
   agent to commit it as WIP on its own branch. On a detached HEAD, that
-  means `git switch -c wip/<folder>` first, with the worktree's folder name.
+  means `git switch -c chore/wip-<folder>-save` first, using a conforming
+  3-to-6-word lowercase kebab-case slug (branch names in `## Start here` and
+  across the repo follow `hooks/branch_names.json`).
   If no agent can take the message, commit it yourself the same way. Name
   the branch, with `git log -1 <branch>` as its recount command. Put the
   name in a comment on the ticket the work is for. Else put it in the open

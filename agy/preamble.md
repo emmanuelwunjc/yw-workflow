@@ -12,7 +12,7 @@ the yw-workflow repo.
   startup context, read the `CLAUDE.md` at the repo root and follow it. It wins
   over these rules on conflict.
 - Active guards in `agy` through `yw-harness`: `english-only`,
-  `no-ai-attribution`, `git-safety-guard`, `no-email-send`,
+  `no-ai-attribution`, `git-safety-guard`, `branch-name-guard`, `no-email-send`,
   `require-code-review`, `slack-language`, `github-pause`, `zsh-trap-guard`,
   `model-rule` and `pii-env-guard` when present, repo `.claude/settings.json`
   hooks, `context-handoff`, `bot-handover`, `bot-delegation-guard`, and Stop guards (`claude-md-guard`,

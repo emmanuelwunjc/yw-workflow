@@ -155,7 +155,14 @@ while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done < <(python3 
 [ ${#ROLE_FLAGS[@]} -gt 0 ] || fail "empty model flags for $ROLE"
 read -r b_agent b_model b_effort b_label < <(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); s = d["spec"]; print(s["agent"], s["model"], s["effort"] or "-", d.get("label") or "")' "$flags_json")
 [ "$ROLE" = worker ] && SPEC="$SPEC"$'\n\n'"Builder: $b_agent / $b_model / $b_effort"
-cr=$(orca worktree create --repo "$REPO" --name "loop-${tag:+$tag-}$(date +%s)-$$" --no-parent \
+if [ -n "${TK:-}" ]; then
+  branch=$(python3 -I "$LOOP/branch_name.py" --repo "$R" --ticket "$TK") || fail "could not derive branch name for #$TK"
+elif [ -n "${PRN:-}" ]; then
+  branch="chore/${PRN}-review-pull-request"
+else
+  branch="chore/loop-worker-task-branch"
+fi
+cr=$(orca worktree create --repo "$REPO" --name "loop-${tag:+$tag-}$(date +%s)-$$" --branch "$branch" --no-parent \
   "${ROLE_FLAGS[@]}" --json) || fail "worktree create failed, no worker started: $cr"
 read -r term wpath wbranch < <(python3 -c '
 import sys, json

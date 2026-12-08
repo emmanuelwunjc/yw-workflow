@@ -77,8 +77,9 @@ gets built and never recorded, and then quietly cancelled by a later one.
 
 ## 2. Branch
 
-Short-lived branch off trunk, `type/short-description`. Never commit to
-`main`/`master`, even solo, even for one line.
+Short-lived branch off trunk, `<type>/<ticket>-<slug>` or `<type>/<slug>`
+(3 to 6 lowercase kebab-case words, max 50 chars, per `hooks/branch_names.json`).
+Never commit to `main`/`master`, even solo, even for one line.
 
 When the branch starts, read the open housekeeping tickets (step 7), even if this
 ticket is older than they are. A repo with no GitHub tracker reads its own
@@ -112,8 +113,9 @@ description (e.g.
 
 **End the brief with the commit line.** Every builder, fixer or documenter brief ends
 with "commit your work on your own branch before you return (on a detached
-HEAD, `git switch -c wip/<folder>` first), as a WIP commit if it is
-unfinished, and report the branch and SHA". `/yw-workflow:git-worktrees` says why.
+HEAD, `git switch -c chore/wip-<folder>-save` first, 3 to 6 lowercase words),
+as a WIP commit if it is unfinished, and report the branch and SHA".
+`/yw-workflow:git-worktrees` says why.
 
 **UI or on-screen copy: get the owner's calls before you build.** An owner's
 call is one of three things: a claim the sources do not settle, a design or

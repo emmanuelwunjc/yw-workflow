@@ -15,7 +15,8 @@ whole briefing. Nobody writes you a separate prompt. Do these in order.
    it, tell the owner why, and stop. Else take the first two to four the
    check prints. It prints none: tell the owner, and stop. Take each
    ticket with a branch linked to it, in its own worktree (`git-worktrees`):
-   `gh issue develop <N> --name <type>/<N>-<short> --base <trunk> --checkout --worktree .worktrees/<NN>-<short>`
+   `gh issue develop <N> --name <type>/<N>-<slug> --base <trunk> --checkout --worktree .worktrees/<NN>-<slug>`
+   (`<slug>` is 3 to 6 lowercase words, max 50 chars, or derive with `orca/loop/branch_name.py`).
    The linked branch marks the ticket taken. If gh refuses, change
    nothing, stop, and tell the owner. Then run `gh issue develop --list <N>`.
    It lists a branch other than yours: another session took the ticket at

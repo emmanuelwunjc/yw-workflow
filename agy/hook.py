@@ -362,6 +362,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
                 if _rule_enabled(hc, policy, "git_safety", True):
                     guards.append(hooks_dir / "git-safety-guard.sh")
                 for opt, rule_key, default_on in (
+                    ("branch-name-guard.py", "branch_name_guard", True),
                     ("require-code-review.py", "require_review", True),
                     ("slack-language.py", "slack_language", False),
                     ("zsh-trap-guard.py", "zsh_traps", True),
