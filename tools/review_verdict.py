@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Say whether a PR may merge: its newest verdict is PASS, for the change at the head.
 
-Usage: python3 tools/review_verdict.py <pr> -R <owner/repo> [--head <sha>]
+Usage: python3 tools/review_verdict.py <pr> -R <owner/repo> [--head <sha> [--passed <sha>]]
 Exit 0 and print the reviewed commit when the PR may merge. Exit 1 and print
 the reason when it may not. Exit 2 on bad arguments. Issue #344.
 With --head, the check also refuses when the PR head is not <sha>. The merge
 step passes the head it will merge, so the check and the merge see one commit.
+With --passed, a head whose change equals the change at that commit also passes,
+with no verdict read. Else the verdict rules below apply (#628).
 
 A verdict is a COMMENTED review whose body's first line is `PASS`, `BLOCK <n>`
 or `REVIEW <n>`. Only an exact `PASS` posted by REVIEWER_LOGIN (the owner's
@@ -77,7 +79,19 @@ def change(repo, base, sha):
     return out
 
 
-def check(repo, pr, want_head=None):
+def same_change(repo, pr, head, passed):
+    pull = api("repos/%s/pulls/%s" % (repo, pr))
+    base = pull["base"]["ref"]
+    try:
+        return pull["head"]["sha"] == head and change(repo, base, passed) == change(repo, base, head)
+    except Refuse as e:  # no comparison: only a PASS can let the head through
+        print(e, file=sys.stderr)
+        return False
+
+
+def check(repo, pr, want_head=None, passed=None):
+    if passed is not None and same_change(repo, pr, want_head, passed):
+        return passed
     reviews = [r for page in api("repos/%s/pulls/%s/reviews" % (repo, pr), paginate=True)
                for r in page]
     v = newest_verdict(reviews)
@@ -97,11 +111,13 @@ def check(repo, pr, want_head=None):
 
 
 def main(argv):
-    if len(argv) not in (3, 5) or argv[1] != "-R" or (len(argv) == 5 and (argv[3] != "--head" or not argv[4])):
-        sys.stderr.write("usage: review_verdict.py <pr> -R <owner/repo> [--head <sha>]\n")
+    flags = argv[3::2]
+    if (len(argv) not in (3, 5, 7) or argv[1] != "-R" or flags != ["--head", "--passed"][:len(flags)]
+            or not all(argv[4::2])):
+        sys.stderr.write("usage: review_verdict.py <pr> -R <owner/repo> [--head <sha> [--passed <sha>]]\n")
         return 2
     try:
-        print(check(argv[2], argv[0], argv[4] if len(argv) == 5 else None))
+        print(check(argv[2], argv[0], *argv[4::2]))
     except Refuse as e:
         print("not mergeable: %s" % e)
         return 1

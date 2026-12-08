@@ -68,7 +68,7 @@ Worker and reviewer specs:
 
 - [`loop/worker-rules.txt`](loop/worker-rules.txt): the standing rules for every worker.
 - [`loop/review-spec.sh`](loop/review-spec.sh): writes the reviewer spec for a PR, from [`loop/reviewer-adversarial.txt`](loop/reviewer-adversarial.txt). One adversarial reviewer per round (owner decision 2026-11-25).
-- [`loop/merge.sh`](loop/merge.sh): merges a PR after an independent pass. With `review_check` on, it merges only on a Reviewer bot PASS that `tools/review_verdict.py` finds for the change at the head.
+- [`loop/merge.sh`](loop/merge.sh): merges a PR after an independent pass. With `review_check` on, it merges only on a Reviewer bot PASS that `tools/review_verdict.py` finds for the change at the head. With it off, a head that moved after the merge started needs the same change or that PASS.
 
 Cleanup:
 
