@@ -1,7 +1,8 @@
 # Keeps a goal tracker in layers, one per slice: label. Optional: without it,
-# run `python3 tools/tracker_sync.py --sync` by hand.
+# run `python3 tools/tracker_sync.py --sync --apply` by hand.
 # Copy it to .github/workflows/tracker.yml. Ask the owner first: it spends
 # Actions minutes on each of the five issue events below.
+# --apply unlinks P3 work from the tracker tree: a tracker never holds P3.
 # The logic: tools/tracker_sync.py. Its cases stay in skills/goal-tracker/ of
 # yw-workflow. The label -> layer map: .github/tracker-layers.yml.
 name: tracker
@@ -33,4 +34,4 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/tracker_sync.py --sync
+        run: python3 tools/tracker_sync.py --sync --apply

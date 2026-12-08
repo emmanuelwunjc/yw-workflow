@@ -16,6 +16,9 @@ events: opened, labeled, unlabeled, closed and reopened. Each run:
   - moves an issue with no slice: label out of its layer, back under the tracker,
   - skips an issue with two or more slice: labels, with a warning line,
   - closes each layer whose issues are all closed, and reopens it if not.
+  - never adds a P3 issue under the tracker (tracker_p3.py). It prints each P3
+    sub-issue at any depth and each P3 body row. --apply unlinks them, reads
+    the tree back, and exits 1 if a P3 is still there.
   - writes the tracker body when it differs from the ELI5 line then the goal
     line (tracker_progress.py): it cuts the bar block of older versions. It
     refuses a body with any other text, no ELI5 line or no goal line, and
@@ -41,6 +44,12 @@ skills/goal-tracker/ of yw-workflow, the general copy of this file.
 Run it from the repo root, so the default map file path resolves.
 
   python3 tools/tracker_sync.py --sync --dry-run      # prints every API call
+  python3 tools/tracker_sync.py --sync --apply        # syncs, and unlinks P3
+
+--p3 does only the P3 check. It needs no map file when --tracker names the top
+issue. It changes nothing without --apply.
+
+  python3 tools/tracker_sync.py --p3 [--tracker N ...] [--apply]
 
 Migration: makes each missing layer, labels the issues you name, then syncs.
 A layer that exists, under the tracker or not, is used again, so a rerun after
@@ -68,6 +77,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tracker_p3  # noqa: E402  no P3 work under a tracker
 import tracker_progress  # noqa: E402  the progress bars of the body (#379)
 
 DEFAULT_CONFIG = Path(".github/tracker-layers.yml")
@@ -184,6 +194,7 @@ def plan_layers(config, children, labeled, tracker):
             continue
         orphan = one_per_title([i for i in labeled if label in slices_of(i["labels"])], title)
         if orphan:  # made by a run that crashed before it linked it
+            tracker_p3.refuse(orphan)
             layers[label] = orphan["number"]
             calls.append(add_call(tracker, orphan["id"]))
         else:
@@ -218,7 +229,8 @@ def sync_plan(issues, children, layers, layer_states, tracker, config,
     calls, warnings = [], []
     parent_of = {kid["number"]: p for p, kids in children.items() for kid in kids}
     members = {layer: {kid["number"]: kid["state"] for kid in children[layer]
-                       if not tracker_progress.exempt_labels(kid.get("labels", ()), exempt)}
+                       if not tracker_progress.exempt_labels(kid.get("labels", ()), exempt)
+                       and not tracker_p3.is_p3(kid)}
                for layer in layers.values()}
     labeled = {i["number"] for i in issues}
 
@@ -231,6 +243,10 @@ def sync_plan(issues, children, layers, layer_states, tracker, config,
     for item in issues:
         number = item["number"]
         if number == tracker or item["title"] in config.values():  # layers are found by title
+            continue
+        if tracker_p3.is_p3(item):  # never added; enforce() takes out one that is in
+            if item["state"] == "open" and number not in parent_of and slices_of(item["labels"]):
+                warnings.append(f"#{number} not added: {tracker_p3.REFUSAL}.")
             continue
         warn = tracker_progress.skip_warning(item, exempt, other_slices)
         if warn:
@@ -254,7 +270,7 @@ def sync_plan(issues, children, layers, layer_states, tracker, config,
 
     for layer in layers.values():
         for kid in children[layer]:
-            if kid["number"] not in labeled:
+            if kid["number"] not in labeled and not tracker_p3.is_p3(kid):
                 warn = tracker_progress.skip_warning(kid, exempt, other_slices)
                 if warn:
                     warnings.append(warn)
@@ -263,7 +279,8 @@ def sync_plan(issues, children, layers, layer_states, tracker, config,
                     if unmapped(kid):
                         warnings.append(unmapped(kid))
     for kid in children.get(tracker, []):
-        if kid["number"] not in labeled and kid["number"] not in layers.values():
+        if (kid["number"] not in labeled and kid["number"] not in layers.values()
+                and not tracker_p3.is_p3(kid)):
             warn = tracker_progress.skip_warning(kid, exempt, other_slices)
             warnings.append(warn or unmapped(kid) or
                             f"#{kid['number']} under #{tracker} has no slice: label "
@@ -279,12 +296,13 @@ def sync_plan(issues, children, layers, layer_states, tracker, config,
 def unlabeled(open_issues, tracker, config, exempt):
     """Return one line per open issue that no tracker can see.
 
-    Skipped: an issue with any slice: label, the tracker, a layer (by title),
-    and an issue with a label in DEFAULT_EXEMPT or exempt. Case is ignored.
+    Skipped: a P3 issue (it belongs to no tracker), an issue with any slice:
+    label, the tracker, a layer (by title), and an issue with a label in
+    DEFAULT_EXEMPT or exempt. Case is ignored.
     """
     return [f"#{i['number']} has no slice: label ({i['title']})" for i in open_issues
             if i["number"] != tracker and i["title"] not in config.values()
-            and not slices_of(i["labels"])
+            and not slices_of(i["labels"]) and not tracker_p3.is_p3(i)
             and not tracker_progress.exempt_labels(i["labels"], exempt)]
 
 
@@ -292,7 +310,8 @@ def unlabeled(open_issues, tracker, config, exempt):
 # and the order of steps in sync and migrate.
 
 def gh(*args):
-    done = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+    # utf-8, not the locale's code page: a body that is read and written back must not change
+    done = subprocess.run(["gh", "api", *args], capture_output=True, text=True, encoding="utf-8")
     if done.returncode:
         raise RuntimeError(done.stderr.strip())
     return done.stdout
@@ -412,6 +431,12 @@ def main():
                         help="print the open tickets in start order, and write nothing")
     parser.add_argument("--counts", action="store_true",
                         help="print closed and total tickets per layer, and write nothing")
+    parser.add_argument("--p3", action="store_true",
+                        help="only check that no P3 work is under a tracker")
+    parser.add_argument("--tracker", action="append", default=[], type=int,
+                        help="with --p3: a top issue number (default: the one in the map file)")
+    parser.add_argument("--apply", action="store_true",
+                        help="unlink the P3 work found, then read the tree back")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                         help=f"the label-to-layer map (default {DEFAULT_CONFIG})")
@@ -422,18 +447,35 @@ def main():
     parser.add_argument("--label", action="append", default=[], metavar="N=slice:x",
                         help="with --migrate: add this slice label to issue N, then move it")
     args = parser.parse_args()
-    if args.sync + args.migrate + args.order + args.counts != 1 or (args.label and not args.migrate) or (
-            args.strict and not args.sync):
-        parser.error("give --sync [--strict], or --migrate [--label N=slice:x ...], "
-                     "with optional --dry-run, or --order, or --counts")
+    writes = args.sync or args.migrate or args.p3
+    if (args.sync + args.migrate + args.order + args.counts + args.p3 != 1
+            or (args.label and not args.migrate) or (args.strict and not args.sync)
+            or (args.tracker and not args.p3)
+            or (args.apply and (args.dry_run or not writes))):
+        parser.error("give --sync [--strict], or --migrate [--label N=slice:x ...], or "
+                     "--p3 [--tracker N ...], each with optional --apply or --dry-run, "
+                     "or --order, or --counts")
     repo = os.environ.get("GITHUB_REPOSITORY") or subprocess.run(
         ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
         capture_output=True, text=True, check=True).stdout.strip()
     try:
+        if args.tracker:
+            for number in args.tracker:
+                tracker_p3.enforce(gh, repo, number, apply=args.apply)
+            return 0
         tracker, config, exempt, write_body = load_config(args.config)
         other_slices = other_map_slices(args.config, args.other_config)
+        extra = parse_label_pairs(args.label, config)
+        for number in extra:  # refuse before any write
+            item = tracker_p3.read_issue(gh, repo, number)
+            if item:
+                tracker_p3.refuse(item)
+        if args.p3 or args.sync or args.migrate:  # first, so the sync reads the fixed tree
+            tracker_p3.enforce(gh, repo, tracker, config.values(), args.apply)
+        if args.p3:
+            return 0
         if args.migrate:
-            refused = migrate(repo, config, tracker, parse_label_pairs(args.label, config),
+            refused = migrate(repo, config, tracker, extra,
                               args.dry_run, write_body, exempt, other_slices)
             if refused:
                 print(refused, file=sys.stderr)
@@ -457,7 +499,7 @@ def main():
             print(f"#{tracker} has no layer issues yet, run --migrate first. Nothing synced.")
         lost = unlabeled(rows(f"repos/{repo}/issues?state=open&per_page=100"),
                          tracker, config, exempt)
-    except ValueError as err:
+    except (ValueError, RuntimeError) as err:
         print(err, file=sys.stderr)
         return 1
     if lost:
