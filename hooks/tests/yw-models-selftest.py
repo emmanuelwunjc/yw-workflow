@@ -785,6 +785,41 @@ def main():
         check("unmapped worker spec stays unchanged",
               not ch_u and esc_unmap["model"] == "haiku", esc_unmap)
 
+        # 3h. pick_flags_spec escalates at 4 rounds, uses no trial slot, and yields to failover
+        def pick(rounds, role="worker"):
+            return yw_models.pick_flags_spec(role, project="twenty", home=tmp, rounds=rounds)
+
+        def position():
+            return json.loads(state_path.read_text())["trial"]["position"]
+
+        run("reset", "--no-automations")
+        run("use", "claude", "--no-automations")
+        run("trial", "start", "builder-ab")
+        p4 = pick(4)
+        check("4 rounds: opus, escalated, no trial slot",
+              p4["spec"]["model"] == "opus" and p4["escalated"] and p4["label"] == "" and position() == 0, p4)
+        p3 = pick(3)
+        check("3 rounds: normal trial start takes a slot",
+              p3["spec"]["model"] == "sonnet" and not p3["escalated"] and position() == 1, p3)
+        rv = pick(4, role="reviewer")
+        check("a reviewer is never escalated", rv["spec"]["model"] == "sonnet" and not rv["escalated"], rv)
+        run("failover", "worker", "--no-automations")
+        pf = pick(4)
+        check("failover wins over escalation",
+              pf["spec"]["model"] == "gemini-4-hydrogen" and pf["failover_won"] and not pf["escalated"]
+              and position() == 1, pf)
+        check("3 rounds under failover is no failover win", not pick(3)["failover_won"])
+        run("trial", "stop")
+        run("reset", "--no-automations")
+        run("set", "worker", "claude", "haiku", "--no-automations")
+        pu = pick(4)
+        check("a spec with no escalation target stays as it is",
+              pu["spec"]["model"] == "haiku" and not pu["escalated"], pu)
+        run("reset", "--no-automations")
+        check("flags --pr without --repo fails", run("flags", "worker", "--pr", "44").returncode != 0)
+        check("flags --pr rejects a non-number",
+              run("flags", "worker", "--pr", "x", "--repo", "o/r").returncode != 0)
+
         # 4. use claude edits only automations with agentSetup and skips ones already on bot default
         log.unlink()
         rc = run("use", "claude")

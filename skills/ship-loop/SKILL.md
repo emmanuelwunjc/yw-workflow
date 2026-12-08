@@ -261,7 +261,9 @@ A loop stops at four rounds. A change of direction does not restart this
 count. If round 4 still has blocking findings, do not start round 5. Ship the
 part that passed and put the rest, with its open findings, into a new ticket.
 The ticket names the round-4 sha, or the branch if you keep it, so the removed
-work can still be found after a squash merge deletes the branch. E.g. a branch
+work can still be found after a squash merge deletes the branch. Include a
+`Parent PR: #<n>` line (e.g. `Parent PR: #123`) in the follow-up ticket body so
+later worker starts inherit the four-round escalation. E.g. a branch
 with a hook fix and a README section merges the part whose findings are fixed.
 The split makes a new commit, so it gets one review of the split's diff
 (`git diff <round-4-sha>..<split-sha>`), outside the count. That review checks
