@@ -267,7 +267,7 @@ def run_agy_model_rule(script, data):
     done = subprocess.run(
         [sys.executable, str(script), "--agy"],
         input=json.dumps(data),
-        capture_output=True, text=True, cwd=cwd, timeout=20, env=env,
+        capture_output=True, text=True, cwd=cwd, timeout=45, env=env,
     )
     if done.returncode != 0:
         raise RuntimeError(f"{script.name} exited {done.returncode}: {done.stderr[-300:]}")
