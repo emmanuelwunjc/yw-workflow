@@ -164,6 +164,10 @@ JSON
 out_p4=$(run_precheck --project alpha); rc_p4=$?
 check "IDLE_QUEUE sorts P0 > P1 > P2 > unprioritized and skips P3/planning/blocked/needs-owner/tracker" \
   "$rc_p4:$(grep -c '^IDLE_QUEUE free tickets #61, #62, #60, #63 ' <<<"$out_p4")" "0:1"
+echo '[{"ref": "refs/heads/ticket-62"}]' > "$T/old-refs.json"
+out_old=$(run_precheck --project alpha); rm -f "$T/old-refs.json"
+check "an old ticket-<n> branch takes #62 out of the queue and reports it with no worker" \
+  "$(grep -c '^IDLE_QUEUE free tickets #61, #60, #63 ' <<<"$out_old"):$(grep -c '^DEAD_WORKER ticket #62 branch ticket-62:' <<<"$out_old")" "1:1"
 
 # 9. Automatic skips when configured skip list is empty
 jq '.projects.alpha.labels = {"work": "type:"}' "$T/projects.json" > "$T/projects-min.json"

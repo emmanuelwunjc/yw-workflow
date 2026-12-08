@@ -3,7 +3,8 @@ import json, os, subprocess, sys
 # Usage: free_tickets.py [--project <name>]. The repo, labels and caps come from projects.json (projects.py).
 # It reads GitHub state and one line of a ticket, `Files:`, never other words of an issue (owner, 2026-12-02,
 # yw-workflow #389): labels, "blocked by" links, sub-issues,
-# branches linked with `gh issue develop`, and open PRs. Output, in this order:
+# branches linked with `gh issue develop`, old ticket-<n> branches (branch_name.py), and open PRs.
+# Output, in this order:
 #   CAP: <n> open PRs ...   more than pr_cap non-draft PRs are open: nothing else is printed
 #   TAKEN: #<n> <branch> [PR #<p>]  a branch linked to ticket <n>, and its open PR when it has one (slots.py reads it)
 #   WORKERS: <n>/<cap>      taken tickets with no open PR yet (a linked branch that is no PR head).
@@ -19,14 +20,15 @@ import json, os, subprocess, sys
 #   FREE: #<n>              a ticket that may start now, best first. Every free ticket prints, so the sweep
 #                           can skip one that clashes or waits on the owner and take the next (bug of 2026-11-24).
 # A ticket is FREE when it is open, has a work label and no sub-issues (no tracker, no layer), no open
-# blocker (the GitHub link only), none of the labels.skip labels, and is not taken: no linked branch and no
-# open PR that closes it. Order: labels.first (a prefix) by number, then other work labels by number, then
+# blocker (the GitHub link only), none of the labels.skip labels, and is not taken: no linked branch, no old
+# ticket-<n> branch and no open PR that closes it. Order: labels.first (a prefix) by number, then other work labels by number, then
 # labels.last only when nothing else is free (twenty: slice:mvp-*, other slices, slice:nits).
 # The sweep drops a FREE ticket that would change a BUSY file, unless a TRIAL-CLEAN line covers it. Which
 # files a ticket will change is known only to a reader of the ticket, so this script does not guess them.
-# GitHub calls per run: 1 PR list, 1 paged GraphQL query, 1 compare per linked branch with no PR. A merge
-# trial also runs 1 `git fetch` per PR it needs, in the project's git_dir.
+# GitHub calls per run: 1 PR list, 1 list of old ticket-<n> refs, 1 paged GraphQL query, 1 compare per taken
+# branch with no PR. A merge trial also runs 1 `git fetch` per PR it needs, in the project's git_dir.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import branch_name  # noqa: E402
 import clash_trial  # noqa: E402
 import projects  # noqa: E402
 import taxonomy  # noqa: E402
@@ -84,12 +86,15 @@ def main():
         return
     heads = {p["headRefName"]: p["number"] for p in prs}
     busy = {f["path"]: f"PR #{p['number']}" for p in prs for f in p["files"] or []}
+    old = branch_name.legacy_branches(gh("api", branch_name.legacy_refs_path(R)))
     workers, free, branch_files, bodies = 0, [], set(), {}
     for i in sorted(issues(), key=lambda i: i["number"]):
         n, labels = i["number"], {l["name"] for l in i["labels"]["nodes"]}
         if i["subIssues"]["totalCount"]:
             continue
         branches = [b["ref"]["name"] for b in i["linkedBranches"]["nodes"] if b["ref"]]
+        if n in old and old[n] not in branches:
+            branches.append(old[n])
         for b in branches:
             print(f"TAKEN: #{n} {b}" + (f" PR #{heads[b]}" if b in heads else ""))
         closing_pr = i["closedByPullRequestsReferences"]["totalCount"]
