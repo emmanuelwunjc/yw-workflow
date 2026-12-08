@@ -51,6 +51,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -60,6 +61,10 @@ sys.path.insert(0, str(ROOT / "hooks"))
 sys.path.insert(0, str(ROOT / "tools"))
 import handrail_config
 import yw_models
+try:
+    import hook_io
+except Exception:  # a hook copied without it must still guard
+    hook_io = None
 
 OPERATORS = set(";&|()<>\n")
 ORCA_VAR = re.compile(r"^\$\{?ORCA_CLI_COMMAND\b")
@@ -269,7 +274,7 @@ def workspace_name(pair, found, cwd):
         while path != os.path.dirname(path) and not os.path.exists(os.path.join(path, ".git")):
             path = os.path.dirname(path)
         selector = path if os.path.dirname(path) != path else cwd
-    return re.split(r"[/:]", selector.rstrip("/"))[-1]
+    return re.split(r"[/:\\]", selector.rstrip("/\\"))[-1]
 
 
 def workspace_roles(name):
@@ -279,12 +284,17 @@ def workspace_roles(name):
     return ("worker",)
 
 
+def orca_program():
+    """`orca` as subprocess can start it: on Windows it is `orca.cmd`."""
+    return shutil.which("orca") or "orca"
+
+
 def lookup_bot_name(bot_id):
     if not bot_id:
         return ""
     try:
-        out = subprocess.run(["orca", "bot", "list", "--json"], capture_output=True,
-                             text=True, timeout=15, check=True).stdout
+        out = subprocess.run([orca_program(), "bot", "list", "--json"], capture_output=True,
+                             text=True, encoding="utf-8", timeout=15, check=True).stdout
         for bot in json.loads(out)["result"]["bots"]:
             if bot.get("id") == bot_id or bot.get("name") == bot_id:
                 return bot.get("name") or ""
@@ -298,8 +308,8 @@ def lookup_bot_automation(ident, need_name=False):
     if not ident:
         return True, "", "", False
     try:
-        out = subprocess.run(["orca", "automations", "list", "--json"], capture_output=True,
-                             text=True, timeout=15, check=True).stdout
+        out = subprocess.run([orca_program(), "automations", "list", "--json"], capture_output=True,
+                             text=True, encoding="utf-8", timeout=15, check=True).stdout
         for item in json.loads(out)["result"]["automations"]:
             if item["id"] == ident:
                 auto_name = item.get("name") or ""
@@ -351,7 +361,7 @@ def problem(pair, args, cwd, effective):
     if pair == ("orchestration", "worker-start"):
         if found.get("--terminal"):
             return None
-        target = found.get("--name") or re.split(r"[/:]", found.get("--worktree", "").rstrip("/"))[-1]
+        target = found.get("--name") or re.split(r"[/:\\]", found.get("--worktree", "").rstrip("/\\"))[-1]
         keys = workspace_roles(target)
         allowed = [spec for k in keys for spec in yw_models.role_specs(effective, k)]
         remote = bool(found.get("--on") or found.get("--environment", "") not in ("", "local"))
@@ -614,5 +624,13 @@ def main(argv=None):
     sys.exit(0)
 
 
+def guarded(event):
+    """A call this hook can block: an orca command or a fork subagent."""
+    return bool(re.search(r"\borca\b|ORCA_CLI_COMMAND|\bfork\b", json.dumps(event.get("tool_input"))))
+
+
 if __name__ == "__main__":
-    main()
+    if hook_io and sys.argv[1:2] not in (["scan"], ["check-pr"]):
+        hook_io.run(main, guarded)
+    else:
+        main()

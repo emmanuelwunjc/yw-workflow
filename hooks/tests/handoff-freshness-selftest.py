@@ -1214,7 +1214,7 @@ def make_repo(tmp, files, tracked):
             continue
         p = pathlib.Path(tmp, rel)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        p.write_bytes(text.encode("utf-8"))  # keeps \r\n as written on Windows
     if tracked:
         git(tmp, "add", *tracked)
 

@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import json, os, re, sys
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+try:
+    from hook_io import native_path
+except Exception:  # a copy without it must still parse
+    native_path = lambda path: path
+
 _REDIR = ("&>>", "&>", "<<-", "<<<", "<<", ">>", "<>", ">&", "<&", ">", "<")
 _PROC_SUB = ("<(", ">(")
 _OPS = _PROC_SUB + _REDIR + ("&&", "||", ";", "&", "|", "(", ")", "\n")
@@ -121,6 +127,7 @@ def _resolve_path(parts: list, base_dirs: list[str]) -> tuple[list[str], str | N
         if not home:
             return [], "HOME is unset or tilde-user unsupported"
         raw = home + raw[1:]
+    raw = native_path(raw)
     out = []
     for base in base_dirs:
         cand = os.path.normpath(raw if os.path.isabs(raw) else os.path.join(base, raw))
@@ -287,7 +294,7 @@ def analyze_command(cmd: str, cwd: str | None = None) -> dict:
 
 def main() -> None:
     try:
-        p = json.load(sys.stdin)
+        p = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
         print(json.dumps(analyze_command((p.get("tool_input") or {}).get("command") or "", p.get("cwd") or os.getcwd())))
     except Exception: print(json.dumps({"action": "fallback", "commands": [], "fallback_dirs": []}))
 

@@ -38,6 +38,10 @@ FAKE_API_VAL = "k9m2p5q8r1s4t7v0"
 FAKE_PASS_VAL = "Tr0ub4dor99!"
 
 
+# The folder `/tmp` names: on Windows, Git Bash maps it to the user temp folder.
+SLASH_TMP = Path(tempfile.gettempdir() if sys.platform == "win32" else "/tmp")
+
+
 def init_repo(path):
     path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True)
@@ -377,20 +381,20 @@ def main():
                     {"tool_name": "Write", "cwd": str(repo),
                      "tool_input": {"file_path": "setup.py",
                                     "content": f"GCP_PROJECT={FAKE_PROJ_VAL}\n"}},
-                    home, Path("/tmp"), "hardcoded sensitive environment variable assignment",
+                    home, SLASH_TMP, "hardcoded sensitive environment variable assignment",
                     [FAKE_PROJ_VAL])
         expect_deny("edit: relative path under repo while proc cwd is /tmp",
                     {"tool_name": "Edit", "cwd": str(repo),
                      "tool_input": {"file_path": "setup.py",
                                     "old_string": "x = 1\n",
                                     "new_string": f"x = 1\nGCP_PROJECT={FAKE_PROJ_VAL}\n"}},
-                    home, Path("/tmp"), "hardcoded sensitive environment variable assignment",
+                    home, SLASH_TMP, "hardcoded sensitive environment variable assignment",
                     [FAKE_PROJ_VAL])
         expect_deny("notebook: relative path under repo while proc cwd is /tmp",
                     {"tool_name": "NotebookEdit", "cwd": str(repo),
                      "tool_input": {"notebook_path": "nb.ipynb",
                                     "new_source": f'email = "{FAKE_EMAIL_1}"'}},
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
 
         # Tracked .env must NOT be skipped
         (repo / ".env").write_text("SAFE=1\n", encoding="utf-8")
@@ -435,14 +439,14 @@ def main():
                     home, repo, "real email address", [FAKE_EMAIL_1])
 
         # Message file in /tmp is STILL checked for git commit / gh pr
-        tmp_msg = Path("/tmp") / f"pii-guard-test-pr-body-{os.getpid()}.md"
+        tmp_msg = SLASH_TMP / f"pii-guard-test-pr-body-{os.getpid()}.md"
         tmp_msg.write_text(f"Contact: {FAKE_EMAIL_1}\n", encoding="utf-8")
         try:
             expect_deny("bash: gh pr create --body-file in /tmp",
-                        bash_payload(f"gh pr create --title test --body-file {tmp_msg}"),
+                        bash_payload(f"gh pr create --title test --body-file /tmp/{tmp_msg.name}"),
                         home, repo, "real email address", [FAKE_EMAIL_1])
             expect_deny("bash: gh issue comment -F in /tmp",
-                        bash_payload(f"gh issue comment 1 -F {tmp_msg}"),
+                        bash_payload(f"gh issue comment 1 -F /tmp/{tmp_msg.name}"),
                         home, repo, "real email address", [FAKE_EMAIL_1])
         finally:
             tmp_msg.unlink(missing_ok=True)
@@ -554,55 +558,55 @@ def main():
                     home, repo, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: cd from /tmp into repo then redirect",
                     bash_payload(f'cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: cd -P from /tmp into repo then redirect",
                     bash_payload(f'cd -P {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: cd -L -P -- from /tmp into repo then redirect",
                     bash_payload(f'cd -L -P -- {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: cd -P -e from /tmp into repo then redirect",
                     bash_payload(f'cd -P -e {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: env assignment before cd from /tmp into repo",
                     bash_payload(f'FOO=1 cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: negated cd from /tmp into repo",
                     bash_payload(f'! cd {repo} || echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: time cd from /tmp into repo",
                     bash_payload(f'time cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: while cd from /tmp into repo",
                     bash_payload(f'while cd {repo}; do echo "{FAKE_EMAIL_1}" > secret.py; break; done', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: command -- cd from /tmp into repo",
                     bash_payload(f'command -- cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: bare cd from /tmp then redirect",
                     bash_payload(f'cd && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: bare cd -P from /tmp then redirect",
                     bash_payload(f'cd -P && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: bare cd -- from /tmp then redirect",
                     bash_payload(f'cd -- && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: env assignment bare cd from /tmp then redirect",
                     bash_payload(f'FOO=1 cd && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: bare cd before newline from /tmp then redirect",
                     bash_payload(f'cd\necho "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+                    home, SLASH_TMP, "real email address", [FAKE_EMAIL_1])
         expect_allow("bash: non-command cd word in /tmp keeps scratch allow",
                      bash_payload(f'echo cd && echo "{FAKE_EMAIL_1}" > scratch.txt', cwd="/tmp"),
-                     home, Path("/tmp"))
+                     home, SLASH_TMP)
         expect_allow("bash: echo cd then /tmp redirect allowed",
                      bash_payload(f'echo cd && echo "{FAKE_EMAIL_1}" > /tmp/ok.txt', cwd="/tmp"),
-                     home, Path("/tmp"))
+                     home, SLASH_TMP)
         expect_allow("bash: command -v cd does not change directory",
                      bash_payload(f'command -v cd && echo "{FAKE_EMAIL_1}" > scratch.txt', cwd="/tmp"),
-                     home, Path("/tmp"))
+                     home, SLASH_TMP)
 
         # cd sub && redirect to tracked sub/.env must be blocked
         sub_dir = repo / "sub"
