@@ -405,7 +405,7 @@ def run_target_cases(failures: list) -> int:
             failures.append(f"  {label}: wanted exit {want_exit} asking {want_asked}, "
                             f"got exit {out.returncode} asking {asked}")
 
-    paths = {k: str(v) for k, v in dirs.items()}
+    paths = {k: v.as_posix() for k, v in dirs.items()}
     for command, want_exit, want_asked, label in TARGET_CASES:
         out, asked = run(command.format(**paths), dirs["S"], None)
         judge(label, out, asked, want_exit, want_asked)
@@ -446,7 +446,7 @@ def run_target_cases(failures: list) -> int:
     # Gate 1 blocks a whole Bash call before any watch command in it can run,
     # so the message tells the caller to watch in one call and merge in the
     # next (#276).
-    out, asked = run(f"cd {dirs['O']} && gh pr checks 26 --watch && gh pr merge 26",
+    out, asked = run(f"cd {dirs['O'].as_posix()} && gh pr checks 26 --watch && gh pr merge 26",
                      dirs["S"], None)
     judge("chaining watch and merge still blocks on pending check",
           out, asked, BLOCK, ["other/repo#26"])

@@ -209,7 +209,7 @@ def main():
             env = dict(os.environ, HOME=tmp)
             env.pop("NOPE", None)
             got = run(json.dumps({"tool_name": "Bash", "cwd": tmp, "tool_input":
-                                  {"command": command.format(tmp=tmp)}}), env=env)
+                                  {"command": command.format(tmp=Path(tmp).as_posix())}}), env=env)
         if got != want:
             failures += 1
             print(f"FAIL want={want} got={got}  {name}")

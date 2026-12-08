@@ -12,7 +12,7 @@
         ]
       },
       {
-        "matcher": "Write|Edit|NotebookEdit|Bash",
+        "matcher": "Write|Edit|NotebookEdit|Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
@@ -21,7 +21,7 @@
         ]
       },
       {
-        "matcher": "Bash|Agent",
+        "matcher": "Bash|Agent|PowerShell",
         "hooks": [
           {
             "type": "command",
@@ -36,6 +36,11 @@
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
             "if": "Bash(git *)"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
+            "if": "Bash(git.exe *)"
           },
           {
             "type": "command",
@@ -56,6 +61,23 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bot-handover.py"
+          }
+        ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/require-code-review.py"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/no-ai-attribution.py"
           }
         ]
       }

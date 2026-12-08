@@ -15,14 +15,43 @@
 set -uo pipefail
 
 input="$(cat)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="${GIT_SAFETY_PYTHON:-python3}"
+
+# On Windows jq ends each line with CRLF. A "\r" left on a directory name makes
+# the branch lookup fail, and the commit on main passes.
+windows=0
+case "${OSTYPE:-}" in
+  msys*|cygwin*)
+    windows=1
+    export PYTHONUTF8=1
+    jq() { command jq "$@" | tr -d '\r'; }
+    ;;
+esac
+
+# A PowerShell call, or `git.exe`, is rewritten to the form the rules read.
+if [ "$windows" -eq 1 ] || [[ "$input" == *PowerShell* ]]; then
+  normalized="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/hook_io.py" 2>/dev/null)" &&
+    [ -n "$normalized" ] && input="$normalized"
+fi
+
+# A guard that cannot read the call must not wave a commit or push through.
+if ! printf '%s' "$input" | jq -e . >/dev/null 2>&1; then
+  case "$input" in
+    *git*commit*|*git*push*)
+      echo "Blocked: git-safety-guard cannot read this call (is jq installed and working?)." >&2
+      exit 2
+      ;;
+  esac
+  exit 0
+fi
+
 cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
 sid="$(printf '%s' "$input" | jq -r '.session_id // "nosession"')"
 event_cwd="$(printf '%s' "$input" | jq -r '.cwd // empty')"
 [ -z "$cmd" ] && exit 0
 case "$cmd" in *git*) ;; *) exit 0 ;; esac
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PY="${GIT_SAFETY_PYTHON:-python3}"
 start_dir="${event_cwd:-$PWD}"
 marker="${TMPDIR:-/tmp}/claude-git-status-seen-${sid}"
 

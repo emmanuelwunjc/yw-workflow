@@ -51,6 +51,12 @@ import shlex
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+try:
+    import hook_io
+except Exception:  # a hook copied without it must still guard
+    hook_io = None
+
 # A verdict marker any of our review flows emit.
 #
 # Two patterns, not one alternation, and deliberately so.
@@ -306,7 +312,7 @@ def _cd(words: list, cwd):
     args = [w for w in words if w not in ("--", "-P", "-L", "-e", "-@")]
     if len(args) != 1 or args[0] == "-" or any(c in args[0] for c in "$`*?"):
         return None
-    path = os.path.expanduser(args[0])
+    path = os.path.expanduser(hook_io.native_path(args[0]) if hook_io else args[0])
     if not os.path.isabs(path):
         if cwd is None:
             return None
@@ -565,6 +571,7 @@ def gh(sub: str, target: dict, *args: str) -> str:
     try:
         out = subprocess.run(
             argv + list(args), capture_output=True, text=True, timeout=25,
+            encoding="utf-8", errors="replace",
             cwd=target["cwd"], env=dict(os.environ, **target["env"]),
         )
         return out.stdout if out.returncode == 0 else ""
@@ -789,4 +796,7 @@ def check_merge(target: dict) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if hook_io and sys.argv[1:2] not in (["scan"], ["check-pr"]):
+        hook_io.run(main, hook_io.command_matches(r"\bpr\s+merge\b"))
+    else:
+        main()

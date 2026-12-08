@@ -60,6 +60,10 @@ try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
     handrail_config = None
+try:
+    import hook_io
+except Exception:  # a hook copied without it must still guard
+    hook_io = None
 
 RULE = "pii_env_guard"
 READ_LIMIT = 1_000_000
@@ -245,6 +249,10 @@ def is_local_env_path(path):
     return bool(LOCAL_ENV_RE.match(Path(path).name))
 
 
+def _native(path):
+    return hook_io.native_path(path) if hook_io else path
+
+
 def _resolve_path(path, cwd):
     p = Path(path).expanduser()
     if not p.is_absolute():
@@ -260,7 +268,7 @@ def _is_git_tracked(path, cwd):
     try:
         done = subprocess.run(
             ["git", "-C", str(parent), "ls-files", "--error-unmatch", "--", full.name],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, errors="replace", timeout=5,
         )
         return done.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -1203,7 +1211,7 @@ def _check_bash(command, cwd, allow_regexes=()):
     for d in _cd_targets(shell_text):
         if d in ("-", ""):
             continue
-        p = Path.home() if d is None else Path(d).expanduser()
+        p = Path.home() if d is None else Path(_native(d)).expanduser()
         cur = cur / p
         if cur not in bases:
             bases.append(cur)
@@ -1226,7 +1234,7 @@ def _check_bash(command, cwd, allow_regexes=()):
                 hits.append(("env_file_commit", ".env"))
             if subcmd in GIT_WRITES:
                 has_git_or_gh_write = True
-                roots = bases + [base / Path(d).expanduser() for d in git_dirs]
+                roots = bases + [base / Path(_native(d)).expanduser() for d in git_dirs]
                 for name in _message_files(seg, words):
                     msg_file_candidates.append((name, roots))
             continue
@@ -1239,7 +1247,7 @@ def _check_bash(command, cwd, allow_regexes=()):
         hits.extend(find_matches(command, allow_regexes))
         seen_files = set()
         for name, roots in msg_file_candidates:
-            p = Path(name).expanduser()
+            p = Path(_native(name)).expanduser()
             candidates = [p] if p.is_absolute() else [r / p for r in roots]
             for full in candidates:
                 key = str(full)
@@ -1390,5 +1398,16 @@ def main():
     sys.exit(0)
 
 
+def guarded(event):
+    """A call this hook can block: a file write, or a command that publishes
+    or writes a file."""
+    if event.get("tool_name") != "Bash":
+        return event.get("tool_name") in ("Write", "Edit", "NotebookEdit")
+    return hook_io.command_matches(r"\b(git|gh|tee)\b|>")(event)
+
+
 if __name__ == "__main__":
-    main()
+    if hook_io and sys.argv[1:2] not in (["scan"], ["check-pr"]):
+        hook_io.run(main, guarded)
+    else:
+        main()
