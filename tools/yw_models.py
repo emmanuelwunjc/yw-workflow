@@ -6,13 +6,18 @@ Reads preset defaults from models.json beside this file and user state from
 """
 import contextlib
 import datetime
-import fcntl
 import json
 import os
 import re
 import sys
 import tempfile
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -203,6 +208,14 @@ def load_effective(home=None, today=None, strict=False):
         return resolve(catalog, {}, today=today)
 
 
+def _lock(handle, acquire):
+    if fcntl:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX if acquire else fcntl.LOCK_UN)
+    else:  # locks the first byte; LK_LOCK waits about 10 seconds, then raises
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if acquire else msvcrt.LK_UNLCK, 1)
+
+
 @contextlib.contextmanager
 def state_lock(home=None):
     """Serialize read-modify-write updates to ~/.yw-models.json across processes."""
@@ -210,11 +223,11 @@ def state_lock(home=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     lock_file = target.with_name(STATE_NAME + ".lock")
     with open(lock_file, "a+", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        _lock(handle, True)
         try:
             yield
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            _lock(handle, False)
 
 
 def save_state(state, home=None):

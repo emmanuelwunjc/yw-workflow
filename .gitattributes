@@ -1,0 +1,2 @@
+# Shell scripts and shebang lines need LF, also where core.autocrlf is true.
+* text=auto eol=lf

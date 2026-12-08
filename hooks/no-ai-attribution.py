@@ -40,6 +40,10 @@ try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
     handrail_config = None
+try:
+    import hook_io
+except Exception:  # a hook copied without it must still guard
+    hook_io = None
 
 
 def _policy():
@@ -147,7 +151,7 @@ def _review_hook():
 
 def _read(name, cwd):
     """Text of the file `name`, or "" when it is stdin, unknown or absent."""
-    path = Path(name)
+    path = Path(hook_io.native_path(name) if hook_io else name)
     if not path.is_absolute():
         if cwd is None:
             return ""
@@ -327,4 +331,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if hook_io and sys.argv[1:2] not in (["scan"], ["check-pr"]):
+        hook_io.run(main, hook_io.command_matches(r"\b(git|gh)\b"))
+    else:
+        main()

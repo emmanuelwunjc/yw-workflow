@@ -230,6 +230,47 @@ maintainer. Branch protection is where "somebody else must approve" belongs.
 branch-protection decision, and it belongs with the people who own the branch.
 
 
+## Windows
+
+Claude Code on Windows runs the hooks under Git Bash. They need Git for Windows,
+`python3` on `PATH` and `jq`. Check the last two in Git Bash with
+`python3 --version && jq --version`. Without `python3` a Python hook cannot
+start and so cannot block. The Microsoft Store `python3` placeholder counts as
+missing. Without `jq`, `git-safety-guard.sh` blocks every commit and push.
+
+What `hooks/hook_io.py` does for `git-safety-guard.sh`, `no-ai-attribution.py`,
+`require-code-review.py`, `model-rule.py` and `pii-env-guard.py`:
+
+- They run for the `PowerShell` tool as well as `Bash`. A PowerShell command is
+  read as a Bash one: backslashes are path separators and `Set-Location` is `cd`.
+- `git.exe`, `gh.exe`, `orca.exe` and `orca.cmd` count as `git`, `gh` and `orca`.
+- A Git Bash path such as `/c/code/x` or `/tmp/msg.txt` is opened as the Windows
+  file it names.
+- The tool call is read as UTF-8, whatever the console code page is.
+- On every OS, a Python hook that crashes on a call it checks now blocks it.
+
+Limits: a PowerShell command is not parsed as PowerShell. A value held in a
+variable, a script block or an alias is not followed. The `SKIP_REVIEW_GATE=1`
+override is written for Bash, so use the `Bash` tool when you need it. The other
+hooks in the table above still run for `Bash` only. `tools/yw-models` is a git
+symlink, so on a default Windows checkout run `python tools/yw_models_cli.py`.
+
+Line endings: `.gitattributes` keeps every checkout LF, also where
+`core.autocrlf` is `true`.
+
+Self-tests: do not run them directly on Windows. Windows Python ignores `HOME`,
+so a test would use your real user profile, and its fake `gh` would be skipped
+for the real one. Run them from the repo root in Git Bash:
+
+```bash
+hooks/tests/windows/run.sh                                  # all
+hooks/tests/windows/run.sh hooks/tests/model-rule-selftest.py
+```
+
+The runner gives each test a throwaway profile and a shim
+(`hooks/tests/windows/sitecustomize.py`). Tests that make symlinks are skipped
+unless Windows Developer Mode is on.
+
 ## Config
 
 **Read this first: in Claude Code, `claude-md-guard.py`, `no-ai-attribution.py`,

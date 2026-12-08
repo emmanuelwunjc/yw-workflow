@@ -80,7 +80,7 @@ def map_file(text, directory=None, name="tracker-layers.yml"):
     """Write text to a temporary map file and return its path."""
     parent = Path(directory) if directory else Path(tempfile.mkdtemp())
     path = parent / name
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.encode("utf-8"))  # no newline translation on Windows
     return str(path)
 
 
