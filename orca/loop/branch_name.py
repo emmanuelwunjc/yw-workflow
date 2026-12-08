@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""Derive a conforming <type>/<ticket>-<slug> branch name from a GitHub issue.
+"""The one place for ticket branches: their names, and the hold that marks a ticket taken.
 
-Reads allowed types, label-to-type mappings, and slug bounds from
-hooks/branch_names.json so rules live in one place.
+Reads allowed types, label-to-type mappings, slug bounds and the old ticket-<n>
+prefix from hooks/branch_names.json so rules live in one place.
+
+    branch_name.py --repo <owner/name> --ticket <n>     print the derived name
+    branch_name.py --take --project <p> --ticket <n>    link that branch to the ticket and
+                                                        print it. Exit 1 when it is taken.
+    branch_name.py --ensure --project <p> --ticket <n>  for start.sh: print
+                                                        "held|took <held> <worktree branch>"
+
+A ticket is held by its linked branch, or by the head of an open PR that closes it.
+An old ticket-<n> branch on GitHub, linked or not, also means taken.
 """
 import argparse
 import importlib.util
@@ -99,6 +108,68 @@ def derive_branch(title, labels, ticket=None, cfg=None):
     return branch
 
 
+def _gh(*args, cwd=None):
+    res = subprocess.run(["gh", *args], capture_output=True, text=True, cwd=cwd)
+    if res.returncode:
+        raise RuntimeError(f"gh {' '.join(args[:2])} failed: {res.stderr.strip()[:500]}")
+    return res.stdout
+
+
+def legacy_refs_path(repo, cfg=None):
+    """The REST path that lists every old ticket-<n> branch of a repo."""
+    cfg = load_config() if cfg is None else cfg
+    return f"repos/{repo}/git/matching-refs/heads/{cfg['legacy_ticket_prefix']}"
+
+
+def legacy_branches(refs, cfg=None):
+    """Map ticket number to its old ticket-<n> branch, from the matching-refs JSON."""
+    cfg = load_config() if cfg is None else cfg
+    pattern = re.compile(f"refs/heads/({re.escape(cfg['legacy_ticket_prefix'])}({cfg['ticket_pattern']}))")
+    return {int(m[2]): m[1] for m in (pattern.fullmatch(r["ref"]) for r in refs) if m}
+
+
+def held_branches(repo, ticket):
+    """The branches that hold a ticket now: linked ones, else heads of open PRs that close it."""
+    linked = [line.split("\t")[0] for line in _gh("issue", "develop", "--list", ticket, "-R", repo).splitlines() if line]
+    if linked:
+        return linked
+    prs = json.loads(_gh("pr", "list", "-R", repo, "--state", "open", "--limit", "200",
+                         "--json", "closingIssuesReferences,headRefName,isCrossRepository"))
+    # A fork's branch is not on origin, and an outsider names it: it never reaches a worker brief.
+    return [p["headRefName"] for p in prs
+            if not p.get("isCrossRepository") and any(str(i["number"]) == ticket for i in p.get("closingIssuesReferences") or [])]
+
+
+def take(proj, ticket):
+    """Link a new conforming branch to a free ticket and return its name."""
+    repo = proj["repo"]
+    old = legacy_branches(json.loads(_gh("api", legacy_refs_path(repo)))).get(int(ticket))
+    holders = held_branches(repo, ticket) or ([old] if old else [])
+    if holders:
+        raise RuntimeError(f"#{ticket} is taken by {' '.join(holders)}")
+    branch = derive_branch(*fetch_issue(repo, ticket), ticket=ticket)
+    refs = json.loads(_gh("api", f"repos/{repo}/git/matching-refs/heads/{branch}"))
+    if any(r["ref"] == f"refs/heads/{branch}" for r in refs):
+        # gh issue develop on an existing name can reset it and close its PR.
+        raise RuntimeError(f"#{ticket}: {branch} is already on GitHub, delete or link it by hand")
+    git_dir = proj.get("git_dir")  # gh issue develop fails outside a git folder, also with -R
+    _gh("issue", "develop", ticket, "-R", repo, "--name", branch, "--base", proj.get("base", "main"),
+        cwd=git_dir if git_dir and Path(git_dir).is_dir() else None)
+    return branch
+
+
+def ensure(proj, ticket):
+    """For start.sh: (held|took, the ticket's branch, a conforming name for the new worktree)."""
+    holders = held_branches(proj["repo"], ticket)
+    if len(holders) > 1:
+        raise RuntimeError(f"#{ticket} has more than one branch: {' '.join(holders)}")
+    how, branch = ("held", holders[0]) if holders else ("took", take(proj, ticket))
+    guard = _load_guard()
+    if guard.is_valid_branch(branch, guard.build_spec(load_config())):
+        return how, branch, branch
+    return how, branch, derive_branch(*fetch_issue(proj["repo"], ticket), ticket=ticket)
+
+
 def _parse_issue_json(raw):
     data = json.loads(raw)
     title = data.get("title") or ""
@@ -123,6 +194,10 @@ def fetch_issue(repo, ticket):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Derive a conforming branch name for a GitHub ticket.")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--take", action="store_true", help="Link the branch to a free ticket")
+    mode.add_argument("--ensure", action="store_true", help="Read the ticket's branch, or take one")
+    ap.add_argument("--project", default="", help="Project in projects.json (with --take or --ensure)")
     ap.add_argument("--repo", "-R", help="GitHub repo (owner/name)")
     ap.add_argument("--ticket", "-t", help="Numeric ticket ID")
     ap.add_argument("--issue-json", help="JSON from `gh issue view --json labels,title`")
@@ -131,6 +206,18 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     ticket = str(args.ticket).lstrip("#") if args.ticket else None
+    if args.take or args.ensure:
+        if not ticket:
+            ap.error("--take and --ensure need --ticket")
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import projects
+
+        proj = projects.project(args.project)
+        try:
+            print(take(proj, ticket) if args.take else " ".join(ensure(proj, ticket)))
+        except RuntimeError as exc:
+            sys.exit(f"branch_name: {exc}")
+        return
     if args.issue_json is not None:
         title, labels = _parse_issue_json(args.issue_json)
     elif args.title is not None:
