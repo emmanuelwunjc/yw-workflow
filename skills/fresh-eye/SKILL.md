@@ -173,6 +173,22 @@ tell a check that was written to fail first from one written after the code.
   Its prompt names the ticket under `Read first`, so the one reviewer also
   checks the change against what the ticket asked for.
 
+### Loop 1 Ticket-Plan Review
+
+On every Loop 1 plan review (before code edits or Loop 2 builders start),
+evaluate the plan against the 5-point plan checklist (`ship-loop` step 0:
+root-cause soundness, modularity, non-conflicting file boundaries, architecture
+compliance, traceability and verification) and apply this mandatory 3-check
+**AUTOMATIC BLOCK** gate automatically (any failure returns `BLOCK`):
+
+1. **Single-concern atomicity:** Each ticket covers one clear concern and
+   touches `<= 4` non-test source files unless the plan states an explicit
+   split-exemption or pure mechanical deletion/rename rationale.
+2. **Isolated TDD attribution:** Each concern has a failing-then-passing
+   verification test whose failure proves that specific concern broke.
+3. **Parallelism:** Independent concerns split into separate tickets/PRs with
+   minimal shared-file overlap so workers can run in parallel.
+
 ## In Orca
 
 In Orca, the coordinator starts the reviewer as an Orca worker.

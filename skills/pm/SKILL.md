@@ -115,11 +115,20 @@ builder workers:
    `free_tickets.py` emits `PLAN-WAIT:` and automatic patrol skips them while
    planning review runs.
 2. Dispatch the full multi-ticket root-cause plan to an independent reviewer
-   (`bot:Yiming's Reviewer` or `fresh-eye`) and loop until `PASS` (checking
-   root-cause soundness, modularity, non-conflicting parallel file boundaries,
-   architecture compliance, and traceability/verification; stop at 4 rounds,
-   change direction if blocking count fails to fall over 3 rounds, escalate via
-   `/yw-workflow:need-me` if blocked).
+   (`bot:Yiming's Reviewer` or `fresh-eye`) and loop until `PASS` before
+   launching Loop 2 builders (checking root-cause soundness, modularity,
+   non-conflicting parallel file boundaries, architecture compliance, and
+   traceability/verification; stop at 4 rounds, change direction if blocking
+   count fails to fall over 3 rounds, escalate via `/yw-workflow:need-me` if
+   blocked). Every Loop 1 round applies the mandatory 3-check
+   **AUTOMATIC BLOCK** gate from `ship-loop` (`## 0.`) and `fresh-eye`:
+   - **1. Single-concern atomicity:** One clear concern per ticket and `<= 4`
+     non-test source files, unless the plan states an explicit split-exemption
+     or pure mechanical deletion/rename rationale.
+   - **2. Isolated TDD attribution:** Each concern has a failing-then-passing
+     verification test whose failure proves that specific concern broke.
+   - **3. Parallelism:** Independent concerns split into separate tickets/PRs
+     with minimal shared-file overlap so workers can run in parallel.
 3. Obtain owner sign-off whenever scope, budget, or policy trade-offs exist.
 4. Remove `needs-plan-review` and dispatch in **waves**: group approved tickets
    with disjoint file boundaries into bounded parallel waves (2 to 4 workers,
