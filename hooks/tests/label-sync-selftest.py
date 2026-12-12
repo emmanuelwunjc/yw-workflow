@@ -139,7 +139,10 @@ def main():
                      "--prune-retired", "--retire-legacy", "--apply")
         check("apply exits 0", r.returncode == 0, r.stderr)
         after = {lbl["name"]: lbl for lbl in json.loads(state_file.read_text())["labels"]}
-        check("apply keeps 15 labels (4 prio + 5 type + 3 status + 3 areas)", len(after) == 15, sorted(after))
+        check("apply keeps 16 labels (4 prio + 5 type + 4 status + 3 areas)", len(after) == 16, sorted(after))
+        check("apply includes needs-plan-review status label",
+              "needs-plan-review" in after and after["needs-plan-review"]["color"] == TAXONOMY["status"]["needs-plan-review"]["color"],
+              after.get("needs-plan-review"))
         check("apply updates P1 color and desc", after["P1"]["color"] == "D93F0B" and after["P1"]["description"] == TAXONOMY["priority"]["P1"]["description"], after["P1"])
         check("apply pruned retired and legacy", not ({"good first issue", "lane", "bug", "housekeeping"} & set(after)), sorted(after))
 
