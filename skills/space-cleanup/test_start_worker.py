@@ -40,6 +40,8 @@ def run_live_clash_suite(case):
     code, started, out = case.start(extra=["--ticket", "42"], setup=lambda: case.put("truncated.json", True))
     case.assertEqual((code, started), (11, []), out)
     case.assertEqual(case.ledger(), "")
+    (case.fix / "truncated.json").unlink(missing_ok=True)
+    (case.fix / "ws-EG377.json").unlink(missing_ok=True)
 
     # 5. Clean --ticket proceeds normally with placement.
     code, started, out = case.start(extra=["--ticket", "42", "--repo", "o/alpha"])
