@@ -373,6 +373,20 @@ function, or line number, it belongs in Agent-facing specifics instead.
         plan in it, put a P3 issue under a tracker, as a sub-issue at any depth
         or as a body row? That is BLOCKING. A nit ticket is P3: it gets no
         tracker parent.
+    12. Whenever the change creates or modifies GCP resources, deploy scripts,
+        Terraform/IaC, or bucket layouts, verify committed plain-English
+        self-documentation in the repo covering: (a) what the resource stores
+        or does and which code or workflows read or write it, (b) layout,
+        naming rules (including hashed or opaque filenames), and data format,
+        (c) copy-pasteable commands to inspect, read, redeploy, or tear down,
+        and (d) where the source doc lives in git. For GCS buckets, check both
+        the committed repo doc and an upload/re-upload step for
+        `gs://<bucket>/README.md` at the bucket root on creation and on every
+        layout or behavior change. For non-bucket GCP resources (Cloud Run
+        services/jobs, Cloud Scheduler, Pub/Sub, Artifact Registry, etc.), check
+        both the committed repo doc and a description or label pointer to it,
+        updated on every change. Missing or stale GCP self-documentation is
+        BLOCKING.
 
     Start with one decision line: BLOCK n if you found a blocking finding,
     else REVIEW n if a call only a person can make is open, else PASS.

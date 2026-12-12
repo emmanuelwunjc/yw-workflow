@@ -45,6 +45,8 @@ for t in adversarial; do
   check "plain $t: no FIX ROUND" "$(grep -c 'FIX ROUND' "$T/plain/$t.txt")" 0
   check "plain $t: head commit filled in" "$(grep -c 'ticket-700 at headsha123' "$T/plain/$t.txt")" 1
   check "plain $t: the review posts at the head commit" "$(grep -c 'commit_id=headsha123' "$T/plain/$t.txt")" 1
+  check "plain $t: GCP self-documentation check and no forbidden placeholders" \
+    "$(grep -c 'BLOCK.*the git repository.*gs://<bucket>/README.md' "$T/plain/$t.txt"):$(grep -c '<branch>\|<commit>\|<n>\|pasted in\|<repo>\|<project>\|<git_dir>\|<review_rules>' "$T/plain/$t.txt")" "1:0"
 done
 bash "$HERE/review-spec.sh" --fix abc1234 --finding "the log drops a row" 701 700 "$T/fix" >/dev/null; check "fix spec: written" $? 0
 for t in adversarial; do
