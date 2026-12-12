@@ -30,7 +30,7 @@ cat > "$T/bin/orca" <<'ORCA'
 #!/bin/bash
 case "$1 $2" in
   "worktree create") echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
-  "worktree ps") echo '{"result":{"worktrees":[]}}' ;;
+  "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
   "orchestration worker-start") sleep 1; echo x >> "$T/starts"; echo "dispatchId=d$$ workspace=id::/w/$$" ;;
 esac
 ORCA
@@ -114,7 +114,7 @@ cat > "$T/bin/orca" <<'ORCA'
 #!/bin/bash
 case "$1 $2" in
   "worktree create") echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
-  "worktree ps") echo '{"result":{"worktrees":[{"path":"/w/x","agents":[{"state":"working","prompt":"Task: fix #652 now"}]}]}}' ;;
+  "worktree ps") echo '{"result":{"worktrees":[{"path":"/w/x","agents":[{"state":"working","prompt":"Task: fix #652 now"}]}],"truncated":false}}' ;;
   "orchestration worker-start") echo x >> "$T/starts"; echo "dispatchId=d workspace=id::/w/y" ;;
 esac
 ORCA
@@ -125,7 +125,7 @@ old=$(date -u -v-4H +%FT%TZ 2>/dev/null || date -u -d '4 hours ago' +%FT%TZ)
 echo "$old Ticket #652 worked by razorbill, since then" > "$T/comments"
 ps_agent() { # $1 = agent state, or "" for an empty ps
   if [ -n "$1" ]; then a='{"path":"/w/x","agents":[{"state":"'$1'","prompt":"Task: fix #652 now"}]}'; else a=; fi
-  printf '#!/bin/bash\ncase "$1 $2" in\n  "worktree create") echo '"'"'{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}'"'"' ;;\n  "worktree ps") echo '"'"'{"result":{"worktrees":[%s]}}'"'"' ;;\n  "orchestration worker-start") echo x >> "$T/starts"; echo "dispatchId=d workspace=id::/w/y" ;;\nesac\n' "$a" > "$T/bin/orca"
+  printf '#!/bin/bash\ncase "$1 $2" in\n  "worktree create") echo '"'"'{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}'"'"' ;;\n  "worktree ps") echo '"'"'{"result":{"worktrees":[%s],"truncated":false}}'"'"' ;;\n  "orchestration worker-start") echo x >> "$T/starts"; echo "dispatchId=d workspace=id::/w/y" ;;\nesac\n' "$a" > "$T/bin/orca"
 }
 for st in "" done; do
   rm -rf "$T/starts" "$T/locks"; ps_agent "$st"
@@ -220,7 +220,7 @@ cat > "$T/bin/orca" <<'ORCA'
 case "$1 $2" in
   "worktree create") printf '%s\n' "$@" > "$T/create-args"; [ -f "$T/create-warn" ] && echo "warning: setup is slow" >&2; cat "$T/create-out" ;;
   "worktree rm") printf '%s\n' "$@" > "$T/rm-args" ;;
-  "worktree ps") echo '{"result":{"worktrees":[]}}' ;;
+  "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
   "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; [ -f "$T/start-fails" ] && { echo "error: refused"; exit 1; }
     echo "dispatchId=d workspace=id::/w/y" ;;
 esac
@@ -457,7 +457,7 @@ echo "$1 $2" >> "$T/calls"
 case "$1 $2" in
   "worktree create") printf '%s\n' "$@" > "$T/create-args"; [ ! -f "$T/hang" ] || { touch "$T/hanging"; sleep 30; }
     echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
-  "worktree ps") echo '{"result":{"worktrees":[]}}' ;;
+  "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
   "terminal read") echo '{"result":{"terminal":{"source":"screen","tail":["\u276f"]}}}' ;;
   "bot item") printf '%s\n' "$@" > "$T/link-args"; [ ! -f "$T/link-fails" ] || exit 1 ;;
   "repo list") printf '%s\n' "$@" > "$T/list-args"; cat "$T/repos" ;;
