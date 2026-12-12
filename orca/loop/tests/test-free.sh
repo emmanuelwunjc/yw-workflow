@@ -435,7 +435,7 @@ out_ph=$(PROJECTS_JSON=$T/plan-hold.json GQL=$T/gql-plan-held.json PRS=$T/prs.js
 want "PLAN-WAIT holds P1 + area:* + needs-plan-review out of FREE" \
   "$(grep -E '^(PLAN-WAIT|FREE):' <<<"$out_ph")" \
   "PLAN-WAIT: #210 (needs-plan-review)"
-out_slots_ph=$(PROJECTS_JSON=$T/plan-hold.json GQL=$T/gql-plan-held.json PRS=$T/prs.json START_LOCKS=$T/held python3 -I "$D/slots.py")
+out_slots_ph=$(BOT_HOME=$T/home PROJECTS_JSON=$T/plan-hold.json GQL=$T/gql-plan-held.json PRS=$T/prs.json START_LOCKS=$T/held python3 -I "$D/slots.py")
 want "slots.py handles PLAN-WAIT lines cleanly without miscounting SLOTS" \
   "$(grep -E '^(PLAN-WAIT|SLOTS):' <<<"$out_slots_ph")" \
   "$(printf 'PLAN-WAIT: #210 (needs-plan-review)\nSLOTS: 8')"
