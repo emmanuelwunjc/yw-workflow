@@ -112,7 +112,7 @@ the wrong language on 2026-11-23.
   run `orca/loop/live_clash.py` (`--ticket`, `--pr`, or `--lock-key`).
   `orca/loop/start.sh` and `skills/space-cleanup/start_worker.py` run this
   pre-start check automatically and exit `10` on a live clash or `11` when
-  verification fails.
+  verification fails. Source: owner, 2026-12-12 (issue #656).
 - **Close a worker's terminal after its `worker_done`.** A finished worker
   still uses compute. Never close one that still waits for an answer.
   Source: owner, 2026-11-24.
