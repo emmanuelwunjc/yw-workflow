@@ -120,18 +120,6 @@ runs:
       run: |
         "$YW_HOOKS/no-close-needs-owner.py"
 
-    - name: review-gate
-      shell: bash
-      env:
-        PR: ${{ github.event.pull_request.number }}
-        GH_TOKEN: ${{ github.token }}
-        # require-code-review.py calls `gh pr view`, which resolves the repo
-        # from the git remote. A consumer who checks out with `path:` has no
-        # remote in the working directory, and the failure blames the token.
-        GH_REPO: ${{ github.repository }}
-      run: |
-        "$YW_HOOKS/require-code-review.py" check-pr "$PR"
-
     - name: module-size
       shell: bash
       env:
@@ -151,3 +139,15 @@ runs:
           git fetch --no-tags --depth=1 origin "$BASE_SHA" || git fetch --no-tags --depth=20 origin "$BASE_REF"
         fi
         python3 "$YW_TOOLS/check_module_size.py" --base "$BASE_SHA" --files-from "$YW_TMP/yw-changed.txt"
+
+    - name: review-gate
+      shell: bash
+      env:
+        PR: ${{ github.event.pull_request.number }}
+        GH_TOKEN: ${{ github.token }}
+        # require-code-review.py calls `gh pr view`, which resolves the repo
+        # from the git remote. A consumer who checks out with `path:` has no
+        # remote in the working directory, and the failure blames the token.
+        GH_REPO: ${{ github.repository }}
+      run: |
+        "$YW_HOOKS/require-code-review.py" check-pr "$PR"
