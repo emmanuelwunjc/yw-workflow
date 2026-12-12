@@ -13,6 +13,7 @@ import json, os, subprocess, sys
 #   WORKERS: <n>/<cap>      taken tickets with no open PR yet (a linked branch that is no PR head).
 #                           slots.py adds live work and prints SLOTS: the most workers the sweep may START.
 #   NO SLICE: #<n>          an open ticket with no work label (labels.work: a prefix or a list of prefixes): reported, never started
+#   PLAN-WAIT: #<n> (<label>)  an open ticket held on Ticket-Plan Review (e.g. needs-plan-review): never FREE
 #   BUSY: <path> <where>    a file that an open PR or a taken ticket's branch changes (the real diff)
 #   SHARED: <path> <where>  a BUSY file on the project's shared_files list: no clash. The later PR merges
 #                           main and resolves the one-line clash before review (twenty: Matteo Wu, 2026-11-24).
@@ -135,6 +136,7 @@ def main():
     heads = {p["headRefName"]: p["number"] for p in prs}
     busy = {f["path"]: f"PR #{p['number']}" for p in prs for f in p["files"] or []}
     old = branch_name.legacy_branches(gh("api", branch_name.legacy_refs_path(R)))
+    plan_holds = taxonomy.plan_hold_labels_lower(L)
     workers, free, branch_files, bodies = 0, [], set(), {}
     for i in sorted(issues(), key=lambda i: i["number"]):
         n, labels = i["number"], {l["name"] for l in i["labels"]["nodes"]}
@@ -154,6 +156,10 @@ def main():
             for path in gh("api", f"repos/{R}/compare/{BASE}...{b}", "--jq", "[.files[].filename]"):
                 busy.setdefault(path, f"#{n} branch {b}")
                 branch_files.add(path)
+        held = sorted(l for l in labels if l.lower() in plan_holds)
+        if held:
+            print(f"PLAN-WAIT: #{n} ({held[0]})")
+            continue
         if taxonomy.is_skipped(labels, L):
             continue
         if SLICE and not any(l.startswith(SLICE) for l in labels):

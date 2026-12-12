@@ -3,7 +3,7 @@ name: ship-loop
 description: Run work as a closing loop instead of a trailing-off one. Ticket, branch, implement test-first, dispatch an independent review, fix what blocks, file what does not, and repeat until a review round comes back clean. Use when asked to "run the loop", "keep going until it's right", "loop until the feedback is perfect", "babysit this to done", or when handed a backlog of tickets to work through. Also use to decide what happens to review findings.
 origin: authored
 tags: [workflow, review, tdd, subagents, loop, tickets]
-version: 1.5.8
+version: 1.5.9
 ---
 
 # Ship loop
@@ -17,14 +17,50 @@ got.
 Most work trails off: implement, glance at it, declare done, leave the findings
 in a comment that dies at merge. This is the version that closes.
 
-    ticket -> branch -> implement (test first) -> independent review
-           -> fix what blocks, ticket what does not -> review again
-           -> stop when a round comes back clean
+    plan & grill -> Ticket-Plan Review Loop (until PASS) -> owner sign-off (if needed)
+                 -> ticket -> branch -> implement (test first)
+                 -> independent PR review -> fix/ticket -> clean merge
 
-Step 6 says exactly when the loop stops.
+Stage 0 handles planning review ahead of builds for multi-ticket or non-trivial
+work, and step 6 says exactly when the PR review loop stops.
 
 The Architecture diagram in this plugin's `README.md` shows where this loop sits
 with the other skills.
+
+## 0. Ticket-Plan Review Loop (non-trivial or multi-ticket work)
+
+Single-file trivial fixes or one-liners skip Stage 0 and enter `## 1. Ticket`
+directly. Multi-ticket work or non-trivial architectural and cross-module
+changes run Stage 0 first before creating branches or launching builder workers.
+
+1. **Grill and root-cause architecture discussion.** Run `/yw-workflow:grill`
+   (and `/yw-workflow:wayfinder` when multi-session decisions remain) to
+   produce a modular, file-separated, multi-ticket root-cause plan complying
+   with the repo's documented architecture rules, with zero piecemeal patching.
+   Label waiting multi-ticket backlog issues `needs-plan-review` so automatic
+   patrol holds them until Loop 1 returns `PASS`.
+2. **Iterative independent Ticket-Plan Review Loop (Loop 1).** Dispatch the
+   full plan to an independent reviewer (`bot:Yiming's Reviewer` or `fresh-eye`)
+   before any code edits or builder worker starts, and loop until `PASS`. Every
+   round checks this mandatory 5-point checklist:
+   - **Root-cause soundness:** Fixes the underlying cause with zero piecemeal
+     patching.
+   - **Modularity:** Clear single-responsibility boundaries per ticket.
+   - **Non-conflicting file boundaries:** Disjoint file boundaries across
+     tickets slated for parallel waves, with shared files explicitly sequenced.
+   - **Architecture compliance:** Follows the repo's documented architecture
+     rules and coding standards.
+   - **Traceability and verification:** Concrete acceptance criteria and
+     runnable verification commands on every ticket.
+   Loop bounds match PR review (step 6): stop at 4 rounds, change direction if
+   the blocking count fails to fall across 3 consecutive rounds, and escalate
+   via `/yw-workflow:need-me` if blocked on policy or an unsplittable plan.
+3. **Owner sign-off.** Pause for owner approval via `/yw-workflow:need-me`
+   whenever scope, budget, or policy trade-offs exist.
+4. **Worker Build and PR Review Loop (Loop 2).** Remove `needs-plan-review`,
+   then dispatch non-conflicting tickets in parallel waves and dependent or
+   shared-file tickets sequentially, each running through single-ticket
+   `ship-loop` (independent PR review and CI until clean).
 
 ## 1. Ticket
 

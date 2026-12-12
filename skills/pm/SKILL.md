@@ -3,7 +3,7 @@ name: pm
 description: The one chat the owner talks to. Status mode reports what changed, where it is heading, what it lacks and which tickets are taken, and first starts a worker on each free ticket, unless the work-in-progress limit is reached. It reads git, gh, docs/HANDOFF.md and the repo's free work check. Batch mode writes a spec per ticket, starts builder and reviewer agents, and loops to a clean review. It reports once per batch and never edits files itself. Batch mode wants Orca (the `orca` CLI) and falls back to the yw-workflow builder, reviewer and fixer subagents without it. Use when asked for project status, what happened, what to work on next, to "run these tickets", "run a batch", or "be the PM".
 origin: authored
 tags: [project-management, orchestration, orca, status, coordination]
-version: 1.1.1
+version: 1.1.2
 ---
 
 # PM
@@ -68,8 +68,8 @@ reviewer or fixer on one of them, and say so in the report. Else run the
 repo's free work check, step 2 of the `## Start here` block in
 `$MAIN/docs/HANDOFF.md`. Start a worker on each ticket it prints, in its
 order, with steps 2 and 3 of batch mode, while the limit holds. The check
-decides what is free: a ticket with an open blocker, a `needs-owner` or
-`wayfinder:grilling` label, or a linked branch never starts. The repo names
+decides what is free: a ticket with an open blocker, a `needs-owner`,
+`needs-plan-review`, or `wayfinder:grilling` label, or a linked branch never starts. The repo names
 no free work check: take the tasks of the `## Next` of `docs/HANDOFF.md`
 instead. The report names each worker started. When the check prints
 nothing, the report says so in one line.
@@ -103,6 +103,28 @@ prints `orca`: use the Orca path. It prints `fallback`: say this one line to
 the owner before anything else, then use the fallback path:
 
     Orca is missing, or this chat is not in an Orca terminal at the primary checkout, so this batch runs on subagents. They skip your SessionStart and Stop hooks.
+
+### 1b. Run the Ticket-Plan Review Loop
+
+Single-file trivial fixes skip this step and enter `### 2. Write one spec per
+ticket` directly. For multi-ticket batches or non-trivial architectural and
+cross-module work, complete Loop 1 before creating branches or launching
+builder workers:
+
+1. Keep waiting multi-ticket backlog issues labeled `needs-plan-review` so
+   `free_tickets.py` emits `PLAN-WAIT:` and automatic patrol skips them while
+   planning review runs.
+2. Dispatch the full multi-ticket root-cause plan to an independent reviewer
+   (`bot:Yiming's Reviewer` or `fresh-eye`) and loop until `PASS` (checking
+   root-cause soundness, modularity, non-conflicting parallel file boundaries,
+   architecture compliance, and traceability/verification; stop at 4 rounds,
+   change direction if blocking count fails to fall over 3 rounds, escalate via
+   `/yw-workflow:need-me` if blocked).
+3. Obtain owner sign-off whenever scope, budget, or policy trade-offs exist.
+4. Remove `needs-plan-review` and dispatch in **waves**: group approved tickets
+   with disjoint file boundaries into bounded parallel waves (2 to 4 workers,
+   respecting the 4-PR WIP limit and `SLOTS`), and sequence dependent or
+   shared-file tickets across later waves so concurrent workers never collide.
 
 ### 2. Write one spec per ticket
 
