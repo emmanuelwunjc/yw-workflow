@@ -1,0 +1,36 @@
+# Handrail configuration for yw-workflow.
+# Legacy oversized code files may stay neutral or shrink, never grow.
+
+[module_size]
+split_trigger = 350
+hard_ceiling = 400
+legacy_exempt = [
+  "agy/hook.py",
+  "agy/sync_global.py",
+  "agy/sync_scopes.py",
+  "hooks/branch-name-guard.py",
+  "hooks/handrail_config.py",
+  "hooks/model-rule.py",
+  "hooks/pii-env-guard.py",
+  "hooks/require-code-review.py",
+  "hooks/tests/agy-harness-selftest.py",
+  "hooks/tests/agy-sync-selftest.py",
+  "hooks/tests/handoff-freshness-selftest.py",
+  "hooks/tests/handrail-config-selftest.py",
+  "hooks/tests/model-rule-selftest.py",
+  "hooks/tests/pii-env-guard-selftest.py",
+  "hooks/tests/require-code-review-selftest.py",
+  "hooks/tests/yw-models-selftest.py",
+  "orca/loop/tests/test-free.sh",
+  "orca/loop/tests/test-patrol-quota.sh",
+  "orca/loop/tests/test-quota-watchdog.sh",
+  "orca/loop/tests/test-start.sh",
+  "orca/loop/tests/test-status.sh",
+  "skills/goal-tracker/test_tracker_p3.py",
+  "skills/goal-tracker/test_tracker_sync.py",
+  "skills/goal-tracker/tracker_sync.py",
+  "skills/space-cleanup/test_cleanup.py",
+  "tools/check-repo.py",
+  "tools/yw_models.py",
+  "tools/yw_models_cli.py",
+]

@@ -125,15 +125,33 @@ def claude_calls(data):
         ]
     if name in PURE_WRITE_TOOLS:
         path = args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or name
-        new = "\n".join(strings(args, lambda k: k not in OLD_KEYS | SKIP_KEYS))
-        return [dict(base, tool_name="Write", tool_input={"file_path": path, "content": new})]
+        if "Content" in args:
+            new = str(args.get("Content") or "")
+        elif "CodeContent" in args:
+            new = str(args.get("CodeContent") or "")
+        else:
+            new = "\n".join(strings(args, lambda k: k not in OLD_KEYS | SKIP_KEYS))
+        return [dict(base, tool_name="Write", tool_input={
+            "file_path": path, "content": new, "append": bool(args.get("Append")),
+        })]
     if name in EDIT_TOOLS:
         path = args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or name
+        if name == "edit_file":
+            raw_edits = args.get("Edits")
+            if isinstance(raw_edits, list) and raw_edits:
+                edits = [{"old_string": str(e.get("Target") or ""), "new_string": str(e.get("Replacement") or ""), "replace_all": True} for e in raw_edits if isinstance(e, dict)]
+                return [dict(base, tool_name="Edit", tool_input={"file_path": path, "old_string": "\n".join(e["old_string"] for e in edits), "new_string": "\n".join(e["new_string"] for e in edits), "edits": edits})]
+            return [dict(base, tool_name="Edit", tool_input={"file_path": path, "old_string": str(args.get("Target") or ""), "new_string": str(args.get("Replacement") or ""), "replace_all": True})]
+        if name == "replace_file_content":
+            return [dict(base, tool_name="Edit", tool_input={"file_path": path, "old_string": str(args.get("TargetContent") or ""), "new_string": str(args.get("ReplacementContent") or ""), "replace_all": bool(args.get("AllowMultiple"))})]
+        if name == "multi_replace_file_content":
+            chunks = args.get("ReplacementChunks")
+            if isinstance(chunks, list) and chunks:
+                edits = [{"old_string": str(c.get("TargetContent") or ""), "new_string": str(c.get("ReplacementContent") or ""), "replace_all": bool(c.get("AllowMultiple"))} for c in chunks if isinstance(c, dict)]
+                return [dict(base, tool_name="Edit", tool_input={"file_path": path, "old_string": "\n".join(e["old_string"] for e in edits), "new_string": "\n".join(e["new_string"] for e in edits), "edits": edits})]
         new = "\n".join(strings(args, lambda k: k not in OLD_KEYS | SKIP_KEYS))
         old = "\n".join(strings(args, lambda k: k in OLD_KEYS))
-        return [dict(base, tool_name="Edit", tool_input={
-            "file_path": path, "old_string": old, "new_string": new,
-        })]
+        return [dict(base, tool_name="Edit", tool_input={"file_path": path, "old_string": old, "new_string": new})]
     if name in NOTEBOOK_TOOLS:
         path = args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or name
         new = "\n".join(strings(args, lambda k: k not in OLD_KEYS | SKIP_KEYS))
@@ -305,10 +323,7 @@ def _load_policy(p, cwd=None):
     try:
         return hc, hc.load(cwd=cwd)
     except Exception as exc:
-        sys.stderr.write(
-            "handrail: config unreadable (%s), enforcing defaults\n"
-            % hc.safe_error(exc)
-        )
+        sys.stderr.write("handrail: config unreadable (%s), enforcing defaults\n" % hc.safe_error(exc))
         return hc, None
 
 
@@ -339,11 +354,13 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
     elif hooks_dir and (hooks_dir / "no-email-send.py").is_file():
         no_email_script = hooks_dir / "no-email-send.py"
 
-    if tool in ("Write", "Edit", "NotebookEdit"):
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         if p.get("english_only") and _rule_enabled(hc, policy, "english_only", True):
             guards.append(p["english_only"])
         if hooks_dir and _rule_enabled(hc, policy, "pii_env_guard", True):
             add_optional(hooks_dir / "pii-env-guard.py")
+        if hooks_dir and _rule_enabled(hc, policy, "module_size", True):
+            add_optional(hooks_dir / "module-size.py")
     elif tool == "Bash":
         if from_workflow:
             if hooks_dir:
@@ -678,13 +695,8 @@ def _run_context_hook(script, payload, cwd, env_extra=None):
     if env_extra:
         env.update(env_extra)
     done = subprocess.run(
-        [sys.executable, str(script)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        cwd=cwd if cwd and os.path.isdir(cwd) else None,
-        timeout=15,
-        env=env,
+        [sys.executable, str(script)], input=json.dumps(payload),
+        capture_output=True, text=True, cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=15, env=env,
     )
     out = done.stdout.strip()
     if not out:
@@ -906,21 +918,10 @@ def stop(data):
 
             hooks_dir = p.get("hooks")
             if hooks_dir:
-                has_transcript = (
-                    isinstance(transcript_path, str)
-                    and bool(transcript_path)
-                    and os.path.isfile(transcript_path)
-                )
+                has_transcript = isinstance(transcript_path, str) and bool(transcript_path) and os.path.isfile(transcript_path)
                 hf = hooks_dir / "handoff-freshness.py"
-                if hf.is_file() and (
-                    _rule_enabled(hc, policy, "handoff_freshness", True)
-                    or _rule_enabled(hc, policy, "handoff_shape", True)
-                ):
-                    hf_payload = (
-                        dict(stop_payload, transcript_path=transcript_path)
-                        if has_transcript
-                        else stop_payload
-                    )
+                if hf.is_file() and (_rule_enabled(hc, policy, "handoff_freshness", True) or _rule_enabled(hc, policy, "handoff_shape", True)):
+                    hf_payload = dict(stop_payload, transcript_path=transcript_path) if has_transcript else stop_payload
                     try:
                         blk, advisory = _run_stop_script(hf, [], hf_payload, cwd)
                         if advisory:
@@ -931,11 +932,7 @@ def stop(data):
                         print(f"agy stop handoff-freshness failed: {err}", file=sys.stderr)
 
                 ch = hooks_dir / "context-handoff.py"
-                if (
-                    ch.is_file()
-                    and _rule_enabled(hc, policy, "context_handoff", True)
-                    and has_transcript
-                ):
+                if ch.is_file() and _rule_enabled(hc, policy, "context_handoff", True) and has_transcript:
                     ch_payload = dict(stop_payload, transcript_path=transcript_path)
                     if isinstance(data.get("modelName"), str) and data["modelName"] and data["modelName"] != "auto":
                         ch_payload["model_name"] = data["modelName"]
@@ -1135,10 +1132,8 @@ def _session_start_hook_output(script, cwd, session_id, env_extra=None,
     if env_extra:
         env.update(env_extra)
     done = subprocess.run(
-        [sys.executable, str(script)],
-        input=json.dumps(payload), capture_output=True, text=True,
-        cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=6,
-        env=env,
+        [sys.executable, str(script)], input=json.dumps(payload), capture_output=True, text=True,
+        cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=6, env=env,
     )
     out = done.stdout.strip()
     if not out:
@@ -1176,8 +1171,7 @@ def session_start(data):
                 if script.is_file():
                     try:
                         msg = _session_start_hook_output(
-                            script, cwd, session_id,
-                            env_extra=env_extra if name == "bot-handover.py" else None,
+                            script, cwd, session_id, env_extra=env_extra if name == "bot-handover.py" else None,
                             agent_id=agent_id, source=source,
                         )
                         if msg:
