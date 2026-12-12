@@ -131,6 +131,7 @@ CORE_BOT_HANDRAIL_RULES = {
     "ai_attribution": False,
     "zsh_traps": False,
     "issue_first_guard": False,
+    "pr_template_guard": False,
     "handoff_freshness": False,
     "handoff_shape": False,
     "ste_guard": False,
