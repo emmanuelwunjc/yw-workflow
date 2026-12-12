@@ -128,12 +128,38 @@ def main():
               yw_models.role_quota({"agent": "antigravity"}, raw_cat) == "agy"
               and yw_models.role_quota({"agent": "claude"}, raw_cat) == "anthropic",
               raw_cat.get("agent_quotas"))
+        # Owner rule 2026-12-12: every preset and every worker entry/slot in tools/models.json sets effort == "high"
+        pinned_worker = (raw_cat.get("pinned_roles") or {}).get("worker")
+        if pinned_worker is not None:
+            check("pinned_roles.worker effort is high",
+                  pinned_worker.get("effort") == "high",
+                  pinned_worker)
+        for preset_name, preset_cfg in raw_cat["presets"].items():
+            w_cfg = (preset_cfg.get("roles") or {}).get("worker")
+            w_slots = w_cfg if isinstance(w_cfg, list) else ([w_cfg] if isinstance(w_cfg, dict) else [])
+            check("preset %s has at least one worker entry with effort high" % preset_name,
+                  bool(w_slots) and all(isinstance(s, dict) and s.get("effort") == "high" for s in w_slots),
+                  w_cfg)
+            for idx, pool_entry in enumerate((preset_cfg.get("role_pools") or {}).get("worker") or []):
+                check("preset %s role_pools.worker[%d] effort is high" % (preset_name, idx),
+                      isinstance(pool_entry, dict) and pool_entry.get("effort") == "high",
+                      pool_entry)
+            resolved_w = yw_models.resolve(raw_cat, {"preset": preset_name})["roles"]["worker"]
+            check("resolved worker effort in preset %s is high" % preset_name,
+                  resolved_w.get("effort") == "high",
+                  resolved_w)
+        for trial_name, trial_cfg in (raw_cat.get("trials") or {}).items():
+            if trial_cfg.get("role", "worker") == "worker":
+                for idx, slot in enumerate(trial_cfg.get("roles") or []):
+                    check("trial %s slot %d effort is high" % (trial_name, idx),
+                          isinstance(slot, dict) and slot.get("effort") == "high",
+                          slot)
 
         # 2. flags subcommand (including cli and orchestrator)
         rf = run("flags", "worker")
-        check("flags worker in claude stays pinned to antigravity hydrogen medium",
+        check("flags worker in claude stays pinned to antigravity hydrogen high",
               rf.returncode == 0 and rf.stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal"],
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal"],
               rf.stdout)
         rf_g = run("flags", "grill")
         check("flags grill in claude",
@@ -175,7 +201,7 @@ def main():
 
         rf_agy = run("flags", "worker")
         check("flags worker in agy-week",
-              rf_agy.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal"],
+              rf_agy.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal"],
               rf_agy.stdout)
         rf_rev = run("flags", "reviewer")
         check("flags reviewer in agy-week",
@@ -257,14 +283,13 @@ def main():
                       "quota": "agy",
                   },
                   show_3t["roles"][role_name])
-        for role_name in ("worker", "reviewer"):
-            check("agy-3tier Tier 3 " + role_name,
-                  show_3t["roles"][role_name] == {
-                      "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal",
-                      "quota": "agy",
-                  },
-                  show_3t["roles"][role_name])
-        for role_name in ("cli", "subagent"):
+        check("agy-3tier Tier 3 reviewer",
+              show_3t["roles"]["reviewer"] == {
+                  "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal",
+                  "quota": "agy",
+              },
+              show_3t["roles"]["reviewer"])
+        for role_name in ("cli", "worker", "subagent"):
             check("agy-3tier Tier 3 " + role_name,
                   show_3t["roles"][role_name] == {
                       "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal",
@@ -325,13 +350,18 @@ def main():
                       "quota": "agy",
                   },
                   show_ac["roles"][role_name])
-        for role_name in ("worker", "reviewer"):
-            check("agy-claude pinned " + role_name,
-                  show_ac["roles"][role_name] == {
-                      "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal",
-                      "quota": "agy",
-                  },
-                  show_ac["roles"][role_name])
+        check("agy-claude pinned worker",
+              show_ac["roles"]["worker"] == {
+                  "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal",
+                  "quota": "agy",
+              },
+              show_ac["roles"]["worker"])
+        check("agy-claude pinned reviewer",
+              show_ac["roles"]["reviewer"] == {
+                  "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal",
+                  "quota": "agy",
+              },
+              show_ac["roles"]["reviewer"])
         check("agy-claude sonnet terminal subagent",
               show_ac["roles"]["subagent"] == {
                   "agent": "antigravity", "model": "claude-sonnet-5-5-high", "effort": "", "surface": "terminal",
@@ -343,9 +373,9 @@ def main():
                   "agent": "antigravity", "model": "claude-opus-5-5-high", "effort": "", "surface": "terminal"
               },
               yw_models.subagent_spec(show_ac, "Plan"))
-        check("flags worker in agy-claude stays pinned to antigravity hydrogen medium",
+        check("flags worker in agy-claude stays pinned to antigravity hydrogen high",
               run("flags", "worker").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal"])
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal"])
         check("flags cli in agy-claude",
               run("flags", "cli").stdout.splitlines() == [
                   "--agent", "antigravity", "--model", "claude-opus-5-5-high", "--surface", "terminal"])
@@ -383,7 +413,7 @@ def main():
         for bak_f in agy_cfg_early.parent.glob("settings.json.bak-*"):
             bak_f.unlink()
 
-        # 3e. hybrid preset (no Claude half of pool: worker/reviewer pinned to antigravity hydrogen medium)
+        # 3e. hybrid preset (no Claude half of pool: worker pinned to antigravity hydrogen high, reviewer to medium)
         if log.exists():
             log.unlink()
         r_hyb = run("use", "hybrid")
@@ -407,12 +437,16 @@ def main():
                       "agent": "claude", "model": "opus", "effort": "", "surface": "chat", "quota": "anthropic",
                   },
                   show_hyb["roles"][role_name])
-        for role_name in ("worker", "reviewer"):
-            check("hybrid antigravity hydrogen medium terminal " + role_name,
-                  show_hyb["roles"][role_name] == {
-                      "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal", "quota": "agy",
-                  },
-                  show_hyb["roles"][role_name])
+        check("hybrid antigravity hydrogen high terminal worker",
+              show_hyb["roles"]["worker"] == {
+                  "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal", "quota": "agy",
+              },
+              show_hyb["roles"]["worker"])
+        check("hybrid antigravity hydrogen medium terminal reviewer",
+              show_hyb["roles"]["reviewer"] == {
+                  "agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal", "quota": "agy",
+              },
+              show_hyb["roles"]["reviewer"])
         check("hybrid sonnet terminal subagent",
               show_hyb["roles"]["subagent"] == {
                   "agent": "claude", "model": "sonnet", "effort": "", "surface": "terminal", "quota": "anthropic",
@@ -429,27 +463,27 @@ def main():
               and "gemini-4-hydrogen" in show_hyb_txt,
               show_hyb_txt)
         eff_hyb = yw_models.resolve(raw_cat, {"preset": "hybrid"})
-        check("role_specs returns 1-entry antigravity medium for hybrid worker and reviewer",
+        check("role_specs returns 1-entry antigravity high/medium for hybrid worker and reviewer",
               yw_models.role_specs(eff_hyb, "worker") == [eff_hyb["roles"]["worker"]]
               and yw_models.role_specs(eff_hyb, "reviewer") == [eff_hyb["roles"]["reviewer"]],
               yw_models.role_specs(eff_hyb, "worker"))
-        check("bare flags worker in hybrid returns antigravity hydrogen medium",
+        check("bare flags worker in hybrid returns antigravity hydrogen high",
               run("flags", "worker").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal",
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal",
               ])
-        check("flags worker --seed 0 selects antigravity hydrogen medium",
+        check("flags worker --seed 0 selects antigravity hydrogen high",
               run("flags", "worker", "--seed", "0").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal",
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal",
               ])
-        check("flags worker --seed 1 selects antigravity hydrogen medium",
+        check("flags worker --seed 1 selects antigravity hydrogen high",
               run("flags", "worker", "--seed", "1").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal",
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal",
               ])
         check("flags worker --pick claude fails in hybrid (no claude pool)",
               run("flags", "worker", "--pick", "claude").returncode != 0)
-        check("flags worker --pick antigravity selects antigravity hydrogen medium",
+        check("flags worker --pick antigravity selects antigravity hydrogen high",
               run("flags", "worker", "--pick", "antigravity").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal",
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal",
               ])
         check("flags worker --pick unknown fails", run("flags", "worker", "--pick", "codex").returncode != 0)
         check("pick_role_spec deterministic for string seeds",
@@ -509,7 +543,7 @@ def main():
         }))
         check("user-state role_pools ignored for pinned worker",
               run("flags", "worker", "--seed", "0").stdout.splitlines() == [
-                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal",
+                  "--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal",
               ])
         run("set", "worker", "claude", "haiku", "--no-automations")
         saved_after_set = json.loads(hyb_state.read_text())
@@ -596,7 +630,7 @@ def main():
               and d_rev_tr["label"] == ""
               and json.loads(state_path.read_text())["trial"]["position"] == 0,
               d_rev_tr)
-        check("pinned worker stays on antigravity hydrogen medium even during active trial",
+        check("pinned worker stays on antigravity hydrogen high even during active trial",
               d_pinned_tr["spec"] == want_pinned_w and d_pinned_tr["label"] == ""
               and json.loads(state_path.read_text())["trial"]["position"] == 0,
               d_pinned_tr)
@@ -721,7 +755,7 @@ def main():
               run("trial", "set-after", "antigravity", "gemini-4-hydrogen", "high", "web").returncode != 0)
         run("reset", "--no-automations")
 
-        # 3g. escalations mapping in tools/models.json (worker/reviewer pinned to hydrogen medium do not escalate)
+        # 3g. escalations mapping in tools/models.json (pinned hydrogen worker/reviewer do not escalate)
         eff_claude = yw_models.resolve(yw_models.load_catalog(), {"preset": "claude"})
         esc_c, ch_c = yw_models.escalate_spec(eff_claude, eff_claude["roles"]["worker"])
         check("pinned worker does not escalate at 4 rounds",
@@ -729,7 +763,7 @@ def main():
         eff_agy = yw_models.resolve(yw_models.load_catalog(), {"preset": "agy-week"})
         esc_a, ch_a = yw_models.escalate_spec(eff_agy, eff_agy["roles"]["worker"])
         check("agy-week worker does not escalate hydrogen at 4 rounds",
-              not ch_a and esc_a == {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal"}, esc_a)
+              not ch_a and esc_a == {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal"}, esc_a)
         eff_ac = yw_models.resolve(yw_models.load_catalog(), {"preset": "agy-claude"})
         esc_ac, ch_ac = yw_models.escalate_spec(eff_ac, eff_ac["roles"]["subagent"])
         check("agy-claude subagent escalates claude-sonnet-5-5-high -> claude-opus-5-5-high",
@@ -745,10 +779,10 @@ def main():
         run("reset", "--no-automations")
         run("use", "claude", "--no-automations")
         p4 = pick(4)
-        check("4 rounds: pinned worker stays on antigravity hydrogen medium (not escalated)",
+        check("4 rounds: pinned worker stays on antigravity hydrogen high (not escalated)",
               p4["spec"] == want_pinned_w and not p4["escalated"], p4)
         rv = pick(4, role="reviewer")
-        check("a reviewer is never escalated", rv["spec"] == want_pinned_w and not rv["escalated"], rv)
+        check("a reviewer is never escalated", rv["spec"] == raw_cat["pinned_roles"]["reviewer"] and not rv["escalated"], rv)
         run("failover", "worker", "--quota", "agy", "--no-automations")
         pf = pick(4)
         check("failover --quota agy stays on claude sonnet at 4 rounds",
@@ -906,7 +940,7 @@ def main():
         r_bad = run("flags", "worker")
         check("corrupt state falls back without traceback",
               r_bad.returncode == 0 and "Traceback" not in r_bad.stderr
-              and r_bad.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "medium", "--surface", "terminal"],
+              and r_bad.stdout.splitlines() == ["--agent", "antigravity", "--model", "gemini-4-hydrogen", "--effort", "high", "--surface", "terminal"],
               r_bad.stderr)
 
         # 10. Interactive CLI JSON syncing, billing key preservation, backups, idempotency, dry-run
