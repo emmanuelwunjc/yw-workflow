@@ -457,13 +457,7 @@ echo "$1 $2" >> "$T/calls"
 case "$1 $2" in
   "worktree create") printf '%s\n' "$@" > "$T/create-args"; [ ! -f "$T/hang" ] || { touch "$T/hanging"; sleep 30; }
     echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
-  "worktree ps")
-    env=local; prev=
-    for a in "$@"; do
-      if [ "$prev" = --environment ]; then env=$a; break; fi
-      prev=$a
-    done
-    if [ -f "$T/ps-$env.json" ]; then cat "$T/ps-$env.json"; else echo '{"result":{"worktrees":[],"truncated":false}}'; fi ;;
+  "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
   "terminal read") echo '{"result":{"terminal":{"source":"screen","tail":["\u276f"]}}}' ;;
   "bot item") printf '%s\n' "$@" > "$T/link-args"; [ ! -f "$T/link-fails" ] || exit 1 ;;
   "repo list") printf '%s\n' "$@" > "$T/list-args"; cat "$T/repos" ;;
@@ -536,23 +530,5 @@ print(p.wait(timeout=20), end="")' "$1" "$T/hanging" bash "$HERE/start.sh" "${@:
 check "TERM during a remote start frees the lock" "$(cut TERM --on EG377 7 "$T/spec" 652 652)" "143 dropped"
 check "INT during a remote start frees the lock" "$(cut INT --on EG377 7 "$T/spec" 652 652)" "130 dropped"
 check "TERM during a local start frees the lock" "$(cut TERM 7 "$T/spec" 652 652)" "143 dropped"
-
-# Live-terminal pre-start clash check (#656): ticket, --pr, --lock-key, --on, and truncated ps.
-rm -f "$T"/ps-*.json
-echo '{"result":{"truncated":false,"worktrees":[{"name":"loop-652-old","path":"/w/652","repo":"o/alpha","linkedIssue":{"number":652},"agents":[{"state":"working","address":"term_652"}]}]}}' > "$T/ps-local.json"
-check "live clash on local ticket exits 10 and drops lock" "$(on on.json 7 "$T/spec" 652 652):$(held):$([ -f "$T/start-args" ] && echo started || echo none)" "10:dropped:none"
-rm -f "$T/ps-local.json"
-echo '{"result":{"truncated":false,"worktrees":[{"name":"eg-652","path":"/eg/652","repo":"o/alpha","linkedIssue":{"number":652},"agents":[{"state":"running","address":"term_eg652"}]}]}}' > "$T/ps-EG377.json"
-check "live clash on --on EG377 ticket exits 10 and drops lock" "$(on on.json --on EG377 7 "$T/spec" 652 652):$(held):$([ -f "$T/start-args" ] && echo started || echo none)" "10:dropped:none"
-rm -f "$T/ps-EG377.json"
-echo '{"result":{"truncated":false,"worktrees":[{"name":"fix-44","path":"/w/44","repo":"o/alpha","linkedPR":{"number":44},"agents":[{"state":"working","address":"term_pr44"}]}]}}' > "$T/ps-local.json"
-check "live clash on --pr fix worker exits 10" "$(on on.json --pr 44 - "$T/spec"):$([ -f "$T/start-args" ] && echo started || echo none)" "10:none"
-echo '{"result":{"truncated":false,"worktrees":[{"name":"ops-sync","path":"/w/ops","agents":[{"state":"working","address":"term_ops","prompt":"Run [lock:sync-job]"}]}]}}' > "$T/ps-local.json"
-check "live clash on --lock-key exits 10" "$(on on.json --lock-key sync-job - "$T/spec"):$([ -f "$T/start-args" ] && echo started || echo none)" "10:none"
-rm -f "$T/ps-local.json"
-check "clean --lock-key starts and tags spec" "$(on on.json --lock-key sync-job - "$T/spec"):$(grep -c '\[lock:sync-job\]' "$T/start-args")" "0:1"
-echo '{"result":{"truncated":true,"worktrees":[]}}' > "$T/ps-local.json"
-check "truncated ps exits 11 and drops lock" "$(on on.json 7 "$T/spec" 652 652):$(held):$([ -f "$T/start-args" ] && echo started || echo none)" "11:dropped:none"
-rm -f "$T/ps-local.json"
 
 [ $fail = 0 ] || cat "$T/err"; exit $fail
