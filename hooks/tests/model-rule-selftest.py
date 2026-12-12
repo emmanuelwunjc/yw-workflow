@@ -185,6 +185,31 @@ BASH = [
      "orca automations edit qw-1 --disabled"),
     ("edit other automation spoofing --name Quota watchdog blocked", BLOCK,
      'orca automations edit bot-1 --name "Quota watchdog" --agent antigravity --model gemini-pro-orchestrator-neon'),
+    # e. orchestration send --chat new
+    ("send --chat new blocked", BLOCK, 'orca orchestration send --to bot:example --chat new --type handoff --subject "Task"'),
+    ("send --chat=new blocked", BLOCK, 'orca orchestration send --to bot:example --chat=new --subject "Task"'),
+    ("send --chat NEW blocked", BLOCK, 'orca orchestration send --to bot:example --chat NEW --subject "Task"'),
+    ("send --chat new --chat home blocked", BLOCK, 'orca orchestration send --to bot:example --chat new --chat home --subject "Task"'),
+    ("send --json --chat new blocked", BLOCK, 'orca orchestration send --json --interrupt --full --chat new --to bot:example'),
+    ("send with leading --json global flag blocked", BLOCK, 'orca --json orchestration send --to bot:example --chat new'),
+    ("send with leading --environment global flag blocked", BLOCK, 'orca --environment local orchestration send --to bot:example --chat new'),
+    ("send with leading --environment= global flag blocked", BLOCK, 'orca --environment=local --pairing-code=1234 orchestration send --chat new'),
+    ("send --chat new with --body --help blocked", BLOCK, 'orca orchestration send --to bot:example --chat new --body "--help"'),
+    ("send --chat new with -- --help blocked", BLOCK, 'orca orchestration send --to bot:example --chat new -- --help'),
+    ("send --chat new inside bash -c blocked", BLOCK, "bash -c 'orca orchestration send --to bot:example --chat new'"),
+    ("send --chat new inside $(...) blocked", BLOCK, 'out=$(orca orchestration send --to bot:example --chat new)'),
+    ("send without --chat allowed", ALLOW, 'orca orchestration send --to bot:example --type handoff --subject "Task"'),
+    ("send --chat home allowed", ALLOW, 'orca orchestration send --to bot:example --chat home --subject "Task"'),
+    ("send --chat uuid allowed", ALLOW, 'orca orchestration send --to bot:example --chat 12345678-1234-1234-1234-1234567890ab'),
+    ("send --to dispatch allowed", ALLOW, 'orca orchestration send --to dispatch:ctx_123 --subject "Done"'),
+    ("send with leading --json global flag and no --chat allowed", ALLOW, 'orca --json orchestration send --to bot:example'),
+    ("send --chat new --help allowed", ALLOW, 'orca orchestration send --to bot:example --chat new --help'),
+    ("send trailing --chat with no value allowed", ALLOW, 'orca orchestration send --to bot:example --chat'),
+    ("send --body with --chat new text allowed", ALLOW, 'orca orchestration send --to bot:example --body "--chat new"'),
+    ("send --phase --chat new positional allowed", ALLOW, 'orca orchestration send --phase "--chat" new'),
+    ("send -- --chat new allowed", ALLOW, 'orca orchestration send -- --chat new'),
+    ("send --chat new in non-shell heredoc allowed", ALLOW, "cat <<'EOF'\norca orchestration send --chat new\nEOF"),
+    ("grep for send --chat new allowed", ALLOW, 'grep "orca orchestration send --chat new" docs/HOOKS.md'),
 ]
 
 AGENT = [
@@ -336,37 +361,6 @@ SYNTHETIC_BOT_EXCEPTION_BASH = [
      'orca automations create --name n --bot "Repo Bot" --model sonnet'),
 ]
 
-AGY_CLAUDE_BASH = [
-    ("worker pinned to agy hydrogen high in agy-claude", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO_HIGH)),
-    ("worker pinned rejects medium in agy-claude", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO)),
-    ("worker on claude-sonnet-5-5-high blocked by pin", BLOCK, CREATE_AGY % ("w-1", AGY_CLAUDE_SONNET)),
-    ("worker on claude-opus-5-5-high blocked", BLOCK, CREATE_AGY % ("w-1", AGY_CLAUDE_OPUS)),
-    ("worker on claude route blocked in agy-claude", BLOCK, CREATE % ("w-1", OK)),
-    ("wrong agent with matching agy-claude flags", BLOCK, "orca worktree create --name w-1 --agent claude " + AGY_CLAUDE_SONNET),
-    ("plan on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("plan-1", AGY_CLAUDE_OPUS)),
-    ("plan on claude-sonnet-5-5-high blocked", BLOCK, CREATE_AGY % ("plan-1", AGY_CLAUDE_SONNET)),
-    ("plan on claude route blocked in agy-claude", BLOCK, CREATE % ("plan-1", PLAN)),
-    ("orchestrator on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("orchestrator-1", AGY_CLAUDE_OPUS)),
-    ("cli on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("cli-1", AGY_CLAUDE_OPUS)),
-    ("grill on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("grill-1", AGY_CLAUDE_OPUS)),
-    ("review pinned to agy hydrogen medium in agy-claude", ALLOW, CREATE_AGY % ("review-1", AGY_HYDRO)),
-    ("loop pinned to agy hydrogen high in agy-claude", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO_HIGH)),
-    ("launch worker pinned to agy hydrogen high", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO_HIGH),
-    ("launch worker on claude route blocked", BLOCK, "orca agent launch --agent claude " + OK),
-    ("worker-start without terminal blocked", BLOCK,
-     "orca orchestration worker-start --agent antigravity --model claude-sonnet-5-5-high --spec x"),
-    ("repo automation on claude-opus-5-5-high allowed", ALLOW,
-     "orca automations edit bot-1 --agent antigravity --model claude-opus-5-5-high"),
-    ("repo automation --agent bot allowed", ALLOW,
-     "orca automations edit bot-1 --agent bot"),
-    ("repo automation on claude route blocked", BLOCK,
-     "orca automations edit bot-1 --agent claude --model opus"),
-    ("create repo automation on claude-opus-5-5-high allowed", ALLOW,
-     'orca automations create --name n --bot "Repo Bot" --agent antigravity --model claude-opus-5-5-high'),
-    ("create repo automation on sonnet blocked", BLOCK,
-     'orca automations create --name n --bot "Repo Bot" --model sonnet'),
-]
-
 HYBRID_BASH = [
     ("worker blocks claude sonnet", BLOCK, CREATE % ("w-1", OK)),
     ("worker blocks agy gemini-4-hydrogen medium", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO)),
@@ -468,11 +462,13 @@ def main():
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
                 failures.append("%s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
         extra_cases += 1
-        got_remote_claude = run("Bash", {
-            "command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"
-        })
-        if (got_remote_claude.returncode != BLOCK
-                or "`--agent antigravity --model gemini-4-hydrogen --effort high`" not in got_remote_claude.stderr):
+        got_send = run("Bash", {"command": "orca orchestration send --to bot:example --chat new"})
+        if (got_send.returncode != BLOCK or "worker-start --terminal" not in got_send.stderr
+                or "Home Chat" not in got_send.stderr or len(got_send.stderr.strip().splitlines()) != 1):
+            failures.append("send --chat new deny message: got %r" % got_send.stderr)
+        extra_cases += 1
+        got_remote_claude = run("Bash", {"command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"})
+        if got_remote_claude.returncode != BLOCK or "`--agent antigravity --model gemini-4-hydrogen --effort high`" not in got_remote_claude.stderr:
             failures.append("claude remote worker-start deny message: got %r" % got_remote_claude.stderr)
 
         # launch with no --worktree takes the workspace of the call's folder
@@ -504,11 +500,8 @@ def main():
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
                 failures.append("agy-week, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
         extra_cases += 1
-        got_remote_agy = run("Bash", {
-            "command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"
-        })
-        if (got_remote_agy.returncode != BLOCK
-                or "`--agent antigravity --model gemini-4-hydrogen --effort high`" not in got_remote_agy.stderr):
+        got_remote_agy = run("Bash", {"command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"})
+        if got_remote_agy.returncode != BLOCK or "`--agent antigravity --model gemini-4-hydrogen --effort high`" not in got_remote_agy.stderr:
             failures.append("agy-week remote worker-start deny message: got %r" % got_remote_agy.stderr)
         # Synthetic catalog fixture keeps per-bot exception handling covered
         iso_bots = Path(tmp, "bot_exception_repo")
@@ -538,10 +531,8 @@ def main():
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
                 failures.append("bot-exception, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
         for name, want, command in (
-            ("failed lookup blocks model edit", BLOCK,
-             "orca automations edit --agent antigravity --model gemini-4-neon --effort high boss-1"),
-            ("failed lookup allows --agent bot", ALLOW,
-             "orca automations edit --agent bot boss-1"),
+            ("failed lookup blocks model edit", BLOCK, "orca automations edit --agent antigravity --model gemini-4-neon --effort high boss-1"),
+            ("failed lookup allows --agent bot", ALLOW, "orca automations edit --agent bot boss-1"),
         ):
             got = subprocess.run([sys.executable, syn_hook], env=dict(env, FAKE_ORCA_FAIL="1"),
                                  capture_output=True, text=True, cwd=tmp,
@@ -622,8 +613,7 @@ def main():
         ):
             extra_cases += 1
             got_msg = run("Bash", {"command": msg_cmd})
-            if (got_msg.returncode != BLOCK
-                    or "--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal" not in got_msg.stderr):
+            if got_msg.returncode != BLOCK or "--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal" not in got_msg.stderr:
                 failures.append("hybrid, %s: got %r" % (msg_label, got_msg.stderr))
 
         # active builder-ab trial via ~/.yw-models.json still keeps worker pinned to agy hydrogen high and reviewer to medium
@@ -856,6 +846,10 @@ def main():
              {"toolCall": {"name": "invoke_subagent", "args": {"TypeName": "fork", "Role": "R", "Prompt": "p"}}}),
             ("agy invoke_subagent allows inherit under claude subagent role", ALLOW,
              {"toolCall": {"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "R", "Prompt": "p", "Model": "inherit"}}}),
+            ("agy run_command blocks send --chat new", BLOCK,
+             {"toolCall": {"name": "run_command", "args": {"CommandLine": "orca --json orchestration send --chat new", "Cwd": tmp}}}),
+            ("agy run_command allows send --chat home", ALLOW,
+             {"toolCall": {"name": "run_command", "args": {"CommandLine": "orca orchestration send --chat home", "Cwd": tmp}}}),
         ]
         for name, want, payload in agy_payload_cases:
             got = run_raw(payload)
@@ -863,14 +857,15 @@ def main():
                 failures.append("%s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
 
         # --agy mode prints JSON {"decision": "deny", "reason": ...} and exits 0
-        got_agy_mode = run_raw(agy_payload_cases[0][2], extra_args=("--agy",))
-        try:
-            parsed_agy = json.loads(got_agy_mode.stdout)
-        except ValueError:
-            parsed_agy = {}
-        if got_agy_mode.returncode != 0 or parsed_agy.get("decision") != "deny" or not parsed_agy.get("reason"):
-            failures.append("--agy deny output malformed: rc=%d out=%r err=%r" % (
-                got_agy_mode.returncode, got_agy_mode.stdout, got_agy_mode.stderr))
+        for deny_label, deny_payload in (("bad worker", agy_payload_cases[0][2]), ("send --chat new", agy_payload_cases[-2][2])):
+            extra_cases += 1
+            got_agy_mode = run_raw(deny_payload, extra_args=("--agy",))
+            try:
+                parsed_agy = json.loads(got_agy_mode.stdout)
+            except ValueError:
+                parsed_agy = {}
+            if got_agy_mode.returncode != 0 or parsed_agy.get("decision") != "deny" or not parsed_agy.get("reason") or "\n" in parsed_agy.get("reason", ""):
+                failures.append("--agy deny (%s) malformed: rc=%d out=%r err=%r" % (deny_label, got_agy_mode.returncode, got_agy_mode.stdout, got_agy_mode.stderr))
         got_agy_ok = run_raw(agy_payload_cases[1][2], extra_args=("--agy",))
         if got_agy_ok.returncode != 0 or got_agy_ok.stdout.strip():
             failures.append("--agy allow output not empty: rc=%d out=%r" % (got_agy_ok.returncode, got_agy_ok.stdout))
@@ -962,10 +957,7 @@ def main():
         shutil.copy2(ROOT / "tools" / "yw_models.py", iso / "tools" / "yw_models.py")
         shutil.copy2(ROOT / "tools" / "yw_models_pool.py", iso / "tools" / "yw_models_pool.py")
         (iso / "tools" / "models.json").write_text("{corrupt catalog", encoding="utf-8")
-        check_agy_deny(
-            "corrupt models.json",
-            run_text(json.dumps(agy_payload_cases[1][2]), hook_path=str(iso / "hooks" / "model-rule.py")),
-        )
+        check_agy_deny("corrupt models.json", run_text(json.dumps(agy_payload_cases[1][2]), hook_path=str(iso / "hooks" / "model-rule.py")))
         orig_data_file = mod.yw_models.DATA_FILE
         try:
             for label, bad_file in (
@@ -998,7 +990,7 @@ def main():
 
     for line in failures:
         print("FAIL " + line)
-    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(AGY_CLAUDE_BASH) + len(SYNTHETIC_BOT_EXCEPTION_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 17 + len(agy_payload_cases) + 2 + extra_cases
+    total = len(BASH) + len(AGENT) + len(AGY_BASH) + len(AGY_CLAUDE_BASH) + len(SYNTHETIC_BOT_EXCEPTION_BASH) + len(CUSTOM_BASH) + len(CHAT_ROLE_BASH) + 16 + len(agy_payload_cases) + 2 + extra_cases
     print("%d of %d cases pass" % (total - len(failures), total))
     sys.exit(1 if failures else 0)
 
