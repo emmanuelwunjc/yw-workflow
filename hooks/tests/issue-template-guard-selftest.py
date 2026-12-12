@@ -245,7 +245,9 @@ class IssueTemplateGuardTests(unittest.TestCase):
             {"name": "bug.md", "type": "blob", "object": {"text": "## ELI5\n## Cause\n"}}
         ]}}}})
         py_exec = sys.executable.replace("\\", "/")
-        (fake_bin / "gh").write_text(f"#!/bin/sh\n{py_exec} -c 'print({resp!r})'\n", encoding="utf-8")
+        (fake_bin / "gh").write_text(
+            f"#!{py_exec}\nimport sys\nsys.stdout.write({resp!r})\n", encoding="utf-8"
+        )
         if os.name == "nt":
             (fake_bin / "gh.bat").write_text(f'@"{sys.executable}" -c "import sys; sys.stdout.write({resp!r})"\n', encoding="utf-8")
         else:
