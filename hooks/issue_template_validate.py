@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Parse .github/ISSUE_TEMPLATE files and validate issue bodies."""
 from dataclasses import dataclass, field
+from pathlib import Path
 import re, sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import issue_atomicity
+from module_size_lib import strip_html_comments_and_fences
 
 BUILTIN_EXEMPT_LABELS = {"tracker", "wayfinder:map", "wayfinder:grilling", "wayfinder:ticket"}
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
@@ -195,21 +200,34 @@ def _norm_txt(text):
     return " ".join(_HTML_COMMENT.sub("", text or "").split()).strip()
 
 
+def _flush_section(sections, frame):
+    _, k, buf = frame
+    txt = "\n".join(buf).strip()
+    if k not in sections or not sections[k]:
+        sections[k] = txt
+
+
 def _extract_sections(body):
-    cleaned = _HTML_COMMENT.sub("", (body or "").replace("\r\n", "\n"))
-    sections, cur, buf, eli5_inline = {}, None, [], None
+    cleaned = strip_html_comments_and_fences(body or "")
+    sections, stack, eli5_inline = {}, [], None
     for ln in cleaned.splitlines():
         s = ln.strip()
         if (hm := _HEADING_RE.match(s)):
-            if cur is not None: sections[cur] = "\n".join(buf).strip()
-            cur, buf = hm.group(2).strip().lower(), []
+            level, key = len(hm.group(1)), hm.group(2).strip().lower()
+            while stack and stack[-1][0] >= level:
+                _flush_section(sections, stack.pop())
+            stack.append((level, key, []))
         elif (bm := _BOLD_KEY_RE.match(s)):
-            if cur is not None: sections[cur] = "\n".join(buf).strip(); cur, buf = None, []
+            while stack:
+                _flush_section(sections, stack.pop())
             sections[bm.group(1).strip().lower()] = bm.group(2).strip()
-        elif cur is None and (em := _ELI5_PREFIX_RE.match(s)) and eli5_inline is None:
+        elif not stack and (em := _ELI5_PREFIX_RE.match(s)) and eli5_inline is None:
             eli5_inline = em.group(1).strip()
-        elif cur is not None: buf.append(ln)
-    if cur is not None: sections[cur] = "\n".join(buf).strip()
+        else:
+            for _, _, buf in stack:
+                buf.append(ln)
+    while stack:
+        _flush_section(sections, stack.pop())
     return sections, eli5_inline
 
 
@@ -233,8 +251,7 @@ def _validate_fields(body, fields, allow_prefix=False):
     return missing
 
 
-def validate_issue(call, raw_templates, cfg=None):
-    """Return None on pass, or an actionable error string on violation."""
+def _validate_template_sections(call, raw_templates, cfg=None):
     if call.error: return call.error
     if not _norm_txt(call.body):
         return "issue body is missing or empty; every issue requires ## ELI5 and any required template sections."
@@ -242,7 +259,8 @@ def validate_issue(call, raw_templates, cfg=None):
     exempt, label_map, default_tmpl = _read_guard_cfg(cfg)
     low_labels = [lbl.strip().lower() for lbl in call.labels]
     allow_prefix = any(lbl in ("tracker", "wayfinder:map") for lbl in low_labels)
-    if any(lbl in exempt for lbl in low_labels) or not templates:
+    is_exempt = any(lbl in exempt for lbl in low_labels)
+    if is_exempt or not templates:
         missing = _validate_fields(call.body, [], allow_prefix)
         return f"missing or empty required section(s): {', '.join(missing)}" if missing else None
     selected = (_find_template(templates, call.template) if call.template else None)
@@ -274,3 +292,11 @@ def validate_issue(call, raw_templates, cfg=None):
         common = req if common is None else (common & req)
     missing = _validate_fields(call.body, [TemplateField(l, True) for l in sorted(common or ())], allow_prefix)
     return f"missing or empty required section(s): {', '.join(missing)}" if missing else None
+
+
+def validate_issue(call, raw_templates, cfg=None):
+    """Return None on pass, or an actionable error string on violation."""
+    err = _validate_template_sections(call, raw_templates, cfg)
+    if err:
+        return err
+    return issue_atomicity.validate_atomicity(call, cfg)
