@@ -1,5 +1,5 @@
 #!/bin/bash
-# Read-only label audit of one app's GCP resources. Runs only gcloud list/describe calls.
+# Read-only label and doc audit of one app's GCP resources. Runs only gcloud list/describe calls.
 # Usage: bash audit.sh <project> <region> <app> [legacy-app-values]
 #   e.g. bash audit.sh my-project us-east1 pay-bot pay-chatbot,pay-old
 # A resource is in scope when its app label is <app>, or a legacy value (flagged RENAME),
@@ -33,5 +33,18 @@ fetch bucket storage buckets list
 fetch repo artifacts repositories list --location "$REGION"
 fetch topic pubsub topics list
 fetch sa iam service-accounts list
+
+python3 "$HERE/scan.py" --list-buckets "$T" "$PROJECT" "$REGION" "$APP" "$LEGACY" >"$T/in-scope-buckets.txt"
+idx=0
+while IFS= read -r b || [ -n "$b" ]; do
+  b=${b%$'\r'}
+  [ -n "$b" ] || continue
+  if ! gcloud storage objects list "gs://$b/README.md" --project "$PROJECT" --format=json >"$T/bucket-readme-$idx.json" 2>"$T/bucket-readme-$idx.err"; then
+    echo "ERROR: gcloud storage objects list failed for $b:" >&2
+    head -3 "$T/bucket-readme-$idx.err" >&2
+    exit 2
+  fi
+  idx=$((idx + 1))
+done < "$T/in-scope-buckets.txt"
 
 python3 "$HERE/scan.py" "$T" "$PROJECT" "$REGION" "$APP" "$LEGACY" "${AUDIT_MODE:-table}"
