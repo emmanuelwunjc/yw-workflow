@@ -75,8 +75,7 @@ PORTABLE_CLAUDE_HOOKS = {
     "zsh-trap-guard.py",
     "tmp-body-guard.py",
     "issue-template-guard.py",
-    "issue_cmd_parser.py",
-    "issue_template_lookup.py",
+    "issue_cmd_parser.py", "issue_template_lookup.py",
     "issue_template_validate.py",
     "gh_shell_lib.py",
     "pr-template-guard.py",
@@ -84,6 +83,7 @@ PORTABLE_CLAUDE_HOOKS = {
     "pr_template_lookup.py",
     "pr_template_validate.py",
     "model-rule.py",
+    "module-size.py",
     "pii-env-guard.py",
     "claude-md-guard.py",
     "orca-final-language.py",
@@ -103,7 +103,6 @@ CLAUDE_ONLY_HOOKS = {
     "plugin-lag.py",
     "session-end.sh",
     "chrome-headless-sweep.sh",
-    "module-size.py",
     "commit-left-behind.py",
     "synthweave-session-record.py",
 }
@@ -137,6 +136,7 @@ CORE_BOT_HANDRAIL_RULES = {
     "ste_guard": False,
     "english_only": False,
     "slack_language": False,
+    "module_size": False,
 }
 
 

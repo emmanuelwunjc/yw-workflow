@@ -82,7 +82,7 @@ DEFAULTS = {
     "no_email_send": True,
     "issue_first_guard": True,
     "ste_guard": True,
-    "english_only": True,
+    "english_only": True, "module_size": True,
 }
 
 # What the CI action enforces no matter what a repo's config says. Eight rules are
@@ -148,19 +148,14 @@ VALUE_DEFAULTS = {
         "code_suffixes": [".py", ".yml", ".yaml", ".toml", ".cfg", ".sh", ".ts", ".js"],
         "verdict_markers": [],
     },
-    "pii_env_guard": {
-        "allow_patterns": [],
-    },
-    "issue_template_guard": {
-        "exempt_labels": [],
-        "label_templates": {},
-        "default_template": "",
-    },
+    "pii_env_guard": {"allow_patterns": []},
+    "issue_template_guard": {"exempt_labels": [], "label_templates": {}, "default_template": ""},
     "pr_template_guard": {
         "exempt_labels": [],
         "optional_sections": [],
         "default_template": "",
     },
+    "module_size": {"split_trigger": 350, "hard_ceiling": 400, "legacy_exempt": []},
 }
 
 BASENAMES = (".handrail.toml", ".handrail.json")
