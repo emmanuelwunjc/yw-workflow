@@ -52,6 +52,17 @@ changes run Stage 0 first before creating branches or launching builder workers.
      rules and coding standards.
    - **Traceability and verification:** Concrete acceptance criteria and
      runnable verification commands on every ticket.
+   Apply this mandatory 3-check **AUTOMATIC BLOCK** gate on every Loop 1
+   review round (any failure returns `BLOCK` before builders launch):
+   - **1. Single-concern atomicity:** Each ticket targets one clear concern and
+     touches `<= 4` non-test source files, unless the plan records an explicit
+     split-exemption rationale or a pure mechanical deletion/rename rationale.
+   - **2. Isolated TDD attribution:** Each concern specifies a
+     failing-then-passing verification test whose failure proves that specific
+     concern broke.
+   - **3. Parallelism:** Independent concerns are split into separate
+     tickets/PRs with minimal shared-file overlap so workers can run in
+     parallel.
    Loop bounds match PR review (step 6): stop at 4 rounds, change direction if
    the blocking count fails to fall across 3 consecutive rounds, and escalate
    via `/yw-workflow:need-me` if blocked on policy or an unsplittable plan.
