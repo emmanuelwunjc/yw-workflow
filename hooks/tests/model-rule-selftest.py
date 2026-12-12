@@ -56,11 +56,11 @@ BASH = [
      "orca orchestration worker-start --spec x; orca terminal read --terminal term_1"),
     ("worker-start with --terminal", ALLOW, 'orca orchestration worker-start --terminal term_1 --spec "$S"'),
     ("worker-start --on with matching flags", ALLOW,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent antigravity --model gemini-4-hydrogen --effort medium --spec x"),
+     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent antigravity --model gemini-4-hydrogen --effort high --spec x"),
     ("worker-start --environment with matching flags", ALLOW,
-     "orca orchestration worker-start --environment EG377 --agent antigravity --model gemini-4-hydrogen --effort medium --spec x"),
+     "orca orchestration worker-start --environment EG377 --agent antigravity --model gemini-4-hydrogen --effort high --spec x"),
     ("worker-start --on=server with = flags", ALLOW,
-     "orca orchestration worker-start --on=EG377 --agent=antigravity --model=gemini-4-hydrogen --effort=medium --spec=x"),
+     "orca orchestration worker-start --on=EG377 --agent=antigravity --model=gemini-4-hydrogen --effort=high --spec=x"),
     ("worker-start --on with wrong model", BLOCK,
      "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent claude --model opus --spec x"),
     ("worker-start --on with no --agent", BLOCK,
@@ -83,20 +83,20 @@ BASH = [
     ("heredoc through tee", ALLOW, "tee orca/loop/start.sh <<'EOF'\norca worktree create --agent claude\nEOF"),
     ("single-quoted substitution", ALLOW, "git commit -m 'docs: out=$(orca orchestration worker-start --spec x)'"),
     ("bash -c that ends in a quote", ALLOW,
-     "bash -c '" + CREATE_AGY % ("x", AGY_HYDRO) + ' --prompt "do it"' + "'"),
+     "bash -c '" + CREATE_AGY % ("x", AGY_HYDRO_HIGH) + ' --prompt "do it"' + "'"),
     ("bash -c worker-start that ends in a quote", ALLOW,
      "bash -c 'orca orchestration worker-start --terminal term_1 --spec \"do it\"'"),
     ("sh -c, help then echo", ALLOW, "sh -c 'orca worktree create --help; echo \"done\"'"),
-    ("substitution before an apostrophe", ALLOW, 'echo "h: $(' + CREATE_AGY % ("x", AGY_HYDRO) + ' --json) it\'s up"'),
+    ("substitution before an apostrophe", ALLOW, 'echo "h: $(' + CREATE_AGY % ("x", AGY_HYDRO_HIGH) + ' --json) it\'s up"'),
     ("nested quotes in a quoted substitution", ALLOW,
-     'echo "$(orca worktree create --name x --agent antigravity --prompt "a # b" ' + AGY_HYDRO + ')"'),
+     'echo "$(orca worktree create --name x --agent antigravity --prompt "a # b" ' + AGY_HYDRO_HIGH + ')"'),
     ("bad start in bash -c that ends in a quote", BLOCK, "bash -c 'orca orchestration worker-start --spec \"x\"'"),
     ("backticks after =", BLOCK, "h=`orca orchestration worker-start --spec x`"),
     ("backtick in the name before --agent", BLOCK, "orca worktree create --name x-`date +%s` --agent claude"),
     ("backtick in the selector before --agent", BLOCK, "orca agent launch --worktree path:`pwd` --agent claude"),
     ("backtick in the title before --terminal", ALLOW,
      "orca orchestration worker-start --task-title t-`date +%s` --terminal term_1"),
-    ("backtick in the name of a good create", ALLOW, CREATE_AGY % ("x-`date +%s`", AGY_HYDRO)),
+    ("backtick in the name of a good create", ALLOW, CREATE_AGY % ("x-`date +%s`", AGY_HYDRO_HIGH)),
     ("backticks inside double quotes", BLOCK, 'echo "`orca orchestration worker-start --spec x`"'),
     ("backticks inside single quotes", ALLOW, "git commit -m 'docs: `orca orchestration worker-start`'"),
     ("bash -ec", BLOCK, "bash -ec 'orca orchestration worker-start --spec x'"),
@@ -106,7 +106,8 @@ BASH = [
     ("shell heredoc after cd", BLOCK, "cd /tmp && sh <<EOF\norca orchestration worker-start --spec x\nEOF"),
     ("unreadable quoting around a start", BLOCK, 'orca orchestration worker-start --spec "x'),
     # b. worktree create and agent launch under default claude preset
-    ("pinned agy hydrogen medium worker", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO)),
+    ("pinned agy hydrogen high worker", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO_HIGH)),
+    ("pinned agy hydrogen medium worker blocked", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO)),
     ("sonnet worker blocked under pinned default", BLOCK, CREATE % ("loop-1", OK)),
     ("sonnet chat", BLOCK, CREATE % ("loop-1", "--model sonnet --surface chat")),
     ("no model", BLOCK, CREATE % ("loop-1", "--surface terminal")),
@@ -135,7 +136,8 @@ BASH = [
     ("agent in a variable", BLOCK, 'orca worktree create --name x --agent "$A"'),
     ("flags inside the prompt do not count", BLOCK,
      CREATE % ("x", '--prompt "use --model sonnet --surface terminal"')),
-    ("launch, pinned agy hydrogen medium", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO),
+    ("launch, pinned agy hydrogen high", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO_HIGH),
+    ("launch, pinned agy hydrogen medium blocked", BLOCK, "orca agent launch --agent antigravity " + AGY_HYDRO),
     ("launch, sonnet blocked", BLOCK, "orca agent launch --agent claude " + OK),
     ("launch, no model", BLOCK, "orca agent launch --agent claude"),
     ("launch into a grill by path", ALLOW, "orca agent launch --agent claude --worktree path:/w/grill-4 " + PLAN),
@@ -196,12 +198,13 @@ AGENT = [
 ]
 
 AGY_BASH = [
-    ("worker on hydrogen", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO)),
+    ("worker on hydrogen high", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO_HIGH)),
+    ("worker on hydrogen medium blocked", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO)),
     ("worker on neon blocked in agy-week", BLOCK, CREATE_AGY % ("w-1", AGY)),
     ("worker missing effort", BLOCK, CREATE_AGY % ("w-1", "--model gemini-4-hydrogen --surface terminal")),
     ("worker wrong effort", BLOCK, CREATE_AGY % ("w-1", "--model gemini-4-hydrogen --effort low --surface terminal")),
     ("worker on claude blocked in agy-week", BLOCK, CREATE % ("w-1", OK)),
-    ("wrong agent with matching agy flags", BLOCK, "orca worktree create --name w-1 --agent claude " + AGY_HYDRO),
+    ("wrong agent with matching agy flags", BLOCK, "orca worktree create --name w-1 --agent claude " + AGY_HYDRO_HIGH),
     ("plan on agy", ALLOW, CREATE_AGY % ("plan-1", AGY)),
     ("plan on opus blocked in agy-week", BLOCK, CREATE % ("plan-1", PLAN)),
     ("orchestrator on agy", ALLOW, CREATE_AGY % ("orchestrator-1", AGY)),
@@ -213,18 +216,18 @@ AGY_BASH = [
     ("grill on agy", ALLOW, CREATE_AGY % ("grill-1", AGY)),
     ("review on hydrogen", ALLOW, CREATE_AGY % ("review-1", AGY_HYDRO)),
     ("review on neon blocked in agy-week", BLOCK, CREATE_AGY % ("review-1", AGY)),
-    ("loop on hydrogen", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO)),
+    ("loop on hydrogen", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO_HIGH)),
     ("loop on neon blocked in agy-week", BLOCK, CREATE_AGY % ("loop-1", AGY)),
-    ("launch worker on hydrogen", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO),
+    ("launch worker on hydrogen", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO_HIGH),
     ("launch worker on neon blocked", BLOCK, "orca agent launch --agent antigravity " + AGY),
     ("worker-start without terminal blocked", BLOCK,
      "orca orchestration worker-start --agent antigravity --model gemini-4-hydrogen --spec x"),
     ("worker-start local with matching flags still blocked", BLOCK,
-     "orca orchestration worker-start --agent antigravity --model gemini-4-hydrogen --effort medium --spec x"),
+     "orca orchestration worker-start --agent antigravity --model gemini-4-hydrogen --effort high --spec x"),
     ("worker-start --on with matching agy flags", ALLOW,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent antigravity --model gemini-4-hydrogen --effort medium --spec x"),
+     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent antigravity --model gemini-4-hydrogen --effort high --spec x"),
     ("worker-start --environment with matching agy flags", ALLOW,
-     "orca orchestration worker-start --environment EG377 --agent antigravity --model gemini-4-hydrogen --effort medium --spec x"),
+     "orca orchestration worker-start --environment EG377 --agent antigravity --model gemini-4-hydrogen --effort high --spec x"),
     ("worker-start --on with wrong agy model", BLOCK,
      "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent antigravity --model gemini-4-neon --effort high --spec x"),
     ("worker-start --on with no --agent", BLOCK,
@@ -232,7 +235,7 @@ AGY_BASH = [
     ("worker-start --on missing --effort", BLOCK,
      "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent antigravity --model gemini-4-hydrogen --spec x"),
     ("worker-start --on wrong --effort", BLOCK,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent antigravity --model gemini-4-hydrogen --effort low --spec x"),
+     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent antigravity --model gemini-4-hydrogen --effort medium --spec x"),
     ("repo automation on orchestrator-neon", ALLOW,
      "orca automations edit bot-1 --agent antigravity " + AGY_ORCH),
     ("repo automation on neon high blocked", BLOCK,
@@ -250,7 +253,8 @@ AGY_BASH = [
 ]
 
 AGY_CLAUDE_BASH = [
-    ("worker pinned to agy hydrogen medium in agy-claude", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO)),
+    ("worker pinned to agy hydrogen high in agy-claude", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO_HIGH)),
+    ("worker pinned rejects medium in agy-claude", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO)),
     ("worker on claude-sonnet-5-5-high blocked by pin", BLOCK, CREATE_AGY % ("w-1", AGY_CLAUDE_SONNET)),
     ("worker on claude-opus-5-5-high blocked", BLOCK, CREATE_AGY % ("w-1", AGY_CLAUDE_OPUS)),
     ("worker on claude route blocked in agy-claude", BLOCK, CREATE % ("w-1", OK)),
@@ -262,8 +266,8 @@ AGY_CLAUDE_BASH = [
     ("cli on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("cli-1", AGY_CLAUDE_OPUS)),
     ("grill on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("grill-1", AGY_CLAUDE_OPUS)),
     ("review pinned to agy hydrogen medium in agy-claude", ALLOW, CREATE_AGY % ("review-1", AGY_HYDRO)),
-    ("loop pinned to agy hydrogen medium in agy-claude", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO)),
-    ("launch worker pinned to agy hydrogen medium", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO),
+    ("loop pinned to agy hydrogen high in agy-claude", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO_HIGH)),
+    ("launch worker pinned to agy hydrogen high", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO_HIGH),
     ("launch worker on claude route blocked", BLOCK, "orca agent launch --agent claude " + OK),
     ("worker-start without terminal blocked", BLOCK,
      "orca orchestration worker-start --agent antigravity --model claude-sonnet-5-5-high --spec x"),
@@ -333,7 +337,8 @@ SYNTHETIC_BOT_EXCEPTION_BASH = [
 ]
 
 AGY_CLAUDE_BASH = [
-    ("worker pinned to agy hydrogen medium in agy-claude", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO)),
+    ("worker pinned to agy hydrogen high in agy-claude", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO_HIGH)),
+    ("worker pinned rejects medium in agy-claude", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO)),
     ("worker on claude-sonnet-5-5-high blocked by pin", BLOCK, CREATE_AGY % ("w-1", AGY_CLAUDE_SONNET)),
     ("worker on claude-opus-5-5-high blocked", BLOCK, CREATE_AGY % ("w-1", AGY_CLAUDE_OPUS)),
     ("worker on claude route blocked in agy-claude", BLOCK, CREATE % ("w-1", OK)),
@@ -345,8 +350,8 @@ AGY_CLAUDE_BASH = [
     ("cli on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("cli-1", AGY_CLAUDE_OPUS)),
     ("grill on claude-opus-5-5-high", ALLOW, CREATE_AGY % ("grill-1", AGY_CLAUDE_OPUS)),
     ("review pinned to agy hydrogen medium in agy-claude", ALLOW, CREATE_AGY % ("review-1", AGY_HYDRO)),
-    ("loop pinned to agy hydrogen medium in agy-claude", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO)),
-    ("launch worker pinned to agy hydrogen medium", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO),
+    ("loop pinned to agy hydrogen high in agy-claude", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO_HIGH)),
+    ("launch worker pinned to agy hydrogen high", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO_HIGH),
     ("launch worker on claude route blocked", BLOCK, "orca agent launch --agent claude " + OK),
     ("worker-start without terminal blocked", BLOCK,
      "orca orchestration worker-start --agent antigravity --model claude-sonnet-5-5-high --spec x"),
@@ -364,12 +369,12 @@ AGY_CLAUDE_BASH = [
 
 HYBRID_BASH = [
     ("worker blocks claude sonnet", BLOCK, CREATE % ("w-1", OK)),
-    ("worker blocks agy gemini-4-hydrogen high", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO_HIGH)),
-    ("worker allows agy gemini-4-hydrogen medium", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO)),
+    ("worker blocks agy gemini-4-hydrogen medium", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO)),
+    ("worker allows agy gemini-4-hydrogen high", ALLOW, CREATE_AGY % ("w-1", AGY_HYDRO_HIGH)),
     ("worker blocks claude opus", BLOCK, CREATE % ("w-1", PLAN)),
     ("worker blocks agy gemini-4-neon", BLOCK, CREATE_AGY % ("w-1", AGY)),
     ("loop blocks claude sonnet", BLOCK, CREATE % ("loop-1", OK)),
-    ("loop allows agy gemini-4-hydrogen medium", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO)),
+    ("loop allows agy gemini-4-hydrogen high", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO_HIGH)),
     ("loop blocks claude opus", BLOCK, CREATE % ("loop-1", PLAN)),
     ("review blocks claude sonnet", BLOCK, CREATE % ("review-1", OK)),
     ("review allows agy gemini-4-hydrogen medium", ALLOW, CREATE_AGY % ("review-1", AGY_HYDRO)),
@@ -379,13 +384,13 @@ HYBRID_BASH = [
     ("orchestrator requires claude opus", ALLOW, CREATE % ("orchestrator-1", PLAN)),
     ("cli requires claude opus", ALLOW, CREATE % ("cli-1", PLAN)),
     ("launch worker blocks claude sonnet", BLOCK, "orca agent launch --agent claude " + OK),
-    ("launch worker allows agy hydrogen medium", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO),
+    ("launch worker allows agy hydrogen high", ALLOW, "orca agent launch --agent antigravity " + AGY_HYDRO_HIGH),
     ("launch worker blocks agy neon", BLOCK, "orca agent launch --agent antigravity " + AGY),
     ("worker-start without terminal blocked", BLOCK, "orca orchestration worker-start --spec x"),
     ("worker-start --on blocks claude sonnet", BLOCK,
      "orca orchestration worker-start --on EG377 --agent claude --model sonnet --spec x"),
-    ("worker-start --on allows agy hydrogen medium", ALLOW,
-     "orca orchestration worker-start --on EG377 --agent antigravity --model gemini-4-hydrogen --effort medium --spec x"),
+    ("worker-start --on allows agy hydrogen high", ALLOW,
+     "orca orchestration worker-start --on EG377 --agent antigravity --model gemini-4-hydrogen --effort high --spec x"),
     ("worker-start --on blocks agy neon", BLOCK,
      "orca orchestration worker-start --on EG377 --agent antigravity --model gemini-4-neon --effort high --spec x"),
     ("bot automation requires opus or bot", ALLOW, "orca automations edit bot-1 --model opus"),
@@ -467,7 +472,7 @@ def main():
             "command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"
         })
         if (got_remote_claude.returncode != BLOCK
-                or "`--agent antigravity --model gemini-4-hydrogen --effort medium`" not in got_remote_claude.stderr):
+                or "`--agent antigravity --model gemini-4-hydrogen --effort high`" not in got_remote_claude.stderr):
             failures.append("claude remote worker-start deny message: got %r" % got_remote_claude.stderr)
 
         # launch with no --worktree takes the workspace of the call's folder
@@ -503,7 +508,7 @@ def main():
             "command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"
         })
         if (got_remote_agy.returncode != BLOCK
-                or "`--agent antigravity --model gemini-4-hydrogen --effort medium`" not in got_remote_agy.stderr):
+                or "`--agent antigravity --model gemini-4-hydrogen --effort high`" not in got_remote_agy.stderr):
             failures.append("agy-week remote worker-start deny message: got %r" % got_remote_agy.stderr)
         # Synthetic catalog fixture keeps per-bot exception handling covered
         iso_bots = Path(tmp, "bot_exception_repo")
@@ -612,22 +617,22 @@ def main():
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
                 failures.append("hybrid, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
         for msg_label, msg_cmd in (
-            ("worker create deny names agy hydrogen medium", CREATE % ("w-1", PLAN)),
-            ("worker-start deny names agy hydrogen medium", "orca orchestration worker-start --spec x"),
+            ("worker create deny names agy hydrogen high", CREATE % ("w-1", PLAN)),
+            ("worker-start deny names agy hydrogen high", "orca orchestration worker-start --spec x"),
         ):
             extra_cases += 1
             got_msg = run("Bash", {"command": msg_cmd})
             if (got_msg.returncode != BLOCK
-                    or "--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal" not in got_msg.stderr):
+                    or "--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal" not in got_msg.stderr):
                 failures.append("hybrid, %s: got %r" % (msg_label, got_msg.stderr))
 
-        # active builder-ab trial via ~/.yw-models.json still keeps worker and reviewer pinned to agy hydrogen medium
+        # active builder-ab trial via ~/.yw-models.json still keeps worker pinned to agy hydrogen high and reviewer to medium
         ywm("use", "claude", "--no-automations")
         ywm("trial", "start", "builder-ab")
         for tr_name, tr_want, tr_cmd in (
             ("trial blocks claude sonnet high worker (pinned)", BLOCK, CREATE % ("loop-1", "--model sonnet --effort high --surface terminal")),
-            ("trial blocks antigravity hydrogen high worker (pinned)", BLOCK, CREATE_AGY % ("loop-1", AGY_HYDRO_HIGH)),
-            ("trial allows pinned antigravity hydrogen medium worker", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO)),
+            ("trial blocks antigravity hydrogen medium worker (pinned)", BLOCK, CREATE_AGY % ("w-1", AGY_HYDRO)),
+            ("trial allows pinned antigravity hydrogen high worker", ALLOW, CREATE_AGY % ("loop-1", AGY_HYDRO_HIGH)),
             ("trial blocks antigravity neon worker", BLOCK, CREATE_AGY % ("loop-1", AGY)),
             ("trial keeps reviewer pinned to antigravity hydrogen medium", ALLOW, CREATE_AGY % ("review-1", AGY_HYDRO)),
             ("trial blocks claude sonnet reviewer", BLOCK, CREATE % ("review-1", OK)),
@@ -830,7 +835,7 @@ def main():
             ("agy run_command bad claude worker", BLOCK,
              {"toolCall": {"name": "run_command", "args": {"CommandLine": CREATE % ("w-1", OK), "Cwd": tmp}}}),
             ("agy run_command good agy worker", ALLOW,
-             {"toolCall": {"name": "run_command", "args": {"CommandLine": CREATE_AGY % ("w-1", AGY_HYDRO), "Cwd": tmp}}}),
+             {"toolCall": {"name": "run_command", "args": {"CommandLine": CREATE_AGY % ("w-1", AGY_HYDRO_HIGH), "Cwd": tmp}}}),
             ("agy run_command orchestrator respects tier low", ALLOW,
              {"toolCall": {"name": "run_command", "args": {
                  "CommandLine": CREATE_AGY % ("orchestrator-1", "--model gemini-4-neon --effort low --surface terminal"),
@@ -974,6 +979,22 @@ def main():
                     failures.append("check_agy %s: got %r" % (label, res))
         finally:
             mod.yw_models.DATA_FILE = orig_data_file
+
+        # Every preset in tools/models.json enforces high worker effort and blocks medium effort
+        all_presets = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))["presets"]
+        for preset_name in all_presets:
+            ywm("use", preset_name, "--no-automations")
+            for label, want, effort in (
+                ("allows high", ALLOW, "high"),
+                ("blocks medium", BLOCK, "medium"),
+            ):
+                extra_cases += 1
+                cmd = CREATE_AGY % ("w-1", "--model gemini-4-hydrogen --effort %s --surface terminal" % effort)
+                got = run("Bash", {"command": cmd})
+                if got.returncode != want or "Traceback" in got.stderr:
+                    failures.append("preset %s worker %s: want %d got %d %s" % (
+                        preset_name, label, want, got.returncode, got.stderr.strip()))
+        state_file.unlink()
 
     for line in failures:
         print("FAIL " + line)
