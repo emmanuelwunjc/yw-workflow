@@ -74,6 +74,7 @@ DEFAULTS = {
     "zsh_traps": True,
     "tmp_body_path": True,
     "issue_template_guard": True,
+    "pr_template_guard": True,
     # Off by default, the owner's call on 2026-11-24: a team writing Slack in
     # more than one language would otherwise be blocked on every post.
     "slack_language": False,
@@ -153,6 +154,11 @@ VALUE_DEFAULTS = {
     "issue_template_guard": {
         "exempt_labels": [],
         "label_templates": {},
+        "default_template": "",
+    },
+    "pr_template_guard": {
+        "exempt_labels": [],
+        "optional_sections": [],
         "default_template": "",
     },
 }

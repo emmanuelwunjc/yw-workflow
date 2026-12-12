@@ -107,7 +107,7 @@ def load_templates_local(repo_root):
     return out
 
 
-def _valid_owner_repo(target_repo):
+def valid_owner_repo(target_repo):
     if not target_repo or "/" not in target_repo:
         return None
     parts = target_repo.split("/")
@@ -115,9 +115,9 @@ def _valid_owner_repo(target_repo):
         return None
     owner, repo = parts
     for part in (owner, repo):
-        if part in (".", "..") or not _SAFE_SLUG.fullmatch(part):
-            return None
+        if part in (".", "..") or not _SAFE_SLUG.fullmatch(part): return None
     return owner, repo
+_valid_owner_repo = valid_owner_repo
 
 
 def _cache_dir():
@@ -127,7 +127,7 @@ def _cache_dir():
     return Path(os.path.expanduser("~/.cache/yw-workflow/issue-templates"))
 
 
-def _read_cache(cache_file):
+def read_cache(cache_file):
     try:
         data = json.loads(cache_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -138,12 +138,12 @@ def _read_cache(cache_file):
     templates = data.get("templates")
     if not isinstance(ts, (int, float)) or not isinstance(templates, dict):
         return None
-    if time.time() - ts > _CACHE_TTL_SECONDS:
-        return None
+    if time.time() - ts > _CACHE_TTL_SECONDS: return None
     return {str(k): str(v) for k, v in templates.items() if isinstance(v, str)}
+_read_cache = read_cache
 
 
-def _write_cache(cache_file, templates):
+def write_cache(cache_file, templates):
     cdir = cache_file.parent
     cdir.mkdir(parents=True, exist_ok=True)
     payload = json.dumps({"ts": time.time(), "templates": templates})
@@ -157,22 +157,21 @@ def _write_cache(cache_file, templates):
         os.replace(tmp_path, str(cache_file))
     except OSError:
         if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+            try: os.unlink(tmp_path)
+            except OSError: pass
+_write_cache = write_cache
 
 
 def load_templates_remote(target_repo):
     """Fetch .github/ISSUE_TEMPLATE/* via one bounded GraphQL call with 1h cache."""
     if os.environ.get("YW_ISSUE_TEMPLATE_NO_REMOTE"):
         return {}
-    parsed = _valid_owner_repo(target_repo)
+    parsed = valid_owner_repo(target_repo)
     if not parsed:
         return {}
     owner, repo = parsed
     cfile = _cache_dir() / f"{owner}__{repo}.json"
-    cached = _read_cache(cfile)
+    cached = read_cache(cfile)
     if cached is not None:
         return cached
     try:
@@ -210,5 +209,5 @@ def load_templates_remote(target_repo):
                 and isinstance(text, str)
             ):
                 templates[name] = text
-    _write_cache(cfile, templates)
+    write_cache(cfile, templates)
     return templates
