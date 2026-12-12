@@ -41,7 +41,7 @@ cat > "$T/bin/orca" <<'ORCA'
 case "$1 $2" in
   "worktree create") printf '%s\n' "$@" > "$T/create-args"
     echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
-  "worktree ps") echo '{"result":{"worktrees":[]}}' ;;
+  "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
   "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"
     [ -n "${START_FAIL:-}" ] && { echo "boom"; exit 1; }; echo "dispatchId=d workspace=id::/w/y" ;;
   "terminal read") echo '{"result":{"terminal":{"source":"screen","tail":["❯ "]}}}' ;;

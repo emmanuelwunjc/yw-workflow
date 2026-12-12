@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: start.sh [--project <name>] [--on <env>] [--name <workspace>] [--pr <n>] [--over <n>]... <item-number|-> <spec-file> [<ticket> <lane> | pr-<n>]
+# usage: start.sh [--project <name>] [--on <env>] [--name <workspace>] [--pr <n>] [--lock-key <key>] [--over <n>]... <item-number|-> <spec-file> [<ticket> <lane> | pr-<n>]
 #   (DRY=1: command only)
 # "--name <workspace>" names the new workspace. Without it the name is loop-<tag>-<time>-<pid>.
 # "--on <env>" starts the worker on that paired Orca server (`orca host list`), with one
@@ -40,11 +40,13 @@
 # Test: bash test-start.sh (a fake gh and orca, no network).
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 [ "$ALL_PROJECTS" = 0 ] || { echo "start.sh takes one project"; exit 2; }
-PR_FIX= ON= NAME= POS=() OVER=()
+PR_FIX= ON= NAME= LOCK_KEY= POS=() OVER=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --pr) [ $# -ge 2 ] || { echo "--pr needs a PR number" >&2; exit 2; }; PR_FIX=$2; shift 2 ;;
     --pr=*) PR_FIX=${1#*=}; shift ;;
+    --lock-key) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--lock-key needs a key" >&2; exit 2; }; LOCK_KEY=$2; shift 2 ;;
+    --lock-key=*) LOCK_KEY=${1#*=}; [ -n "$LOCK_KEY" ] || { echo "--lock-key needs a key" >&2; exit 2; }; shift ;;
     --on|--name) [ $# -ge 2 ] && [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "$1 needs a name (letters, digits, . _ -)" >&2; exit 2; }
       if [ "$1" = --on ]; then ON=$2; else NAME=$2; fi; shift 2 ;;
     --on=*|--name=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
@@ -77,6 +79,7 @@ LOCKS=${START_LOCKS:-$BOT_HOME/locks}
 LOCK_MIN=180
 # worker-rules.txt names paths as ~/.orca/bots/<bot>/...: the worker gets the real folder.
 SPEC="$(cat "$2"; sed -e "s#~/.orca/bots/<bot>#$BOT_HOME#g" "$LOOP/worker-rules.txt" ${RULES:+"$RULES"})"
+[ -z "$LOCK_KEY" ] || [[ "$SPEC" == *"[lock:$LOCK_KEY]"* ]] || SPEC="$SPEC"$'\n\n'"[lock:$LOCK_KEY]"
 ITEM=(--item "$1"); [ "$1" = - ] && ITEM=()
 if [ -n "$DRY" ]; then echo "worker-start ${ITEM[*]} (spec $(echo "$SPEC" | wc -l) lines)"; exit 0; fi
 
@@ -154,36 +157,41 @@ for line in sys.stdin:
   fi
   take_lock "$L" "#$TK" "$2"
   refuse() { echo "#$TK: $1 (no worker started)"; exit 1; }
-  # Re-read the lane and orca worktree ps. The ticket is held when:
-  #   - a "worked by" comment with no later "done" is under 3 hours old, or
-  #   - such a comment is older, but an agent (working or done) still names #<ticket>, or
-  #   - a working agent names #<ticket>.
-  # Sweep step 7 states the same rule. A python3 failure stops the start (fail closed).
-  ps=$(orca worktree ps --since 1d --json) || refuse "could not read orca worktree ps"
+  # Re-read lane "worked by" freshness (held if < 3h old, or older while a working/done agent still names #ticket).
+  # A python3 or orca failure stops the start (fail closed).
   held=$(COMMENTS="$comments" python3 -c '
-import sys, json, re, os, datetime, time
+import sys, json, re, os, subprocess, datetime, time
 t, mins, home = sys.argv[1], int(sys.argv[2]), os.path.expanduser(sys.argv[3])
 by = None
 for line in os.environ["COMMENTS"].splitlines():
     ts, _, body = line.partition(" ")
     if re.match(rf"Ticket #{t}\b.*\bworked by\b", body): by = (ts, body.strip())
     elif re.match(rf"Ticket #{t}\b.*\bdone\b", body): by = None
+if not by:
+    print("free"); sys.exit(0)
+if time.time() - datetime.datetime.fromisoformat(by[0].replace("Z", "+00:00")).timestamp() < mins * 60:
+    print(f"lane says: {by[1]}"); sys.exit(0)
+ps = subprocess.run(["orca", "worktree", "ps", "--limit", "100000", "--json"], capture_output=True, text=True, timeout=20)
+if ps.returncode != 0: raise SystemExit(1)
 agents = {}
-for w in json.load(sys.stdin)["result"]["worktrees"]:
+for w in json.loads(ps.stdout)["result"]["worktrees"]:
     if w.get("isArchived") or w.get("path") == home: continue
     for a in w.get("agents", []):
         if re.search(rf"#{t}\b", a.get("prompt") or ""): agents.setdefault(a.get("state"), w["path"])
-if by and time.time() - datetime.datetime.fromisoformat(by[0].replace("Z", "+00:00")).timestamp() < mins * 60:
-    print(f"lane says: {by[1]}")
-elif by and (agents.get("working") or agents.get("done")):
+if agents.get("working") or agents.get("done"):
     where = agents.get("working") or agents["done"]
     print(f"lane says: {by[1]}, and an agent in {where} names #{t}")
-elif agents.get("working"):
-    where = agents["working"]
-    print(f"a working agent in {where} names #{t}")
 else:
-    print("free")' "$TK" "$LOCK_MIN" "$BOT_HOME" <<<"$ps") || refuse "the held check failed"
+    print("free")' "$TK" "$LOCK_MIN" "$BOT_HOME") || refuse "the held check failed"
   [ "$held" = free ] || refuse "${held:-the held check printed nothing}"
+fi
+if [ -n "${TK:-}" ] || [ -n "$PR_FIX" ] || [ -n "$LOCK_KEY" ]; then
+  LC_ARGS=(--envs "local${ON:+,$ON}" --repo "$R" --repo-id "${REPO#id:}" --exclude-path "$BOT_HOME")
+  [ -n "${TK:-}" ] && LC_ARGS+=(--ticket "$TK")
+  [ -n "$PR_FIX" ] && LC_ARGS+=(--pr "$PR_FIX")
+  [ -n "$LOCK_KEY" ] && LC_ARGS+=(--lock-key "$LOCK_KEY")
+  lc_rc=0; python3 -I "$LOOP/live_clash.py" "${LC_ARGS[@]}" || lc_rc=$?
+  case $lc_rc in 0) ;; 10|11) exit "$lc_rc" ;; *) echo "live_clash failed (exit $lc_rc, no worker started)" >&2; exit 11 ;; esac
 fi
 
 # Every worker runs as a CLI terminal using the active preset from tools/yw_models.py.
@@ -214,6 +222,7 @@ fail() {
   echo "$1"; exit 1
 }
 tag=${TK:-${PRN:+pr$PRN}}; wpath= how= held=; [ -z "$tag" ] && [ -n "$PR_FIX" ] && tag="pr$PR_FIX"
+[ -z "$tag" ] && [ -n "$LOCK_KEY" ] && tag=$(printf '%s' "$LOCK_KEY" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//;s/-$//')
 ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
 mkdir -p "$LOCKS"
 pool_seed=$(python3 -c '
