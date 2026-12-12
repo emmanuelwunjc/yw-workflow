@@ -44,6 +44,10 @@
       "color": "FBCA04",
       "description": "Waits on the owner's yes or choice: skipped by automatic patrol"
     },
+    "needs-plan-review": {
+      "color": "D4C5F9",
+      "description": "Waits on independent Ticket-Plan Review PASS: skipped by automatic patrol"
+    },
     "tracker": {
       "color": "5319E7",
       "description": "Parent tracking issue: skipped by automatic patrol"
@@ -76,6 +80,7 @@
     "type:planning",
     "blocked",
     "needs-owner",
+    "needs-plan-review",
     "tracker",
     "on-hold",
     "deferred"

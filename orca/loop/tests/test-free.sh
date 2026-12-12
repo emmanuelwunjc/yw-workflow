@@ -425,5 +425,23 @@ jq '.projects.alpha.labels.priority = ["P1", "P0"]' "$T/tax.json" > "$T/tax-cust
 want "4-axis custom labels.priority overrides order" \
   "$(PROJECTS_JSON=$T/tax-custom.json GQL=$T/gql-tax.json PRS=$T/prs.json lines FREE)" \
   "$(printf 'FREE: #202\nFREE: #201\nFREE: #200\nFREE: #203')"
+
+# Ticket-Plan Review hold gate (needs-plan-review): P1 + area:* + needs-plan-review prints PLAN-WAIT and stays out of FREE;
+# removing needs-plan-review releases the ticket into FREE; slots.py handles PLAN-WAIT lines without miscounting.
+jq '.projects.alpha.labels = {"work": "area:", "skip": []}' "$T/alpha.json" > "$T/plan-hold.json"
+iss 210 P1,area:skills,needs-plan-review | page | jq -s . > "$T/gql-plan-held.json"
+iss 210 P1,area:skills | page | jq -s . > "$T/gql-plan-free.json"
+out_ph=$(PROJECTS_JSON=$T/plan-hold.json GQL=$T/gql-plan-held.json PRS=$T/prs.json bash "$D/free_tickets.sh")
+want "PLAN-WAIT holds P1 + area:* + needs-plan-review out of FREE" \
+  "$(grep -E '^(PLAN-WAIT|FREE):' <<<"$out_ph")" \
+  "PLAN-WAIT: #210 (needs-plan-review)"
+out_slots_ph=$(BOT_HOME=$T/home PROJECTS_JSON=$T/plan-hold.json GQL=$T/gql-plan-held.json PRS=$T/prs.json START_LOCKS=$T/held python3 -I "$D/slots.py")
+want "slots.py handles PLAN-WAIT lines cleanly without miscounting SLOTS" \
+  "$(grep -E '^(PLAN-WAIT|SLOTS):' <<<"$out_slots_ph")" \
+  "$(printf 'PLAN-WAIT: #210 (needs-plan-review)\nSLOTS: 8')"
+out_pf=$(PROJECTS_JSON=$T/plan-hold.json GQL=$T/gql-plan-free.json PRS=$T/prs.json bash "$D/free_tickets.sh")
+want "removing needs-plan-review releases ticket into FREE" \
+  "$(grep -E '^(PLAN-WAIT|FREE):' <<<"$out_pf")" \
+  "FREE: #210"
 [ $fail = 0 ] && echo "test-free ok"
 exit $fail

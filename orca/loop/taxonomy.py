@@ -8,11 +8,13 @@ _TAXONOMY_PATH = os.path.join(
     "label_taxonomy.json",
 )
 _DEFAULT_PRIORITY = ("P0", "P1", "P2")
+_DEFAULT_PLAN_HOLD = ("needs-plan-review",)
 _DEFAULT_SKIP = (
     "P3",
     "type:planning",
     "blocked",
     "needs-owner",
+    "needs-plan-review",
     "tracker",
     "on-hold",
     "deferred",
@@ -35,6 +37,17 @@ def priority_order(labels_cfg):
     if isinstance(custom, list) and custom:
         return [str(x) for x in custom]
     return list(_load().get("priority_order") or _DEFAULT_PRIORITY)
+
+
+def plan_hold_labels_lower(labels_cfg):
+    """Return lowercase hold labels for tickets awaiting Ticket-Plan Review PASS."""
+    cfg = labels_cfg or {}
+    custom = cfg.get("plan_hold")
+    if isinstance(custom, str) and custom.strip():
+        return {custom.strip().lower()}
+    if isinstance(custom, list) and custom:
+        return {str(x).strip().lower() for x in custom if str(x).strip()}
+    return {str(x).lower() for x in _DEFAULT_PLAN_HOLD}
 
 
 def skip_labels_lower(labels_cfg, extra_hold=()):

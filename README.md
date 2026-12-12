@@ -48,11 +48,12 @@ flowchart LR
         idea(["Idea / Bug"]):::node
         grill["grill"]:::yw
         way["wayfinder"]:::yw
+        planrev["Ticket-Plan Review (Loop 1)"]:::yw
         goal["goal-tracker"]:::yw
         labels["label_sync.py"]:::tool
     end
 
-    subgraph Ship ["2. Build & Review"]
+    subgraph Ship ["2. Build & Review (Loop 2)"]
         direction TB
         wt["git-worktrees"]:::yw
         loop["ship-loop"]:::yw
@@ -74,7 +75,9 @@ flowchart LR
         bh["bot-handover / context-handoff"]:::guard
     end
 
-    idea --> grill --> way --> goal
+    idea --> grill --> way --> planrev
+    planrev -->|blocking| grill
+    planrev -->|PASS| goal
     labels -. labels .-> goal
     goal --> wt --> loop --> rev
     rev -->|blocking| loop
@@ -93,8 +96,8 @@ flowchart LR
     classDef node fill:#e8e8e8,stroke:#888888,color:#111111
 ```
 
-1. **Plan & Track:** `grill` resolves decisions one checkbox at a time. Multi-session work moves to `wayfinder` for a GitHub Issues decision map, `goal-tracker` for dated progress tracking, and `tools/label_sync.py` for four-axis labels.
-2. **Build & Review:** `git-worktrees` isolates concurrent work under `.worktrees/`. `ship-loop` drives test-first implementation through independent `fresh-eye` review rounds, backed by 19 hooks locally and `.github/actions/guards/` in CI.
+1. **Plan & Track:** `grill` resolves decisions one checkbox at a time, and `wayfinder` maps multi-session scope on GitHub Issues. Multi-ticket and non-trivial work enters `Ticket-Plan Review (Loop 1)` (`ship-loop` section 0) under `needs-plan-review` until independent review returns `PASS` and any owner sign-off completes, alongside `goal-tracker` and `tools/label_sync.py` four-axis labels.
+2. **Build & Review (Loop 2):** `git-worktrees` isolates concurrent work in disjoint parallel waves under `.worktrees/`. `ship-loop` drives test-first implementation through independent `fresh-eye` PR review rounds, backed by 19 hooks locally and `.github/actions/guards/` in CI.
 3. **Orchestrate & Sync:** `pm` coordinates single-session batches through Orca workers or fallback subagents. `orca-loop` and `orca-bot` automate multi-repo patrols, while `tools/yw-models`, `tools/yw-caps`, and `agy/sync.py` manage presets, caps, and Claude Code / `agy` parity.
 4. **Continuity:** `handoff` keeps `docs/HANDOFF.md` current without merge conflicts (`## Handoff notes` in PR bodies, rewritten in place on handoff branches), reinforced by `handoff-freshness.py`, `context-handoff.py`, and `bot-handover.py`.
 

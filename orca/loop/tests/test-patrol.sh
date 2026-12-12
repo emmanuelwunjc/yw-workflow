@@ -158,11 +158,12 @@ cat > "$T/gql.json" <<'JSON'
   {"number": 65, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}, {"name": "type:planning"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
   {"number": 66, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}, {"name": "blocked"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
   {"number": 67, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}, {"name": "needs-owner"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
-  {"number": 68, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}, {"name": "tracker"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}}
+  {"number": 68, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}, {"name": "tracker"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 69, "labels": {"nodes": [{"name": "slice:a"}, {"name": "P0"}, {"name": "needs-plan-review"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}}
 ]}}}}]
 JSON
 out_p4=$(run_precheck --project alpha); rc_p4=$?
-check "IDLE_QUEUE sorts P0 > P1 > P2 > unprioritized and skips P3/planning/blocked/needs-owner/tracker" \
+check "IDLE_QUEUE sorts P0 > P1 > P2 > unprioritized and skips P3/planning/blocked/needs-owner/needs-plan-review/tracker" \
   "$rc_p4:$(grep -c '^IDLE_QUEUE free tickets #61, #62, #60, #63 ' <<<"$out_p4")" "0:1"
 echo '[{"ref": "refs/heads/ticket-62"}]' > "$T/old-refs.json"
 out_old=$(run_precheck --project alpha); rm -f "$T/old-refs.json"
@@ -178,7 +179,8 @@ cat > "$T/gql.json" <<'JSON'
   {"number": 71, "labels": {"nodes": [{"name": "P0"}, {"name": "type:planning"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
   {"number": 72, "labels": {"nodes": [{"name": "P0"}, {"name": "type:bug"}, {"name": "blocked"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
   {"number": 73, "labels": {"nodes": [{"name": "P0"}, {"name": "type:bug"}, {"name": "needs-owner"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
-  {"number": 74, "labels": {"nodes": [{"name": "P0"}, {"name": "type:bug"}, {"name": "tracker"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}}
+  {"number": 74, "labels": {"nodes": [{"name": "P0"}, {"name": "type:bug"}, {"name": "tracker"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"totalCount": 0}},
+  {"number": 75, "labels": {"nodes": [{"name": "P0"}, {"name": "type:bug"}, {"name": "needs-plan-review"}]}, "subIssues": {"totalCount": 0}, "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": [{"ref": {"name": "feat/plan-75"}}]}, "closedByPullRequestsReferences": {"totalCount": 0}}
 ]}}}}]
 JSON
 out_min=$(run_precheck --project alpha --projects-json "$T/projects-min.json"); rc_min=$?
