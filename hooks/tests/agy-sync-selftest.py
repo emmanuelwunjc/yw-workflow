@@ -1040,7 +1040,7 @@ def main():
             "handoff_shape",
             "ste_guard",
             "english_only",
-            "slack_language",
+            "slack_language", "module_size",
         ):
             assert f"{off_key} = false" in hr_after, f"{off_key} must be disabled in ~/.handrail.toml"
         assert "require_code_review" not in hr_after
