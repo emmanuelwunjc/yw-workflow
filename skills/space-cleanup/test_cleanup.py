@@ -32,7 +32,10 @@ if name == "orca":
         f.write(" ".join(args) + "\n")
     if key in load("fail.json", []):
         sys.exit(1)
-    result = {"worktree ps": {"worktrees": load("ws.json", []), "truncated": load("truncated.json", False)},
+    env = next((args[i + 1] for i, a in enumerate(args) if a == "--environment" and i + 1 < len(args)), "local")
+    ws_file = f"ws-{env}.json" if (fix / f"ws-{env}.json").exists() else "ws.json"
+    result = {"worktree ps": {"worktrees": load(ws_file, []), "truncated": load("truncated.json", False),
+                              "hostScope": {"hostIds": [env], "omittedHostIds": []}},
               "terminal list": {"terminals": load("terms.json", []), "truncated": False},
               "automations list": {"automations": load("auto.json", [])}}.get(key, {})
     print(json.dumps({"ok": True, "result": result}))
@@ -463,12 +466,15 @@ class Start(Placement):
         code = f"import sys; open({mark!r}, 'a').write({where!r} + ' '); {then}"
         return [sys.executable, "-c", code] + (["--on", "EG377"] if where == "eg377" else [])
 
-    def start(self, eg377=None, **mac):
+    def start(self, eg377=None, extra=(), setup=None, **mac):
         (self.root / "started").unlink(missing_ok=True)
+        (self.fix / "calls").unlink(missing_ok=True)
 
         def run(*_):
+            if setup:
+                setup()
             (self.root / "config.json").write_text(json.dumps(self.cfg))
-            argv = ["--eg377", *(eg377 or self.command("eg377")), "--mac", *self.command("mac")]
+            argv = [*extra, "--eg377", *(eg377 or self.command("eg377")), "--mac", *self.command("mac")]
             out = subprocess.run([sys.executable, str(HERE / "start_worker.py"), *argv],
                                  env={**self.env, "HOME": str(self.root)}, capture_output=True, text=True, timeout=60)
             return out.returncode, out.stdout + out.stderr
@@ -515,6 +521,52 @@ class Start(Placement):
 
     def test_eg377_command_must_name_a_server(self):
         self.assertEqual(self.start(["true"])[:2], (2, []))
+
+    def test_keyless_passthrough_skips_live_clash_and_starts(self):
+        # Even with a live worker on #42 in ws.json, a keyless call runs no live_clash check.
+        def add_live():
+            rows = json.loads((self.fix / "ws.json").read_text())
+            rows.append(self.ws(self.root / "ws-42", state="working", linkedIssue={"number": 42}))
+            self.put("ws.json", rows)
+
+        code, started, out = self.start(setup=add_live)
+        self.assertEqual((code, started), (0, ["mac"]), out)
+        self.assertEqual(len(self.calls("worktree ps")), 1, "placement only, no live_clash ps")
+
+    def test_ticket_clash_blocks_before_placement_no_fallback(self):
+        def add_live():
+            rows = json.loads((self.fix / "ws.json").read_text())
+            rows.append(self.ws(self.root / "ws-42", repo="o/alpha", state="working", linkedIssue={"number": 42}))
+            self.put("ws.json", rows)
+
+        code, started, out = self.start(extra=["--ticket", "42", "--repo", "o/alpha"], setup=add_live)
+        self.assertEqual((code, started), (10, []), out)
+        self.assertIn("LIVE_CLASH:", out)
+        self.assertEqual(self.ledger(), "")
+
+    def test_lock_key_clash_on_remote_blocks_exit_10(self):
+        def add_remote_lock():
+            self.put("ws-EG377.json", [self.ws(self.root / "ops", hostId="EG377", state="running",
+                                               agents=[{"state": "running", "address": "term_ops", "prompt": "Run [lock:sync-job]"}])])
+
+        code, started, out = self.start(extra=["--lock-key", "sync-job"], setup=add_remote_lock, terminals=40)
+        self.assertEqual((code, started), (10, []), out)
+        self.assertIn("--environment EG377", "\n".join(self.calls("worktree ps")))
+
+    def test_verification_failure_exits_11_without_fallback(self):
+        code, started, out = self.start(extra=["--ticket", "42"], setup=lambda: self.put("truncated.json", True))
+        self.assertEqual((code, started), (11, []), out)
+        self.assertEqual(self.ledger(), "")
+
+    def test_clean_ticket_proceeds_with_placement(self):
+        code, started, out = self.start(extra=["--ticket", "42", "--repo", "o/alpha"])
+        self.assertEqual((code, started), (0, ["mac"]), out)
+
+    def test_child_exit_10_and_11_do_not_fallback_to_mac(self):
+        for rc in (10, 11):
+            code, started, out = self.start(self.command("eg377", f"sys.exit({rc})"), terminals=40)
+            self.assertEqual((code, started), (rc, ["eg377"]), out)
+            self.assertEqual(self.ledger(), "")
 
 
 if __name__ == "__main__":

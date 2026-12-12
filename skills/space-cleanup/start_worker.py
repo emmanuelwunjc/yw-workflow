@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Start the next worker where there is room.
 
-usage: start_worker.py --eg377 <start command with --on EG377> --mac <start command for this machine>
+usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] --eg377 <start command with --on EG377> --mac <start command for this machine>
 
+When `--ticket` or `--lock-key` is given, runs `orca/loop/live_clash.py` across local and remote `--on`
+hosts before placement and propagates exit 10/11 without falling back to `--mac`.
 The Mac has room (cleanup.py --placement): run the --mac command. Else run the --eg377 command, and
 when that fails or takes too long (TERM, then KILL), run the --mac command at once and log a line. It never waits for
-EG377 (owner, 2026-12-08). Exit code: that of the last command. 2: nothing was started.
+EG377 (owner, 2026-12-08). Exit code: that of the last command (or 10/11 on clash/verification failure). 2: nothing was started.
 """
 import json
 import os
@@ -13,10 +15,12 @@ import shlex
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 import cleanup
 
 RULE = cleanup.HERE.parents[1] / "hooks" / "model-rule.py"
+LIVE_CLASH = Path(__file__).resolve().parents[2] / "orca" / "loop" / "live_clash.py"
 
 
 def refused(command):
@@ -32,6 +36,73 @@ def mac_has_room(cfg):
     except Exception as why:  # not measured: try EG377 first
         print(f"placement failed: {why}", file=sys.stderr)
         return False
+
+
+def remote_envs(command):
+    envs, i = [], 0
+    while i < len(command):
+        if command[i] == "--on" and i + 1 < len(command):
+            envs.append(command[i + 1])
+            i += 2
+        elif command[i].startswith("--on="):
+            envs.append(command[i].split("=", 1)[1])
+            i += 1
+        else:
+            i += 1
+    return envs
+
+
+def check_live_clash(ticket, lock_key, repo, eg377):
+    """Run live_clash.py across local + remote --on hosts before placement."""
+    if not ticket and not lock_key:
+        return 0
+    envs, seen = [], set()
+    for env in ["local"] + remote_envs(eg377):
+        if env and env.lower() not in seen:
+            seen.add(env.lower())
+            envs.append(env)
+    per_host = float(os.environ.get("LIVE_CLASH_TIMEOUT") or 20)
+    cmd = [sys.executable, str(LIVE_CLASH), "--envs", ",".join(envs), "--timeout", str(per_host)]
+    if ticket:
+        cmd += ["--ticket", ticket]
+    if lock_key:
+        cmd += ["--lock-key", lock_key]
+    if repo:
+        cmd += ["--repo", repo]
+    try:
+        proc = subprocess.run(cmd, timeout=max(per_host * max(len(envs), 2) + 10, 60))
+    except (OSError, subprocess.TimeoutExpired) as why:
+        print(f"live clash check failed: {why}", file=sys.stderr)
+        return 11
+    if proc.returncode == 0:
+        return 0
+    return proc.returncode if proc.returncode in (10, 11) else 11
+
+
+def parse_opts(argv):
+    opts, i = {"--ticket": "", "--lock-key": "", "--repo": ""}, 0
+    while i < len(argv) and argv[i] != "--eg377":
+        arg = argv[i]
+        matched = False
+        for flag in opts:
+            if arg == flag:
+                if i + 1 >= len(argv) or not argv[i + 1] or argv[i + 1] in ("--eg377", "--mac"):
+                    return None, argv[i:]
+                opts[flag] = argv[i + 1]
+                i += 2
+                matched = True
+                break
+            if arg.startswith(flag + "="):
+                val = arg.split("=", 1)[1]
+                if not val:
+                    return None, argv[i:]
+                opts[flag] = val
+                i += 1
+                matched = True
+                break
+        if not matched:
+            return None, argv[i:]
+    return opts, argv[i:]
 
 
 def run_limited(command, timeout, grace):
@@ -55,9 +126,13 @@ def run_limited(command, timeout, grace):
 
 
 def main(argv):
-    split = argv.index("--mac") if "--mac" in argv else 0
-    eg377, mac = argv[1:split], argv[split + 1:]
-    if argv[:1] != ["--eg377"] or not mac or not any(a == "--on" or a.startswith("--on=") for a in eg377):
+    opts, rest = parse_opts(argv)
+    if opts is None:
+        print(__doc__, file=sys.stderr)
+        return 2
+    split = rest.index("--mac") if "--mac" in rest else 0
+    eg377, mac = rest[1:split], rest[split + 1:]
+    if rest[:1] != ["--eg377"] or not mac or not any(a == "--on" or a.startswith("--on=") for a in eg377):
         print(__doc__, file=sys.stderr)
         return 2
     for command in (eg377, mac):
@@ -65,11 +140,16 @@ def main(argv):
         if why:
             print(why, file=sys.stderr)
             return 2
+    clash_code = check_live_clash(opts["--ticket"], opts["--lock-key"], opts["--repo"], eg377)
+    if clash_code != 0:
+        return clash_code
     cfg = cleanup.config()
     if not mac_has_room(cfg):
         sys.stdout.flush()
         try:
             code = run_limited(eg377, cfg["eg377_start_timeout_seconds"], cfg["kill_grace_seconds"])
+            if code in (10, 11):
+                return code
             failure = f"exit {code}" if code else None
         except (OSError, subprocess.TimeoutExpired) as why:
             failure = str(why).split("]")[-1] if isinstance(why, OSError) else "timed out"

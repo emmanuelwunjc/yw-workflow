@@ -104,6 +104,15 @@ the wrong language on 2026-11-23.
   Close the terminal after the worker's `worker_done`. The hook `model-rule.py`
   holds these role settings. Source: owner, 2026-12-02, 2026-12-03, and
   2026-12-04.
+- **Verify live terminals before any worker launch or post-restart relaunch.**
+  An Orca server restart notice can leave an older PTY terminal worker alive.
+  Before starting or relaunching any worker or operational job, check
+  `orca worktree ps --json --limit 100000` across local and paired servers
+  (`--environment <env>` for omitted hosts, enforcing `truncated == false`) or
+  run `orca/loop/live_clash.py` (`--ticket`, `--pr`, or `--lock-key`).
+  `orca/loop/start.sh` and `skills/space-cleanup/start_worker.py` run this
+  pre-start check automatically and exit `10` on a live clash or `11` when
+  verification fails.
 - **Close a worker's terminal after its `worker_done`.** A finished worker
   still uses compute. Never close one that still waits for an answer.
   Source: owner, 2026-11-24.

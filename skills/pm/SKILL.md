@@ -242,6 +242,17 @@ hooks.
    The heredoc ends at the first line that is exactly `SPEC`, so no line of
    the spec may be only that word.
 
+   **Live-terminal pre-start check (mandatory):** Before launching or relaunching
+   any worker or operational job (including after an Orca server restart),
+   verify live terminal state via `orca worktree ps --json --limit 100000`
+   across local and paired servers (`--environment <env>` for omitted hosts,
+   enforcing `truncated == false`) or run `orca/loop/live_clash.py` (`--ticket`,
+   `--pr`, or `--lock-key`). A server restart notice can leave an older worker's
+   PTY terminal alive, so check live terminals before starting a duplicate.
+   `orca/loop/start.sh` and `skills/space-cleanup/start_worker.py` enforce this
+   check automatically and exit `10` on a live clash or `11` when verification
+   fails.
+
 3. The spec's first line tells the worker where to work: "Load
    `/yw-workflow:git-worktrees`. Make your own worktree in `.worktrees/` of the
    primary checkout, on branch `<branch>`. Do all your work and every git
