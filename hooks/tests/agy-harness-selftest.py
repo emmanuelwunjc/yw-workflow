@@ -209,9 +209,30 @@ with tempfile.TemporaryDirectory() as tmp_str:
     assert call("edit_file", Path="a", Target="NOTENGLISH", Replacement="NOTENGLISH") is None
     assert call("edit_file", Path="a", Target="NOTENGLISH", Replacement="clean") is None
     assert call("edit_file", Path="a", Target="clean", Replacement="NOTENGLISH")["decision"] == "deny"
+    assert call("edit_file", Path="a", Edits=[{"Target": "c", "Replacement": "NOTENGLISH"}])["decision"] == "deny"
     assert call("multi_replace_file_content", TargetFile="a", ReplacementChunks=[
         {"TargetContent": "o", "ReplacementContent": "NOTENGLISH"}])["decision"] == "deny"
     assert call("write_file", Path="a", Content="fine") is None
+
+    # Regression: edit_file/multi_replace_file_content preserve old_string, new_string, and edits together.
+    import hook as agy_hook  # noqa: E402
+    batch_call = agy_hook.claude_calls({"cwd": str(repo), "toolCall": {"name": "edit_file", "args": {
+        "Path": "a.py", "Edits": [{"Target": "old1", "Replacement": "new1"}, {"Target": "old2", "Replacement": "new2"}],
+    }}})[0]["tool_input"]
+    assert batch_call["old_string"] == "old1\nold2" and batch_call["new_string"] == "new1\nnew2"
+    assert batch_call["edits"] == [
+        {"old_string": "old1", "new_string": "new1", "replace_all": True},
+        {"old_string": "old2", "new_string": "new2", "replace_all": True},
+    ]
+    mrc_call = agy_hook.claude_calls({"cwd": str(repo), "toolCall": {"name": "multi_replace_file_content", "args": {
+        "TargetFile": "a.py", "ReplacementChunks": [{"TargetContent": "t1", "ReplacementContent": "r1", "AllowMultiple": True}],
+    }}})[0]["tool_input"]
+    assert mrc_call["old_string"] == "t1" and mrc_call["new_string"] == "r1"
+    assert mrc_call["edits"] == [{"old_string": "t1", "new_string": "r1", "replace_all": True}]
+    wf_call = agy_hook.claude_calls({"cwd": str(repo), "toolCall": {"name": "write_file", "args": {
+        "Path": "a.py", "Content": "tail\n", "Append": True, "ArtifactMetadata": {"Summary": "NOTENGLISH"},
+    }}})[0]["tool_input"]
+    assert wf_call == {"file_path": "a.py", "content": "tail\n", "append": True}
 
     # git-safety-guard non-blocking warning forwarded to stderr without returning "allow".
     out, err = hook_raw("pre", {"conversationId": "warn1", "cwd": str(repo),
@@ -883,11 +904,7 @@ with tempfile.TemporaryDirectory() as cb_str:
         f = cb_repo / f"work_{idx}.py"
         f.write_text(f"x = {idx}\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(cb_repo), "add", f.name], check=True)
-        subprocess.run(
-            ["git", "-C", str(cb_repo), "-c", "user.email=t@t", "-c", "user.name=t",
-             "commit", "-qm", f"work {idx}"],
-            check=True,
-        )
+        subprocess.run(["git", "-C", str(cb_repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", f"work {idx}"], check=True)
 
     cb_settings = cb_home / ".gemini" / "antigravity-cli" / "settings.json"
     cb_settings.parent.mkdir(parents=True)
@@ -901,29 +918,17 @@ with tempfile.TemporaryDirectory() as cb_str:
     cb_env = dict(os.environ, HOME=str(cb_home))
     for k in ("ORCA_BOTS_JSON", "ORCA_REPOS_JSON", "ORCA_AUTOMATIONS_JSON"):
         cb_env.pop(k, None)
-    subprocess.run(
-        [sys.executable, str(ROOT / "agy" / "sync.py"),
-         "--apply", "--profile", "core-bot", "--scope", "global",
-         "--config", str(cb_conf_path)],
-        env=cb_env, check=True, capture_output=True, text=True,
-    )
+    subprocess.run([sys.executable, str(ROOT / "agy" / "sync.py"), "--apply", "--profile", "core-bot", "--scope", "global", "--config", str(cb_conf_path)], env=cb_env, check=True, capture_output=True, text=True)
     assert not (cb_home / ".claude").exists()
 
     cb_hook_py = cb_home / ".gemini" / "config" / "plugins" / "yw-harness" / "hook.py"
 
     def cb_hook(mode, payload):
-        done = subprocess.run(
-            [sys.executable, str(cb_hook_py), mode],
-            input=json.dumps(payload), capture_output=True, text=True, check=True, env=cb_env,
-        )
+        done = subprocess.run([sys.executable, str(cb_hook_py), mode], input=json.dumps(payload), capture_output=True, text=True, check=True, env=cb_env)
         return (json.loads(done.stdout) if done.stdout.strip() else None), done.stderr
 
     def cb_pre(name, **args):
-        out, _ = cb_hook("pre", {
-            "conversationId": "cb", "cwd": str(cb_repo),
-            "toolCall": {"name": name, "args": args},
-        })
-        return out
+        return cb_hook("pre", {"conversationId": "cb", "cwd": str(cb_repo), "toolCall": {"name": name, "args": args}})[0]
 
     # Coding, PR-review, handoff, and prose guards are disabled under core-bot.
     assert cb_pre("run_command", CommandLine="gh pr merge 1") is None
@@ -937,10 +942,7 @@ with tempfile.TemporaryDirectory() as cb_str:
         {"type": "USER_INPUT", "content": "hi"},
         {"type": "PLANNER_RESPONSE", "content": f"Not a chatbot. A colleague that edits real files. {cb_dash}"},
     )), encoding="utf-8")
-    stop_out, stop_err = cb_hook("stop", {
-        "conversationId": "cb-stop", "cwd": str(cb_repo),
-        "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(cb_tr),
-    })
+    stop_out, stop_err = cb_hook("stop", {"conversationId": "cb-stop", "cwd": str(cb_repo), "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(cb_tr)})
     assert stop_out == {"decision": ""}, f"core-bot stop should allow prose: {stop_out!r}"
     assert "handoff-freshness" not in stop_err, f"unexpected handoff-freshness warning: {stop_err!r}"
 
@@ -954,10 +956,7 @@ with tempfile.TemporaryDirectory() as cb_str:
 
     # Runtime ~/.handrail.toml override takes effect under both Python 3.9 and 3.11+.
     cb_hr = cb_home / ".handrail.toml"
-    cb_hr.write_text(
-        cb_hr.read_text(encoding="utf-8").replace("model_rule = true", "model_rule = false"),
-        encoding="utf-8",
-    )
+    cb_hr.write_text(cb_hr.read_text(encoding="utf-8").replace("model_rule = true", "model_rule = false"), encoding="utf-8")
     assert cb_pre("run_command", CommandLine="orca worktree create --name w1 --branch feat/test-core-bot-branch --agent claude --model sonnet --surface terminal") is None
 
     # When claude_hooks_dir is configured, handrail_config still gates issue-first, ste-guard, english-only.
@@ -965,29 +964,17 @@ with tempfile.TemporaryDirectory() as cb_str:
     fake_cc_hooks.mkdir()
     for fname in ("issue-first-guard.py", "ste-guard.py"):
         fp = fake_cc_hooks / fname
-        fp.write_text(
-            "#!/usr/bin/env python3\nimport json\n"
-            "print(json.dumps({'decision': 'block', 'reason': 'blocked by fake'}))\n",
-            encoding="utf-8",
-        )
+        fp.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'decision': 'block', 'reason': 'blocked by fake'}))\n", encoding="utf-8")
         fp.chmod(0o755)
     fake_eng = cb_home / "english.py"
-    fake_eng.write_text(
-        "#!/usr/bin/env python3\nimport json\n"
-        "print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',\n"
-        "'permissionDecision': 'deny', 'permissionDecisionReason': 'NOTENGLISH'}}))\n",
-        encoding="utf-8",
-    )
+    fake_eng.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': 'NOTENGLISH'}}))\n", encoding="utf-8")
     cb_paths_file = cb_home / ".gemini" / "config" / "plugins" / "yw-harness" / "paths.json"
     cb_paths_data = json.loads(cb_paths_file.read_text(encoding="utf-8"))
     cb_paths_data["claude_hooks_dir"] = str(fake_cc_hooks)
     cb_paths_data["english_only"] = str(fake_eng)
     cb_paths_file.write_text(json.dumps(cb_paths_data), encoding="utf-8")
     assert cb_pre("write_file", Path="a.txt", Content="NOTENGLISH") is None
-    cb_stop_gated, _ = cb_hook("stop", {
-        "conversationId": "cb-stop-gated", "cwd": str(cb_repo),
-        "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(cb_tr),
-    })
+    cb_stop_gated, _ = cb_hook("stop", {"conversationId": "cb-stop-gated", "cwd": str(cb_repo), "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(cb_tr)})
     assert cb_stop_gated == {"decision": ""}, f"disabled issue_first_guard/ste_guard must stay skipped: {cb_stop_gated!r}"
 
 print("agy harness self-test passed")

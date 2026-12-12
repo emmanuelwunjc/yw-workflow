@@ -21,6 +21,7 @@ runs:
       run: |
         set -euo pipefail
         echo "YW_HOOKS=$(cd "$GITHUB_ACTION_PATH/../../../hooks" && pwd)" >> "$GITHUB_ENV"
+        echo "YW_TOOLS=$(cd "$GITHUB_ACTION_PATH/../../../tools" && pwd)" >> "$GITHUB_ENV"
         # RUNNER_TEMP is job-scoped. Fixed /tmp paths are fine on a
         # GitHub-hosted runner, whose VM is single-use, and collide on a
         # self-hosted one running jobs concurrently: two guards jobs share /tmp,
@@ -118,6 +119,26 @@ runs:
         GH_REPO: ${{ github.repository }}
       run: |
         "$YW_HOOKS/no-close-needs-owner.py"
+
+    - name: module-size
+      shell: bash
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        BASE_REF: ${{ github.base_ref }}
+      run: |
+        set -euo pipefail
+        if [ ! -s "$YW_TMP/yw-changed.txt" ]; then
+          echo "no non-removed files changed"
+          exit 0
+        fi
+        if [ -z "$BASE_SHA" ]; then
+          echo "error: pull_request base SHA is missing" >&2
+          exit 1
+        fi
+        if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+          git fetch --no-tags --depth=1 origin "$BASE_SHA" || git fetch --no-tags --depth=20 origin "$BASE_REF"
+        fi
+        python3 "$YW_TOOLS/check_module_size.py" --base "$BASE_SHA" --files-from "$YW_TMP/yw-changed.txt"
 
     - name: review-gate
       shell: bash
