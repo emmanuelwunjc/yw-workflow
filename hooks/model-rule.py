@@ -27,6 +27,7 @@ Blocks (exit 2, one line that names the fix):
 - `orca automations create|edit` of a bot automation with agent/model/effort
   flags that disagree with the active preset. `--agent bot` and edits with no
   agent/model/effort flags pass.
+- `orca orchestration send --chat new` (spawning execution chats).
 - An Agent call of type `fork`, which always takes the parent's model.
 
 Rewrites (updatedInput, no permissionDecision, so permissions still apply):
@@ -71,7 +72,7 @@ SHELL_C = re.compile(r"^-[a-z]*c$")
 KEYWORDS = ("!", "{", "if", "then", "elif", "else", "while", "until", "do")
 WRAPPERS = ("env", "timeout", "time", "nohup", "command", "exec", "xargs", "sudo", "nice", "caffeinate")
 ASSIGNMENT = re.compile(r"^\w+\+?=")
-SUBCOMMAND = re.compile(r"worker-start|worktree\s+create|agent\s+launch|automations\s+(create|edit)")
+SUBCOMMAND = re.compile(r"worker-start|orchestration\s+send|worktree\s+create|agent\s+launch|automations\s+(create|edit)")
 PREFIX_ROLES = (
     ("orchestrator-", ("orchestrator",)),
     ("orch-", ("orchestrator",)),
@@ -83,12 +84,11 @@ PREFIX_ROLES = (
     ("review-", ("reviewer",)),
     ("loop-", ("worker", "reviewer")),
 )
-STARTS = (("orchestration", "worker-start"), ("worktree", "create"), ("agent", "launch"),
-          ("automations", "create"), ("automations", "edit"))
+STARTS = (("orchestration", "worker-start"), ("orchestration", "send"),
+          ("worktree", "create"), ("agent", "launch"), ("automations", "create"), ("automations", "edit"))
 ESCALATE_ENV_RE = re.compile(r"^([^/\s]+/[^/\s]+)#([1-9]\d*)$")
-AUTO_EDIT_BOOL_FLAGS = frozenset({
-    "--json", "--once", "--enabled", "--disabled", "--reuse-session", "--fresh-session",
-})
+AUTO_EDIT_BOOL_FLAGS = frozenset({"--json", "--once", "--enabled", "--disabled", "--reuse-session", "--fresh-session"})
+SEND_BOOL_FLAGS = frozenset({"--help", "-h", "--json", "--interrupt", "--full"})
 
 
 def settings(home=None):
@@ -211,9 +211,6 @@ def segments(words):
         yield seg
 
 
-ENV_VALUE_FLAGS = ("-u", "-C", "-S", "--unset", "--chdir", "--split-string")
-
-
 def _leading_escalate(segment, orca_idx, exported_esc=None):
     """Extract YW_ESCALATE from leading env assignments (or after `env` / `export`), else exported_esc."""
     j = 0
@@ -286,9 +283,18 @@ def _orca_calls_ctx(command, depth=0, exported_esc=None):
         for i in positions:
             word = segment[i]
             if os.path.basename(word) == "orca" or ORCA_VAR.match(word):
-                pair = tuple(segment[i + 1:i + 3])
-                if pair in STARTS:
-                    yield pair, segment[i + 3:], _leading_escalate(segment, i, exported_esc)
+                j = i + 1
+                while j < len(segment):
+                    g = segment[j]
+                    if g in ("--json", "--full") or g.startswith(("--environment=", "--pairing-code=")):
+                        j += 1
+                    elif g in ("--environment", "--pairing-code") and j + 1 < len(segment):
+                        j += 2
+                    else:
+                        break
+                pair = tuple(segment[j:j + 2])
+                if len(pair) == 2 and pair in STARTS:
+                    yield pair, segment[j + 2:], _leading_escalate(segment, i, exported_esc)
         if any(os.path.basename(segment[i]) in SHELLS for i in positions):
             inner += [(segment[j + 1], exported_esc)
                       for j in range(len(segment) - 1) if SHELL_C.match(segment[j])]
@@ -432,10 +438,7 @@ def _git_origin_repo(path):
     if not path or not os.path.isdir(path):
         return None
     try:
-        out = subprocess.run(
-            ["git", "-C", path, "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=5,
-        )
+        out = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=5)
     except Exception:
         return None
     return _github_repo_from_url(out.stdout) if out.returncode == 0 else None
@@ -476,10 +479,7 @@ def _project_repo_for_name(name):
 def _orca_repos():
     orca_bin = os.environ.get("ORCA_CLI_COMMAND", "orca")
     try:
-        out = subprocess.run(
-            [orca_bin, "repo", "list", "--json"],
-            capture_output=True, text=True, timeout=10,
-        )
+        out = subprocess.run([orca_bin, "repo", "list", "--json"], capture_output=True, text=True, timeout=10)
     except Exception:
         return []
     if out.returncode != 0 or not out.stdout.strip():
@@ -569,9 +569,7 @@ def _escalation_decision(called, found, keys, esc_ref, cwd, effective, require_s
     if not target_repo:
         return True, "%s: YW_ESCALATE cannot determine the target workspace repo for %s." % (called, repo)
     if target_repo.lower() != repo.lower():
-        return True, "%s: YW_ESCALATE PR repo %s does not match target workspace repo %s." % (
-            called, repo, target_repo,
-        )
+        return True, "%s: YW_ESCALATE PR repo %s does not match target workspace repo %s." % (called, repo, target_repo)
     esc_specs = []
     for spec in yw_models.allowed_role_specs(effective, "worker"):
         esc, changed = yw_models.escalate_spec(effective, spec)
@@ -579,10 +577,8 @@ def _escalation_decision(called, found, keys, esc_ref, cwd, effective, require_s
             esc_specs.append(esc)
     if not esc_specs:
         return True, "%s: active worker spec has no escalation target in tools/models.json." % called
-    if not any(
-        matches_role(found, spec, require_surface=require_surface) and found.get("--effort", "") == spec["effort"]
-        for spec in esc_specs
-    ):
+    if not any(matches_role(found, s, require_surface=require_surface) and found.get("--effort", "") == s["effort"]
+               for s in esc_specs):
         fmt = yw_models.format_flags if require_surface else format_auto_flags
         return True, "%s: YW_ESCALATE needs %s." % (called, " or ".join(_unique_rendered(esc_specs, fmt)))
     try:
@@ -598,8 +594,36 @@ def _escalation_decision(called, found, keys, esc_ref, cwd, effective, require_s
     return True, None
 
 
+def _send_problem(args):
+    """Deny `orca orchestration send --chat new` unless real `--help`/`-h` is passed."""
+    k, has_chat_new = 0, False
+    while k < len(args) and args[k] != "--":
+        tok = args[k]
+        if tok in ("--help", "-h"):
+            return None
+        if tok in SEND_BOOL_FLAGS:
+            k += 1
+        elif tok == "--chat":
+            has_chat_new = has_chat_new or (k + 1 < len(args) and args[k + 1].strip().lower() == "new")
+            k += 2
+        elif tok.startswith("--chat="):
+            has_chat_new = has_chat_new or tok.split("=", 1)[1].strip().lower() == "new"
+            k += 1
+        elif tok.startswith("--"):
+            k += 1 if "=" in tok else 2
+        else:
+            k += 1
+    if has_chat_new:
+        return ("`orca orchestration send --chat new` is blocked: dispatch a CLI terminal worker "
+                "(`orca/loop/start.sh` or `orca worktree create --surface terminal` + "
+                "`orca orchestration worker-start --terminal`), or omit `--chat new` to message the bot's Home Chat.")
+    return None
+
+
 def problem(pair, args, cwd, effective, escalate_ref=None):
     """The reason to block one orca call, or None."""
+    if pair == ("orchestration", "send"):
+        return _send_problem(args)
     if "--help" in args or "-h" in args:
         return None
     found = flags(args)
@@ -616,13 +640,10 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
             if (remote or spec["surface"] == "chat") and matches_role(found, spec, require_surface=False):
                 return None
         if remote:
-            handled, esc_reason = _escalation_decision(
-                called, found, keys, escalate_ref, cwd, effective, require_surface=False
-            )
+            handled, esc_reason = _escalation_decision(called, found, keys, escalate_ref, cwd, effective, False)
             if handled:
                 return esc_reason
-            return "%s on a remote server needs %s." % (
-                called, " or ".join(_unique_rendered(allowed, format_auto_flags)))
+            return "%s on a remote server needs %s." % (called, " or ".join(_unique_rendered(allowed, format_auto_flags)))
         chat_specs = [s for s in allowed if s["surface"] == "chat"]
         term_specs = [s for s in allowed if s["surface"] != "chat"]
         if chat_specs and not term_specs:
@@ -646,18 +667,11 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
 
     if pair[0] == "automations":
         has_model_flags = any(k in found for k in ("--agent", "--model", "--effort"))
-        create_pinned = (
-            pair[1] == "create"
-            and "--bot" in found
-            and yw_models.pinned_automation_spec(effective, found.get("--name", "")) is not None
-        )
+        create_pinned = (pair[1] == "create" and "--bot" in found
+                         and yw_models.pinned_automation_spec(effective, found.get("--name", "")) is not None)
         if not has_model_flags and not create_pinned:
             return None
-        bot_agent_only = (
-            found.get("--agent") == "bot"
-            and "--model" not in found
-            and "--effort" not in found
-        )
+        bot_agent_only = found.get("--agent") == "bot" and "--model" not in found and "--effort" not in found
         need_name = bool(effective["bots"])
         if pair[1] == "create":
             if "--bot" not in found:
@@ -674,14 +688,12 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
             if not is_bot:
                 return None
             if not lookup_ok and effective.get("pinned_automations"):
-                return ("%s: cannot verify whether this automation is pinned: "
-                        "pass `--id <id>` or retry when `orca automations list` succeeds." % called)
+                return "%s: cannot verify whether this automation is pinned: pass `--id <id>` or retry when `orca automations list` succeeds." % called
             pinned = yw_models.pinned_automation_spec(effective, auto_name)
             if pinned is None and bot_agent_only:
                 return None
             if pinned is None and need_name and not bot_name:
-                return ("%s: cannot verify which bot owns this automation: "
-                        "pass `--id <id>` or use `--agent bot`." % called)
+                return "%s: cannot verify which bot owns this automation: pass `--id <id>` or use `--agent bot`." % called
         want = pinned if pinned is not None else yw_models.automation_spec(effective, bot_name)
         need_agent = True if pinned is not None else (not yw_models.automation_uses_bot_default(effective, bot_name))
         agent = found.get("--agent", "")
@@ -694,10 +706,8 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
         if agent_ok and model_ok and effort_ok:
             return None
         if pinned is not None:
-            return ("%s: pinned automation %r needs `%s`."
-                    % (called, auto_name, format_auto_flags(want)))
-        return ("%s: a bot automation needs `--agent bot` or `%s`."
-                % (called, format_auto_flags(want)))
+            return "%s: pinned automation %r needs `%s`." % (called, auto_name, format_auto_flags(want))
+        return "%s: a bot automation needs `--agent bot` or `%s`." % (called, format_auto_flags(want))
 
     if pair == ("worktree", "create") and "--agent" not in found:
         return None
@@ -706,9 +716,7 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
     allowed = [spec for k in keys for spec in yw_models.allowed_role_specs(effective, k)]
     if any(matches_role(found, spec, require_surface=True) for spec in allowed):
         return None
-    handled, esc_reason = _escalation_decision(
-        called, found, keys, escalate_ref, cwd, effective, require_surface=True
-    )
+    handled, esc_reason = _escalation_decision(called, found, keys, escalate_ref, cwd, effective, True)
     if handled:
         return esc_reason
     opts = _unique_rendered(allowed, yw_models.format_flags)
@@ -807,35 +815,25 @@ def evaluate(payload, home=None, effective=None, on=None, agy_mode=False):
         want = yw_models.model_family(spec["model"], spec["agent"], effective) if is_claude else None
         if data.get("subagent_type") == "fork":
             hint = ' with model "%s"' % want if want else ""
-            return {
-                "decision": "deny",
-                "reason": ("Blocked by the model rule: a fork takes the parent's model, so use "
-                           'subagent_type "general-purpose"%s.' % hint),
-            }
+            return {"decision": "deny", "reason": ('Blocked by the model rule: a fork takes the parent\'s model, '
+                                                   'so use subagent_type "general-purpose"%s.' % hint)}
         if want and data.get("model") != want:
-            return {
-                "decision": "rewrite",
-                "updatedInput": dict(data, model=want),
-                "additionalContext": "The model rule set this subagent's model to %s." % want,
-            }
+            return {"decision": "rewrite", "updatedInput": dict(data, model=want),
+                    "additionalContext": "The model rule set this subagent's model to %s." % want}
         return {"decision": "allow"}
     if kind == "agy_subagent":
         sub_type = str(data.get("TypeName") or "")
         if sub_type.lower() == "fork":
-            return {
-                "decision": "deny",
-                "reason": "Blocked by the model rule: fork subagents are blocked; use an allowed subagent type.",
-            }
+            return {"decision": "deny",
+                    "reason": "Blocked by the model rule: fork subagents are blocked; use an allowed subagent type."}
         spec = yw_models.subagent_spec(effective, sub_type)
         if spec["agent"] == "antigravity":
             agy_map = effective.get("agy_subagent_models") or {}
             allowed = agy_map.get(spec["model"]) or [spec["model"]]
             got = str(data.get("Model") or "inherit")
             if got not in allowed:
-                return {
-                    "decision": "deny",
-                    "reason": "Blocked by the model rule: `invoke_subagent` needs Model %s." % " or ".join(allowed),
-                }
+                return {"decision": "deny",
+                        "reason": "Blocked by the model rule: `invoke_subagent` needs Model %s." % " or ".join(allowed)}
         return {"decision": "allow"}
     return {"decision": "allow"}
 
@@ -845,10 +843,8 @@ def check_agy(payload, home=None, effective=None, on=None):
     try:
         result = evaluate(payload, home=home, effective=effective, on=on, agy_mode=True)
     except Exception as exc:
-        return {
-            "decision": "deny",
-            "reason": "Blocked by the model rule: hook failed (%s)." % handrail_config.safe_error(exc),
-        }
+        return {"decision": "deny",
+                "reason": "Blocked by the model rule: hook failed (%s)." % handrail_config.safe_error(exc)}
     if result["decision"] == "deny":
         return {"decision": "deny", "reason": result["reason"]}
     return None

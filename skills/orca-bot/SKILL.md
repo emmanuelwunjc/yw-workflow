@@ -113,6 +113,13 @@ the wrong language on 2026-11-23.
   `orca/loop/start.sh` and `skills/space-cleanup/start_worker.py` run this
   pre-start check automatically and exit `10` on a live clash or `11` when
   verification fails. Source: owner, 2026-12-12 (issue #656).
+- **Send agent mail to Home Chat or existing chats, and run workers in CLI
+  terminals.** Omit `--chat new` on `orca orchestration send`. The hook
+  `model-rule.py` blocks `--chat new` so bots message an agent's Home Chat or
+  an existing chat UUID and dispatch isolated CLI terminal workers via
+  `orca/loop/start.sh` or `orca worktree create --surface terminal` with
+  `orca orchestration worker-start --terminal`. Source: owner, 2026-12-12
+  (issue #650).
 - **Close a worker's terminal after its `worker_done`.** A finished worker
   still uses compute. Never close one that still waits for an answer.
   Source: owner, 2026-11-24.
@@ -130,7 +137,9 @@ Use this when an owner has more than one bot and names one of them the boss.
 
 - A child bot names its boss in its purpose (`orca bot create --purpose`).
 - The boss gives a child work with
-  `orca orchestration send --to bot:<name> --type handoff|question|status`.
+  `orca orchestration send --to bot:<name> --type handoff|question|status`
+  (omit `--chat new` so mail goes to the child bot's Home Chat; `model-rule.py`
+  blocks `--chat new`).
 - The boss never edits a child's `SOUL.md` or `MEMORY.md` without the owner.
   A child that asks for setup gets an answer by mail, and the owner does the
   copying (or runs the setup step above).
