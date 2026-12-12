@@ -63,8 +63,13 @@ that is not on main and has no merged PR.
 
 Leave out the branches of running workers. Running means started, with no
 `worker_done` on the Orca path, or no completion notice from the subagent on
-the fallback path. More than four left: start no new ticket. Start a
-reviewer or fixer on one of them, and say so in the report. Else run the
+the fallback path. Look up the project `pr_cap` and `worker_cap` from
+`projects.json` (`python3 orca/loop/projects.py get <project> pr_cap` and
+`worker_cap`; fallback `4` applies only when no `projects.json` entry exists).
+Active reviews handled by an independent reviewer bot do not block new builders
+below `pr_cap`. When remaining unmerged branches reach `pr_cap`, start no new
+ticket; start a reviewer or fixer on one of them, and say so in the report.
+Else run the
 repo's free work check, step 2 of the `## Start here` block in
 `$MAIN/docs/HANDOFF.md`. Start a worker on each ticket it prints, in its
 order, with steps 2 and 3 of batch mode, while the limit holds. The check
@@ -130,10 +135,15 @@ builder workers:
    - **3. Parallelism:** Independent concerns split into separate tickets/PRs
      with minimal shared-file overlap so workers can run in parallel.
 3. Obtain owner sign-off whenever scope, budget, or policy trade-offs exist.
-4. Remove `needs-plan-review` and dispatch in **waves**: group approved tickets
-   with disjoint file boundaries into bounded parallel waves (2 to 4 workers,
-   respecting the 4-PR WIP limit and `SLOTS`), and sequence dependent or
-   shared-file tickets across later waves so concurrent workers never collide.
+4. Remove `needs-plan-review` and dispatch in **waves**: look up the project
+   `worker_cap` and `pr_cap` from `projects.json` (via
+   `orca/loop/projects.py get <project> worker_cap` and `pr_cap`; default `4`
+   applies only when no `projects.json` entry exists), group approved tickets
+   with disjoint file boundaries into bounded parallel waves up to
+   `worker_cap` (respecting `pr_cap` and `SLOTS`, where active reviews handled
+   by an independent reviewer bot do not block new builders below `pr_cap`),
+   and sequence dependent or shared-file tickets across later waves so
+   concurrent workers never collide.
 
 ### 2. Write one spec per ticket
 
@@ -175,7 +185,9 @@ in `ship-loop` step 6. Builder, then a review round by a reviewer that did not
 write the change, then fixes, then a new round at the fixed commit. Stop on a
 clean round, or at the four-round stop, as `ship-loop` step 6 defines
 them. Tickets that touch different
-files run in parallel. Two to four at once, per `git-worktrees`.
+files run in parallel, up to the project `worker_cap` from `projects.json`
+(`orca/loop/projects.py get <project> worker_cap`, fallback `4` only when no
+`projects.json` entry exists), per `git-worktrees`.
 
 A round has the one reviewer from step 2. The round is one entry on the
 `Rounds:` line, as `ship-loop` step 6 says.

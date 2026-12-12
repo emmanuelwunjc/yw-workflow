@@ -46,11 +46,13 @@ The parent holds one folder per project however many worktrees run. `ls .worktre
 gives the live count and the order they opened. A worktree is addressable as "02"
 in a dispatch note. Deleting the repo takes its worktrees with it.
 
-Two to four concurrent worktrees is the practical ceiling before coordination costs
-more than the parallelism gains. The numbering makes exceeding it visible.
+Concurrent worktrees follow the project `worker_cap` in `projects.json`
+(`orca/loop/projects.py get <project> worker_cap`, default `4` when
+unconfigured) before coordination costs exceed parallelism gains. The numbering
+makes exceeding `worker_cap` visible.
 
 Each implementer worktree (including `mattpocock-skills:implement-spec` if
-installed) counts toward the ceiling of four.
+installed) counts toward `worker_cap`.
 
 Never rename or move a worktree while an agent is working in it.
 
