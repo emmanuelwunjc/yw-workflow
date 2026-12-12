@@ -119,7 +119,42 @@ class IssueTemplateGuardTests(unittest.TestCase):
             self.assertEqual(run_hook(cmd, self.repo, self.env).returncode, 0, cmd)
         # -F body=@file and --input JSON
         (self.repo / "api.md").write_text(ok_body, encoding="utf-8")
+        (self.repo / "bad_api.md").write_text("no eli5", encoding="utf-8")
         self.assertEqual(run_hook('gh api repos/acme/demo/issues -F body=@api.md', self.repo, self.env).returncode, 0)
+        # Attached and '=' forms of -f/--raw-field and -F/--field
+        for cmd in (
+            f'gh api repos/acme/demo/issues -fbody="{ok_body}"',
+            f'gh api repos/acme/demo/issues --field=body="{ok_body}"',
+            f'gh api repos/acme/demo/issues --raw-field=body="{ok_body}"',
+            'gh api repos/acme/demo/issues -Fbody=@api.md',
+            'gh api repos/acme/demo/issues -flabels[]=tracker -fbody="ELI5: Tracked."',
+        ):
+            self.assertEqual(run_hook(cmd, self.repo, self.env).returncode, 0, cmd)
+        for cmd in (
+            'gh api repos/acme/demo/issues -fbody="no eli5"',
+            'gh api repos/acme/demo/issues --field=body="no eli5"',
+            'gh api repos/acme/demo/issues --raw-field=body="no eli5"',
+            'gh api repos/acme/demo/issues -Fbody=@bad_api.md',
+            'gh api repos/acme/demo/issues -fbody=@api.md',
+        ):
+            self.assertEqual(run_hook(cmd, self.repo, self.env).returncode, 2, cmd)
+        # Value-taking and boolean flags before endpoint
+        for cmd in (
+            f'gh api -H "Accept: application/json" repos/acme/demo/issues -X POST -f "body={ok_body}"',
+            f'gh api -q .number --hostname github.com repos/acme/demo/issues -f "body={ok_body}"',
+            f'gh api -t "{{{{.title}}}}" --cache 60s -p corsair repos/acme/demo/issues -f "body={ok_body}"',
+            f'gh api -H"Accept: application/json" --header="X-Test: 1" repos/acme/demo/issues -f "body={ok_body}"',
+            f'gh api --paginate --slurp -i repos/acme/demo/issues -f "body={ok_body}"',
+        ):
+            self.assertEqual(run_hook(cmd, self.repo, self.env).returncode, 0, cmd)
+        for cmd in (
+            'gh api -H "Accept: application/json" repos/acme/demo/issues -X POST -f body="no eli5"',
+            'gh api -q .number --hostname github.com repos/acme/demo/issues -f body="no eli5"',
+            'gh api -t "{{.title}}" --cache 60s -p corsair repos/acme/demo/issues -f body="no eli5"',
+            'gh api -H"Accept: application/json" --header="X-Test: 1" repos/acme/demo/issues -f body="no eli5"',
+            'gh api --paginate --slurp -i repos/acme/demo/issues -f body="no eli5"',
+        ):
+            self.assertEqual(run_hook(cmd, self.repo, self.env).returncode, 2, cmd)
         (self.repo / "payload.json").write_text(
             json.dumps({"title": "T", "body": "no eli5", "labels": [{"name": "bug"}]}), encoding="utf-8")
         self.assertEqual(run_hook('gh api repos/acme/demo/issues --input payload.json', self.repo, self.env).returncode, 2)
@@ -172,12 +207,34 @@ class IssueTemplateGuardTests(unittest.TestCase):
         self.assertEqual(run_hook(
             'gh issue create -l bold-kind -b "## ELI5\nYes.\n**Goal:** Ship\n**Scope:** Small"',
             self.repo, self.env).returncode, 0)
-        # YAML form: ELI5 required even without validations.required, checkboxes label preserved, untouched default rejected
+        # YAML form: ELI5 required even without validations.required, untouched ELI5 placeholder rejected, checkboxes label preserved, untouched default rejected
+        self.assertEqual(run_hook(
+            'gh issue create -l form-kind -b "## ELI5\nWrite plain words\n## Steps\nReal steps.\n## Checks\n- [x] Option A"',
+            self.repo, self.env).returncode, 2)
         self.assertEqual(run_hook(
             'gh issue create -l form-kind -b "## ELI5\nYes.\n## Steps\n1: step\n2: step\n## Checks\n- [x] Option A"',
             self.repo, self.env).returncode, 2)
         self.assertEqual(run_hook(
             'gh issue create -l form-kind -b "## ELI5\nYes.\n## Steps\nReal steps.\n## Checks\n- [x] Option A"',
+            self.repo, self.env).returncode, 0)
+        # 4-space indented YAML Issue Form
+        (tdir / "form4.yml").write_text(
+            "name: Form4\nlabels:\n    - form4-kind\nbody:\n"
+            "    - type: textarea\n      attributes:\n          label: ELI5\n          placeholder: Plain four\n"
+            "    - type: textarea\n      attributes:\n          label: Details\n"
+            "      validations:\n          required: true\n"
+            "    - type: checkboxes\n      attributes:\n          label: Confirm\n          options:\n"
+            "              - label: Verified\n                required: true\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(run_hook(
+            'gh issue create -l form4-kind -b "## ELI5\nPlain four\n## Details\nInfo.\n## Confirm\n- [x] Verified"',
+            self.repo, self.env).returncode, 2)
+        self.assertEqual(run_hook(
+            'gh issue create -l form4-kind -b "## ELI5\nReal words.\n## Details\n"',
+            self.repo, self.env).returncode, 2)
+        self.assertEqual(run_hook(
+            'gh issue create -l form4-kind -b "## ELI5\nReal words.\n## Details\nInfo.\n## Confirm\n- [x] Verified"',
             self.repo, self.env).returncode, 0)
         # Exemptions keep ELI5 mandatory, tracker allows ELI5: prefix
         self.assertEqual(run_hook(

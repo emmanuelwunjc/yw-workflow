@@ -187,26 +187,32 @@ def _apply_input(target, env_vars, cwd, hfiles, stdin_txt, labels):
     return (data["body"] if isinstance(data.get("body"), str) else None), (data["title"] if isinstance(data.get("title"), str) else ""), None
 
 
+_API_VAL_FLAGS = (("-H", "--header"), ("-q", "--jq"), ("-t", "--template"), ("", "--hostname"), ("", "--cache"), ("-p", "--preview"))
+
+
 def _parse_gh_api(args, env_vars, cwd, heredocs, hfiles, stdin_txt):
     if not args or args[0] != "api": return None
     method, has_payload, ep, title, body, labels, err, i = None, False, None, "", None, [], None, 1
     while i < len(args):
         a = args[i]
         if (v := _take_flag(args, i, "-X", "--method"))[0] is not None: method, i = v[0].upper(), v[1]
-        elif a in ("-f", "--raw-field", "-F", "--field") and i + 1 < len(args):
-            has_payload, is_typed = True, a in ("-F", "--field")
-            if "=" in args[i + 1]:
-                k, _, val = args[i + 1].partition("="); val = heredocs.get(val, val)
+        elif (v := _take_flag(args, i, "-F", "--field"))[0] is not None or (
+                v := _take_flag(args, i, "-f", "--raw-field"))[0] is not None:
+            has_payload, is_typed = True, a.startswith(("-F", "--field"))
+            if "=" in v[0]:
+                k, _, val = v[0].partition("="); val = heredocs.get(val, val)
                 if k == "body":
                     body, err = (_read_body(val[1:], env_vars, cwd, hfiles, stdin_txt)
                                  if is_typed and val.startswith("@") else (val, err))
                 elif k == "title": title = val
                 elif k in ("labels[]", "labels"): labels.append(val)
-            i += 2
+            i = v[1]
         elif (v := _take_flag(args, i, "", "--input"))[0] is not None:
             has_payload = True
             b2, t2, err = _apply_input(v[0], env_vars, cwd, hfiles, stdin_txt, labels)
             body, title, i = (b2 if b2 is not None else body), (t2 or title), v[1]
+        elif (ni := next((nv[1] for sf, lf in _API_VAL_FLAGS if (nv := _take_flag(args, i, sf, lf))[0] is not None), None)) is not None:
+            i = ni
         elif not a.startswith("-") and ep is None: ep, i = a, i + 1
         else: i += 1
     if not ep: return None

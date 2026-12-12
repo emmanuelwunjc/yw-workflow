@@ -87,8 +87,8 @@ def parse_config_yml(text):
 def parse_yaml_form(filename, text):
     """Indentation-aware parser for GitHub YAML Issue Forms."""
     lines = text.replace("\r\n", "\n").splitlines()
-    in_body, i, n, top, fields = False, 0, len(lines), [], []
-    cur, sec, attr_ind, in_opt = None, None, -1, False
+    in_body, body_ind, i, n, top, fields = False, None, 0, len(lines), [], []
+    cur, sec, attr_ind, attr_child_ind, opt_ind, in_opt = None, None, -1, -1, -1, False
     while i < n:
         raw, s = lines[i], lines[i].strip()
         if not s or s.startswith("#"): i += 1; continue
@@ -97,27 +97,30 @@ def parse_yaml_form(filename, text):
             if s == "body:" and indent == 0: in_body = True
             else: top.append(raw)
             i += 1; continue
-        if s.startswith("- ") and indent <= 2:
+        if s.startswith("- ") and (body_ind is None or indent <= body_ind):
+            if body_ind is None: body_ind = indent
             if cur and cur["type"] != "markdown" and cur["label"]:
                 fields.append(TemplateField(cur["label"], cur["required"], cur["defaults"]))
             cur = {"type": "", "label": "", "required": False, "defaults": []}
-            sec, attr_ind, in_opt = None, -1, False
+            sec, attr_ind, attr_child_ind, opt_ind, in_opt = None, -1, -1, -1, False
             if s[2:].strip().startswith("type:"): cur["type"] = _strip_q(s[2:].split(":", 1)[1])
             i += 1; continue
         if cur is None or ":" not in s: i += 1; continue
-        if in_opt and indent <= attr_ind + 2 and not s.startswith("- "): in_opt = False
+        if sec == "attributes" and indent > attr_ind and attr_child_ind == -1 and not s.startswith("- "):
+            attr_child_ind = indent
+        if in_opt and indent <= opt_ind and not s.startswith("- "): in_opt = False
         k, _, v = s.partition(":"); k, v = k.strip(), v.strip()
         if k == "type" and not cur["type"]: cur["type"] = _strip_q(v)
-        elif k == "attributes" and not v: sec, attr_ind, in_opt = "attributes", indent, False
+        elif k == "attributes" and not v: sec, attr_ind, attr_child_ind, in_opt = "attributes", indent, -1, False
         elif k == "validations" and not v: sec, in_opt = "validations", False
-        elif sec == "attributes" and k == "options" and not v: in_opt = True
-        elif sec == "attributes" and not in_opt and k == "label" and indent == attr_ind + 2: cur["label"] = _strip_q(v)
-        elif sec == "attributes" and not in_opt and k in ("value", "placeholder"):
+        elif sec == "attributes" and k == "options" and not v: in_opt, opt_ind = True, indent
+        elif sec == "attributes" and not in_opt and k == "label" and indent == attr_child_ind: cur["label"] = _strip_q(v)
+        elif sec == "attributes" and not in_opt and k in ("value", "placeholder", "description") and indent == attr_child_ind:
             if v in ("|", ">", "|-", ">-"):
                 blk, i = _consume_block(lines, i + 1, indent, v)
-                if blk: cur["defaults"].append(blk)
+                if blk and k != "description": cur["defaults"].append(blk)
                 continue
-            if (val := _strip_q(v)): cur["defaults"].append(val)
+            if k != "description" and (val := _strip_q(v)): cur["defaults"].append(val)
         elif sec == "validations" and k == "required": cur["required"] = v.lower() == "true"
         elif sec == "attributes" and in_opt and (k == "required" or s.startswith("- required:")) and v.lower() == "true":
             cur["required"] = True
@@ -210,18 +213,23 @@ def _extract_sections(body):
     return sections, eli5_inline
 
 
+def _is_missing_or_default(val, defaults):
+    nv = _norm_txt(val)
+    return not nv or any(nv == _norm_txt(d) for d in defaults if _norm_txt(d))
+
+
 def _validate_fields(body, fields, allow_prefix=False):
     sections, eli5_inline = _extract_sections(body)
     missing = []
     eli5_val = next((v for k, v in sections.items() if re.match(r"^eli5\b", k)), None)
     if eli5_val is None and allow_prefix: eli5_val = eli5_inline
-    if not _norm_txt(eli5_val): missing.append("ELI5")
+    eli5_defs = [d for f in fields if re.match(r"^eli5\b", f.label.strip(), re.I) for d in f.defaults]
+    if _is_missing_or_default(eli5_val, eli5_defs): missing.append("ELI5")
     for f in fields:
         if not f.required or re.match(r"^eli5\b", f.label.strip(), re.I): continue
         lbl = f.label.strip()
         val = next((v for k, v in sections.items() if k == lbl.lower() or k.startswith(lbl.lower() + " ")), None)
-        nv = _norm_txt(val)
-        if not nv or any(nv == _norm_txt(d) for d in f.defaults if _norm_txt(d)): missing.append(lbl)
+        if _is_missing_or_default(val, f.defaults): missing.append(lbl)
     return missing
 
 
