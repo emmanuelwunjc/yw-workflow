@@ -32,7 +32,8 @@ if name == "orca":
         f.write(" ".join(args) + "\n")
     if key in load("fail.json", []):
         sys.exit(1)
-    result = {"worktree ps": {"worktrees": load("ws.json", []), "truncated": load("truncated.json", False)},
+    env = next((args[i + 1] for i, a in enumerate(args) if a == "--environment" and i + 1 < len(args)), "local")
+    result = {"worktree ps": {"worktrees": load(f"ws-{env}.json" if (fix / f"ws-{env}.json").exists() else "ws.json", []), "truncated": load("truncated.json", False), "hostScope": {"hostIds": [env], "omittedHostIds": []}},
               "terminal list": {"terminals": load("terms.json", []), "truncated": False},
               "automations list": {"automations": load("auto.json", [])}}.get(key, {})
     print(json.dumps({"ok": True, "result": result}))
@@ -463,16 +464,13 @@ class Start(Placement):
         code = f"import sys; open({mark!r}, 'a').write({where!r} + ' '); {then}"
         return [sys.executable, "-c", code] + (["--on", "EG377"] if where == "eg377" else [])
 
-    def start(self, eg377=None, **mac):
-        (self.root / "started").unlink(missing_ok=True)
-
+    def start(self, eg377=None, extra=(), setup=None, **mac):
+        (self.root / "started").unlink(missing_ok=True); (self.fix / "calls").unlink(missing_ok=True)
         def run(*_):
+            if setup: setup()
             (self.root / "config.json").write_text(json.dumps(self.cfg))
-            argv = ["--eg377", *(eg377 or self.command("eg377")), "--mac", *self.command("mac")]
-            out = subprocess.run([sys.executable, str(HERE / "start_worker.py"), *argv],
-                                 env={**self.env, "HOME": str(self.root)}, capture_output=True, text=True, timeout=60)
+            out = subprocess.run([sys.executable, str(HERE / "start_worker.py"), *extra, "--eg377", *(eg377 or self.command("eg377")), "--mac", *self.command("mac")], env={**self.env, "HOME": str(self.root)}, capture_output=True, text=True, timeout=60)
             return out.returncode, out.stdout + out.stderr
-
         code, out = self.place(run=run, **mac)
         started = self.root / "started"
         return code, started.read_text().split() if started.exists() else [], out
@@ -513,8 +511,9 @@ class Start(Placement):
         self.assertEqual((code, started, self.calls("orchestration")), (2, [], []), out)
         self.assertIn("model rule", out)
 
-    def test_eg377_command_must_name_a_server(self):
-        self.assertEqual(self.start(["true"])[:2], (2, []))
+    def test_eg377_command_must_name_a_server(self): self.assertEqual(self.start(["true"])[:2], (2, []))
+
+    def test_live_clash(self): import test_start_worker; test_start_worker.run_live_clash_suite(self)
 
 
 if __name__ == "__main__":
