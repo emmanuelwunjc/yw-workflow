@@ -19,7 +19,7 @@ An engineering workflow and multi-agent orchestration platform for Claude Code, 
 Pick one install mode (both read the default `main` branch; installing both creates duplicate skills):
 
 ```bash
-# Full platform: 18 skills, 17 hooks, and 4 role agents (recommended)
+# Full platform: 18 skills, 18 hooks, and 4 role agents (recommended)
 claude plugin marketplace add emmanuelwunjc/yw-workflow
 claude plugin install yw-workflow@yw-workflow
 
@@ -27,7 +27,7 @@ claude plugin install yw-workflow@yw-workflow
 npx skills add emmanuelwunjc/yw-workflow -g --skill '*' -y
 ```
 
-Restart Claude Code after installing. `npx skills add` installs the 18 skills alone and skips the 17 hooks; `skills/orca-bot`, `skills/orca-loop`, `skills/space-cleanup`, and `skills/needs-you` also expect an Orca runtime.
+Restart Claude Code after installing. `npx skills add` installs the 18 skills alone and skips the 18 hooks; `skills/orca-bot`, `skills/orca-loop`, `skills/space-cleanup`, and `skills/needs-you` also expect an Orca runtime.
 
 Optional CLI and cross-tool sync setup:
 
@@ -211,7 +211,7 @@ yw-workflow/
 ├── agents/               # Role definitions (builder, reviewer, fixer, documenter)
 ├── agy/                  # Bidirectional Claude Code and Antigravity CLI sync
 ├── docs/                 # Hook manual, handoff state, ADRs, and frozen decisions
-├── hooks/                # 17 wired hooks, helpers, hooks.json, and tests/
+├── hooks/                # 18 wired hooks, helpers, hooks.json, and tests/
 ├── orca/loop/            # Autonomous Orca work-loop scripts and tests/
 ├── skills/               # 17 workflow skills (including orca-loop symlink)
 └── tools/                # check-repo.py, yw-models, yw-caps, label_sync.py, ticket_parts.py
