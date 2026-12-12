@@ -52,12 +52,13 @@ def main():
             raw_templates = {}
         err = issue_template_validate.validate_issue(call, raw_templates, cfg)
         if err:
-            print(
-                f"Blocked issue creation ({call.kind}): {err}\n"
-                "Fix the issue body to include ## ELI5 and all required "
-                ".github/ISSUE_TEMPLATE/ sections.",
-                file=sys.stderr,
-            )
+            msg = f"Blocked issue creation ({call.kind}): {err}"
+            if not err.startswith("Atomicity:"):
+                msg += (
+                    "\nFix the issue body to include ## ELI5 and all required "
+                    ".github/ISSUE_TEMPLATE/ sections."
+                )
+            print(msg, file=sys.stderr)
             sys.exit(2)
     sys.exit(0)
 
