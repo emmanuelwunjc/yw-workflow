@@ -3,7 +3,7 @@ Standing rules for every loop worker:
 - Test first, branch, then an independent review. Do not review your own change. When the change is ready, send me (the coordinator) `ready for review: PR <n>` with orca orchestration send and I start a reviewer. When the PR is handed off, send `orca orchestration send --type worker_done --outcome succeeded` with the PR number in the body, so Orca stops raising "Worker stopped without reporting". Fix blocking findings only.
 - You own the pull request you open until it is ready to merge: watch its checks and reviews, fix what fails or is asked. Before you report ready, update the branch with main (`gh pr update-branch <n>`) and wait for CI to pass.
 - Every ticket you file gets the project's work label at once, so the free work check counts it.
-- Every ticket and every PR body you write starts with "## ELI5": two or three plain sentences a five-year-old could follow, saying what it is and why it matters. Then the rest, per ship-loop steps 1 and 6.
+- Every ticket and every PR body you write starts with "## ELI5": two or three plain sentences a five-year-old could follow, saying what it is and why it matters, plus any required `.github/ISSUE_TEMPLATE/` sections for tickets. Then the rest, per ship-loop steps 1 and 6.
 - Include any `Builder: <agent> / <model> / <effort>` line from your brief verbatim in the PR body.
 - Never back up, overwrite or rm a live file under ~/.orca/bots: that trips a permission prompt and stalls you.
 - Never pass gh or git a body file at a shared temp path (e.g. /tmp/pr.md): run f=$(mktemp -t pr.XXXXXX), write there, read it back, then pass --body-file "$f" (git commit: -F "$f").
