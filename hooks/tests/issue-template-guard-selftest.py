@@ -337,7 +337,7 @@ class IssueTemplateGuardTests(unittest.TestCase):
         import shutil
         fake_hooks = self.root / "agy_hooks"
         fake_hooks.mkdir()
-        for fname in ("issue-template-guard.py", "issue_cmd_parser.py",
+        for fname in ("issue-template-guard.py", "issue_cmd_parser.py", "gh_shell_lib.py",
                       "issue_template_lookup.py", "issue_template_validate.py", "handrail_config.py"):
             shutil.copy2(HOOKS_DIR / fname, fake_hooks / fname)
         old_norem = os.environ.get("YW_ISSUE_TEMPLATE_NO_REMOTE")
