@@ -526,7 +526,7 @@ class Start(Placement):
         # Even with a live worker on #42 in ws.json, a keyless call runs no live_clash check.
         def add_live():
             rows = json.loads((self.fix / "ws.json").read_text())
-            rows.append(self.ws(self.root / "ws-42", state="working", linkedIssue={"number": 42}))
+            rows.append(self.ws(self.root / "ws-42", live=0, state="working", linkedIssue={"number": 42}))
             self.put("ws.json", rows)
 
         code, started, out = self.start(setup=add_live)
