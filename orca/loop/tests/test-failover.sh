@@ -133,10 +133,10 @@ out_rerun=$(python3 -I "$HERE/failover.py" --worktree "$W" --item 10 2>&1); rc_r
 check "rerun after failed launch succeeds and preserves original task" \
   "$rc_rerun:$(grep -c 'Original spec for ticket #10' "$T/home/failover/w1.txt")" "0:1"
 
-# 7. --scope role --quota agy flips only the target role
+# 7. --scope role --quota anthropic flips only the target role
 setup_failover_env
-out_scope=$(python3 -I "$HERE/failover.py" --worktree "$W" --item 10 --scope role --quota agy 2>&1); rc_scope=$?
-check "--scope role --quota agy flips worker only and leaves reviewer unset" \
+out_scope=$(python3 -I "$HERE/failover.py" --worktree "$W" --item 10 --scope role --quota anthropic 2>&1); rc_scope=$?
+check "--scope role --quota anthropic flips worker only and leaves reviewer unset" \
   "$rc_scope:$(jq -r '.overrides | [has("worker"), has("reviewer")] | join(",")' "$T/models-at-launch.json")" "0:true,false"
 
 # 8. Reviewer workspace (--role auto) uses reviewer flags, omits worker-rules.txt, prepends reviewer header
@@ -160,19 +160,19 @@ rev_spec=$(cat "$T/home/failover/review-10.txt")
 check "reviewer failover exits 0, uses reviewer header, omits worker-rules.txt" \
   "$rc_rev:$(grep -c 'RESUME REVIEWER' <<<"$rev_spec"):$(grep -c 'GitHub PR reviews' <<<"$rev_spec"):$(grep -c 'Standing rules for every loop worker' <<<"$rev_spec")" "0:1:1:0"
 
-# 9. Antigravity pinned worker under hybrid fails over to Claude on agy quota, logs role/from/to/reason, and prints FAILOVER_REPORT
+# 9. Antigravity pinned reviewer under hybrid fails over to Claude on agy quota, logs role/from/to/reason, and prints FAILOVER_REPORT
 setup_failover_env
 echo '{"preset": "hybrid"}' > "$HOME/.yw-models.json"
 cat > "$T/ps.json" <<JSON
 {"result": {"truncated": false, "worktrees": [
-  {"path": "$W", "branch": "refs/heads/feat/w1", "displayName": "W1",
+  {"path": "$WR", "branch": "refs/heads/feat/w1", "displayName": "Review pr 10",
    "agents": [{"agentType": "antigravity", "model": "gemini-4-hydrogen", "state": "done",
-               "address": "term_agy_old", "dispatchId": "d_old", "taskTitle": "Finish #10", "prompt": "Work #10"}]}
+               "address": "term_agy_old", "dispatchId": "d_old", "taskTitle": "Review of PR 10.", "prompt": "Review of PR 10."}]}
 ]}}
 JSON
-out_agy=$(python3 -I "$HERE/failover.py" --worktree "$W" --item 10 2>&1); rc_agy=$?
-check "antigravity worker fails over to claude sonnet on agy quota, logs and reports" \
-  "$rc_agy:$(grep -c '^terminal close --terminal term_agy_old --json$' "$T/orca.log"):$(grep -c '^agent launch .* --agent claude --model sonnet ' "$T/orca.log"):$(grep -c 'role=worker from=antigravity/gemini-4-hydrogen to=claude/sonnet reason=agy-quota-exhausted' "$T/home/logs/failover.log"):$(grep -c '^FAILOVER_REPORT: .*role=worker from=antigravity/gemini-4-hydrogen to=claude/sonnet reason=agy-quota-exhausted' <<<"$out_agy")" "0:1:1:1:1"
+out_agy=$(python3 -I "$HERE/failover.py" --worktree "$WR" 2>&1); rc_agy=$?
+check "antigravity reviewer fails over to claude sonnet on agy quota, logs and reports" \
+  "$rc_agy:$(grep -c '^terminal close --terminal term_agy_old --json$' "$T/orca.log"):$(grep -c '^agent launch .* --agent claude --model sonnet ' "$T/orca.log"):$(grep -c 'role=reviewer from=antigravity/gemini-4-hydrogen to=claude/sonnet reason=agy-quota-exhausted' "$T/home/logs/failover.log"):$(grep -c '^FAILOVER_REPORT: .*role=reviewer from=antigravity/gemini-4-hydrogen to=claude/sonnet reason=agy-quota-exhausted' <<<"$out_agy")" "0:1:1:1:1"
 
 # 10. Stock macOS /usr/bin/python3 -I compatibility
 if [ -x /usr/bin/python3 ]; then
