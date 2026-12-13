@@ -4,9 +4,7 @@
 Reads preset defaults from models.json beside this file and user state from
 ~/.yw-models.json. No model id lives in code.
 """
-import contextlib
 import datetime
-import fcntl
 import json
 import os
 import re
@@ -202,18 +200,12 @@ def load_effective(home=None, today=None, strict=False):
         return resolve(catalog, {}, today=today)
 
 
-@contextlib.contextmanager
 def state_lock(home=None):
     """Serialize read-modify-write updates to ~/.yw-models.json across processes."""
+    import yw_models_lock  # lazy: read-only callers can run without this file
     target = state_path(home)
     target.parent.mkdir(parents=True, exist_ok=True)
-    lock_file = target.with_name(STATE_NAME + ".lock")
-    with open(lock_file, "a+", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    return yw_models_lock.file_lock(target.with_name(STATE_NAME + ".lock"))
 
 
 def save_state(state, home=None):
