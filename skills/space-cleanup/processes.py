@@ -28,17 +28,19 @@ def etime_seconds(text):
 
 
 def table():
-    """pid -> {ppid, tty, age, name, command}."""
-    heads, commands = run(["ps", "-axo", "pid=,ppid=,tty=,etime=,comm="]), run(["ps", "-axo", "pid=,command="])
+    """pid -> {ppid, tty, age, lstart, comm, name, command}."""
+    heads, commands = run(["ps", "-axo", "pid=,ppid=,tty=,etime=,lstart=,comm="]), run(["ps", "-axo", "pid=,command="])
     if heads is None or commands is None:
         raise RuntimeError("ps failed")
     full = dict(line.strip().partition(" ")[::2] for line in commands.splitlines())
     procs = {}
     for line in heads.splitlines():
-        parts = line.split(None, 4)
-        if len(parts) == 5:
-            pid, ppid, tty, etime, comm = parts
+        parts = line.strip().split(None, 9)
+        if len(parts) == 10:
+            pid, ppid, tty, etime = parts[:4]
+            lstart, comm = " ".join(parts[4:9]), parts[9]
             procs[int(pid)] = {"ppid": int(ppid), "tty": tty.strip("?-"), "age": etime_seconds(etime),
+                               "lstart": lstart, "comm": comm,
                                "name": os.path.basename(comm), "command": full.get(pid, "").strip()}
     return procs
 
@@ -95,7 +97,7 @@ def workspace_of(cwd, worktrees):
 
 
 def orphans(snap, cfg):
-    """[(pid, [pids of its tree], workspace path)]."""
+    """[(pid, [(pid, (lstart, comm))], workspace path)]."""
     procs, held = table(), leases(cfg)
     owners = {pid for claim, pid, _ in held.values() if claim != "released" and pid}
     mine = set(ancestors(os.getpid(), procs))
@@ -118,8 +120,8 @@ def orphans(snap, cfg):
         wrapped = bool(parent) and parent["name"] in cfg["wrapper_process_names"]
         if row["ppid"] != 1 and not wrapped:
             continue
-        tree = ([row["ppid"]] if wrapped else []) + [pid] + descendants(pid, procs)
-        if any(is_held(p) for p in tree) or any(is_held(p) for p in ancestors(pid, procs)):
+        pids = ([row["ppid"]] if wrapped else []) + [pid] + descendants(pid, procs)
+        if any(is_held(p) for p in pids) or any(is_held(p) for p in ancestors(pid, procs)):
             continue
         sid, term = orca_ids(pid)
         if not (sid or term) or term in live_terminals:
@@ -137,14 +139,14 @@ def orphans(snap, cfg):
         else:
             idle = quiet_hours(w, snap) if all_done(w) else None
         if idle is not None and idle >= cfg["orphan_idle_hours"]:
-            out.append((pid, tree, w["path"]))
+            out.append((pid, [(p, (procs[p]["lstart"], procs[p]["comm"])) for p in pids], w["path"]))
     return out
 
 
 def identity(pid):
-    """Start time of a running process. None when it ended. A reused pid gives another value."""
-    out = (run(["ps", "-o", "stat=,lstart=", "-p", str(pid)]) or "").split(None, 1)
-    return out[1] if len(out) == 2 and not out[0].startswith("Z") else None
+    """(lstart, comm) of a running process. None when it ended. A reused pid gives another value."""
+    out = (run(["ps", "-o", "stat=,lstart=,comm=", "-p", str(pid)]) or "").strip().split(None, 6)
+    return (" ".join(out[1:6]), out[6]) if len(out) == 7 and not out[0].startswith("Z") else None
 
 
 def _signal(targets, sig, grace):
@@ -163,10 +165,24 @@ def _signal(targets, sig, grace):
         time.sleep(0.2)
 
 
+def _targets(tree):
+    """Normalize plain [pid], [(pid, identity)], or {pid: identity} into {pid: identity}."""
+    items = tree.items() if isinstance(tree, dict) else tree
+    out = {}
+    for item in items:
+        if isinstance(item, int):
+            if born := identity(item):
+                out[item] = born
+        else:
+            pid, born = item
+            if born:
+                out[pid] = born
+    return out
+
+
 def stop(tree, cfg):
     """TERM, wait, KILL what is left. Returns (signal that ended it or "failed", pids that still run)."""
-    targets = {pid: born for pid in tree if (born := identity(pid))}
-    left = _signal(targets, signal.SIGTERM, cfg["kill_grace_seconds"])
+    left = _signal(_targets(tree), signal.SIGTERM, cfg["kill_grace_seconds"])
     if not left:
         return "TERM", []
     left = _signal(left, signal.SIGKILL, cfg["kill_grace_seconds"])
