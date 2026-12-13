@@ -8,7 +8,6 @@ usage: cleanup.py             dry run: print what would happen
 Thresholds: config.json beside this file (SPACE_CLEANUP_CONFIG names another).
 macOS and Linux only. Test: python3 test_cleanup.py
 """
-import fcntl
 import json
 import os
 import re
@@ -17,21 +16,21 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+fcntl = None if os.name == "nt" else __import__("fcntl")
+
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "orca" / "loop")]
 import processes  # noqa: E402
+import state_io  # noqa: E402
 import workspaces as ws  # noqa: E402
 from close_done import Wait, orca  # noqa: E402
+
+state_dir = state_io.state_dir
+nudged, log, not_failed, failed_removes = state_io.nudged, state_io.log, state_io.not_failed, state_io.failed_removes
 
 
 def config():
     return json.loads(Path(os.environ.get("SPACE_CLEANUP_CONFIG") or HERE / "config.json").read_text())
-
-
-def state_dir(cfg):
-    path = Path(os.path.expanduser(cfg["state_dir"]))
-    path.mkdir(parents=True, exist_ok=True)
-    return path
 
 
 def snapshot():
@@ -55,36 +54,6 @@ def any_match(test, snap, cfg):
 def select(test, snap, cfg):
     with ThreadPoolExecutor(cfg["jobs"]) as pool:
         return [w for w, ok in zip(snap["worktrees"], pool.map(lambda w: test(w, snap, cfg), snap["worktrees"])) if ok]
-
-
-def nudged(cfg):
-    try:
-        return set((state_dir(cfg) / "nudged.txt").read_text().splitlines())
-    except FileNotFoundError:
-        return set()
-
-
-def failed_removes(cfg):
-    """path -> time of each failed removal that still waits for its next try."""
-    try:
-        rows = json.loads((state_dir(cfg) / "failed_removes.json").read_text())
-    except (FileNotFoundError, ValueError):
-        return {}
-    return {path: at for path, at in rows.items() if time.time() - at < cfg["failed_retry_hours"] * 3600}
-
-
-def not_failed(snap, cfg):
-    skip = failed_removes(cfg)
-    return {**snap, "worktrees": [w for w in snap["worktrees"] if w.get("path") not in skip]}
-
-
-def log(cfg, action, target, result, detail=""):
-    path = state_dir(cfg) / "ledger.tsv"
-    if path.exists() and path.stat().st_size >= cfg["ledger_max_bytes"]:
-        path.replace(path.with_suffix(".1.tsv"))  # one old file is kept
-    with path.open("a") as f:
-        f.write("\t".join([time.strftime("%Y-%m-%dT%H:%M:%S%z"), action, target, result,
-                           " ".join(detail.split())]) + "\n")
 
 
 def memory_pressure(cfg):
@@ -130,24 +99,38 @@ def placement(cfg):
     return 1 if reasons else 0
 
 
+def _closable_no_gh(w, snap, cfg):
+    quiet = ws.quiet_hours(w, snap)
+    if (not w.get("liveTerminalCount") or ws.bot_home(w, cfg) or not any(ws.agents(w))
+            or not ws.all_done(w) or quiet is None or quiet < cfg["idle_close_hours"]):
+        return False
+    if w.get("workspaceKind") != "git":
+        return True
+    path = w.get("path") or ""
+    if not ws.git(path, "rev-parse", "HEAD"):
+        return False
+    branch = ws.git(path, "symbolic-ref", "-q", "--short", "HEAD")
+    has_u = branch and ws.git(path, "rev-parse", "--verify", "-q", "@{u}") is not None
+    ref = "@{u}" if has_u else ws.default_ref(path)
+    args = [f"{ref}..HEAD"] if has_u else ["HEAD", "--not", ref, *([] if branch else ["--remotes"])]
+    count = ws.git(path, "rev-list", "--count", *args) if ref else None
+    return count is not None and count.strip().isdigit() and int(count) == 0
+
+
 def precheck(cfg):
-    try:
-        last = float((state_dir(cfg) / "last_apply").read_text())
-    except (FileNotFoundError, ValueError):
-        last = 0
-    if time.time() - last < cfg["min_gap_minutes"] * 60 and not memory_pressure(cfg):
+    if time.time() - state_io.last_apply(cfg) < cfg["min_gap_minutes"] * 60 and not memory_pressure(cfg):
         return 1
     snap = snapshot()
-    # Cheapest rules first. The removal scan stops at its first hit.
-    if ws.stuck(snap, cfg, nudged(cfg)):
-        return 0
-    if any(ws.closable(w, snap, cfg) for w in snap["worktrees"]):
+    # Zero-gh targets first: stuck agents, non-git or locally-pushed closables, and orphans.
+    if ws.stuck(snap, cfg, nudged(cfg)) or any(_closable_no_gh(w, snap, cfg) for w in snap["worktrees"]):
         return 0
     try:
         if processes.orphans(snap, cfg):
             return 0
     except Exception as why:  # unreadable leases must not hide rule 5
         print(f"orphan check failed: {why}", file=sys.stderr)
+    if any(ws.closable(w, snap, cfg) for w in snap["worktrees"]):
+        return 0
     return 0 if any_match(ws.removable, not_failed(snap, cfg), cfg) else 1
 
 
@@ -166,7 +149,7 @@ class Run:
         except (Wait, OSError) as why:
             ok, note = False, str(why)
         self.failed += not ok
-        log(self.cfg, action, target, "ok" if ok else "failed", f"{detail} {note}")
+        state_io.safe_log(self.cfg, action, target, "ok" if ok else "failed", f"{detail} {note}")
         print(f"{action.upper()} {target} {'ok' if ok else 'FAILED'} {note}".rstrip())
         return ok
 
@@ -174,16 +157,16 @@ class Run:
         self.failed += 1
         print(f"{action.upper()} FAILED {why}")
         if self.apply:
-            log(self.cfg, action, "-", "failed", str(why))
+            state_io.safe_log(self.cfg, action, "-", "failed", str(why))
 
-    def close(self):
-        snap = snapshot()  # rules 1 and 2
-        for w in select(ws.closable, snap, self.cfg):
-            self.act("close", w["path"], f"{w['liveTerminalCount']} terminals", lambda w=w: (
-                orca("terminal", "close", "--worktree", f"id:{w['worktreeId']}", "--all") is not None, ""))
+    def close(self, snap=None):
+        snap = snap or snapshot()  # rules 1 and 2
+        return any([self.act("close", w["path"], f"{w['liveTerminalCount']} terminals", lambda w=w: (
+            orca("terminal", "close", "--worktree", f"id:{w['worktreeId']}", "--all") is not None, ""))
+            for w in select(ws.closable, snap, self.cfg)])
 
-    def nudge(self):
-        for key, address, path, hours in ws.stuck(snapshot(), self.cfg, nudged(self.cfg)):
+    def nudge(self, snap=None):
+        for key, address, path, hours in ws.stuck(snap or snapshot(), self.cfg, nudged(self.cfg)):
             def send(key=key, address=address, hours=hours):
                 # The sender is this session, so keep its Orca variables.
                 orca("orchestration", "send", "--to", address, "--type", "question",
@@ -194,9 +177,9 @@ class Run:
                 return True, ""
             self.act("nudge", path, f"{address} quiet {hours}h", send)
 
-    def stop(self):
+    def stop(self, snap=None):
         try:
-            found = processes.orphans(snapshot(), self.cfg)
+            found = processes.orphans(snap or snapshot(), self.cfg)
         except Exception as why:  # unreadable leases or ps: stop nothing, and say so
             return self.fail("stop", why)
         for pid, tree, path in found:
@@ -205,8 +188,9 @@ class Run:
                 return how != "failed", f"{how} still running: {left}" if left else how
             self.act("stop", path, f"pid {pid}", end)
 
-    def remove(self):
-        snap = not_failed(snapshot(), self.cfg)
+    def remove(self, snap=None):
+        snap = not_failed(snap or snapshot(), self.cfg, prune=self.apply,
+                          on_error=lambda err: self.fail("remove", f"failed_removes.json: {err}"))
         found = select(ws.removable, snap, self.cfg)
         limit = self.cfg["max_removes_per_apply"]
         if len(found) > limit:
@@ -214,22 +198,26 @@ class Run:
         if not self.apply:
             for w in found:
                 self.act("remove", w["path"], "", None)
+        if not self.apply or not found:
             return
         fresh = snapshot()  # the scan takes minutes: look again for new terminals and agents
         now = {w["worktreeId"]: w for w in fresh["worktrees"]}
-        for w in found[:limit]:
-            w = now.get(w["worktreeId"])
-            if w and ws.removable(w, fresh, self.cfg):
-                # No --force, and no time limit: a cut removal leaves half a folder.
-                if not self.act("remove", w["path"], "", lambda w=w: (
-                        orca("worktree", "rm", "--worktree", f"id:{w['worktreeId']}", timeout=None) is not None, "")):
-                    rows = {**failed_removes(self.cfg), w["path"]: time.time()}
-                    (state_dir(self.cfg) / "failed_removes.json").write_text(json.dumps(rows))
+        for w in (now.get(x["worktreeId"]) for x in found[:limit]):
+            if w and ws.removable(w, fresh, self.cfg) and not self.act("remove", w["path"], "", lambda w=w: (
+                    orca("worktree", "rm", "--worktree", f"id:{w['worktreeId']}", timeout=None) is not None, "")):
+                ok, err = state_io.record_failed_remove(state_dir(self.cfg), w["path"], self.cfg["failed_retry_hours"])
+                if not ok:
+                    self.fail("remove", f"failed_removes.json: {err}")
 
     def report(self):
         try:
-            names = ws.noisy_automations(orca("automations", "list")["automations"])
-        except (Wait, KeyError) as why:
+            res = orca("automations", "list")
+            if not isinstance(res, dict) or not isinstance(res.get("automations"), list):
+                raise Wait("unexpected automations list payload")
+            if res.get("truncated"):
+                raise Wait("Orca cut the automations list")
+            names = ws.noisy_automations(res["automations"])
+        except (Wait, KeyError, TypeError) as why:
             return self.fail("report", why)
         self.counts["report"] = len(names)
         for name in names:
@@ -252,16 +240,25 @@ def main(argv):
     with (state_dir(cfg) / "lock").open("w") as lock:
         if work.apply:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if fcntl:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 print("BUSY another apply runs")
                 return 3
             (state_dir(cfg) / "last_apply").write_text(str(time.time()))
-        for step in (work.close, work.nudge, work.stop, work.remove, work.report):
+        try:
+            snap = snapshot()
+            if work.close(snap) and work.apply:
+                snap = snapshot()
+        except Wait as why:
+            work.fail("close", why)
+            snap = None
+        for step in ((work.nudge, work.stop, work.remove) if snap is not None else ()):
             try:
-                step()
+                step(snap)
             except Wait as why:
                 work.fail(step.__name__, why)
+        work.report()
     counts = " ".join(f"{k}={work.counts.get(k, 0)}" for k in ("close", "nudge", "stop", "remove", "report"))
     print(f"SUMMARY {'apply' if work.apply else 'dry-run'} {counts} failed={work.failed}")
     return 1 if work.failed else 0
