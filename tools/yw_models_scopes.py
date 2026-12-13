@@ -25,9 +25,9 @@ def _validate_prefix(raw, label):
     expanded = os.path.expanduser(raw)
     norm, prefix_real = Path(os.path.normpath(expanded)), Path(os.path.realpath(expanded))
     home_real = Path(os.path.realpath(os.path.expanduser("~")))
-    tmp_real = Path(os.path.realpath("/tmp")) if os.path.exists("/tmp") else None
+    tmp_roots = {Path("/tmp"), Path("/private/tmp")} | ({Path(os.path.realpath("/tmp"))} if os.path.exists("/tmp") else set())
     if (home_real.is_relative_to(prefix_real)
-            or (tmp_real is not None and tmp_real.is_relative_to(prefix_real))
+            or any(r.is_relative_to(norm) or r.is_relative_to(prefix_real) for r in tmp_roots)
             or len(norm.parts) < 3 or len(prefix_real.parts) < 3):
         raise ValueError("%s prefix is too broad: %r" % (label, raw))
     return str(prefix_real)
