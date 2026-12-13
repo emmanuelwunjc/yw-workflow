@@ -3,7 +3,7 @@ name: fresh-eye
 description: Dispatch an independent adversarial reviewer that did not write the code, in an isolated git worktree, to try to break a change rather than agree with it. Use before merging anything non-trivial, when asked for "a fresh eye", "a second opinion", "review this properly", "try to break this", or when you have just finished work and are about to call it done. Also use on the FIX for a previous review, because that is where the next defect usually is.
 origin: authored
 tags: [review, quality, adversarial, worktree]
-version: 1.11.0
+version: 1.12.0
 ---
 
 # Fresh eye
@@ -403,6 +403,30 @@ function, or line number, it belongs in Agent-facing specifics instead.
         both the committed repo doc and a description or label pointer to it,
         updated on every change. Missing or stale GCP self-documentation is
         BLOCKING.
+    13. For UI, page, visualization, and HTML artifact diffs, enforce light mode
+        only by default: flag unsolicited dark mode, dark theme tokens,
+        `prefers-color-scheme: dark` media queries, dark theme toggles,
+        chart-library dark themes (`plotly_dark`, `dark_background`, dark
+        ECharts or Altair themes), and dark-mode screenshots as BLOCKING unless
+        the issue or owner explicitly requested dark mode. Verify WCAG AA
+        contrast on light backgrounds (`4.5:1` for normal text, `3:1` for large
+        text and UI controls). Allowed non-blocking cases: decorative elements
+        with both a hardcoded dark background and contrasting light text inside
+        a light page (e.g. a navy banner with white text), `color-scheme: light`,
+        `@media (forced-colors: active)`, and `prefers-contrast`.
+    14. For UI, page, visualization, and HTML artifact diffs, enforce softcoded
+        UI and chart sizing: flag hardcoded pixel widths or heights on UI
+        modules, sections, cards, panels, or charts (including inline `style`
+        `width` or `height` in `px`, D3 `.attr("width"|"height", <number>)`,
+        SVG `width` or `height` without `viewBox`, fixed `px` chart margin
+        objects outside centralized sizing config tokens, and
+        `window.innerWidth` breakpoints in JS) as BLOCKING. Require fluid
+        responsive layouts, centralized CSS variables or sizing config tokens,
+        and container-driven chart sizing (e.g. `ResizeObserver` or responsive
+        containers). Allowed non-blocking exceptions: CSS `@media` and
+        `@container` query breakpoints (prefer centralizing in one breakpoints
+        file or block), `1px` borders and hairlines, and fixed sizes on inline
+        SVG icons.
 
     Start with one decision line: BLOCK n if you found a blocking finding,
     else REVIEW n if a call only a person can make is open, else PASS.
