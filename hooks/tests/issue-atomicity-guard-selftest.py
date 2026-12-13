@@ -205,6 +205,50 @@ class IssueAtomicityGuardTests(unittest.TestCase):
                 else:
                     os.environ[k] = v
 
+    def test_fenced_sections_and_comment_edge_cases(self):
+        tdir = self.repo / ".github" / "ISSUE_TEMPLATE"
+        tdir.mkdir(parents=True)
+        (tdir / "ticket.md").write_text(
+            "---\nname: Ticket\n---\n## ELI5\n\n## Problem\n\n## Reproduction\n\n## Acceptance criteria\n\n## Verification\n",
+            encoding="utf-8",
+        )
+        base = "## ELI5\nPlain summary.\n\n## Problem\nBroken.\n\n## Reproduction\n```bash\nrepro.py\n```\n\n## Acceptance criteria\n- [ ] Fixed\n\n"
+        ok = base + "## Verification\n```bash\npytest -q\n```\n"
+        self.assertEqual(self._run_body(ok).returncode, 0)
+
+        nested_ok = (
+            "## ELI5\nPlain summary.\n\n## Problem\n"
+            "````markdown\n```bash\necho hi\n```\n<!-- literal\n## Verification\nfake\n````\n"
+            "```md\n### Files\n- a.py\n- b.py\n- c.py\n- d.py\n- e.py\nSplit exemption: Fenced rationale.\n```\n\n"
+            "## Reproduction\n~~~\npython3 repro.py\n~~~\n\n## Acceptance criteria\n- [ ] Fixed\n\n"
+            "## Verification\n~~~bash\n<!-- keep\npytest -q\n~~~\n"
+        )
+        self.assertEqual(self._run_body(nested_ok).returncode, 0)
+
+        for bad_tail in (
+            "## Verification\n```bash\n\n   \n```\n",
+            "## Verification\n~~~\n\t\n~~~\n",
+            "## Verification\n<!-- paste commands -->\n```bash\n```\n",
+            "```markdown\n## Verification\npytest\n```\n",
+            "```markdown\n**Verification:** pytest\n```\n",
+            "<!--\n## Verification\npytest\n-->\n",
+            "<!--\n**Verification:** pytest\n",
+            "````md\n```sh\nx\n```\n## Verification\nfake\n````\n",
+        ):
+            r = self._run_body(base + bad_tail)
+            self.assertEqual(r.returncode, 2, f"expected block for: {bad_tail!r}")
+
+        for bad_eli5 in ("```md\nELI5: Fenced.\n```", "<!-- ELI5: Commented. -->"):
+            self.assertEqual(self._run_body(bad_eli5, labels="tracker").returncode, 2)
+
+        fenced_exempt = (
+            base.replace("Broken.", "### Files\n- a.py\n- b.py\n- c.py\n- d.py\n- e.py\n```md\nSplit exemption: Ignored inside fence.\n```")
+            + "## Verification\n```bash\npytest\n```\n"
+        )
+        r = self._run_body(fenced_exempt)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("Atomicity:", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
