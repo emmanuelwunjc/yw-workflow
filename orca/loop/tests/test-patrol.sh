@@ -191,5 +191,41 @@ jq 'del(.projects.alpha.worker_cap)' "$T/projects.json" > "$T/projects-nocap.jso
 out_nocap=$(run_precheck --project alpha --projects-json "$T/projects-nocap.json"); rc_nocap=$?
 check "missing worker_cap fails open with PRECHECK ERROR" "$rc_nocap:$(grep -c '^PRECHECK ERROR:' <<<"$out_nocap")" "0:1"
 
+# 11. PR_IDLE and pr_idle_hours (default 3, custom float/int, invalid rejection, > pr_cap, no false positives)
+reset_healthy
+jq '. += [{"number": 27, "headRefName": "feat/p27", "headRefOid": "h27", "mergeable": "MERGEABLE", "updatedAt": "2026-12-01T10:00:00Z", "statusCheckRollup": [{"status": "IN_PROGRESS"}], "reviews": [], "isDraft": false}]' "$T/prs.json" > "$T/tmp" && mv "$T/tmp" "$T/prs.json"
+out_def=$(run_precheck --project alpha); rc_def=$?
+check "absent pr_idle_hours defaults to 3 (2h quiet PR #27 is HEALTHY)" "$rc_def:$out_def" "1:HEALTHY"
+jq '.projects.alpha.pr_idle_hours = 1.5' "$T/projects.json" > "$T/projects-15.json"
+out_15=$(run_precheck --project alpha --projects-json "$T/projects-15.json"); rc_15=$?
+check "pr_idle_hours=1.5 fires PR_IDLE with untitled fallback at 2h" "$rc_15:$(grep -c '^PR_IDLE: PR #27 (untitled) idle for 2h (>= 1.5h) with no active worker$' <<<"$out_15")" "0:1"
+
+reset_healthy
+jq '. += [{"number": 28, "title": "Add drain", "headRefName": "feat/p28", "headRefOid": "h28", "mergeable": "MERGEABLE", "updatedAt": "2026-12-01T08:00:00Z", "statusCheckRollup": [{"conclusion": "SUCCESS"}], "reviews": [{"commit": {"oid": "h28"}, "submittedAt": "2026-12-01T08:00:00Z", "state": "COMMENTED", "body": "REVIEW: clarify edge case."}], "isDraft": false}]' "$T/prs.json" > "$T/tmp" && mv "$T/tmp" "$T/prs.json"
+jq '.projects.alpha.pr_idle_hours = 1' "$T/projects.json" > "$T/projects-1.json"
+out_rev=$(run_precheck --project alpha --projects-json "$T/projects-1.json"); rc_rev=$?
+check "PR_IDLE fires over pr_cap (5/4) with PR title and COMMENTED review at head" "$rc_rev:$(grep -c '^PR_IDLE: PR #28 (Add drain) idle for 4h (>= 1h) with no active worker$' <<<"$out_rev")" "0:1"
+
+# Zero false positives for draft, parked, excluded, active-worker, and already-classified PRs
+reset_healthy
+jq '.[0].updatedAt = "2026-12-01T06:00:00Z" | .[2].updatedAt = "2026-12-01T06:00:00Z" | .[3].updatedAt = "2026-12-01T06:00:00Z" | .[4].updatedAt = "2026-12-01T06:00:00Z" | . += [
+  {"number": 93, "title": "Exc PR", "headRefName": "feat/p93", "headRefOid": "h93", "mergeable": "MERGEABLE", "updatedAt": "2026-12-01T06:00:00Z", "statusCheckRollup": [], "reviews": [], "isDraft": false},
+  {"number": 94, "title": "Busy PR", "headRefName": "feat/p94", "headRefOid": "h94", "mergeable": "MERGEABLE", "updatedAt": "2026-12-01T06:00:00Z", "statusCheckRollup": [], "reviews": [], "isDraft": false}
+]' "$T/prs.json" > "$T/tmp" && mv "$T/tmp" "$T/prs.json"
+jq --arg p "$T/ws/p94" '.result.worktrees += [{"path": $p, "branch": "refs/heads/feat/p94", "displayName": "P94", "agents": [{"state": "working", "prompt": "work"}]}]' "$T/ps.json" > "$T/tmp" && mv "$T/tmp" "$T/ps.json"
+out_fp=$(run_precheck --project alpha --exclude-pr 93); rc_fp=$?
+check "draft, parked, excluded, and active-worker old PRs emit zero PR_IDLE" "$rc_fp:$out_fp" "1:HEALTHY"
+
+reset_healthy
+jq '. += [{"number": 95, "title": "Needs rev", "headRefName": "feat/p95", "headRefOid": "h95", "mergeable": "MERGEABLE", "updatedAt": "2026-12-01T06:00:00Z", "statusCheckRollup": [{"conclusion": "SUCCESS"}], "reviews": [], "isDraft": false}]' "$T/prs.json" > "$T/tmp" && mv "$T/tmp" "$T/prs.json"
+out_nd=$(run_precheck --project alpha); rc_nd=$?
+check "PR_NEEDS_REVIEW old PR does not duplicate PR_IDLE" "$rc_nd:$(grep -c '^PR_NEEDS_REVIEW PR #95:' <<<"$out_nd"):$(grep -c '^PR_IDLE: PR #95 ' <<<"$out_nd")" "0:1:0"
+
+for bad in null true false 0 -1 '"bad"' '"3"' NaN Infinity; do
+  python3 -c 'import sys; raw=open(sys.argv[1]).read(); open(sys.argv[2],"w").write(raw.replace("\"pr_cap\": 4", "\"pr_cap\": 4, \"pr_idle_hours\": " + sys.argv[3]))' "$T/projects.json" "$T/projects-bad.json" "$bad"
+  out_bad=$(run_precheck --project alpha --projects-json "$T/projects-bad.json"); rc_bad=$?
+  check "invalid pr_idle_hours=$bad fails open with PRECHECK ERROR" "$rc_bad:$(grep -c '^PRECHECK ERROR:' <<<"$out_bad")" "0:1"
+done
+
 [ $fail = 0 ] && echo "test-patrol ok"
 exit $fail
