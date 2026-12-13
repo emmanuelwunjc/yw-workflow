@@ -6,13 +6,13 @@ import re, sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import issue_atomicity
-from module_size_lib import strip_html_comments_and_fences
 
 BUILTIN_EXEMPT_LABELS = {"tracker", "wayfinder:map", "wayfinder:grilling", "wayfinder:ticket"}
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 _BOLD_KEY_RE = re.compile(r"^\*\*([^*\n:]+?):\*\*\s*(.*)$")
 _ELI5_PREFIX_RE = re.compile(r"^ELI5\s*:\s*(.*)$", re.I)
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 @dataclass
@@ -207,32 +207,59 @@ def _flush_section(sections, frame):
         sections[k] = txt
 
 
+def _fence_open(line):
+    """Return (char, length) if line opens a CommonMark code fence, else None."""
+    fm = _FENCE_RE.match(line)
+    if not fm or (fm.group(1)[0] == "`" and "`" in fm.group(2)):
+        return None
+    return fm.group(1)[0], len(fm.group(1))
+
+def _strip_line_comments(line, in_comment):
+    """Strip outside-fence HTML comments on one line; return (text, in_comment)."""
+    out, i = [], 0
+    while i < len(line):
+        if in_comment:
+            end = line.find("-->", i)
+            if end == -1: return "".join(out), True
+            in_comment, i = False, end + 3
+        else:
+            start = line.find("<!--", i)
+            if start == -1: return "".join(out) + line[i:], False
+            out.append(line[i:start]); in_comment, i = True, start + 4
+    return "".join(out), in_comment
+
 def _extract_sections(body):
-    cleaned = strip_html_comments_and_fences(body or "")
+    """Extract markdown sections in one pass, preserving inner fenced lines."""
     sections, stack, eli5_inline = {}, [], None
-    for ln in cleaned.splitlines():
-        s = ln.strip()
+    in_fence, fch, flen, in_comment = False, "", 0, False
+    for ln in (body or "").splitlines():
+        if in_fence:
+            fm = _FENCE_RE.match(ln)
+            if fm and fm.group(1)[0] == fch and len(fm.group(1)) >= flen and not fm.group(2).strip():
+                in_fence = False
+            else:
+                for _, _, buf in stack: buf.append(ln)
+            continue
+        if not in_comment and (fo := _fence_open(ln)): in_fence, (fch, flen) = True, fo; continue
+        cleaned, in_comment = _strip_line_comments(ln, in_comment)
+        if not in_comment and cleaned and (fo := _fence_open(cleaned)): in_fence, (fch, flen) = True, fo; continue
+        s = cleaned.strip()
         if (hm := _HEADING_RE.match(s)):
             level, key = len(hm.group(1)), hm.group(2).strip().lower()
-            while stack and stack[-1][0] >= level:
-                _flush_section(sections, stack.pop())
+            while stack and stack[-1][0] >= level: _flush_section(sections, stack.pop())
             stack.append((level, key, []))
         elif (bm := _BOLD_KEY_RE.match(s)):
-            while stack:
-                _flush_section(sections, stack.pop())
+            while stack: _flush_section(sections, stack.pop())
             sections[bm.group(1).strip().lower()] = bm.group(2).strip()
         elif not stack and (em := _ELI5_PREFIX_RE.match(s)) and eli5_inline is None:
             eli5_inline = em.group(1).strip()
         else:
-            for _, _, buf in stack:
-                buf.append(ln)
-    while stack:
-        _flush_section(sections, stack.pop())
+            for _, _, buf in stack: buf.append(cleaned)
+    while stack: _flush_section(sections, stack.pop())
     return sections, eli5_inline
 
-
 def _is_missing_or_default(val, defaults):
-    nv = _norm_txt(val)
+    nv = " ".join((val or "").split()).strip()
     return not nv or any(nv == _norm_txt(d) for d in defaults if _norm_txt(d))
 
 
