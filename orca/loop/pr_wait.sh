@@ -9,9 +9,9 @@
 #   WAIT <pr> stalled-block     the last review starts with BLOCK, no working agent is on the PR (its branch,
 #                               or "FIX ROUND of PR <n>" or "Review PR <n>"), and since that review there was no push
 #                               except merges of main. CI may pass or fail. A later push that is no merge is fix-review
-#                               (CI passes) or not stalled-block (CI fails or runs). A BLOCKed PR quiet for 3 hours gives this line, never idle.
+#                               (CI passes) or not stalled-block (CI fails or runs). A BLOCKed PR quiet past pr_idle_hours gives this line, never idle.
 #                               The newest review counts, also one that is DISMISSED or that anyone else wrote.
-#   WAIT <pr> idle              no PR activity for 3 hours, and no working agent on its branch
+#   WAIT <pr> idle              no PR activity past pr_idle_hours (default 3), and no working agent on its branch
 # A draft gets no fix-review or no-reviewer line. Neither does a PR with a working reviewer: an agent
 # whose prompt, task title or workspace name says "Review (of) PR <n>" or "FIX ROUND of PR <n>", any case
 # (review-spec.sh writes it first, because orca worktree ps cuts a prompt to 200 characters).
@@ -25,6 +25,22 @@ set -u
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 [ "$ALL_PROJECTS" = 0 ] && [ $# = 0 ] || { sed -n '2p' "$0" >&2; exit 2; }
 R=$(pget repo) || exit 2
+if IDLE_OUT=$(pget pr_idle_hours 2>&1); then
+  IDLE_HOURS=$(python3 -I - "$LOOP" "$PROJECT" <<'PY'
+import math, sys
+sys.path.insert(0, sys.argv[1])
+import projects
+v = projects.project(sys.argv[2]).get("pr_idle_hours")
+if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+    sys.exit(f"pr_wait: pr_idle_hours must be a positive finite number, got {v!r}")
+print(float(v))
+PY
+  ) || exit 2
+elif printf '%s\n' "$IDLE_OUT" | grep -q "no key 'pr_idle_hours'"; then
+  IDLE_HOURS=3
+else
+  printf '%s\n' "$IDLE_OUT" >&2; exit 2
+fi
 # One run per project at a time, and a time limit on each gh and orca call (#354).
 . "$LOOP/run-lock.sh"; run_lock
 T=$(mktemp -d); trap 'rm -rf "$T"; run_unlock' EXIT
@@ -32,12 +48,12 @@ gh pr list -R $R --state open --limit 100 \
   --json number,headRefName,headRefOid,mergeable,updatedAt,statusCheckRollup,reviews,isDraft > "$T/prs" \
   || { echo "pr_wait: gh pr list failed" >&2; exit 1; }
 orca worktree ps --since 1d --json > "$T/ps" || { echo "pr_wait: orca worktree ps failed" >&2; exit 1; }
-python3 -I - "$T/prs" "$T/ps" "${PR_WAIT_NOW:-}" "$R" <<'PY'
+python3 -I - "$T/prs" "$T/ps" "${PR_WAIT_NOW:-}" "$R" "$IDLE_HOURS" <<'PY'
 import json, os, re, subprocess, sys, datetime
 prs, ps, now, repo = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3], sys.argv[4]
 t = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
 now = t(now) if now else datetime.datetime.now(datetime.timezone.utc)
-IDLE = datetime.timedelta(hours=3)
+IDLE = datetime.timedelta(hours=float(sys.argv[5]))
 working = [(w, a) for w in ps["result"]["worktrees"] for a in (w.get("agents") or []) if a.get("state") == "working"]
 on_branch = {re.sub(r"^refs/heads/", "", w.get("branch") or "") for w, a in working}
 # Orca names a reviewer workspace from line 1 of its spec, e.g. "Review pr 793" or "Review pr 805 fix".

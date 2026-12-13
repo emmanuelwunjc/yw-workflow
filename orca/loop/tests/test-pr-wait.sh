@@ -149,6 +149,20 @@ check "one WAIT line for a stalled PR" "$(echo "$out" | grep -c '^WAIT 28 ')" 1
 check "two projects and no --project: exit 2" "$(bash "$HERE/pr_wait.sh" >/dev/null 2>&1; echo $?)" 2
 o=$(bash "$HERE/pr_wait.sh" --project beta 2>/dev/null); rc=$?
 check "--project beta reads beta's repo (the fake gh knows only alpha): exit 1, no WAIT line" "$rc:$(echo "$o" | grep -c WAIT)" "1:0"
+# pr_idle_hours: absent defaults to 3; positive float overrides; invalid values fail loudly.
+echo '{"projects": {"alpha": {"repo": "o/alpha", "pr_idle_hours": 5}}}' > "$T/p5.json"
+o=$(PROJECTS_JSON="$T/p5.json" bash "$HERE/pr_wait.sh" --project alpha 2>/dev/null)
+check "pr_idle_hours=5 suppresses 4h idle on PR 4" "$(echo "$o" | grep -c '^WAIT 4 ')" 0
+echo '{"projects": {"alpha": {"repo": "o/alpha", "pr_idle_hours": 1.5}}}' > "$T/p15.json"
+o=$(PROJECTS_JSON="$T/p15.json" PR_WAIT_NOW=2026-11-24T18:00:00Z bash "$HERE/pr_wait.sh" --project alpha 2>/dev/null)
+check "pr_idle_hours=1.5 flags 2h idle on PR 4" "$(echo "$o" | grep '^WAIT 4 ' | cut -d' ' -f3)" idle
+o=$(PR_WAIT_NOW=2026-11-24T18:00:00Z bash "$HERE/pr_wait.sh" --project alpha 2>/dev/null)
+check "absent pr_idle_hours defaults to 3 (2h quiet PR 4 not idle)" "$(echo "$o" | grep -c '^WAIT 4 ')" 0
+for bad in null true false 0 -1 '"bad"' '"3"' NaN Infinity; do
+  printf '{"projects": {"alpha": {"repo": "o/alpha", "pr_idle_hours": %s}}}\n' "$bad" > "$T/pbad.json"
+  o=$(PROJECTS_JSON="$T/pbad.json" bash "$HERE/pr_wait.sh" --project alpha 2>"$T/bad.err"); rc=$?
+  check "invalid pr_idle_hours=$bad exits non-zero with stderr and no WAIT" "$((rc != 0)):$([ -s "$T/bad.err" ] && echo 1 || echo 0):$(echo "$o" | grep -c WAIT)" "1:1:0"
+done
 # A failure prints no WAIT line at all, so the sweep acts on nothing.
 sed -i.bak 's/^  \*compare\/\*) r=.*/  *compare\/*) exit 1 ;;/' bin/gh && rm -f bin/gh.bak
 o=$(bash "$HERE/pr_wait.sh" --project alpha 2>"$T/err"); rc=$?
