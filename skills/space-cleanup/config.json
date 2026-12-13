@@ -18,7 +18,7 @@
   "state_dir": "~/.orca/space-cleanup",
   "bots_dir": "~/.orca/bots",
   "orca_data_dir": "~/Library/Application Support/orca",
-  "agent_process_names": ["claude"],
+  "agent_process_names": ["claude", "agy"],
   "port_process_names": ["claude", "agy"],
   "node_command_markers": [".claude/plugins", "CLAUDE_PLUGIN_ROOT"],
   "wrapper_process_names": ["orca-provider-exec"],
