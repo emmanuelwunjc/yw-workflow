@@ -130,6 +130,59 @@ cat > "$T/ps-local.json" <<'J'
 J
 run_lc 11 "omittedHostSelectors non-list with omittedHostIds fails closed" --ticket 42 --envs local
 
+# 7b. Object-shaped omittedHostSelectors, quoting, and fail-closed matrix
+chk_sel() {
+  local want=$1 label=$2 scope=$3
+  printf '{"ok":true,"result":{"truncated":false,"hostScope":%s,"worktrees":[]}}\n' "$scope" > "$T/ps-local.json"
+  run_lc "$want" "$label" --ticket 42 --envs "${4:-local}"
+}
+reset_ps
+chk_sel 0 "object omittedHostSelectors clean auto-discovery" \
+  '{"hostIds":["local"],"omittedHostIds":["id-1"],"omittedHostSelectors":[{"hostId":"runtime:host-1","selector":"--environment PairedHost"}]}'
+grep -qx 'PairedHost' "$T/envs_called" || { echo "FAIL PairedHost not queried"; fail=1; }
+chk_sel 0 "object omittedHostSelectors deduped case-insensitively" \
+  '{"hostIds":["local"],"omittedHostIds":["id-1"],"omittedHostSelectors":[{"hostId":"runtime:host-1","selector":"--environment PairedHost"}]}' "local,pairedhost"
+[ "$(grep -ci '^pairedhost$' "$T/envs_called")" = "1" ] || { echo "FAIL PairedHost queried != 1"; fail=1; }
+cat > "$T/ps-PairedHost.json" <<'J'
+{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["PairedHost"],"omittedHostIds":[]},"worktrees":[
+  {"name":"ph-42","path":"/ph/42","hostId":"PairedHost","linkedIssue":42,"agents":[{"state":"working","address":"term_ph"}]}
+]}}
+J
+chk_sel 10 "object omittedHostSelectors catches live clash" \
+  '{"hostIds":["local"],"omittedHostIds":["id-1"],"omittedHostSelectors":[{"hostId":"runtime:host-1","selector":"--environment PairedHost"}]}'
+reset_ps
+chk_sel 0 "object omittedHostSelectors quoted spaces" \
+  '{"hostIds":["local"],"omittedHostIds":["id-1"],"omittedHostSelectors":[{"hostId":"runtime:host-1","selector":"--environment \"Paired Host\""}]}'
+grep -qx 'Paired Host' "$T/envs_called" || { echo "FAIL Paired Host not queried"; fail=1; }
+chk_sel 0 "full command selector with extra flags" \
+  '{"hostIds":["local"],"omittedHostIds":["id-1"],"omittedHostSelectors":[{"hostId":"runtime:host-1","selector":"orca worktree ps --environment PairedHost --limit 100000"}]}'
+grep -qx 'PairedHost' "$T/envs_called" || { echo "FAIL PairedHost not queried from full cmd"; fail=1; }
+chk_sel 0 "empty omittedHostSelectors with empty omittedHostIds passes" \
+  '{"hostIds":["local"],"omittedHostIds":[],"omittedHostSelectors":[]}'
+chk_sel 11 "empty omittedHostSelectors with omittedHostIds fails closed" \
+  '{"hostIds":["local"],"omittedHostIds":["id-1"],"omittedHostSelectors":[]}'
+for bad_sel in \
+  '{"hostId":"runtime:1"}' \
+  '{"hostId":"runtime:1","selector":null}' \
+  '{"hostId":"runtime:1","selector":123}' \
+  '{"hostId":"runtime:1","selector":["--environment","PairedHost"]}' \
+  '{"hostId":"runtime:1","selector":"   "}' \
+  '{"hostId":"runtime:1","selector":"orca worktree ps --limit 100"}' \
+  '{"hostId":"runtime:1","selector":"--environment --limit"}' \
+  '{"hostId":"runtime:1","selector":"--environment=-h"}' \
+  '{"hostId":"runtime:1","selector":"--environment=--json"}' \
+  '{"hostId":"runtime:1","selector":"--environment PairedHost\u0000bad"}' \
+  '{"hostId":"runtime:1","selector":"--environment \"PairedHost\nbad\""}' \
+  '{"hostId":"runtime:1","selector":"--environment \"PairedHost\r\""}' \
+  '{"hostId":"runtime:1","selector":"--environment \"Paired Host"}' \
+  '{"hostId":"runtime:1","selector":"--pairing-code abc"}' \
+  '{"hostId":"runtime:1","selector":"--environment HostA --environment HostB"}' \
+  '"--environment --limit"' '"--environment=-h"' '"--environment HostA --environment HostB"' \
+  '"--environment PairedHost\u0000bad"' 'null' '123' '["--environment","PairedHost"]'
+do
+  chk_sel 11 "bad selector $bad_sel" "{\"hostIds\":[\"local\"],\"omittedHostIds\":[\"id-1\"],\"omittedHostSelectors\":[$bad_sel]}"
+done
+
 # 8. Finished PTY allowed vs untracked live PTY blocked
 reset_ps
 cat > "$T/ps-local.json" <<'J'
