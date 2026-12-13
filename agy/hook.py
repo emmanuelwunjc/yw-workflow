@@ -357,10 +357,10 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         if p.get("english_only") and _rule_enabled(hc, policy, "english_only", True):
             guards.append(p["english_only"])
-        if hooks_dir and _rule_enabled(hc, policy, "pii_env_guard", True):
-            add_optional(hooks_dir / "pii-env-guard.py")
-        if hooks_dir and _rule_enabled(hc, policy, "module_size", True):
-            add_optional(hooks_dir / "module-size.py")
+        if hooks_dir:
+            for opt, key in (("pii-env-guard.py", "pii_env_guard"), ("module-size.py", "module_size"), ("light-mode-only.py", "light_mode_only")):
+                if _rule_enabled(hc, policy, key, True):
+                    add_optional(hooks_dir / opt)
     elif tool == "Bash":
         if from_workflow:
             if hooks_dir:
