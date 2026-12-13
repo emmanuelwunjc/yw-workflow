@@ -23,7 +23,7 @@
   "node_command_markers": [".claude/plugins", "CLAUDE_PLUGIN_ROOT"],
   "wrapper_process_names": ["orca-provider-exec"],
   "waiting_states": ["waiting", "blocked"],
-  "disposable_ignored": [".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".claude", ".DS_Store", "*.pyc"],
+  "disposable_ignored": [".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".claude", ".DS_Store", "*.pyc", "site/.next", "site/tsconfig.tsbuildinfo", "site/next-env.d.ts", ".quarto", "_output", ".vale", "web/dist", ".wrangler"],
   "nudge_subject": "Space cleanup: are you stuck?",
   "nudge_body": "Your agent is not done and has been quiet for {hours} hours. Finish and report, or say what you wait for. This message comes once. Nothing was closed."
 }
