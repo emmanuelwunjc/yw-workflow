@@ -219,8 +219,10 @@ dispatches `fresh-eye`.
 
 `implement-spec` runs in the coordinating session, because a builder has no
 Agent tool. Start each implementer subagent as `yw-workflow:builder` ("Name
-the role"). End each brief with the commit line. At most four implementers run
-at once (`/yw-workflow:git-worktrees`).
+the role"). End each brief with the commit line. Concurrency follows the
+project `worker_cap` from `projects.json` (`orca/loop/projects.py get
+<project> worker_cap`, default `4` when unconfigured;
+`/yw-workflow:git-worktrees`).
 
 Refuse the branch it merges every ticket into, its merger subagent, its draft
 PR and its step 7. Each ticket ships through this loop on its own.

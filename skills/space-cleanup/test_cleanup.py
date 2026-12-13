@@ -19,7 +19,7 @@ NOW = int(time.time() * 1000)
 OLD = NOW - 100 * 3600 * 1000  # 100 hours ago
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 from pathlib import Path
 fix, name, args = Path(os.environ["FIX"]), Path(sys.argv[0]).name, sys.argv[1:]
 def load(f, other):
@@ -41,16 +41,16 @@ elif name == "gh":
     print(json.dumps(load("prs.json", [])))
 elif name == "ps":
     procs = load("procs.json", {})
+    ls = lambda p: p.get("lstart", "Mon Jan  1 00:00:00 2024")
     if args[:1] == ["-axo"]:
         for pid, p in procs.items():
-            if "comm=" in args[1]:
-                print(pid, p["ppid"], p.get("tty", "??"), p.get("etime", "10:00:00"), p["name"])
-            else:
-                print(pid, p.get("command", p["name"]))
+            print(*((pid, p["ppid"], p.get("tty", "??"), p.get("etime", "10:00:00"), ls(p), p["name"]) if "comm=" in args[1] else (pid, p.get("command", p["name"]))))
     elif args[:1] == ["eww"]:
         print(procs.get(args[-1], {}).get("env", ""))
-    else:
-        os.execv("/bin/ps", ["ps", *args])
+    elif args[:1] == ["-o"] and args[-1] in procs:
+        r = subprocess.run(["/bin/ps", "-o", "stat=", "-p", args[-1]], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip(): print(r.stdout.split()[0], ls(procs[args[-1]]), procs[args[-1]]["name"])
+    else: os.execv("/bin/ps", ["ps", *args])
 elif name == "lsof" and "-iTCP" in args:
     if (fix / "lsof_fail").exists():
         sys.exit(1)
