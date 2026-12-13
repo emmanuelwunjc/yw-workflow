@@ -10,7 +10,6 @@ import git_pr
 from git_pr import (  # noqa: F401 - re-exported for workspaces callers
     HOUR,
     clean,
-    default_ref,
     fs_mtime_hours,
     git,
     github_slug,
@@ -23,6 +22,10 @@ from git_pr import (  # noqa: F401 - re-exported for workspaces callers
     run,
     unpushed,
 )
+
+
+def default_ref(path):
+    return git_pr.default_ref(path, git_fn=git)
 
 
 def agents(w):
@@ -98,22 +101,22 @@ def removable(w, snap, cfg):
         return False
     if quiet is not None and quiet < cfg["remove_after_days"] * 24:
         return False
-    if not git_pr.clean(path, cfg):
+    if not clean(path, cfg):
         return False
     if quiet is None:
-        quiet = git_pr.fs_mtime_hours(path)
+        quiet = fs_mtime_hours(path)
         if quiet is None or quiet < cfg["remove_after_days"] * 24:
             return False
-    if git_pr.unpushed(path, cfg) != 0:
+    if unpushed(path, cfg) != 0:
         return False
-    rows = git_pr.prs(path, cfg)
+    rows = prs(path, cfg)
     if rows is None:
         return False
-    branch = git_pr.git(path, "symbolic-ref", "-q", "--short", "HEAD")
-    upstream = git_pr.git(path, "rev-parse", "--abbrev-ref", "@{u}") if branch else None
+    branch = git(path, "symbolic-ref", "-q", "--short", "HEAD")
+    upstream = git(path, "rev-parse", "--abbrev-ref", "@{u}") if branch else None
     names = {n for n in (branch, upstream and upstream.partition("/")[2]) if n}
     # The default branch name is the base of many PRs from forks, not the PR of this worktree.
-    base = git_pr.default_ref(path)
+    base = default_ref(path)
     names.discard(base and base.rpartition("/")[2])
     linked = (w.get("linkedPR") or {}).get("number")
     states = {p["state"] for p in rows if p["headRefName"] in names or p["number"] == linked}

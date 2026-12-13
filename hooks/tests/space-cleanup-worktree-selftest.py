@@ -210,13 +210,14 @@ class SpaceCleanupWorktreeTests(unittest.TestCase):
         snap = {"worktrees": [row], "terminals": []}
         self.assertIsNone(ws.quiet_hours(row, snap))
 
-        with patch("git_pr.prs", return_value=[]):
+        with patch("workspaces.prs", return_value=[]), patch("git_pr.prs", return_value=[]):
             self.assertTrue(ws.removable(row, snap, self.cfg))
             (wt / "dirty.txt").write_text("x", encoding="utf-8")
             self.assertFalse(ws.removable(row, snap, self.cfg))
             (wt / "dirty.txt").unlink()
             os.utime(wt, (OLD_SEC, OLD_SEC))
-            with patch("git_pr.prs", return_value=[{"number": 9, "state": "CLOSED", "headRefName": "nested_wt", "headRefOid": "x"}]):
+            closed = [{"number": 9, "state": "CLOSED", "headRefName": "nested_wt", "headRefOid": "x"}]
+            with patch("workspaces.prs", return_value=closed), patch("git_pr.prs", return_value=closed):
                 self.assertFalse(ws.removable(row, snap, self.cfg))
             now = int(time.time())
             os.utime(wt, (now, now))

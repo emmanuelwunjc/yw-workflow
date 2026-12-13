@@ -62,10 +62,11 @@ def prs(path, cfg):
             _PRS[key] = None if not isinstance(rows, list) or len(rows) >= cfg["pr_list_limit"] else rows
         return _PRS[key]
 
-def default_ref(path):
-    head = git(path, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+def default_ref(path, git_fn=None):
+    g = git_fn or git
+    head = g(path, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
     for ref in ([head] if head else []) + ["origin/main", "origin/master", "main", "master"]:
-        if git(path, "rev-parse", "--verify", "-q", ref) is not None:
+        if g(path, "rev-parse", "--verify", "-q", ref) is not None:
             return ref
     return None
 
