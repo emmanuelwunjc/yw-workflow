@@ -509,8 +509,8 @@ def main():
         (iso_bots / "tools").mkdir(parents=True)
         shutil.copy2(HOOK, iso_bots / "hooks" / "model-rule.py")
         shutil.copy2(ROOT / "hooks" / "handrail_config.py", iso_bots / "hooks" / "handrail_config.py")
-        shutil.copy2(ROOT / "tools" / "yw_models.py", iso_bots / "tools" / "yw_models.py")
-        shutil.copy2(ROOT / "tools" / "yw_models_pool.py", iso_bots / "tools" / "yw_models_pool.py")
+        for part in ("yw_models.py", "yw_models_pool.py", "yw_models_escalate.py"):
+            shutil.copy2(ROOT / "tools" / part, iso_bots / "tools" / part)
         syn_cat = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))
         syn_cat.pop("pinned_automations", None)
         syn_cat["presets"]["alt"] = json.loads(json.dumps(syn_cat["presets"]["agy-week"]))
@@ -724,21 +724,21 @@ def main():
                     failures.append("esc %s: want %d got %d %s" % (label, want, got.returncode, got.stderr.strip()))
 
         ywm("use", "claude", "--no-automations")
-        # Pinned claude worker escalates to opus medium at 4 review rounds, unless failover is active
-        up = "--model opus --effort medium --surface terminal"
+        # Pinned claude worker escalates to opus high at 4 review rounds, unless failover is active
+        up = "--model opus --effort high --surface terminal"
         esc_cmd = "YW_ESCALATE=o/r#44 " + (CREATE % ("w-1", up))
         check_esc("no proof blocks opus worker", BLOCK, CREATE % ("w-1", up))
         check_esc("no proof blocks opus launch", BLOCK, "orca agent launch --agent claude " + up)
         check_esc("3 rounds stay blocked", BLOCK, "YW_ESCALATE=o/r#43 " + (CREATE % ("w-1", up)))
         check_esc("untrusted 4 rounds stay blocked", BLOCK, "YW_ESCALATE=o/r#45 " + (CREATE % ("w-1", up)))
-        check_esc("4 rounds allow opus medium", ALLOW, esc_cmd)
+        check_esc("4 rounds allow opus high", ALLOW, esc_cmd)
         check_esc("malformed YW_ESCALATE blocked for pinned worker", BLOCK,
                   "YW_ESCALATE=bad " + (CREATE % ("w-1", up)), want_text="<owner/repo>#<pr-number>")
         check_esc("reviewer role stays blocked with YW_ESCALATE", BLOCK,
                   "YW_ESCALATE=o/r#44 " + (CREATE % ("review-1", up)))
         for esc_preset in ("agy-week", "agy-claude"):
             ywm("use", esc_preset, "--no-automations")
-            check_esc(esc_preset + " 4 rounds allow opus medium via --agy", ALLOW, esc_cmd, agy=True)
+            check_esc(esc_preset + " 4 rounds allow opus high via --agy", ALLOW, esc_cmd, agy=True)
             check_esc(esc_preset + " gh failure blocked via --agy", BLOCK, esc_cmd, agy=True, extra={"FAKE_GH_FAIL": "1"})
         ywm("use", "claude", "--no-automations")
         ywm("failover", "worker", "--quota", "anthropic", "--no-automations")
@@ -947,8 +947,8 @@ def main():
         (iso / "tools").mkdir(parents=True)
         shutil.copy2(HOOK, iso / "hooks" / "model-rule.py")
         shutil.copy2(ROOT / "hooks" / "handrail_config.py", iso / "hooks" / "handrail_config.py")
-        shutil.copy2(ROOT / "tools" / "yw_models.py", iso / "tools" / "yw_models.py")
-        shutil.copy2(ROOT / "tools" / "yw_models_pool.py", iso / "tools" / "yw_models_pool.py")
+        for part in ("yw_models.py", "yw_models_pool.py", "yw_models_escalate.py"):
+            shutil.copy2(ROOT / "tools" / part, iso / "tools" / part)
         (iso / "tools" / "models.json").write_text("{corrupt catalog", encoding="utf-8")
         check_agy_deny("corrupt models.json", run_text(json.dumps(agy_payload_cases[1][2]), hook_path=str(iso / "hooks" / "model-rule.py")))
         orig_data_file = mod.yw_models.DATA_FILE

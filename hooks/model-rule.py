@@ -506,28 +506,27 @@ def _escalation_decision(called, found, keys, esc_ref, cwd, effective, require_s
         return True, "%s: YW_ESCALATE cannot determine the target workspace repo for %s." % (called, repo)
     if target_repo.lower() != repo.lower():
         return True, "%s: YW_ESCALATE PR repo %s does not match target workspace repo %s." % (called, repo, target_repo)
-    esc_specs = []
-    for spec in _allowed_specs(effective, ("worker",), scope_ctx):
-        esc, changed = yw_models.escalate_spec(effective, spec)
-        if changed and esc not in esc_specs:
-            esc_specs.append(esc)
-    if not esc_specs:
+    workers = _allowed_specs(effective, ("worker",), scope_ctx)
+    ladder = [esc for spec in workers for esc in yw_models.all_escalation_specs(effective, spec)]
+    if not ladder:
         return True, "%s: active worker spec has no escalation target in tools/models.json." % called
-    if not any(matches_role(found, s, require_surface=require_surface) and found.get("--effort", "") == s["effort"]
-               for s in esc_specs):
-        fmt = yw_models.format_flags if require_surface else format_auto_flags
-        return True, "%s: YW_ESCALATE needs %s." % (called, " or ".join(_unique_rendered(esc_specs, fmt)))
+    fmt = yw_models.format_flags if require_surface else format_auto_flags
+    def fits(specs):
+        return any(matches_role(found, s, require_surface=require_surface) and found.get("--effort", "") == s["effort"] for s in specs)
+    if not fits(ladder):
+        return True, "%s: YW_ESCALATE needs %s." % (called, " or ".join(_unique_rendered(ladder, fmt)))
     try:
         import review_rounds
         info = review_rounds.resolve_round_count(repo, pr=pr_num)
     except Exception as exc:
         detail = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
         return True, "%s: YW_ESCALATE could not verify PR #%d rounds in %s (%s)." % (called, pr_num, repo, detail)
-    if info["rounds"] < yw_models.ESCALATE_THRESHOLD:
-        return True, "%s: PR #%d in %s has %d non-PASS review rounds (needs %d) for YW_ESCALATE." % (
-            called, pr_num, repo, info["rounds"], yw_models.ESCALATE_THRESHOLD,
-        )
-    return True, None
+    steps = [yw_models.escalate_spec(effective, s, rounds=info["rounds"], non_falling=info.get("non_falling", False)) for s in workers]
+    earned = [esc for esc, changed in steps if changed]
+    if fits(earned):
+        return True, None
+    verdict = "YW_ESCALATE needs %s" % " or ".join(_unique_rendered(earned, fmt)) if earned else "no escalation step is unlocked yet"
+    return True, "%s: PR #%d in %s has %d non-PASS review rounds, so %s." % (called, pr_num, repo, info["rounds"], verdict)
 
 
 def _send_problem(args):
