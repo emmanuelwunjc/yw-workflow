@@ -1025,7 +1025,7 @@ def main():
             "context_handoff",
             "bot_handover",
             "bot_delegation_guard",
-            "branch_name_guard",
+            "branch_name_guard", "light_mode_only",
         ):
             assert f"{active_key} = true" in hr_after, f"{active_key} must be enabled in ~/.handrail.toml"
         for off_key in (

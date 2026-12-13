@@ -210,7 +210,7 @@ right = {WORDS.get(n, str(n)), str(n)}
 # "The seven skills", which is the drift this check exists for, so the exclusion
 # cost more than it bought. Rephrase the README if the subset case ever arises.
 stated = set(re.findall(r"\b([a-z]+|\d+)\s+skills\b", readme, re.IGNORECASE))
-stated = {w.lower() for w in stated} & ({str(k) for k in WORDS} | set(WORDS.values()))
+stated = {w.lower() for w in stated if w.isdigit() or w.lower() in WORDS.values()}
 check("README states %d skills and no other count" % n,
       bool(stated & right) and not (stated - right),
       "found: " + ", ".join(sorted(stated)) if stated else "no count found")
@@ -254,7 +254,7 @@ hn = len(wired)
 hright = {WORDS.get(hn, str(hn)), str(hn)}
 hstated = {w.lower() for w in re.findall(r"\b([a-z]+|\d+)\s+hooks\b", readme,
                                          re.IGNORECASE)}
-hstated &= ({str(k) for k in WORDS} | set(WORDS.values()))
+hstated = {w for w in hstated if w.isdigit() or w in WORDS.values()}
 check("README states %d hooks and no other count" % hn,
       bool(hstated & hright) and not (hstated - hright),
       "found: " + ", ".join(sorted(hstated)) if hstated else "no count found")
@@ -298,7 +298,7 @@ check("marketplace.json names no skill that does not exist",
       listed <= names, "not skills: " + ", ".join(sorted(listed - names)))
 blurb_counts = {w.lower() for w in re.findall(r"\b([a-z]+|\d+)\s+skills\b", blurb,
                                               re.IGNORECASE)}
-blurb_counts &= ({str(k) for k in WORDS} | set(WORDS.values()))
+blurb_counts = {w for w in blurb_counts if w.isdigit() or w in WORDS.values()}
 check("marketplace.json states the right count, if it states one",
       not (blurb_counts - right), "found: " + ", ".join(sorted(blurb_counts)))
 
