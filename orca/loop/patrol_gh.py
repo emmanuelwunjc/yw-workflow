@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """GitHub and Dev Loop checks for patrol_check.py (read-only)."""
-import json, os, re, subprocess, sys
+import json, math, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -84,7 +84,20 @@ def _only_merges(repo, base_branch, base_sha, head_sha, timeout_secs, cache, err
     return True
 
 
-def _check_prs(prs, idx, repo, base_branch, excluded, timeout_secs, err_cls):
+def _parse_idle_hours(proj):
+    if "pr_idle_hours" not in proj:
+        return 3
+    v = proj["pr_idle_hours"]
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        raise ValueError(f"pr_idle_hours must be a positive finite number, got {v!r}")
+    return v
+
+
+def _fmt_hours(v):
+    return str(int(v)) if float(v).is_integer() else str(v)
+
+
+def _check_prs(prs, idx, repo, base_branch, excluded, now_ts, pr_idle_hours, parse_ts, timeout_secs, err_cls):
     findings, cache, memo = [], {}, {}
     for p in sorted(prs, key=lambda x: x["number"]):
         n = p["number"]
@@ -124,6 +137,17 @@ def _check_prs(prs, idx, repo, base_branch, excluded, timeout_secs, err_cls):
             findings.append(f"PR_FIX_REVIEW PR #{n}: passing CI, unreviewed commits after {last_oid[:7]}, no active reviewer")
         elif not p.get("isDraft") and ci_passed and not has_rev and not reviews:
             findings.append(f"PR_NEEDS_REVIEW PR #{n}: passing CI, no review, no active reviewer")
+        elif not p.get("isDraft") and not has_worker:
+            updated_ts = parse_ts(p.get("updatedAt"))
+            if updated_ts is not None and (now_ts - updated_ts) >= pr_idle_hours * 3600:
+                age_h = (now_ts - updated_ts) / 3600.0
+                age_val = round(age_h, 1)
+                if age_val < pr_idle_hours:
+                    age_val = round(age_h, 2)
+                title = p.get("title") or "untitled"
+                findings.append(
+                    f"PR_IDLE: PR #{n} ({title}) idle for {_fmt_hours(age_val)}h (>= {_fmt_hours(pr_idle_hours)}h) with no active worker"
+                )
     return findings
 
 
@@ -203,7 +227,7 @@ def _check_items(items, idx, prs_by_num, issues_by_num, repo, proj_name, exclude
 
 
 def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
-    """Evaluate all 6 Dev Loop patrol anomaly classes and return finding lines."""
+    """Evaluate Dev Loop patrol anomaly classes and return finding lines."""
     err_cls, run_json = h["PrecheckError"], h["run_json"]
     try:
         proj_name, _ = projects.from_argv(["--project", args.project] if args.project else [])
@@ -212,6 +236,7 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
         if isinstance(raw_w, bool) or isinstance(raw_p, bool):
             raise ValueError("cap must be an integer")
         worker_cap, pr_cap = int(raw_w), int(raw_p)
+        pr_idle_hours = _parse_idle_hours(proj)
     except (SystemExit, TypeError, ValueError) as exc:
         raise err_cls(f"projects.json error: {exc}")
     repo = proj.get("repo") or ""
@@ -228,7 +253,7 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
 
     open_prs = run_json([
         "gh", "pr", "list", "-R", repo, "--state", "open", "--limit", "200",
-        "--json", "number,headRefName,headRefOid,mergeable,updatedAt,statusCheckRollup,reviews,isDraft",
+        "--json", "number,title,headRefName,headRefOid,mergeable,updatedAt,statusCheckRollup,reviews,isDraft",
     ], timeout_secs)
     owner, name = repo.split("/", 1)
     pages = run_json(["gh", "api", "graphql", "--paginate", "--slurp",
@@ -242,7 +267,7 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
     prs_by_branch = {p["headRefName"]: p for p in open_prs}
     issues_by_num = {i["number"]: i for i in open_issues}
 
-    findings = _check_prs(open_prs, idx, repo, base_branch, excluded, timeout_secs, err_cls)
+    findings = _check_prs(open_prs, idx, repo, base_branch, excluded, now_ts, pr_idle_hours, h["parse_ts"], timeout_secs, err_cls)
     item_findings, dead_issues = _check_items(
         items, idx, prs_by_num, issues_by_num, repo, proj_name, excluded, stall_mins, now_ts, timeout_secs, h)
     findings.extend(item_findings)
