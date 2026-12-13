@@ -21,8 +21,9 @@ SONNET = {"agent": "claude", "model": "sonnet", "effort": "high", "surface": "te
 SONNET_CHAT = {"agent": "claude", "model": "sonnet", "effort": "high", "surface": "chat"}
 OPUS = {"agent": "claude", "model": "opus", "effort": "high", "surface": "terminal"}
 HAIKU = {"agent": "claude", "model": "haiku", "effort": "", "surface": "terminal"}
-HYDRO = {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "surface": "terminal"}
-AGY_W = "--agent antigravity --model gemini-4-hydrogen --effort high --surface terminal"
+HYDRO = {"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal"}
+PINNED = {**SONNET, "effort": "medium"}
+AGY_W = "--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal"
 CL_SONNET = "--agent claude --model sonnet --effort high --surface terminal"
 CL_OPUS = "--agent claude --model opus --effort high --surface terminal"
 CL_HAIKU = "--agent claude --model haiku --surface terminal"
@@ -162,7 +163,7 @@ def main():
                     check("malformed raises ValueError: " + label, True)
                 state_file.write_text(json.dumps(bad_state), encoding="utf-8")
                 eff_fb = yw_models.load_effective(home=home, strict=False)
-                check("load_effective fallback on " + label, eff_fb["roles"]["worker"] == HYDRO and not eff_fb.get("scoped_overrides"))
+                check("load_effective fallback on " + label, eff_fb["roles"]["worker"] == PINNED and not eff_fb.get("scoped_overrides"))
             for bad_pfx in BAD_PREFIXES + [str(home), str(home.parent)]:
                 try:
                     yw_models.resolve(state={"scoped_overrides": [{"match": {"cwd_prefix": bad_pfx}, "roles": {"worker": SONNET}}]})
@@ -286,16 +287,16 @@ def main():
             except ValueError:
                 check("pick_flags_spec --pick mismatch raises ValueError", True)
             p_wt = yw_models.pick_flags_spec("worker", cwd=str(wt_match), home=home)
-            check("pick_flags_spec worktree_prefix resolves to None", p_wt["spec"] == HYDRO and p_wt["source"] == "preset", p_wt)
+            check("pick_flags_spec worktree_prefix resolves to None", p_wt["spec"] == PINNED and p_wt["source"] == "preset", p_wt)
 
             r_cli_eq = ywm("flags", "worker", "--repo=example-org/sample-web", "--json")
             check("cli flags accepts --repo=", r_cli_eq.returncode == 0 and json.loads(r_cli_eq.stdout)["source"] == "scoped_override", r_cli_eq.stderr)
 
-            check("failover CLI applies", ywm("failover", "worker", "--quota", "agy", "--no-automations").returncode == 0)
+            check("failover CLI applies", ywm("failover", "worker", "--quota", "anthropic", "--no-automations").returncode == 0)
             check("failover blocks scoped haiku in hook", run_hook(f"orca agent launch --worktree path:{wt_match} {CL_HAIKU}", cwd=tmp)[0] == BLOCK)
-            check("failover allows failover sonnet in hook", run_hook(f"orca agent launch --worktree path:{wt_match} {CL_SONNET}", cwd=tmp)[0] == ALLOW)
+            check("failover allows failover hydrogen in hook", run_hook(f"orca agent launch --worktree path:{wt_match} {AGY_W}", cwd=tmp)[0] == ALLOW)
             p_fo = yw_models.pick_flags_spec("worker", repo="example-org/other-web", cwd=str(other_repo), home=home)
-            check("failover overrides scoped_overrides in pick_flags_spec", p_fo["spec"] == SONNET and p_fo["source"] != "scoped_override", p_fo)
+            check("failover overrides scoped_overrides in pick_flags_spec", p_fo["spec"] == HYDRO and p_fo["source"] != "scoped_override", p_fo)
 
             state_file.write_text(json.dumps(state_cfg), encoding="utf-8")
             check("cmd_use preserves scoped_overrides", ywm("use", "claude", "--no-automations").returncode == 0
