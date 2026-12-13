@@ -203,11 +203,15 @@ class Run:
         fresh = snapshot()  # the scan takes minutes: look again for new terminals and agents
         now = {w["worktreeId"]: w for w in fresh["worktrees"]}
         for w in (now.get(x["worktreeId"]) for x in found[:limit]):
-            if w and ws.removable(w, fresh, self.cfg) and not self.act("remove", w["path"], "", lambda w=w: (
-                    orca("worktree", "rm", "--worktree", f"id:{w['worktreeId']}", timeout=None) is not None, "")):
-                ok, err = state_io.record_failed_remove(state_dir(self.cfg), w["path"], self.cfg["failed_retry_hours"])
-                if not ok:
-                    self.fail("remove", f"failed_removes.json: {err}")
+            if w and ws.removable(w, fresh, self.cfg):
+                def drop(w=w):
+                    ws.maybe_unlock_stale_lock(w["path"])
+                    ws.purge_disposable(w["path"], self.cfg)
+                    return orca("worktree", "rm", "--worktree", f"id:{w['worktreeId']}", timeout=None) is not None, ""
+                if not self.act("remove", w["path"], "", drop):
+                    ok, err = state_io.record_failed_remove(state_dir(self.cfg), w["path"], self.cfg["failed_retry_hours"])
+                    if not ok:
+                        self.fail("remove", f"failed_removes.json: {err}")
 
     def report(self):
         try:
