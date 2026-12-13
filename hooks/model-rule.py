@@ -61,9 +61,14 @@ sys.path.insert(0, str(ROOT / "hooks"))
 sys.path.insert(0, str(ROOT / "tools"))
 import handrail_config
 import yw_models
+try:
+    import yw_models_scopes
+except ImportError:
+    yw_models_scopes = None
 
 OPERATORS = set(";&|()<>\n")
 ORCA_VAR = re.compile(r"^\$\{?ORCA_CLI_COMMAND\b")
+SUB_PLACEHOLDER = re.compile(r"\$__YW_SUB_(\d+)__")
 HEREDOC = re.compile(
     r"^(?P<head>[^\n]*?)<<-?\s*[\\'\"]?(?P<tag>\w+)['\"]?(?P<tail>[^\n]*)\n"
     r"(?P<body>.*?)^\s*(?P=tag)\s*$", re.M | re.S)
@@ -176,8 +181,9 @@ def scan(text):
         if quote != "'" and opener:
             start = i + len(opener)
             end = closing(text, start) if opener == "$(" else backtick(text, start)
+            idx = len(bodies)
             bodies.append(text[start:end])
-            out.append("$_")
+            out.append("$__YW_SUB_%d__" % idx)
             i = end + 1
             continue
         if quote:
@@ -268,46 +274,91 @@ def _update_exported_escalate(segment, current):
     return current
 
 
-def _orca_calls_ctx(command, depth=0, exported_esc=None):
-    """(subcommand pair, argument list, YW_ESCALATE value or None) for each orca start."""
+def _update_cwd(segment, current):
+    """Track literal cd updates, failing closed (None) on dynamic cd, cd -, pushd, or popd."""
+    j = 0
+    while j < len(segment) and (segment[j] in KEYWORDS or ASSIGNMENT.match(segment[j])):
+        j += 1
+    if j >= len(segment):
+        return current
+    cmd = os.path.basename(segment[j])
+    if cmd == "builtin" and j + 1 < len(segment):
+        j += 1
+        cmd = os.path.basename(segment[j])
+    if cmd in ("pushd", "popd"):
+        return None
+    if cmd != "cd":
+        return current
+    args, k = segment[j + 1:], 0
+    while k < len(args) and args[k] in ("-L", "-P", "-e", "-@"):
+        k += 1
+    if k < len(args) and args[k] == "--":
+        k += 1
+    rest = args[k:]
+    if not rest:
+        return os.path.expanduser("~")
+    target = rest[0]
+    if len(rest) != 1 or target == "-" or any(c in target for c in "$`*?"):
+        return None
+    if target == "~" or target.startswith("~/"):
+        return os.path.normpath(os.path.expanduser(target))
+    if target.startswith("~"):
+        return None
+    if os.path.isabs(target):
+        return os.path.normpath(target)
+    return os.path.normpath(os.path.join(current, target)) if current is not None else None
+
+
+def _orca_calls_ctx(command, depth=0, exported_esc=None, cwd=None):
+    """(subcommand pair, argument list, YW_ESCALATE or None, effective_cwd) for each orca start."""
     text = command.replace("\\\n", " ")
     # A heredoc body is data, unless a shell reads it.
     text = HEREDOC.sub(lambda m: m.group(0) if reads_shell(m["head"])
                        else m["head"] + m["tail"], text)
     text, scan_bodies = scan(text)
-    inner = [(body, exported_esc) for body in scan_bodies]
-    env_stack = []
+    inner, bound_bodies, env_stack, effective_cwd = [], {}, [], cwd
     for segment, op in _segment_ops(tokens(text)):
         exported_esc = _update_exported_escalate(segment, exported_esc)
+        for word in segment:
+            for m in SUB_PLACEHOLDER.finditer(word):
+                bound_bodies.setdefault(int(m.group(1)), (exported_esc, effective_cwd))
         positions = command_positions(segment)
         for i in positions:
             word = segment[i]
             if os.path.basename(word) == "orca" or ORCA_VAR.match(word):
-                j = i + 1
+                j, leading_global = i + 1, []
                 while j < len(segment):
                     g = segment[j]
-                    if g in ("--json", "--full") or g.startswith(("--environment=", "--pairing-code=")):
+                    if g in ("--json", "--full"):
+                        j += 1
+                    elif g.startswith(("--environment=", "--pairing-code=")):
+                        leading_global.append(g)
                         j += 1
                     elif g in ("--environment", "--pairing-code") and j + 1 < len(segment):
+                        leading_global.extend(segment[j:j + 2])
                         j += 2
                     else:
                         break
                 pair = tuple(segment[j:j + 2])
                 if len(pair) == 2 and pair in STARTS:
-                    yield pair, segment[j + 2:], _leading_escalate(segment, i, exported_esc)
+                    yield pair, leading_global + segment[j + 2:], _leading_escalate(segment, i, exported_esc), effective_cwd
         if any(os.path.basename(segment[i]) in SHELLS for i in positions):
-            inner += [(segment[j + 1], exported_esc)
+            inner += [(segment[j + 1], exported_esc, effective_cwd)
                       for j in range(len(segment) - 1) if SHELL_C.match(segment[j])]
         if positions and segment[positions[0]] == "eval":
-            inner.append((" ".join(segment[positions[0] + 1:]), exported_esc))
+            inner.append((" ".join(segment[positions[0] + 1:]), exported_esc, effective_cwd))
+        effective_cwd = _update_cwd(segment, effective_cwd)
         for ch in op:
             if ch == "(":
-                env_stack.append(exported_esc)
+                env_stack.append((exported_esc, effective_cwd))
             elif ch == ")" and env_stack:
-                exported_esc = env_stack.pop()
-    for body, sub_esc in inner:
+                exported_esc, effective_cwd = env_stack.pop()
+    for idx, body in enumerate(scan_bodies):
+        sub_esc, sub_cwd = bound_bodies.get(idx, (exported_esc, cwd))
+        inner.append((body, sub_esc, sub_cwd))
+    for body, sub_esc, sub_cwd in inner:
         if depth < 3 and SUBCOMMAND.search(body):
-            yield from _orca_calls_ctx(body, depth + 1, exported_esc=sub_esc)
+            yield from _orca_calls_ctx(body, depth + 1, exported_esc=sub_esc, cwd=sub_cwd)
 
 
 def orca_calls(command, depth=0):
@@ -315,7 +366,7 @@ def orca_calls(command, depth=0):
 
     Raises ValueError when the quoting cannot be read.
     """
-    for pair, call_args, _ in _orca_calls_ctx(command, depth=depth):
+    for pair, call_args, _, _ in _orca_calls_ctx(command, depth=depth):
         yield pair, call_args
 
 
@@ -353,6 +404,8 @@ def workspace_name(pair, found, cwd):
         return found.get("--name", "")
     selector = found.get("--worktree", "")
     if selector in ("", "active", "current"):
+        if cwd is None:
+            return ""
         path = os.path.abspath(cwd)
         while path != os.path.dirname(path) and not os.path.exists(os.path.join(path, ".git")):
             path = os.path.dirname(path)
@@ -429,131 +482,13 @@ def _unique_rendered(specs, formatter):
     return out
 
 
-def _github_repo_from_url(url):
-    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", (url or "").strip())
-    return m.group(1) if m else None
+def _allowed_specs(effective, keys, scope_ctx):
+    if yw_models_scopes is not None:
+        return [s for k in keys for s in yw_models_scopes.allowed_role_specs_for_scope(effective, k, scope_ctx)]
+    return [s for k in keys for s in yw_models.allowed_role_specs(effective, k)]
 
 
-def _git_origin_repo(path):
-    if not path or not os.path.isdir(path):
-        return None
-    try:
-        out = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=5)
-    except Exception:
-        return None
-    return _github_repo_from_url(out.stdout) if out.returncode == 0 else None
-
-
-def _load_projects_entries():
-    candidates = []
-    if os.environ.get("PROJECTS_JSON"):
-        candidates.append(Path(os.environ["PROJECTS_JSON"]))
-    if os.environ.get("BOT_HOME"):
-        candidates.append(Path(os.environ["BOT_HOME"]) / "projects.json")
-    candidates.append(ROOT / "orca" / "loop" / "projects.json")
-    for path in candidates:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if isinstance(data, dict) and isinstance(data.get("projects"), dict):
-            yield from data["projects"].items()
-
-
-def _project_repo_for_id(repo_id):
-    for _, proj in _load_projects_entries():
-        if isinstance(proj, dict) and proj.get("orca_repo_id") == repo_id and proj.get("repo"):
-            return proj["repo"]
-    return None
-
-
-def _project_repo_for_name(name):
-    for key, proj in _load_projects_entries():
-        if not isinstance(proj, dict) or not proj.get("repo"):
-            continue
-        if key == name or proj["repo"].split("/")[-1] == name:
-            return proj["repo"]
-    return None
-
-
-def _orca_repos():
-    orca_bin = os.environ.get("ORCA_CLI_COMMAND", "orca")
-    try:
-        out = subprocess.run([orca_bin, "repo", "list", "--json"], capture_output=True, text=True, timeout=10)
-    except Exception:
-        return []
-    if out.returncode != 0 or not out.stdout.strip():
-        return []
-    try:
-        data = json.loads(out.stdout)
-    except Exception:
-        return []
-    repos = (data.get("result") or {}).get("repos") if isinstance(data, dict) else None
-    return repos if isinstance(repos, list) else []
-
-
-def _orca_repo_slug(item):
-    gri = item.get("gitRemoteIdentity") or {}
-    for cand in (gri.get("remoteUrl"), gri.get("canonicalKey")):
-        if isinstance(cand, str):
-            repo = _github_repo_from_url(cand)
-            if repo:
-                return repo
-    return _git_origin_repo(item.get("path")) if item.get("path") else None
-
-
-def _resolve_repo_id(repo_id):
-    if not repo_id:
-        return None
-    repo = _project_repo_for_id(repo_id)
-    if repo:
-        return repo
-    for item in _orca_repos():
-        if isinstance(item, dict) and item.get("id") == repo_id:
-            return _orca_repo_slug(item)
-    return None
-
-
-def _resolve_repo_name(name, remote):
-    if not name:
-        return None
-    repo = _project_repo_for_name(name)
-    if repo or remote:
-        return repo
-    for item in _orca_repos():
-        if isinstance(item, dict) and item.get("displayName") == name:
-            return _orca_repo_slug(item)
-    return None
-
-
-def _target_workspace_repo(found, cwd):
-    remote = ("--on" in found) or ("--environment" in found) or ("--pairing-code" in found)
-    wt = found.get("--worktree", "")
-    raw_repo = found.get("--repo", "")
-    if raw_repo and wt in ("", "new-child", "new-top-level"):
-        if raw_repo.startswith("id:"):
-            return _resolve_repo_id(raw_repo[3:])
-        if raw_repo.startswith("path:"):
-            return None if remote else _git_origin_repo(raw_repo[5:])
-        if raw_repo.startswith("name:"):
-            return _resolve_repo_name(raw_repo[5:], remote)
-        if "/" in raw_repo and ":" not in raw_repo:
-            repo = re.sub(r"\.git$", "", raw_repo.strip(), flags=re.I)
-            return repo if re.match(r"^[^/\s]+/[^/\s]+$", repo) else None
-        return None
-    if wt in ("", "active", "current"):
-        if found.get("--project") or found.get("--project-host-setup"):
-            return None
-        return None if remote else _git_origin_repo(cwd)
-    if wt.startswith("path:"):
-        return None if remote else _git_origin_repo(wt[5:])
-    if wt.startswith("id:"):
-        repo_id, _, _ = wt[3:].partition("::")
-        return _resolve_repo_id(repo_id)
-    return None
-
-
-def _escalation_decision(called, found, keys, esc_ref, cwd, effective, require_surface=True):
+def _escalation_decision(called, found, keys, esc_ref, cwd, effective, require_surface=True, scope_ctx=None):
     """Return (handled, reason_or_None) when YW_ESCALATE is present on a non-default start."""
     if esc_ref is None:
         return False, None
@@ -565,13 +500,14 @@ def _escalation_decision(called, found, keys, esc_ref, cwd, effective, require_s
     if not m:
         return True, "%s: YW_ESCALATE must be <owner/repo>#<pr-number>, got %r." % (called, esc_ref)
     repo, pr_num = m.group(1), int(m.group(2))
-    target_repo = _target_workspace_repo(found, cwd)
+    target_repo = (scope_ctx["repo"] if scope_ctx is not None
+                   else (yw_models_scopes.resolve_target_repo(found, cwd) if yw_models_scopes is not None else None))
     if not target_repo:
         return True, "%s: YW_ESCALATE cannot determine the target workspace repo for %s." % (called, repo)
     if target_repo.lower() != repo.lower():
         return True, "%s: YW_ESCALATE PR repo %s does not match target workspace repo %s." % (called, repo, target_repo)
     esc_specs = []
-    for spec in yw_models.allowed_role_specs(effective, "worker"):
+    for spec in _allowed_specs(effective, ("worker",), scope_ctx):
         esc, changed = yw_models.escalate_spec(effective, spec)
         if changed and esc not in esc_specs:
             esc_specs.append(esc)
@@ -634,13 +570,15 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
             return None
         target = found.get("--name") or re.split(r"[/:]", found.get("--worktree", "").rstrip("/"))[-1]
         keys = workspace_roles(target)
-        allowed = [spec for k in keys for spec in yw_models.allowed_role_specs(effective, k)]
-        remote = bool(found.get("--on") or found.get("--environment", "") not in ("", "local"))
+        scope_ctx = yw_models_scopes.build_scope_ctx(pair, found, cwd) if (yw_models_scopes and effective.get("scoped_overrides")) else None
+        allowed = _allowed_specs(effective, keys, scope_ctx)
+        remote = (yw_models_scopes.remote_target(found)[0] if yw_models_scopes is not None
+                  else bool(found.get("--on") or found.get("--pairing-code") or found.get("--environment", "") not in ("", "local")))
         for spec in allowed:
             if (remote or spec["surface"] == "chat") and matches_role(found, spec, require_surface=False):
                 return None
         if remote:
-            handled, esc_reason = _escalation_decision(called, found, keys, escalate_ref, cwd, effective, False)
+            handled, esc_reason = _escalation_decision(called, found, keys, escalate_ref, cwd, effective, False, scope_ctx=scope_ctx)
             if handled:
                 return esc_reason
             return "%s on a remote server needs %s." % (called, " or ".join(_unique_rendered(allowed, format_auto_flags)))
@@ -713,10 +651,11 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
         return None
     name = workspace_name(pair, found, cwd)
     keys = workspace_roles(name)
-    allowed = [spec for k in keys for spec in yw_models.allowed_role_specs(effective, k)]
+    scope_ctx = yw_models_scopes.build_scope_ctx(pair, found, cwd) if (yw_models_scopes and effective.get("scoped_overrides")) else None
+    allowed = _allowed_specs(effective, keys, scope_ctx)
     if any(matches_role(found, spec, require_surface=True) for spec in allowed):
         return None
-    handled, esc_reason = _escalation_decision(called, found, keys, escalate_ref, cwd, effective, True)
+    handled, esc_reason = _escalation_decision(called, found, keys, escalate_ref, cwd, effective, True, scope_ctx=scope_ctx)
     if handled:
         return esc_reason
     opts = _unique_rendered(allowed, yw_models.format_flags)
@@ -726,13 +665,13 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
 
 def check_bash(command, cwd, effective):
     try:
-        calls = list(_orca_calls_ctx(command))
+        calls = list(_orca_calls_ctx(command, cwd=cwd))
     except ValueError:
         if SUBCOMMAND.search(command):
             return ["the model rule hook cannot read the quoting of this orca command: "
                     "simplify it, e.g. put long text in a file."]
         return []
-    return [p for p in (problem(pair, args, cwd, effective, escalate_ref=esc) for pair, args, esc in calls) if p]
+    return [p for p in (problem(pair, args, seg_cwd, effective, escalate_ref=esc) for pair, args, esc, seg_cwd in calls) if p]
 
 
 def extract_call(payload, agy_mode=False):

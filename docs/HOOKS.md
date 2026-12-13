@@ -78,6 +78,39 @@ start scripts fall back to the earlier preset on that date; run `yw-models use
 Switch the hook off with `[rules] model_rule = false` in `~/.handrail.toml`.
 To allow an escalated worker on a PR with 4 or more non-PASS review verdicts, prefix the command with `YW_ESCALATE=<owner/repo>#<pr-number>`: `hooks/model-rule.py` checks that the PR repo matches the target workspace repo, recounts trusted reviewer verdicts with `gh` (failing closed on errors), and checks the command against the `escalations` map in `tools/models.json`. A `PASS` does not reset the round count: work that used 4 rounds keeps escalating. The prefix is for a start that you type. `orca/loop/start.sh` escalates by itself: `yw-models flags worker --pr <n>` or `--ticket <n>` with `--repo <owner/repo>` counts the same rounds (of the PR, or of the `Parent PR: #<n>` line of the ticket). An escalated start takes no trial slot, and a failover override wins.
 
+### Scoped overrides
+
+User state in `~/.yw-models.json` accepts an optional top-level `"scoped_overrides"` list (repo-local `.yw-models.json` stays ignored) to grant role exceptions for a specific repository, directory prefix, worktree prefix, or project while keeping global defaults strict elsewhere:
+
+```json
+{
+  "scoped_overrides": [
+    {
+      "id": "sample-web-sonnet",
+      "note": "Use Sonnet workers in example-org/sample-web",
+      "until": "2026-12-31",
+      "match": {
+        "repo": "example-org/sample-web",
+        "cwd_prefix": "~/.orca/bots/sample-bot"
+      },
+      "roles": {
+        "worker": {
+          "agent": "claude",
+          "model": "sonnet",
+          "effort": "high",
+          "surface": "terminal"
+        }
+      }
+    }
+  ]
+}
+```
+
+- **Schema:** Each rule requires `"match"` (non-empty keys from `repo`, `cwd_prefix`, `worktree_prefix`, `project`; string or non-empty list for OR matching within a key, AND across keys) and `"roles"` (non-empty keys from `cli`, `orchestrator`, `plan`, `grill`, `worker`, `reviewer`, mapping to a 4-field spec or non-empty list of specs), plus optional `"id"`, `"note"`, and `"until"` (`YYYY-MM-DD`).
+- **Precedence:** Failover overrides win over `"scoped_overrides"`. Otherwise, the first active matching rule that defines the requested role wins over global overrides, pinned roles, active trials (which stay skipped and unadvanced), role pools, and presets. `yw-models flags <role> --repo <owner/repo>` derives 4-round escalation from the winning scoped spec.
+- **Expiration and preservation:** Rules with `today >= until` drop out of active `"scoped_overrides"`, while active rules still apply even when top-level `"until"` expires. `yw-models use`, `set`, `tier`, and `reset` preserve `"scoped_overrides"`.
+- **Fail-closed behavior:** Malformed entries, unsupported roles, invalid `repo` matchers (such as `example-org/.git`), or broad prefixes (such as `/`, `/tmp`, `/var`, `~`, `$HOME`, or `$HOME` parents) raise `ValueError` in `yw_models.resolve()`, causing `load_effective(strict=False)` to fall back to catalog defaults. Unresolvable runtime scopes (ambiguous bare `--repo` names, remote `worktree_prefix`, `--pairing-code`-only remote lookups, or dynamic `cd $DIR` / `cd -` / `pushd` / `popd` commands) fail closed.
+
 ## Hooks
 
 Each exists because a rule broke and prose was not enough. They come with the
