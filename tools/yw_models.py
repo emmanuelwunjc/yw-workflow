@@ -15,6 +15,7 @@ from pathlib import Path
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
+import yw_models_escalate
 import yw_models_pool
 from yw_models_pool import allowed_role_specs, clear_pool_override, pick_role_spec, pinned_automation_spec, role_specs
 try:
@@ -142,7 +143,7 @@ def resolve(catalog=None, state=None, today=None):
     subagent_types = {k: validate_role(v, "subagent_type:%s" % k, allowed_efforts) for k, v in (preset.get("subagent_types") or {}).items()}
     bots = {k: validate_role(v, "bot:%s" % k, allowed_efforts) for k, v in (preset.get("bots") or {}).items()}
     pinned_automations = yw_models_pool.resolve_pinned_automations(catalog.get("pinned_automations"), validate_role, allowed_efforts)
-    escalations = yw_models_pool.resolve_escalations(catalog.get("escalations"), validate_effort, allowed_efforts, SURFACES)
+    escalations = yw_models_escalate.resolve_escalations(catalog.get("escalations"), validate_effort, allowed_efforts, SURFACES)
     role_pools = yw_models_pool.resolve_role_pools(preset, state, roles, validate_role, allowed_efforts, expired=expired, pinned_roles=pinned_roles)
     trials = yw_models_pool.resolve_trials(catalog.get("trials"), roles, validate_role, allowed_efforts)
     trial = yw_models_pool.validate_trial(state.get("trial"), roles, validate_role, allowed_efforts)
@@ -225,14 +226,18 @@ def save_state(state, home=None):
         raise
 
 
-def escalate_spec(effective_or_escalations, spec):
-    """Return (escalated_spec, changed) for a base spec."""
-    escalations = (
-        effective_or_escalations.get("escalations")
-        if isinstance(effective_or_escalations, dict) and "escalations" in effective_or_escalations
-        else effective_or_escalations
-    )
-    return yw_models_pool.escalate_spec(escalations, spec, FIELDS)
+def _escalations(source):
+    return source.get("escalations") if isinstance(source, dict) and "escalations" in source else source
+
+
+def escalate_spec(effective_or_escalations, spec, rounds=ESCALATE_THRESHOLD, non_falling=False):
+    """Return (spec of the highest earned ladder step, changed)."""
+    return yw_models_escalate.escalate_spec(_escalations(effective_or_escalations), spec, rounds=rounds, non_falling=non_falling, fields=FIELDS)
+
+
+def all_escalation_specs(effective_or_escalations, spec):
+    """Return every spec the ladder can move `spec` to."""
+    return yw_models_escalate.all_escalation_specs(_escalations(effective_or_escalations), spec, fields=FIELDS)
 
 
 def is_failover_active(effective, role, catalog=None):
@@ -240,29 +245,35 @@ def is_failover_active(effective, role, catalog=None):
     return yw_models_pool.is_failover_override(catalog if catalog is not None else load_catalog(), effective, role)
 
 
-def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=None, rounds=0, repo=None, cwd=None):
-    """Pick role flags. At ESCALATE_THRESHOLD rounds a worker gets the escalated model.
+def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=None, rounds=0, non_falling=False, repo=None, cwd=None):
+    """Pick role flags. A worker gets the ladder step its review rounds earned.
 
     An escalated pick advances no trial. A failover override wins over scoped_overrides and escalation.
     """
     effective = load_effective(home=home, today=today)
     if role not in effective["roles"]:
         raise ValueError("unknown role: %s (expected one of: %s)" % (role, ", ".join(effective["role_order"])))
+
+    def escalate(source, spec):
+        return escalate_spec(source, spec, rounds=rounds, non_falling=non_falling)
+
     if yw_models_scopes is not None:
         scoped = yw_models_scopes.pick_scoped_flags_spec(
             effective, role, project=project, repo=repo, cwd=cwd, seed=seed, agent=agent,
-            rounds=rounds, escalate_fn=escalate_spec, escalate_threshold=ESCALATE_THRESHOLD,
+            rounds=rounds, escalate_fn=escalate, escalate_threshold=0,
         )
         if scoped is not None:
             return scoped
-    stuck = role == "worker" and rounds >= ESCALATE_THRESHOLD
-    if stuck and not is_failover_active(effective, role):
-        spec, changed = escalate_spec(effective, pick_role_spec(effective, role, seed=seed, agent=agent))
+    failover = is_failover_active(effective, role)
+    if role == "worker" and not failover:
+        spec, changed = escalate(effective, pick_role_spec(effective, role, seed=seed, agent=agent))
         if changed:
             return {"spec": spec, "source": "escalation", "label": "", "slot": None, "count": None,
                     "escalated": True, "failover_won": False}
     picked = _pick_normal_spec(role, project, seed, agent, home, today)
-    return dict(picked, escalated=False, failover_won=stuck and is_failover_active(effective, role))
+    stuck = role == "worker" and any(rounds >= step["after_rounds"] or (non_falling and step["on_non_falling"])
+                                     for steps in effective["escalations"].values() for step in steps)
+    return dict(picked, escalated=False, failover_won=stuck and failover)
 
 
 def _pick_normal_spec(role, project, seed, agent, home, today):
@@ -279,13 +290,8 @@ def _pick_normal_spec(role, project, seed, agent, home, today):
             if yw_models_pool.trial_active(trial, project=project, role=role):
                 if role in effective["overrides"]:
                     is_fo = yw_models_pool.is_failover_override(catalog, effective, role)
-                    return {
-                        "spec": dict(effective["roles"][role]),
-                        "source": "failover" if is_fo else "override",
-                        "label": "failover" if is_fo else "",
-                        "slot": None,
-                        "count": None,
-                    }
+                    return {"spec": dict(effective["roles"][role]), "source": "failover" if is_fo else "override",
+                            "label": "failover" if is_fo else "", "slot": None, "count": None}
                 pos = trial["position"]
                 slots = trial["roles"]
                 spec = dict(slots[pos % len(slots)])
@@ -296,13 +302,7 @@ def _pick_normal_spec(role, project, seed, agent, home, today):
                     state["overrides"] = dict(state.get("overrides") or {}, **{role: dict(trial["after"])})
                     yw_models_pool.clear_pool_override(state, role)
                 save_state(state, home=home)
-                return {
-                    "spec": spec,
-                    "source": "trial",
-                    "label": "trial %d/%d" % (slot, count),
-                    "slot": slot,
-                    "count": count,
-                }
+                return {"spec": spec, "source": "trial", "label": "trial %d/%d" % (slot, count), "slot": slot, "count": count}
     spec = pick_role_spec(effective, role, seed=seed, agent=agent)
     source = "override" if role in effective["overrides"] else "preset"
     return {"spec": spec, "source": source, "label": "", "slot": None, "count": None}

@@ -758,12 +758,10 @@ def main():
         # 3g. escalations mapping in tools/models.json (pinned claude worker escalates, pinned reviewer does not)
         eff_claude = yw_models.resolve(yw_models.load_catalog(), {"preset": "claude"})
         esc_c, ch_c = yw_models.escalate_spec(eff_claude, eff_claude["roles"]["worker"])
-        check("pinned worker escalates to opus medium at 4 rounds",
-              ch_c and esc_c == {"agent": "claude", "model": "opus", "effort": "medium", "surface": "terminal"}, esc_c)
+        check("pinned worker escalates to opus high at 4 rounds", ch_c and esc_c == {"agent": "claude", "model": "opus", "effort": "high", "surface": "terminal"}, esc_c)
         eff_agy = yw_models.resolve(yw_models.load_catalog(), {"preset": "agy-week"})
         esc_a, ch_a = yw_models.escalate_spec(eff_agy, eff_agy["roles"]["worker"])
-        check("agy-week pinned worker escalates to opus medium at 4 rounds",
-              ch_a and esc_a == {"agent": "claude", "model": "opus", "effort": "medium", "surface": "terminal"}, esc_a)
+        check("agy-week pinned worker escalates to opus high at 4 rounds", ch_a and esc_a == {"agent": "claude", "model": "opus", "effort": "high", "surface": "terminal"}, esc_a)
         eff_ac = yw_models.resolve(yw_models.load_catalog(), {"preset": "agy-claude"})
         esc_ac, ch_ac = yw_models.escalate_spec(eff_ac, eff_ac["roles"]["subagent"])
         check("agy-claude subagent escalates claude-sonnet-5-5-high -> claude-opus-5-5-high",
@@ -779,8 +777,10 @@ def main():
         run("reset", "--no-automations")
         run("use", "claude", "--no-automations")
         p4 = pick(4)
-        check("4 rounds: pinned worker escalates to opus medium",
-              p4["spec"] == {"agent": "claude", "model": "opus", "effort": "medium", "surface": "terminal"} and p4["escalated"], p4)
+        check("4 rounds: pinned worker escalates to opus high",
+              p4["spec"] == {"agent": "claude", "model": "opus", "effort": "high", "surface": "terminal"} and p4["escalated"], p4)
+        got = [p["spec"]["model"] + " " + p["spec"]["effort"] for p in (pick(1), pick(2), yw_models.pick_flags_spec("worker", home=tmp, rounds=3, non_falling=True))]
+        check("ladder at 1, 2 and non-falling rounds", got == ["sonnet medium", "sonnet high", "opus high"], got)
         rv = pick(4, role="reviewer")
         check("a reviewer is never escalated", rv["spec"] == raw_cat["pinned_roles"]["reviewer"] and not rv["escalated"], rv)
         run("failover", "worker", "--quota", "anthropic", "--no-automations")

@@ -295,7 +295,7 @@ def cmd_flags(args):
         sys.exit("usage: yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--pr <n>] [--ticket <n>] [--repo <owner/repo>] [--json]")
     role, pr, ticket = pos[0], numbers["--pr"], numbers["--ticket"]
     project, seed, pick, repo = opts["--project"], opts["--seed"], opts["--pick"], opts["--repo"]
-    found = {"pr": None, "rounds": 0}
+    found = {"pr": None, "rounds": 0, "blocking_counts": [], "non_falling": False}
     if role == "worker" and (pr or ticket):
         if not repo:
             sys.exit("yw-models flags: --pr and --ticket need --repo <owner/repo>")
@@ -304,7 +304,7 @@ def cmd_flags(args):
         except review_rounds.RoundLookupError as exc:
             sys.exit(str(exc))
     try:
-        picked = yw_models.pick_flags_spec(role, project=project, seed=seed, agent=pick, rounds=found["rounds"], repo=repo, cwd=str(Path.cwd()))
+        picked = yw_models.pick_flags_spec(role, project=project, seed=seed, agent=pick, rounds=found["rounds"], non_falling=found.get("non_falling", False), repo=repo, cwd=str(Path.cwd()))
     except ValueError as exc:
         sys.exit(str(exc))
     picked.update(found)
