@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read PR review verdicts from trusted reviewer logins: non-PASS round count, and latest verdict."""
+"""Read PR review verdicts from trusted reviewer logins: non-PASS rounds, blocking counts, latest verdict."""
 import argparse
 import json
 import re
@@ -13,7 +13,7 @@ if _TOOLS_DIR not in sys.path:
 from review_verdict import REVIEWER_LOGIN  # noqa: E402
 
 ESCALATE_THRESHOLD = 4
-NON_PASS_VERDICT = re.compile(r"^(?:BLOCK|REVIEW)\b")
+NON_PASS_VERDICT = re.compile(r"^(?:BLOCK|REVIEW)(?:\s+(\d+))?\b")
 TRUSTED_REVIEWER_LOGINS = (REVIEWER_LOGIN,)
 # A follow-up ticket after a four-round split names its parent on its own line.
 PARENT_PR_RE = re.compile(
@@ -51,9 +51,40 @@ def trusted_submitted(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
         yield rev
 
 
+def _review_order(item):
+    """Sort key of an (index, review) pair: submit time, then id, then list position."""
+    idx, rev = item
+    raw_id = rev.get("id")
+    # GraphQL ids are strings and REST ids are ints: never compare one with the other.
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        id_key = (0, raw_id)
+    else:
+        id_key = (1, str(raw_id or ""))
+    return (rev.get("submitted_at") or rev.get("submittedAt") or "", id_key, idx)
+
+
+def extract_blocking_counts(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
+    """Return one entry per trusted non-PASS verdict, oldest first: its blocking count, or None."""
+    ordered = sorted(enumerate(trusted_submitted(reviews, trusted_logins)), key=_review_order)
+    matches = (NON_PASS_VERDICT.match(first_line(rev)) for _, rev in ordered)
+    return [None if m.group(1) is None else int(m.group(1)) for m in matches if m]
+
+
 def count_non_pass_rounds(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
     """Count submitted PR reviews from trusted logins starting with BLOCK or REVIEW."""
-    return sum(bool(NON_PASS_VERDICT.match(first_line(r))) for r in trusted_submitted(reviews, trusted_logins))
+    return len(extract_blocking_counts(reviews, trusted_logins=trusted_logins))
+
+
+def has_non_falling_streak(blocking_counts, window=3):
+    """True when some `window` rounds in a row end above 0 and no lower than they start."""
+    if isinstance(window, bool) or not isinstance(window, int) or window < 2:
+        raise ValueError("window must be an integer of 2 or more")
+    for start in range(len(blocking_counts) - window + 1):
+        part = blocking_counts[start:start + window]
+        if all(isinstance(c, int) and not isinstance(c, bool) for c in part):
+            if part[-1] > 0 and part[-1] >= part[0]:
+                return True
+    return False
 
 
 def latest_verdict_is_pass(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
@@ -118,16 +149,17 @@ def fetch_issue_body(repo, ticket, timeout=30):
 
 
 def resolve_round_count(repo, pr=None, timeout=30, ticket=None):
-    """Return {'pr': int|None, 'rounds': int} for a PR, or for the parent PR of `ticket`."""
+    """Return pr, rounds, blocking_counts and non_falling for a PR, or for the parent PR of `ticket`."""
     if not repo or "/" not in repo:
         raise RoundLookupError("invalid repo: %r" % (repo,))
     if pr is None and ticket is not None:
         pr = parse_parent_pr(fetch_issue_body(repo, ticket, timeout=timeout), repo=repo)
     if pr is None:
-        return {"pr": None, "rounds": 0}
+        return {"pr": None, "rounds": 0, "blocking_counts": [], "non_falling": False}
     pr_num = int(pr)
-    rounds = count_non_pass_rounds(fetch_pr_reviews(repo, pr_num, timeout=timeout))
-    return {"pr": pr_num, "rounds": rounds}
+    counts = extract_blocking_counts(fetch_pr_reviews(repo, pr_num, timeout=timeout))
+    return {"pr": pr_num, "rounds": len(counts), "blocking_counts": counts,
+            "non_falling": has_non_falling_streak(counts)}
 
 
 def main(argv=None):
