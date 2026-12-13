@@ -37,9 +37,9 @@
   },
   "pinned_roles": {
     "worker": {
-      "agent": "antigravity",
-      "model": "gemini-4-hydrogen",
-      "effort": "high",
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium",
       "surface": "terminal"
     },
     "reviewer": {
@@ -59,7 +59,7 @@
   },
   "trials": {
     "builder-ab": {
-      "description": "Fair A/B compare of twenty builders: alternate Claude Sonnet (High) and Antigravity Gemini 4 Hydrogen (High) for 10 starts, Sonnet first.",
+      "description": "Fair A/B compare of twenty builders: alternate Claude Sonnet (Medium) and Antigravity Gemini 4 Hydrogen (Medium) for 10 starts, Sonnet first.",
       "project": "twenty",
       "role": "worker",
       "count": 10,
@@ -67,13 +67,13 @@
         {
           "agent": "claude",
           "model": "sonnet",
-          "effort": "high",
+          "effort": "medium",
           "surface": "terminal"
         },
         {
           "agent": "antigravity",
           "model": "gemini-4-hydrogen",
-          "effort": "high",
+          "effort": "medium",
           "surface": "terminal"
         }
       ]
@@ -252,7 +252,7 @@
         "worker": {
           "agent": "claude",
           "model": "sonnet",
-          "effort": "high",
+          "effort": "medium",
           "surface": "terminal"
         },
         "reviewer": {
@@ -285,7 +285,7 @@
       "bots": {}
     },
     "agy-week": {
-      "description": "Bots and automations on Antigravity orchestrator-neon chat, workers on hydrogen high terminal, reviewers on hydrogen medium terminal, cli/orchestrator/plan/grill on neon high terminal.",
+      "description": "Bots and automations on Antigravity orchestrator-neon chat, workers and reviewers on hydrogen medium terminal, cli/orchestrator/plan/grill on neon high terminal.",
       "automations_follow_bot": true,
       "roles": {
         "cli": {
@@ -321,7 +321,7 @@
         "worker": {
           "agent": "antigravity",
           "model": "gemini-4-hydrogen",
-          "effort": "high",
+          "effort": "medium",
           "surface": "terminal"
         },
         "reviewer": {
@@ -354,7 +354,7 @@
       "bots": {}
     },
     "agy-3tier": {
-      "description": "3-tier Antigravity preset: orchestrator-neon chat for bots/automations, neon high terminal for plan/grill/orchestrator, hydrogen high terminal for cli/worker/subagent, hydrogen medium terminal for reviewer.",
+      "description": "3-tier Antigravity preset: orchestrator-neon chat for bots/automations, neon high terminal for plan/grill/orchestrator, hydrogen high terminal for cli/subagent, hydrogen medium terminal for worker/reviewer.",
       "automations_follow_bot": true,
       "roles": {
         "cli": {
@@ -390,7 +390,7 @@
         "worker": {
           "agent": "antigravity",
           "model": "gemini-4-hydrogen",
-          "effort": "high",
+          "effort": "medium",
           "surface": "terminal"
         },
         "reviewer": {
@@ -423,7 +423,7 @@
       "bots": {}
     },
     "agy-claude": {
-      "description": "Claude models inside Antigravity using agy quota (Claude Opus 5.5 High for bots/cli/orchestrator/plan/grill, Claude Sonnet 5.5 High for workers/reviewers/subagents).",
+      "description": "Claude models inside Antigravity using agy quota (Claude Opus 5.5 High for bots/cli/orchestrator/plan/grill, Claude Sonnet 5.5 at medium effort for workers, Claude Sonnet 5.5 High for reviewers/subagents).",
       "automations_follow_bot": true,
       "roles": {
         "cli": {
@@ -459,7 +459,7 @@
         "worker": {
           "agent": "antigravity",
           "model": "claude-sonnet-5-5-high",
-          "effort": "high",
+          "effort": "medium",
           "surface": "terminal"
         },
         "reviewer": {
@@ -492,7 +492,7 @@
       "bots": {}
     },
     "hybrid": {
-      "description": "Real Claude Code Opus for interactive/bot/plan/grill, Sonnet for subagents, Antigravity Gemini 4 Hydrogen High for workers, and Antigravity Gemini 4 Hydrogen Medium for reviewers.",
+      "description": "Real Claude Code Opus for interactive/bot/plan/grill, Sonnet for subagents, and Antigravity Gemini 4 Hydrogen Medium for workers and reviewers.",
       "automations_follow_bot": true,
       "roles": {
         "cli": {
@@ -528,7 +528,7 @@
         "worker": {
           "agent": "antigravity",
           "model": "gemini-4-hydrogen",
-          "effort": "high",
+          "effort": "medium",
           "surface": "terminal"
         },
         "reviewer": {

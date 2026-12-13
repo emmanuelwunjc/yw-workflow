@@ -13,7 +13,7 @@ yw-models show
 yw-models use claude
 yw-models use agy-week --until 2026-12-07
 yw-models use agy-week --dry-run
-yw-models set worker claude sonnet - terminal
+yw-models set worker claude sonnet medium terminal
 yw-models tier orchestrator high
 yw-models reset worker
 yw-models reset
@@ -25,25 +25,30 @@ yw-models trial stop
 Each preset maps nine roles (`cli`, `orchestrator`, `bot`, `plan`, `grill`,
 `worker`, `reviewer`, `subagent`, `automation`) to `agent`, `model`, `effort`
 and `surface`, and `yw-models show` prints a `QUOTA` column (`agy` or
-`anthropic`) from `agent_quotas` in `tools/models.json`:
+`anthropic`) from `agent_quotas` in `tools/models.json`.
+
+`pinned_roles` in that file overrides every preset for two roles: `worker` is
+`claude/sonnet/medium/terminal` and `reviewer` is
+`antigravity/gemini-4-hydrogen/medium/terminal`. The `worker` and `reviewer`
+entries of a preset are the specs that a failover moves to. The presets:
 
 - `claude`: real Claude Code using the Anthropic subscription. Bots run on Opus
   chat, `cli`, `orchestrator`, `plan` and `grill` run on Opus terminal,
-  `worker` runs on Sonnet at `high` effort in terminal, `reviewer` and
+  `worker` runs on Sonnet at `medium` effort in terminal, `reviewer` and
   `subagent` run on Sonnet terminal, and bot automations follow their bot
   (`--agent bot`).
 - `agy-claude`: Claude models inside Antigravity using `agy` quota. `bot` and
   `automation` run Antigravity `claude-opus-5-5-high` in chat (bot automations
   follow their bot), `cli`, `orchestrator`, `plan`, `grill` (and `Plan`
   subagents) run Antigravity `claude-opus-5-5-high` in terminal, `worker` runs
-  Antigravity `claude-sonnet-5-5-high` at `high` effort in terminal, and
+  Antigravity `claude-sonnet-5-5-high` at `medium` effort in terminal, and
   `reviewer` and `subagent` run Antigravity `claude-sonnet-5-5-high` in
   terminal. Syncs `~/.gemini/antigravity-cli/settings.json` to
   `Claude Opus 5.5 (High)`.
 - `agy-week`: `bot` and `automation` run Antigravity
   `gemini-pro-orchestrator-neon` in chat (bot automations follow their bot),
-  `worker` and `subagent` run Antigravity `gemini-4-hydrogen` at `high` effort
-  in terminal, `reviewer` runs Antigravity `gemini-4-hydrogen` at `medium`
+  `worker` and `reviewer` run Antigravity `gemini-4-hydrogen` at `medium`
+  effort in terminal, `subagent` runs Antigravity `gemini-4-hydrogen` at `high`
   effort in terminal, and `cli`, `orchestrator`, `plan`, `grill`, and `Plan`
   subagents run Antigravity `gemini-4-neon` at `high` effort in terminal.
   Because `subagent` and `Plan` use Gemini, `hooks/model-rule.py` lets
@@ -53,9 +58,9 @@ and `surface`, and `yw-models show` prints a `QUOTA` column (`agy` or
 - `agy-3tier`: 3-tier Antigravity preset. Tier 1 (`bot`, `automation`) runs
   Antigravity `gemini-pro-orchestrator-neon` in chat (`automations_follow_bot: true`).
   Tier 2 (`plan`, `grill`, `orchestrator`, and `Plan` subagents) runs
-  Antigravity `gemini-4-neon` at `high` effort in terminal. Tier 3 (`worker`,
-  `cli`, and `subagent`) runs Antigravity `gemini-4-hydrogen` at `high` effort
-  in terminal (`reviewer` runs at `medium` effort), syncing
+  Antigravity `gemini-4-neon` at `high` effort in terminal. Tier 3 (`cli`
+  and `subagent`) runs Antigravity `gemini-4-hydrogen` at `high` effort
+  in terminal (`worker` and `reviewer` run at `medium` effort), syncing
   `~/.gemini/antigravity-cli/settings.json` to `Gemini 4 Hydrogen (High)`.
 
 `yw-models` also syncs the `cli` role to `~/.claude/settings.json` or

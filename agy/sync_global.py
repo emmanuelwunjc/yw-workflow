@@ -1385,42 +1385,41 @@ def plan_global(
     # --- Unit 7: global:yw-models (~/.yw-models.json preset selection) ---
     if want_preset is not None and catalog is not None and yw_models is not None:
         base_ym = units_state.get("global:yw-models") or {}
+        raw_ym = cur_yw_models if isinstance(cur_yw_models, dict) else {}
         try:
-            cur_eff = yw_models.resolve(catalog, cur_yw_models or {})
+            cur_eff, cur_ok = yw_models.resolve(catalog, raw_ym), True
         except Exception:
-            cur_eff = yw_models.resolve(catalog, {})
+            cur_eff, cur_ok = yw_models.resolve(catalog, {}), False
         cur_active = cur_eff["preset"] if not cur_eff.get("expired") else None
         prev = cur_eff["preset"]
         if prev == want_preset:
-            saved_prev = (cur_yw_models or {}).get("previous_preset")
+            saved_prev = raw_ym.get("previous_preset")
             prev = saved_prev if saved_prev in catalog["presets"] and saved_prev != want_preset else catalog["default_preset"]
         new_ym_state = {"preset": want_preset, "previous_preset": prev}
         want_ym_h = sha256_json(new_ym_state)
+        if cur_ok and cur_eff.get("overrides") and isinstance(raw_ym.get("overrides"), dict):
+            new_ym_state["overrides"] = dict(raw_ym["overrides"])
+        if cur_ok and isinstance(raw_ym.get("scoped_overrides"), list) and raw_ym["scoped_overrides"]:
+            new_ym_state["scoped_overrides"] = list(raw_ym["scoped_overrides"])
         cur_ym_h = sha256_json(cur_yw_models) if cur_yw_models is not None else None
         same_ym = cur_yw_models is not None and cur_active == want_preset and not cur_eff.get("until")
-        c_ym = classify_3way(
-            want_ym_h, cur_ym_h, base_ym.get("cc_hash"), base_ym.get("agy_hash"), semantic_equal=same_ym
-        )
+        c_ym = classify_3way(want_ym_h, cur_ym_h, base_ym.get("cc_hash"), base_ym.get("agy_hash"), semantic_equal=same_ym)
         if c_ym == "conflict" and (not base_ym or base_ym.get("cc_hash") != want_ym_h):
             c_ym = "ff_cc_to_agy"
         if c_ym == "in_sync":
             plan["units"].append(make_unit("global", "yw-models", "in_sync", f"preset {want_preset}"))
             plan["state_updates"]["global:yw-models"] = {"cc_hash": want_ym_h, "agy_hash": cur_ym_h or want_ym_h}
         elif c_ym == "ff_cc_to_agy" or (c_ym == "conflict" and resolve == "prefer-cc"):
-            plan["units"].append(make_unit(
-                "global", "yw-models", "drift", f"set preset {want_preset} in {yw_models_file}", direction="cc->agy"
-            ))
+            plan["units"].append(make_unit("global", "yw-models", "drift", f"set preset {want_preset} in {yw_models_file}", direction="cc->agy"))
             plan["ops"].append({
                 "kind": "write_json",
                 "path": yw_models_file,
                 "data": new_ym_state,
                 "unit_key": "global:yw-models",
-                "state_val": {"cc_hash": want_ym_h, "agy_hash": want_ym_h},
+                "state_val": {"cc_hash": want_ym_h, "agy_hash": sha256_json(new_ym_state)},
             })
         elif c_ym == "ff_agy_to_cc" or (c_ym == "conflict" and resolve == "prefer-agy"):
-            plan["units"].append(make_unit(
-                "global", "yw-models", "in_sync", f"preserving manual preset in {yw_models_file}"
-            ))
+            plan["units"].append(make_unit("global", "yw-models", "in_sync", f"preserving manual preset in {yw_models_file}"))
             plan["state_updates"]["global:yw-models"] = {"cc_hash": want_ym_h, "agy_hash": cur_ym_h}
         else:
             plan["conflicting_watched"].add(str(yw_models_file))
