@@ -3,7 +3,7 @@ name: eli5
 description: Explain a topic like the reader knows nothing about it, as an HTML artifact with big pictures and few words. Use when the user asks to "eli5", "explain like I'm 5", or wants a dead-simple visual explainer instead of a text answer. Requires the Artifact tool; without it use eli5-text. Prefer this over eli5-text when the explanation will be re-read, shared, or kept.
 origin: authored
 tags: [explanation, artifact, svg, teaching]
-version: 1.0.0
+version: 1.1.0
 ---
 
 # eli5
@@ -36,7 +36,8 @@ Always an HTML artifact, not a text answer.
 
 - No walls of text. If a section needs more than ~15 words, the idea isn't broken down enough yet, split it further.
 - No technical terms without an immediate plain-language stand-in.
-- Keep it legible in both light and dark mode, following `artifact-design` where it is available.
+- Default to light mode only, following `artifact-design` where it is available, and keep WCAG AA contrast on light surfaces (`4.5:1` for normal text, `3:1` for large text and UI components). Decorative elements with both a hardcoded dark background and contrasting light text (e.g. a navy banner with white text) are allowed.
+- Use softcoded, fluid responsive sizing for layouts, panels, and SVG diagrams.
 
 ## Hands off to
 
