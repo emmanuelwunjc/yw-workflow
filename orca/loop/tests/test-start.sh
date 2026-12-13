@@ -352,7 +352,7 @@ START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.t
 check "start.sh pr-<n>: passes conforming --branch" "$(grep -A1 -x -- --branch "$T/create-args" | tail -1)" "chore/701-review-pull-request"
 check "start.sh pr-<n>: keeps loop-pr701-* --name" "$(grep -A1 -x -- --name "$T/create-args" | tail -1 | grep -c '^loop-pr701-')" 1
 
-# 4-round escalation (#596): round-4 PR escalates, round-3 does not, follow-up inherits, trial skipped, failover wins
+# Stepped escalation (#596, #701): 2 rounds raise effort, 4 change model, follow-up inherits, trial skipped, failover wins
 echo '[{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 2","submitted_at":"2026-12-07T01:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 1","submitted_at":"2026-12-07T02:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"REVIEW 0","submitted_at":"2026-12-07T03:00:00Z"}]' > "$T/reviews-43.json"
 echo '[{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 3","submitted_at":"2026-12-07T01:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 2","submitted_at":"2026-12-07T02:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"REVIEW 0","submitted_at":"2026-12-07T03:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 1","submitted_at":"2026-12-07T04:00:00Z"}]' > "$T/reviews-44.json"
 cat > "$T/esc-projects.json" <<J
@@ -364,41 +364,41 @@ export PROJECTS_JSON=$T/esc-projects.json
 python3 "$HERE/../../tools/yw_models.py" use claude --no-automations >/dev/null
 rm -rf "$T/create-args" "$T/locks" "$BOT_HOME/logs"
 bash "$HERE/start.sh" --project alpha --pr 43 - "$T/spec" >/dev/null 2>>"$T/err"
-check "round-3 PR stays on pinned claude sonnet medium and writes no escalation.log" \
+check "round-3 PR raises the pinned worker to claude sonnet high" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --effort high --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:1"
+echo '[{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 2","submitted_at":"2026-12-07T01:00:00Z"}]' > "$T/reviews-41.json"
+rm -rf "$T/create-args" "$T/locks" "$BOT_HOME/logs/escalation.log"
+bash "$HERE/start.sh" --project alpha --pr 41 - "$T/spec" >/dev/null 2>>"$T/err"
+check "1-round PR stays on pinned claude sonnet medium and writes no escalation.log" \
   "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
-
 rm -f "$T/create-args"
 bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
-check "round-4 PR escalates the pinned worker to claude opus medium" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:1"
-
+check "round-4 PR escalates the pinned worker to claude opus high" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --effort high --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:1"
 # Reviewer on round-4 PR stays on pinned antigravity hydrogen medium and writes no escalation.log entry
 rm -f "$T/create-args" "$T/locks" "$BOT_HOME/logs/escalation.log"
 START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha - "$T/adversarial.txt" pr-44 >/dev/null 2>>"$T/err"
 check "reviewer on round-4 PR stays on pinned antigravity hydrogen medium and writes no escalation line" \
   "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:0"
-
 # Follow-up ticket naming Parent PR: #44 inherits the escalation
 echo '{"body":"## ELI5\nFollow-up work.\n\nParent PR: #44\n"}' > "$T/issue-body"
 echo '{"labels":[{"name":"type:bug"}],"title":"Follow up open findings"}' > "$T/issue-json"
 rm -rf "$T/create-args" "$T/locks" "$BOT_HOME/logs/escalation.log"
 START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha 7 "$T/spec" 600 600 >/dev/null 2>>"$T/err"
-check "follow-up ticket with Parent PR #44 escalates to claude opus medium" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:1"
+check "follow-up ticket with Parent PR #44 escalates to claude opus high" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --effort high --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:1"
 rm -f "$T/issue-body"
-
 # Antigravity routes: agy-week and agy-claude both escalate the pinned worker
 python3 "$HERE/../../tools/yw_models.py" use agy-week --no-automations >/dev/null
 rm -f "$T/create-args" "$BOT_HOME/logs/escalation.log"
 bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
-check "round-4 PR under agy-week escalates to claude opus medium" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:1"
+check "round-4 PR under agy-week escalates to claude opus high" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --effort high --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:1"
 python3 "$HERE/../../tools/yw_models.py" use agy-claude --no-automations >/dev/null
 rm -f "$T/create-args"
 bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
-check "round-4 PR under agy-claude escalates to claude opus medium" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --effort medium --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:1"
-
+check "round-4 PR under agy-claude escalates to claude opus high" \
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --effort high --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:1"
 # --quota anthropic failover on round-4 PR uses antigravity hydrogen and writes no escalation.log
 python3 "$HERE/../../tools/yw_models.py" use hybrid --no-automations >/dev/null
 python3 "$HERE/../../tools/yw_models.py" failover worker --quota anthropic --no-automations >/dev/null

@@ -7,7 +7,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import yw_models_escalate as esc
-import yw_models_pool
 from yw_models import validate_effort
 
 EFFORTS = ("medium", "high")
@@ -131,13 +130,15 @@ def main():
     catalog = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))
     raw = catalog["escalations"]
     allowed = catalog.get("efforts") or None
-    old = yw_models_pool.resolve_escalations(raw, validate_effort, allowed)
     new = esc.resolve_escalations(raw, validate_effort, allowed)
-    for key in raw:
+    ladders = {"claude:sonnet": ["sonnet high", "opus high"],
+               "antigravity:gemini-4-hydrogen": ["gemini-4-hydrogen high", "gemini-4-neon high"],
+               "antigravity:claude-sonnet-5-5-high": ["claude-opus-5-5-high "]}
+    check("models.json has the three ladders", set(new) == set(ladders), sorted(new))
+    for key, want in ladders.items():
         agent, model = key.split(":", 1)
-        spec = dict(BASE, agent=agent, model=model)
-        got, want = esc.escalate_spec(new, spec), yw_models_pool.escalate_spec(old, spec)
-        check("models.json %s matches the current behavior" % key, got == want, (got, want))
+        got = esc.all_escalation_specs(new, dict(BASE, agent=agent, model=model))
+        check("models.json %s ladder" % key, ["%s %s" % (s["model"], s["effort"]) for s in got] == want, got)
 
     for line in failures:
         print("FAIL " + line)
