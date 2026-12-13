@@ -19,6 +19,11 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 import yw_models_pool
 from yw_models_pool import allowed_role_specs, clear_pool_override, pick_role_spec, pinned_automation_spec, role_specs
+try:
+    import yw_models_scopes
+    from yw_models_scopes import allowed_role_specs_for_scope
+except ImportError:
+    yw_models_scopes, allowed_role_specs_for_scope = None, allowed_role_specs
 
 DATA_FILE = Path(__file__).resolve().with_name("models.json")
 STATE_NAME = ".yw-models.json"
@@ -136,51 +141,30 @@ def resolve(catalog=None, state=None, today=None):
             roles[name] = validate_role(merged, name, allowed_efforts)
             overrides.add(name)
 
-    subagent_types = {
-        k: validate_role(v, "subagent_type:%s" % k, allowed_efforts)
-        for k, v in (preset.get("subagent_types") or {}).items()
-    }
-    bots = {
-        k: validate_role(v, "bot:%s" % k, allowed_efforts)
-        for k, v in (preset.get("bots") or {}).items()
-    }
+    subagent_types = {k: validate_role(v, "subagent_type:%s" % k, allowed_efforts) for k, v in (preset.get("subagent_types") or {}).items()}
+    bots = {k: validate_role(v, "bot:%s" % k, allowed_efforts) for k, v in (preset.get("bots") or {}).items()}
     pinned_automations = yw_models_pool.resolve_pinned_automations(catalog.get("pinned_automations"), validate_role, allowed_efforts)
-    escalations = yw_models_pool.resolve_escalations(
-        catalog.get("escalations"), validate_effort, allowed_efforts, SURFACES
-    )
-    role_pools = yw_models_pool.resolve_role_pools(
-        preset, state, roles, validate_role, allowed_efforts, expired=expired, pinned_roles=pinned_roles
-    )
-    trials = yw_models_pool.resolve_trials(
-        catalog.get("trials"), roles, validate_role, allowed_efforts
-    )
-    trial = yw_models_pool.validate_trial(
-        state.get("trial"), roles, validate_role, allowed_efforts
-    )
+    escalations = yw_models_pool.resolve_escalations(catalog.get("escalations"), validate_effort, allowed_efforts, SURFACES)
+    role_pools = yw_models_pool.resolve_role_pools(preset, state, roles, validate_role, allowed_efforts, expired=expired, pinned_roles=pinned_roles)
+    trials = yw_models_pool.resolve_trials(catalog.get("trials"), roles, validate_role, allowed_efforts)
+    trial = yw_models_pool.validate_trial(state.get("trial"), roles, validate_role, allowed_efforts)
+    if yw_models_scopes is not None:
+        scoped_overrides = yw_models_scopes.validate_scoped_overrides(state.get("scoped_overrides"), validate_role, allowed_efforts, parse_date, today=today)
+    elif state.get("scoped_overrides") is not None:
+        raise ValueError("yw_models_scopes unavailable")
+    else:
+        scoped_overrides = []
     return {
-        "preset": active_name,
-        "configured_preset": configured,
-        "previous_preset": previous,
-        "until": until,
-        "expired": expired,
+        "preset": active_name, "configured_preset": configured, "previous_preset": previous, "until": until, "expired": expired,
         "automations_follow_bot": bool(preset.get("automations_follow_bot", False)),
-        "roles": roles,
-        "role_order": role_names,
-        "role_pools": role_pools,
-        "trials": trials,
-        "trial": trial,
-        "efforts": list(catalog.get("efforts") or []),
-        "cli_targets": catalog.get("cli_targets") or {},
+        "roles": roles, "role_order": role_names, "role_pools": role_pools, "trials": trials, "trial": trial,
+        "efforts": list(catalog.get("efforts") or []), "cli_targets": catalog.get("cli_targets") or {},
         "agent_quotas": dict(catalog.get("agent_quotas") or {}),
         "third_party_model_prefixes": list(catalog.get("third_party_model_prefixes") or []),
         "failover_presets": dict(catalog.get("failover_presets") or {}),
-        "agy_subagent_models": catalog.get("agy_subagent_models") or {},
-        "overrides": sorted(overrides),
-        "subagent_types": subagent_types,
-        "bots": bots,
-        "pinned_roles": pinned_roles,
-        "pinned_automations": pinned_automations,
-        "escalations": escalations,
+        "agy_subagent_models": catalog.get("agy_subagent_models") or {}, "overrides": sorted(overrides),
+        "scoped_overrides": scoped_overrides, "subagent_types": subagent_types, "bots": bots,
+        "pinned_roles": pinned_roles, "pinned_automations": pinned_automations, "escalations": escalations,
         "presets": {k: v.get("description", "") for k, v in presets.items()},
     }
 
@@ -264,22 +248,29 @@ def is_failover_active(effective, role, catalog=None):
     return yw_models_pool.is_failover_override(catalog if catalog is not None else load_catalog(), effective, role)
 
 
-def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=None, rounds=0):
+def pick_flags_spec(role, project=None, seed=None, agent=None, home=None, today=None, rounds=0, repo=None, cwd=None):
     """Pick role flags. At ESCALATE_THRESHOLD rounds a worker gets the escalated model.
 
-    An escalated pick advances no trial. A failover override wins over escalation.
+    An escalated pick advances no trial. A failover override wins over scoped_overrides and escalation.
     """
+    effective = load_effective(home=home, today=today)
+    if role not in effective["roles"]:
+        raise ValueError("unknown role: %s (expected one of: %s)" % (role, ", ".join(effective["role_order"])))
+    if yw_models_scopes is not None:
+        scoped = yw_models_scopes.pick_scoped_flags_spec(
+            effective, role, project=project, repo=repo, cwd=cwd, seed=seed, agent=agent,
+            rounds=rounds, escalate_fn=escalate_spec, escalate_threshold=ESCALATE_THRESHOLD,
+        )
+        if scoped is not None:
+            return scoped
     stuck = role == "worker" and rounds >= ESCALATE_THRESHOLD
-    if stuck:
-        effective = load_effective(home=home, today=today)
-        if not is_failover_active(effective, role):
-            spec, changed = escalate_spec(effective, pick_role_spec(effective, role, seed=seed, agent=agent))
-            if changed:
-                return {"spec": spec, "source": "escalation", "label": "", "slot": None, "count": None,
-                        "escalated": True, "failover_won": False}
+    if stuck and not is_failover_active(effective, role):
+        spec, changed = escalate_spec(effective, pick_role_spec(effective, role, seed=seed, agent=agent))
+        if changed:
+            return {"spec": spec, "source": "escalation", "label": "", "slot": None, "count": None,
+                    "escalated": True, "failover_won": False}
     picked = _pick_normal_spec(role, project, seed, agent, home, today)
-    failover_won = stuck and is_failover_active(load_effective(home=home, today=today), role)
-    return dict(picked, escalated=False, failover_won=failover_won)
+    return dict(picked, escalated=False, failover_won=stuck and is_failover_active(effective, role))
 
 
 def _pick_normal_spec(role, project, seed, agent, home, today):

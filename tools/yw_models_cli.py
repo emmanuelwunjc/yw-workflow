@@ -160,9 +160,13 @@ def _print_bot_steps(effective, bots=None):
 
 def _load_mutable_state(catalog, effective):
     try:
-        state = yw_models.load_state()
-        if effective["expired"]:
+        raw = yw_models.load_state()
+        if not effective["expired"]:
+            state = raw
+        else:
             state = {"preset": effective["preset"], "previous_preset": catalog["default_preset"]}
+            if isinstance(raw, dict) and raw.get("scoped_overrides") is not None:
+                state["scoped_overrides"] = raw["scoped_overrides"]
     except Exception:
         state = {"preset": effective["preset"], "previous_preset": catalog["default_preset"]}
     state.setdefault("preset", effective["preset"])
@@ -264,8 +268,8 @@ def cmd_show(args):
 
 
 def cmd_flags(args):
-    project, seed, pick, as_json, pos, i = None, None, None, False, [], 0
-    numbers, repo = {"--pr": None, "--ticket": None}, None
+    opts, as_json, pos, i = {"--project": None, "--seed": None, "--pick": None, "--repo": None}, False, [], 0
+    numbers = {"--pr": None, "--ticket": None}
     while i < len(args):
         arg = args[i]
         if arg in numbers:
@@ -273,28 +277,13 @@ def cmd_flags(args):
             if not val.isdigit() or int(val) == 0:
                 sys.exit("yw-models flags: %s needs a positive number" % arg)
             numbers[arg], i = int(val), i + 2
-        elif arg == "--repo":
+        elif arg in opts:
             if i + 1 >= len(args):
-                sys.exit("yw-models flags: --repo needs a value")
-            repo, i = args[i + 1], i + 2
-        elif arg == "--project":
-            if i + 1 >= len(args):
-                sys.exit("yw-models flags: --project needs a value")
-            project, i = args[i + 1], i + 2
-        elif arg.startswith("--project="):
-            project, i = arg.split("=", 1)[1], i + 1
-        elif arg == "--seed":
-            if i + 1 >= len(args):
-                sys.exit("yw-models flags: --seed needs a value")
-            seed, i = args[i + 1], i + 2
-        elif arg.startswith("--seed="):
-            seed, i = arg.split("=", 1)[1], i + 1
-        elif arg == "--pick":
-            if i + 1 >= len(args):
-                sys.exit("yw-models flags: --pick needs an agent name")
-            pick, i = args[i + 1], i + 2
-        elif arg.startswith("--pick="):
-            pick, i = arg.split("=", 1)[1], i + 1
+                sys.exit("yw-models flags: %s needs %s" % (arg, "an agent name" if arg == "--pick" else "a value"))
+            opts[arg], i = args[i + 1], i + 2
+        elif any(arg.startswith(k + "=") for k in opts):
+            key, val = arg.split("=", 1)
+            opts[key], i = val, i + 1
         elif arg == "--json":
             as_json, i = True, i + 1
         elif arg.startswith("-"):
@@ -305,6 +294,7 @@ def cmd_flags(args):
     if len(pos) != 1:
         sys.exit("usage: yw-models flags <role> [--project <name>] [--seed <str>] [--pick <agent>] [--pr <n>] [--ticket <n>] [--repo <owner/repo>] [--json]")
     role, pr, ticket = pos[0], numbers["--pr"], numbers["--ticket"]
+    project, seed, pick, repo = opts["--project"], opts["--seed"], opts["--pick"], opts["--repo"]
     found = {"pr": None, "rounds": 0}
     if role == "worker" and (pr or ticket):
         if not repo:
@@ -314,7 +304,7 @@ def cmd_flags(args):
         except review_rounds.RoundLookupError as exc:
             sys.exit(str(exc))
     try:
-        picked = yw_models.pick_flags_spec(role, project=project, seed=seed, agent=pick, rounds=found["rounds"])
+        picked = yw_models.pick_flags_spec(role, project=project, seed=seed, agent=pick, rounds=found["rounds"], repo=repo, cwd=str(Path.cwd()))
     except ValueError as exc:
         sys.exit(str(exc))
     picked.update(found)
@@ -379,6 +369,8 @@ def cmd_use(args):
             new_state["overrides"] = dict(saved_state["overrides"])
         if isinstance(saved_state, dict) and isinstance(saved_state.get("trial"), dict):
             new_state["trial"] = dict(saved_state["trial"])
+        if isinstance(saved_state, dict) and saved_state.get("scoped_overrides") is not None:
+            new_state["scoped_overrides"] = list(saved_state["scoped_overrides"]) if isinstance(saved_state["scoped_overrides"], list) else saved_state["scoped_overrides"]
         effective = yw_models.resolve(catalog, new_state)
         suffix = " (until %s, fallback %s)" % (until, previous) if until else ""
         if dry_run:
