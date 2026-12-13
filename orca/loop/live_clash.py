@@ -24,20 +24,36 @@ def norm_path(path):
 
 
 def parse_env_selector(selector):
-    """Extract `--environment <name>` (or `--environment=<name>`) from a selector string."""
-    if not isinstance(selector, str) or not selector.strip():
+    """Extract `--environment <name>` (or `--environment=<name>`) from a selector entry."""
+    raw = selector.get("selector") if isinstance(selector, dict) else selector
+    if not isinstance(raw, str) or not raw.strip():
         return None
     try:
-        toks = shlex.split(selector)
+        toks = shlex.split(raw)
     except ValueError:
         return None
-    for i, tok in enumerate(toks):
+    found, i = None, 0
+    while i < len(toks):
+        tok = toks[i]
         low = tok.lower()
-        if low == "--environment" and i + 1 < len(toks):
-            return toks[i + 1].strip() or None
-        if low.startswith("--environment="):
-            return tok.split("=", 1)[1].strip() or None
-    return None
+        if low == "--environment":
+            if i + 1 >= len(toks):
+                return None
+            val = toks[i + 1]
+            i += 2
+        elif low.startswith("--environment="):
+            val = tok.split("=", 1)[1]
+            i += 1
+        else:
+            i += 1
+            continue
+        if any(ord(c) < 32 for c in val):
+            return None
+        val = val.strip()
+        if not val or val.startswith("-") or found is not None:
+            return None
+        found = val
+    return found
 
 
 def iter_agents(agent):
