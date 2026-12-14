@@ -39,6 +39,8 @@ class PrWriteCall:
     draft: bool = False
     fill: bool = False
     error: str | None = None
+    base: str | None = None
+    env: dict = field(default_factory=dict)
 
 
 def _take_any(args, i, specs):
@@ -62,7 +64,7 @@ def _extract_repo_and_pos(args, env_vars):
 
 
 def _parse_pr_create(pos, repo, env_vars, cwd, heredocs, hfiles, stdin_txt):
-    title, body, has_body, labels = "", None, False, []
+    title, body, has_body, labels, base = "", None, False, [], None
     tmpl, draft, fill, inter, err, i = None, False, False, False, None, 2
     while i < len(pos):
         a = pos[i]
@@ -87,6 +89,8 @@ def _parse_pr_create(pos, repo, env_vars, cwd, heredocs, hfiles, stdin_txt):
             i = v[1]
         elif (v := take_flag(pos, i, "-T", "--template"))[0] is not None:
             tmpl, i = v
+        elif (v := take_flag(pos, i, "-B", "--base"))[0] is not None:
+            base, i = v
         elif (v := _take_any(pos, i, _CREATE_VAL_FLAGS))[0] is not None:
             i = v[1]
         else:
@@ -98,7 +102,7 @@ def _parse_pr_create(pos, repo, env_vars, cwd, heredocs, hfiles, stdin_txt):
             "gh pr create --fill/--fill-first/--fill-verbose omits an explicit PR body; "
             "pass --body or --body-file with ## ELI5 and required PR template sections."
         )
-    return PrWriteCall("gh_pr_create", repo, cwd, title, body, labels, tmpl, draft, fill, err)
+    return PrWriteCall("gh_pr_create", repo, cwd, title, body, labels, tmpl, draft, fill, err, base)
 
 
 def _parse_pr_edit(pos, repo, env_vars, cwd, heredocs, hfiles, stdin_txt):
@@ -167,5 +171,6 @@ def parse_pr_writes(command, initial_cwd, depth=0, env_vars=None):
         if hit is None:
             hit = _parse_pr_api(gh_args, cmd_env, cmd_cwd, heredocs, hfiles, stdin_txt)
         if hit is not None:
+            hit.env = cmd_env
             calls.append(hit)
     return calls
