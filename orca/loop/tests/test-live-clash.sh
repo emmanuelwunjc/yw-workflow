@@ -291,6 +291,7 @@ if python3 -c "import fcntl" 2>/dev/null; then
   cat > "$T/bin/gh" <<'GH'
 #!/bin/bash
 case " $* " in
+  *" api repos/"*"/issues/"*) case "$*" in *comments*) echo '[[{"id":1,"created_at":"2026-01-01T00:00:00Z","user":{"login":"yiming-reviewer[bot]"},"body":"PASS"}]]' ;; *) echo '{"labels":[]}' ;; esac ;;
   *" pr list "* | *"/git/matching-refs/"*) echo '[]' ;;
   *" --json labels,title "*) echo '{"labels":[{"name":"type:feature"}],"title":"Live clash check"}' ;;
   *" --json body "*) echo '{"body":""}' ;;

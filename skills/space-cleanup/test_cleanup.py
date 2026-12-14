@@ -37,6 +37,9 @@ if name == "orca":
               "terminal list": {"terminals": load("terms.json", []), "truncated": False},
               "automations list": {"automations": load("auto.json", [])}}.get(key, {})
     print(json.dumps({"ok": True, "result": result}))
+elif name == "gh" and args[:1] == ["api"]:  # Loop 1: PASS from the Reviewer app unless verdict.json says otherwise
+    pass_page = [[{"id": 1, "body": "PASS", "user": {"login": "yiming-reviewer[bot]"}, "created_at": "2026-01-01T00:00:00Z"}]]
+    print(json.dumps(load("verdict.json", pass_page) if args[1].endswith("/comments") else {"labels": []}))
 elif name == "gh":
     print(json.dumps(load("prs.json", [])))
 elif name == "ps":

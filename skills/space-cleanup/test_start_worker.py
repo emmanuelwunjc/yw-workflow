@@ -47,7 +47,13 @@ def run_live_clash_suite(case):
     code, started, out = case.start(extra=["--ticket", "42", "--repo", "o/alpha"])
     case.assertEqual((code, started), (0, ["mac"]), out)
 
-    # 6. Child exit 10 or 11 propagates immediately without falling back to --mac.
+    # 6. A ticket with no Loop 1 PASS (with --repo) blocks before placement, and a PASS start is not blocked.
+    code, started, out = case.start(extra=["--ticket", "42", "--repo", "o/alpha"], setup=lambda: case.put("verdict.json", [[]]))
+    case.assertEqual((code, started), (2, []), out)
+    case.assertIn("Loop 1", out)
+    (case.fix / "verdict.json").unlink()
+
+    # 7. Child exit 10 or 11 propagates immediately without falling back to --mac.
     for rc in (10, 11):
         code, started, out = case.start(case.command("eg377", f"sys.exit({rc})"), terminals=40)
         case.assertEqual((code, started), (rc, ["eg377"]), out)
