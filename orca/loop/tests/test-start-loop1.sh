@@ -24,6 +24,7 @@ cat > "$T/bin/orca" <<'ORCA'
 case "$1 $2" in
   "worktree create") echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
   "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
+  "terminal read") echo '{"result":{"terminal":{"source":"screen","tail":["❯"]}}}' ;;
   "orchestration worker-start") echo x >> "$T/starts"; echo "dispatchId=d$$ workspace=id::/w/$$" ;;
 esac
 ORCA
@@ -37,7 +38,7 @@ export PROJECTS_JSON=$T/projects.json
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want $3, got $2"; fail=1; fi; }
 verdict() { # $1 = login, $2 = first line of the comment
-  printf '[[{"id":1,"created_at":"2026-01-01T00:00:00Z","user":{"login":"%s"},"body":"%s\nplan"}]]' "$1" "$2" > "$T/verdicts"
+  printf '[[{"id":1,"created_at":"2026-01-01T00:00:00Z","user":{"login":"%s"},"body":"%s"}]]' "$1" "$2" > "$T/verdicts"
 }
 run() { # args of start.sh. Sets RC and OUT, and S (started or none).
   rm -rf "$T/starts" "$T/locks" "$T/gh.log"
