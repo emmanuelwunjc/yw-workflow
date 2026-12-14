@@ -82,7 +82,7 @@ DEFAULTS = {
     "no_email_send": True,
     "issue_first_guard": True,
     "ste_guard": True,
-    "english_only": True, "module_size": True, "light_mode_only": True,
+    "english_only": True, "module_size": True, "light_mode_only": True, "loop1_plan_guard": True,
 }
 
 # What the CI action enforces no matter what a repo's config says. Eight rules are
