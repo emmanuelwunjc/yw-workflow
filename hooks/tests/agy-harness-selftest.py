@@ -263,7 +263,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
     assert call("manage_task", Action="send_input", TaskId="t1", Input="orca orchestration worker-start --spec x")["decision"] == "deny"
     assert call("send_command_input", Input="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal")["decision"] == "deny"
 
-    # 3c. Branch-name guard enforced through agy/hook.py.
+    (tmp / ".handrail.toml").write_text("[rules]\nloop1_plan_guard = false\n", encoding="utf-8")  # 3c. Branch-name guard via agy/hook.py; loop1 off (own self-test).
     assert call("run_command", CommandLine="git checkout -b eel")["decision"] == "deny"
     assert call("run_command", CommandLine="git checkout -b fix/2628-missing-data-line") is None
     assert call("run_command", CommandLine="gh issue develop 2628 --name loop-2646-read")["decision"] == "deny"
@@ -934,7 +934,7 @@ with tempfile.TemporaryDirectory() as cb_str:
     assert cb_pre("run_command", CommandLine="gh pr merge 1") is None
     assert cb_pre("run_command", CommandLine="git commit -m 'note'") is None
     cb_footer = "Generated with " + "Claude Code"
-    assert cb_pre("run_command", CommandLine=f"gh pr create --body '{cb_footer}'") is None
+    assert cb_pre("run_command", CommandLine=f"SKIP_LOOP1_GATE=1 gh pr create --body '{cb_footer}'") is None
 
     cb_tr = cb_home / "cb_stop.jsonl"
     cb_dash = chr(0x2014)
