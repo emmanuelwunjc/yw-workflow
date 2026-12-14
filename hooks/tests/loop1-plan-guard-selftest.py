@@ -14,9 +14,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 VERDICT, HOOK = ROOT / "tools" / "loop1_verdict.py", ROOT / "hooks" / "loop1-plan-guard.py"
 sys.path.insert(0, str(ROOT / "hooks"))
+sys.path.insert(0, str(ROOT / "tools"))
 import handrail_config  # noqa: E402
+from review_verdict import REVIEWER_LOGIN as BOT  # noqa: E402
 
-BOT, REPO = "yiming-reviewer[bot]", "o/r"
+REPO = "o/r"
 FAKE_GH = r'''
 import json, os, sys
 args = sys.argv[1:]
