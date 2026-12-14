@@ -67,13 +67,13 @@ echo '[[]]' > "$T/verdicts"
 SKIP_LOOP1_GATE=1 run 7 "$T/spec" 652 652
 check "SKIP_LOOP1_GATE=1: started" "$RC:$S" "0:started"
 check "SKIP_LOOP1_GATE=1: stderr notice" "$(grep -c 'SKIP_LOOP1_GATE=1' <<<"$OUT")" 1
-check "SKIP_LOOP1_GATE=1: no verdict call" "$(grep -c '^api repos/o/alpha/issues/652' "$T/gh.log")" 0
+check "SKIP_LOOP1_GATE=1: no verdict call" "$(cat "$T/gh.log" 2>/dev/null | grep -c '^api repos/o/alpha/issues/652')" 0
 
 run --pr 44 - "$T/spec"
 check "--pr fix start is exempt" "$RC:$S" "0:started"
-check "--pr fix start makes no verdict call" "$(grep -c '^api repos/o/alpha/issues' "$T/gh.log")" 0
+check "--pr fix start makes no verdict call" "$(cat "$T/gh.log" 2>/dev/null | grep -c '^api repos/o/alpha/issues')" 0
 cp "$T/spec" "$T/adversarial.txt"
 run - "$T/adversarial.txt" pr-701
 check "pr-<n> reviewer start is exempt" "$RC:$S" "0:started"
-check "pr-<n> reviewer start makes no verdict call" "$(grep -c '^api repos/o/alpha/issues' "$T/gh.log")" 0
+check "pr-<n> reviewer start makes no verdict call" "$(cat "$T/gh.log" 2>/dev/null | grep -c '^api repos/o/alpha/issues')" 0
 exit $fail
