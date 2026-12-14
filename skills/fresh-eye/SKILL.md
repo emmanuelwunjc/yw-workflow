@@ -189,6 +189,12 @@ compliance, traceability and verification) and apply this mandatory 3-check
 3. **Parallelism:** Independent concerns split into separate tickets/PRs with
    minimal shared-file overlap so workers can run in parallel.
 
+Your verdict is the first line of an issue comment: `PASS`, `BLOCK <n>` or
+`REVIEW <n>`. Launchers read it mechanically through `tools/loop1_verdict.py`
+(`orca/loop/start.sh` and `skills/space-cleanup/start_worker.py` refuse a
+builder start without a `PASS` from the Reviewer app), so post exactly that
+first line and put the reasoning below it.
+
 ## In Orca
 
 In Orca, the coordinator starts the reviewer as an Orca worker.

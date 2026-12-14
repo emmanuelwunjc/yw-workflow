@@ -25,6 +25,8 @@ case "$1 $2" in
   "api -X") b=${4#*git/refs/heads/}; rm -rf "$T/refs/$b"; grep -lxF "$b" "$T/linked/"* 2>/dev/null | xargs rm -f ;;
   "api repos/"*)
     case "$2" in
+      */issues/*/comments) echo '[[{"id":1,"created_at":"2026-01-01T00:00:00Z","user":{"login":"yiming-reviewer[bot]"},"body":"PASS"}]]' ;;
+      */issues/*) echo '{"labels":[]}' ;;
       */git/matching-refs/heads/*)
         [ -n "${REFS_FAIL:-}" ] && { echo "gh: boom" >&2; exit 1; }
         p=${2#*matching-refs/heads/}
