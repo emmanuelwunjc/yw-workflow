@@ -386,8 +386,8 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
                     ("tmp-body-guard.py", "tmp_body_path", True),
                     ("issue-template-guard.py", "issue_template_guard", True),
                     ("pr-template-guard.py", "pr_template_guard", True),
-                    ("pii-env-guard.py", "pii_env_guard", True),
-                    ("bot-handover.py", "bot_handover", True),
+                    ("pii-env-guard.py", "pii_env_guard", True), ("bot-handover.py", "bot_handover", True),
+                    ("loop1-plan-guard.py", "loop1_plan_guard", True),
                 ):
                     if _rule_enabled(hc, policy, rule_key, default_on):
                         add_optional(hooks_dir / opt)
