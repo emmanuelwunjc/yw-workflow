@@ -193,58 +193,66 @@ with tempfile.TemporaryDirectory() as tmp:
                         "hook path must fail open" % hook_probe.returncode)
 
 # require-code-review's CI mode talks to the GitHub API. Load the module and
-# replace that one function, so the decision table is tested without a network.
+# replace its one subprocess helper, so the decision table is tested without a
+# network: the PR files API and tools/review_verdict.py answer from the case.
 spec = importlib.util.spec_from_file_location("require_code_review", REVIEW)
 rcr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rcr)
+os.environ["GH_REPO"] = "o/r"     # how CI names its repo
 
-BIG = "hooks/guard.py 40 10"      # 50 code lines, over TRIVIAL_LINES
-SMALL = "hooks/guard.py 3 1"      # 4 code lines
-DOCS = "README.md 900 900"        # prose only, never gated
-
-
-def fake_gh(files="", reviews="", comments=""):
-    # Match on the --json fields. The verdict query asks for
-    # "comments,reviews" and gets the comment bodies (yw-workflow #218).
-    def gh(*args):
-        fields = args[args.index("--json") + 1] if "--json" in args else ""
-        if fields == "files":
-            return files
-        if fields == "reviews":
-            return reviews
-        if "comments" in fields.split(","):
-            return comments
-        return ""
-    return gh
+BIG = [("hooks/guard.py", 40, 10)]       # 50 code lines, over TRIVIAL_LINES
+SMALL = [("hooks/guard.py", 3, 1)]       # 4 code lines
+DOCS = [("README.md", 900, 900)]         # prose only, never gated
+FRONT = [("web/App.TSX", 60, 0)]         # frontend, in capitals
+PASSED = (0, "abc123")
+NO_PASS = (1, "not mergeable: no PASS: PR 1 has no verdict review")
+API_DOWN = (1, "not mergeable: gh api repos/o/r/pulls/1/reviews failed: HTTP 502")
 
 
-def review_case(name, want, **kw):
+def fake_run(files, verdict):
+    """files: (name, additions, deletions) rows, or None when the API fails."""
+    def run(argv, target, timeout=25):
+        if str(rcr.VERDICT_TOOL) in argv:
+            return verdict
+        if argv[:2] == ["gh", "api"] and argv[2].endswith("/files") and files is not None:
+            rows = [{"filename": n, "additions": a, "deletions": d} for n, a, d in files]
+            return 0, json.dumps([rows])
+        return 1, ""
+    return run
+
+
+def review_case(name, want, files, verdict=NO_PASS):
     global cases
     cases += 1
-    original = rcr.gh
-    rcr.gh = fake_gh(**kw)
+    original = rcr._run
+    rcr._run = fake_run(files, verdict)
     try:
-        got, _ = rcr.review_status("1")
+        got, _, _ = rcr.review_status(rcr._target(pr="1", repo="o/r"))
     finally:
-        rcr.gh = original
+        rcr._run = original
     if got != want:
         failures.append("FAIL %s: want %r, got %r" % (name, want, got))
 
 
-review_case("big diff, no review", "unreviewed", files=BIG)
-review_case("big diff, approved", "ok", files=BIG, reviews="APPROVED")
-review_case("big diff, changes requested", "ok", files=BIG,
-            reviews="CHANGES_REQUESTED")
-review_case("big diff, verdict in a comment", "ok", files=BIG,
-            comments="PASS. Read the whole diff, nothing blocking.")
-review_case("small diff needs no review", "ok", files=SMALL)
-review_case("docs-only needs no review", "ok", files=DOCS)
+review_case("big diff, no PASS", "unreviewed", BIG)
+review_case("big diff, PASS at the head", "ok", BIG, PASSED)
+review_case("big frontend diff in capitals, no PASS", "unreviewed", FRONT)
+review_case("big diff, the diff changed since the PASS", "unreviewed", BIG,
+            (1, "not mergeable: the change of PR 1 has changed since the PASS at a (head b)"))
+review_case("big diff, GitHub gives no patch", "unreviewed", BIG,
+            (1, "not mergeable: GitHub gives no patch for x at y"))
+review_case("big diff, the review API is down", "unknown", BIG, API_DOWN)
+review_case("big diff, the verdict data is unreadable", "unknown", BIG,
+            (1, "not mergeable: GitHub sent data the check cannot read: KeyError('id')"))
+review_case("big diff, the verdict tool crashed", "unknown", BIG, (2, ""))
+review_case("small diff needs no review", "ok", SMALL)
+review_case("docs-only needs no review", "ok", DOCS)
 # An empty file list means the lookup failed. The hook lets that through so a
 # network blip cannot wedge a local merge; CI must not.
-review_case("broken lookup is unknown, never ok", "unknown", files="")
+review_case("broken lookup is unknown, never ok", "unknown", None)
 
 
-def check_pr_case(name, want, **kw):
+def check_pr_case(name, want, files, verdict=NO_PASS):
     """Cover check_pr itself, never only the review_status helper.
 
     review_status returns a verdict; check_pr is what turns it into an exit
@@ -254,24 +262,25 @@ def check_pr_case(name, want, **kw):
     """
     global cases
     cases += 1
-    original = rcr.gh
-    rcr.gh = fake_gh(**kw)
+    original = rcr._run
+    rcr._run = fake_run(files, verdict)
     # check_pr reports on stderr; a passing suite should print only its own line.
     stderr, sys.stderr = sys.stderr, io.StringIO()
     try:
         got = rcr.check_pr("1")
     finally:
-        rcr.gh = original
+        rcr._run = original
         sys.stderr = stderr
     if got != want:
         failures.append("FAIL %s: want exit %d, got %d" % (name, want, got))
 
 
-check_pr_case("check-pr: unreviewed big diff fails", 1, files=BIG)
-check_pr_case("check-pr: broken lookup fails, never passes", 1, files="")
-check_pr_case("check-pr: approved passes", 0, files=BIG, reviews="APPROVED")
-check_pr_case("check-pr: small diff passes", 0, files=SMALL)
-check_pr_case("check-pr: docs-only passes", 0, files=DOCS)
+check_pr_case("check-pr: unreviewed big diff fails", 1, BIG)
+check_pr_case("check-pr: broken lookup fails, never passes", 1, None)
+check_pr_case("check-pr: API failure fails, never passes", 1, BIG, API_DOWN)
+check_pr_case("check-pr: a PASS passes", 0, BIG, PASSED)
+check_pr_case("check-pr: small diff passes", 0, SMALL)
+check_pr_case("check-pr: docs-only passes", 0, DOCS)
 
 # A bare `check-pr` with no number must not fall through to the stdin hook path,
 # where empty input exits 0 and a broken invocation reads as a pass. The exit
