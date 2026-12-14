@@ -256,8 +256,10 @@ def parse_gh_api_call(args, env_vars, cwd, heredocs, hfiles, stdin_txt, allowed_
     return GhApiCall(eff_method, norm, repo, title, body, has_body_field, labels, err)
 
 
-def iter_gh_commands(command, initial_cwd, depth=0, env_vars=None):
-    """Yield `(args_after_gh, env_vars, cwd, heredocs, hfiles, stdin_txt)` in command position."""
+def iter_gh_commands(command, initial_cwd, depth=0, env_vars=None, want="gh"):
+    """Yield `(args_after_gh, env_vars, cwd, heredocs, hfiles, stdin_txt)` in command position.
+
+    `want` names another program (e.g. `git`) to yield the same way."""
     if not command or depth > 3: return
     cleaned, heredocs = extract_heredocs(command)
     lex = shlex.shlex(cleaned, posix=True, punctuation_chars=";|&()<>"); lex.whitespace_split = True
@@ -292,6 +294,6 @@ def iter_gh_commands(command, initial_cwd, depth=0, env_vars=None):
         if not cmd: continue
         prog = os.path.basename(cmd[0])
         if prog in _SHELLS and len(cmd) >= 3 and re.fullmatch(r"-[a-zA-Z]*c", cmd[1]):
-            yield from iter_gh_commands(cmd[2], cmd_cwd, depth + 1, cmd_env)
-        elif prog == "gh":
+            yield from iter_gh_commands(cmd[2], cmd_cwd, depth + 1, cmd_env, want)
+        elif prog == want:
             yield cmd[1:], cmd_env, cmd_cwd, heredocs, hfiles, stdin_txt
