@@ -14,7 +14,7 @@ the yw-workflow repo.
   it. Repo rules win over these rules on conflict.
 - Active guards in `agy` through `yw-harness`: `english-only`,
   `no-ai-attribution`, `git-safety-guard`, `branch-name-guard`, `no-email-send`,
-  `require-code-review`, `slack-language`, `github-pause`, `zsh-trap-guard`,
+  `require-code-review`, `loop1-plan-guard`, `slack-language`, `github-pause`, `zsh-trap-guard`,
   `tmp-body-guard`, `issue-template-guard`, `pr-template-guard`,
   `model-rule`, `pii-env-guard`, `light-mode-only`, and `module-size` when present, repo `.claude/settings.json`
   hooks, `context-handoff`, `bot-handover`, `bot-delegation-guard`, and Stop guards (`claude-md-guard`,
