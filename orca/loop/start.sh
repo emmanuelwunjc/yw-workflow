@@ -37,6 +37,7 @@
 # After the start close_done.py watches the dispatch, and closes the terminal soon after its worker_done.
 # After the start it checks the brief left the worker's input box, and sends Enter again
 # (3 tries) if not. Exit 3 means the worker started but its brief is still unsent.
+# A ticket start needs a Loop 1 PASS on the ticket (tools/loop1_verdict.py); SKIP_LOOP1_GATE=1 skips it. Not for --pr, pr-<n>.
 # Test: bash test-start.sh (a fake gh and orca, no network).
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 [ "$ALL_PROJECTS" = 0 ] || { echo "start.sh takes one project"; exit 2; }
@@ -136,6 +137,11 @@ if [[ "${3:-}" =~ ^pr-[0-9]+$ ]]; then
   take_lock "$L" "PR $PRN $K" "$2"
 elif [ -n "$3" ]; then
   TK=${3#\#}; L="$LOCKS/$TK"
+  # Loop 1: a builder starts only on a ticket whose plan review passed (tools/loop1_verdict.py). $R is the GitHub repo.
+  if [ "${SKIP_LOOP1_GATE:-}" = 1 ]; then echo "SKIP_LOOP1_GATE=1 skips the Loop 1 plan-review check for #$TK" >&2
+  else v=$(python3 -I "$LOOP/../../tools/loop1_verdict.py" "$TK" -R "$R" 2>&1) \
+    || { echo "#$TK: Loop 1 is not PASS: $v (no worker started)"; exit 1; }
+  fi
   mkdir -p "$LOCKS"
   comments=$(gh issue view "$4" -R $R --json comments --jq '.comments[] | "\(.createdAt) \(.body | split("\n")[0])"') \
     || { echo "#$TK: could not read lane $4 comments (no worker started)"; exit 1; }

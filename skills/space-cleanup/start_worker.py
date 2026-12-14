@@ -3,7 +3,8 @@
 
 usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] --eg377 <start command with --on EG377> --mac <start command for this machine>
 
-When `--ticket` or `--lock-key` is given, runs `orca/loop/live_clash.py` across local and remote `--on`
+With `--repo`, GH_REPO is set for the hooks. With `--ticket` and `--repo`, `tools/loop1_verdict.py` must say PASS before
+placement (SKIP_LOOP1_GATE=1 skips it). When `--ticket` or `--lock-key` is given, runs `orca/loop/live_clash.py` across local and remote `--on`
 hosts before placement and propagates exit 10/11 without falling back to `--mac`.
 The Mac has room (cleanup.py --placement): run the --mac command. Else run the --eg377 command, and
 when that fails or takes too long (TERM, then KILL), run the --mac command at once and log a line. It never waits for
@@ -21,13 +22,31 @@ import cleanup
 
 RULE = cleanup.HERE.parents[1] / "hooks" / "model-rule.py"
 LIVE_CLASH = Path(__file__).resolve().parents[2] / "orca" / "loop" / "live_clash.py"
+PLAN_GUARD = cleanup.HERE.parents[1] / "hooks" / "loop1-plan-guard.py"
+VERDICT = cleanup.HERE.parents[1] / "tools" / "loop1_verdict.py"
 
 
-def refused(command):
-    """The model rule hook sees only what a shell starts, so ask it about each command here."""
+def refused(command, repo=""):
+    """The hooks see only what a shell starts, so ask the model rule and the Loop 1 plan guard about each command here.
+    GH_REPO names the GitHub repo, because a bot home has no git remote to read it from."""
     payload = {"tool_name": "Bash", "tool_input": {"command": shlex.join(command)}, "cwd": os.getcwd()}
-    out = subprocess.run([sys.executable, str(RULE)], input=json.dumps(payload), capture_output=True, text=True)
-    return out.stderr.strip() or "the model rule hook failed" if out.returncode else None
+    env = {**os.environ, **({"GH_REPO": repo} if repo else {})}
+    for hook, failed in ((RULE, "the model rule hook failed"), (PLAN_GUARD, "the Loop 1 plan guard failed")):
+        out = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload), capture_output=True, text=True, env=env)
+        if out.returncode:
+            return out.stderr.strip() or failed
+    return None
+
+
+def loop1_refused(ticket, repo):
+    """Why a builder may not start on `ticket`, or None. Asks tools/loop1_verdict.py when both are known."""
+    if not ticket or not repo:
+        return None
+    if os.environ.get("SKIP_LOOP1_GATE") == "1":
+        print(f"SKIP_LOOP1_GATE=1 skips the Loop 1 plan-review check for #{ticket}", file=sys.stderr)
+        return None
+    out = subprocess.run([sys.executable, str(VERDICT), ticket.lstrip("#"), "-R", repo], capture_output=True, text=True)
+    return f"#{ticket}: Loop 1 is not PASS: {(out.stdout + out.stderr).strip()} (no worker started)" if out.returncode else None
 
 
 def mac_has_room(cfg):
@@ -136,10 +155,14 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     for command in (eg377, mac):
-        why = refused(command)
+        why = refused(command, opts["--repo"])
         if why:
             print(why, file=sys.stderr)
             return 2
+    why = loop1_refused(opts["--ticket"], opts["--repo"])
+    if why:
+        print(why, file=sys.stderr)
+        return 2
     clash_code = check_live_clash(opts["--ticket"], opts["--lock-key"], opts["--repo"], eg377)
     if clash_code != 0:
         return clash_code

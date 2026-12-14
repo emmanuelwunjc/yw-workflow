@@ -63,6 +63,17 @@ changes run Stage 0 first before creating branches or launching builder workers.
    - **3. Parallelism:** Independent concerns are split into separate
      tickets/PRs with minimal shared-file overlap so workers can run in
      parallel.
+   The Double Loop is enforced in 3 layers, so a builder cannot start by habit:
+   - **Verdict:** `tools/loop1_verdict.py <issue> -R <owner/repo>` exits 0 only
+     when the ticket lacks `needs-plan-review` and its newest plan verdict is a
+     `PASS` from the Reviewer app. Any API error fails closed.
+   - **Shell hook:** `hooks/loop1-plan-guard.py` blocks `gh issue develop`, a
+     ticket-numbered branch or worktree, and a large PR on a ticket without that
+     `PASS`.
+   - **Launchers:** `orca/loop/start.sh` (ticket starts) and
+     `skills/space-cleanup/start_worker.py` (`--ticket` with `--repo`) run the
+     verdict before any lock or placement. Reviewer, PR-fix and grill starts are
+     exempt. `SKIP_LOOP1_GATE=1` is the owner's escape and prints a notice.
    Loop bounds match PR review (step 6): stop at 4 rounds, change direction if
    the blocking count fails to fall across 3 consecutive rounds, and escalate
    via `/yw-workflow:need-me` if blocked on policy or an unsplittable plan.

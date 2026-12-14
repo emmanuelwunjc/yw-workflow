@@ -5,11 +5,11 @@ set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir "$T/bin"
-# Fake gh: lane comments come from $T/comments. Fake orca: an empty ps; worker-start
-# waits a moment (both racers pass the re-reads first) and counts each start.
+# Fake gh: lane comments come from $T/comments, Loop 1 is PASS. Fake orca: an empty ps; worker-start waits a moment (both racers pass the re-reads first) and counts each start.
 cat > "$T/bin/gh" <<'GH'
 #!/bin/bash
 case " $* " in
+  *" api repos/"*"/issues/"*) case "$*" in *comments*) echo '[[{"id":1,"created_at":"2026-01-01T00:00:00Z","user":{"login":"yiming-reviewer[bot]"},"body":"PASS"}]]' ;; *) echo '{"labels":[]}' ;; esac ;;
   *" issue develop "* | *" -X DELETE "*) ;;
   *" pr list "* | *"/git/matching-refs/"*) echo '[]' ;;
   *" --json labels,title "*)
@@ -136,7 +136,7 @@ done
 # python3 fails: the start stops (fail closed) and leaves no lock.
 rm -rf "$T/starts" "$T/locks"; ps_agent ""
 printf '#!/bin/bash\nexit 1\n' > "$T/bin/python3"; chmod +x "$T/bin/python3"
-START_LOCKS="$T/locks" bash "$HERE/start.sh" 7 "$T/spec" 652 280 >/dev/null 2>>"$T/err"
+SKIP_LOOP1_GATE=1 START_LOCKS="$T/locks" bash "$HERE/start.sh" 7 "$T/spec" 652 280 >/dev/null 2>>"$T/err"
 check "python3 fails: no start" "$( [ -f "$T/starts" ] && echo started || echo none)" none
 check "python3 fails: no lock left" "$( [ -d "$T/locks/652" ] && echo kept || echo dropped)" dropped
 rm -f "$T/bin/python3"

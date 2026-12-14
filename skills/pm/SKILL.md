@@ -134,6 +134,11 @@ builder workers:
      verification test whose failure proves that specific concern broke.
    - **3. Parallelism:** Independent concerns split into separate tickets/PRs
      with minimal shared-file overlap so workers can run in parallel.
+   The 3 mechanical layers (`ship-loop` `## 0.`) back this: the verdict tool
+   `tools/loop1_verdict.py`, the shell hook `hooks/loop1-plan-guard.py`, and the
+   launchers `orca/loop/start.sh` and `skills/space-cleanup/start_worker.py`. A
+   ticket start without a Reviewer `PASS` exits non-zero, so check the ticket
+   before dispatch. `SKIP_LOOP1_GATE=1` is the owner's escape only.
 3. Obtain owner sign-off whenever scope, budget, or policy trade-offs exist.
 4. Remove `needs-plan-review` and dispatch in **waves**: look up the project
    `worker_cap` and `pr_cap` from `projects.json` (via
