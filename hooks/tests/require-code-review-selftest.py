@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""Self-test for require-code-review.py: verdict matching, and which repo it asks.
+"""Self-test for require-code-review.py: which repo and PR it asks about.
 
-The gate has now missed a real review four times, each time because its
-vocabulary drifted from whatever the review flow actually writes. Every miss
-cost a SKIP_REVIEW_GATE=1, and a gate you routinely disable is not a gate.
-This pins what counts as a verdict and, just as importantly, what does not.
-
-The second half pins WHICH repo the hook asks about. On 2026-09-17 a session
+What counts as a verdict is tools/review_verdict.py's job, and the strict
+selftest next to this one pins it. This file pins WHICH repo the hook asks
+about. On 2026-09-17 a session
 started in one repo ran `cd <a second repo> && gh pr merge 24`, and the hook
 looked up PR 24 of the session's repo. It blocked a reviewed PR. The mirror is
 worse: it would pass an unreviewed PR whenever the session repo's PR with the
@@ -15,7 +12,7 @@ subprocess against a fake `gh` on PATH, which answers per repo and logs which
 repo each call resolved to, so a test can assert the question as well as the
 answer.
 
-Run: ./hooks/require-code-review-selftest.py
+Run: ./hooks/tests/require-code-review-selftest.py
 """
 
 import importlib.util
@@ -30,48 +27,17 @@ import time
 
 HOOK = pathlib.Path(__file__).resolve().parent.parent / "require-code-review.py"
 
-# (comment body, should it satisfy the gate, what this pins)
-CASES = [
-    # The fresh-eye skill tells reviewers to open with one decision line:
-    # `PASS`, `BLOCK n` or `REVIEW n`.
-    ("PASS\n\n## Executive TL;DR\nAll good.", True, "fresh-eye PASS"),
-    ("BLOCK\n\n## Executive TL;DR\nTwo defects.", True, "fresh-eye BLOCK"),
-    ("BLOCK 2\n\n## Executive TL;DR\nTwo defects.", True, "fresh-eye BLOCK n"),
-    ("**PASS**\n\nreviewed at abc123", True, "PASS in bold"),
-    ("> BLOCK", True, "BLOCK in a quote"),
-    ("## PASS", True, "PASS as a heading"),
-    ("Full report below.\n\nPASS\n", True, "verdict on a later line"),
-    # The vocabularies that were already known.
-    ("Verdict: approve", True, "Verdict: with a space after the colon"),
-    ("Verdict:approve", True, "Verdict: with no space"),
-    ("APPROVE_WITH_NITS", True, "bare uppercase marker"),
-    ("READY TO MERGE", True, "LOOP.md vocabulary"),
-    ("Approve with nits.", True, "opener without the word verdict"),
-    ("LGTM", True, "lgtm"),
-    # What must NOT satisfy it. These are the whole point: PASS and BLOCK are
-    # ordinary words in prose about CI, so they only count stated up front.
-    ("CI has to PASS before we merge this.", False, "PASS mid-sentence"),
-    ("This would BLOCK the post job.", False, "BLOCK mid-sentence"),
-    ("REVIEW\n\nA human needs to decide.", False, "REVIEW is a human's call"),
-    ("Review the diff carefully.", False, "Review as an imperative"),
-    ("I approve of this direction.", False, "prose about approving"),
-    ("blocked on #123", False, "blocked in prose"),
-    ("passport control", False, "pass as a word prefix"),
-    ("blockchain notes", False, "block as a word prefix"),
-    ("Nice work, shipping it.", False, "plain praise"),
-    ("", False, "empty body"),
-]
-
-
 # The fake gh. It resolves the repo the way real gh does: a PR URL wins, then
 # -R/--repo, then GH_REPO, then the git remote of the working directory (here a
 # map from directory to repo name). It ignores --jq and prints text already in
-# the shape the hook's jq filters produce. Every resolved lookup is logged.
+# the shape the hook's jq filters produce. `gh api` serves a PR's pulls/<n>,
+# /files and /reviews endpoints as JSON (one page for --slurp). Every resolved
+# lookup is logged.
 FAKE_GH = r"""#!/usr/bin/env python3
 import json, os, re, sys
 fx = json.load(open(os.environ["FAKE_GH_FIXTURES"]))
 args = sys.argv[1:]
-repo, rest, i = None, [], 0
+repo, rest, field, i = None, [], "", 0
 while i < len(args):
     a = args[i]
     if a in ("-R", "--repo"):
@@ -83,24 +49,38 @@ while i < len(args):
             field = args[i + 1]
         i += 2; continue
     rest.append(a); i += 1
-sub, sel = rest[1], (rest[2] if len(rest) > 2 else "current")
-m = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", sel)
-if m:
-    repo, sel = m.group(1), m.group(2)
-repo = repo or os.environ.get("GH_REPO") or fx["cwds"].get(os.path.realpath(os.getcwd()))
+api = rest[0] == "api"
+if api:
+    repo, sel, kind = re.match(r"repos/([^/]+/[^/]+)/pulls/(\d+)(?:/(\w+))?$", rest[1]).groups()
+else:
+    sub, sel = rest[1], (rest[2] if len(rest) > 2 else "current")
+    m = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", sel)
+    if m:
+        repo, sel = m.group(1), m.group(2)
+    repo = repo or os.environ.get("GH_REPO") or fx["cwds"].get(os.path.realpath(os.getcwd()))
 host = os.environ.get("GH_HOST")
 with open(os.environ["FAKE_GH_LOG"], "a") as log:
     log.write("%s%s#%s\n" % (host + ":" if host else "", repo, sel))
 pr = fx["repos"].get(repo or "", {}).get(sel)
 if pr is None:
     sys.exit(1)
-key = "checks" if sub == "checks" else field.split(",")[0]
-print(pr.get(key, ""))
+if api:
+    rows = [l.rsplit(" ", 2) for l in pr.get("files", "").splitlines()]
+    verdict = pr.get("verdict")
+    out = {"files": [{"filename": n, "additions": int(a), "deletions": int(d)} for n, a, d in rows],
+           "reviews": [{"id": 1, "state": "COMMENTED", "body": verdict, "commit_id": "h1",
+                        "submitted_at": "t", "user": {"login": "yiming-reviewer[bot]"}}] if verdict else [],
+           None: {"base": {"ref": "main"}, "head": {"sha": "h1"}}}[kind]
+    print(json.dumps([out] if "--slurp" in rest else out))
+elif field == "url":
+    print("https://github.com/%s/pull/%s" % (repo, sel))
+else:
+    print(pr.get("checks" if sub == "checks" else field.split(",")[0], ""))
 """
 
 BIG = "src/thing.py 30 6"          # 36 code lines, over the threshold
 UNREVIEWED = {"files": BIG}
-REVIEWED = {"files": BIG, "comments": "Verdict: PASS\n\nreviewed at the head commit"}
+REVIEWED = {"files": BIG, "verdict": "PASS"}   # a bot PASS at the head
 # In every repo but the session's, PR 24 is reviewed and PR 25 is not. The
 # session repo is the other way round. So a hook that asks the wrong repo gets
 # the wrong answer in BOTH directions, and each form below is tried both ways.
@@ -380,7 +360,7 @@ def run_target_cases(failures: list) -> int:
         str(dirs["S"]): "sess/repo", str(dirs["O"]): "other/repo",
         str(dirs["SP"]): "space/repo", str(dirs["H"]): "home/repo"}}))
     env = dict(os.environ, PATH=str(tmp / "bin") + os.pathsep + os.environ["PATH"],
-               HOME=str(tmp / "home"), FAKE_GH_FIXTURES=str(fixtures),
+               HOME=str(tmp / "home"), USERPROFILE=str(tmp / "home"), FAKE_GH_FIXTURES=str(fixtures),
                FAKE_GH_LOG=str(log))
     env.pop("GH_REPO", None)
     env.pop("GH_HOST", None)
@@ -393,7 +373,7 @@ def run_target_cases(failures: list) -> int:
             event["cwd"] = str(event_cwd)
         out = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event),
                              capture_output=True, text=True, env=env, cwd=cwd)
-        # consecutive duplicates collapse: one PR is asked about up to four times
+        # consecutive duplicates collapse: one PR is asked about up to five times
         asked = []
         for line in log.read_text().split():
             if not asked or asked[-1] != line:
@@ -405,7 +385,7 @@ def run_target_cases(failures: list) -> int:
             failures.append(f"  {label}: wanted exit {want_exit} asking {want_asked}, "
                             f"got exit {out.returncode} asking {asked}")
 
-    paths = {k: str(v) for k, v in dirs.items()}
+    paths = {k: v.as_posix() for k, v in dirs.items()}
     for command, want_exit, want_asked, label in TARGET_CASES:
         out, asked = run(command.format(**paths), dirs["S"], None)
         judge(label, out, asked, want_exit, want_asked)
@@ -427,13 +407,13 @@ def run_target_cases(failures: list) -> int:
     # consecutive duplicates, and a target that BLOCKS exits before the repeats
     # are ever looked up. So it takes a reviewed PR, which is allowed and
     # therefore checked every time, and the raw call count. Three targets cost
-    # twelve calls, one costs four.
+    # fifteen calls, one costs five (repo, checks, files, reviews, PR).
     out, asked = run("echo 'gh pr merge 25' 'gh pr merge 25' 'gh pr merge 25'",
                      dirs["S"], None)
     calls = len(log.read_text().split())
     judge("three mentions of one PR", out, asked, ALLOW, ["sess/repo#25"])
-    if calls > 4:
-        failures.append("  three mentions of one PR cost %d gh calls, wanted 4"
+    if calls > 5:
+        failures.append("  three mentions of one PR cost %d gh calls, wanted 5"
                         % calls)
 
     # An honored override says so on stderr. An override nobody sees is an
@@ -446,7 +426,7 @@ def run_target_cases(failures: list) -> int:
     # Gate 1 blocks a whole Bash call before any watch command in it can run,
     # so the message tells the caller to watch in one call and merge in the
     # next (#276).
-    out, asked = run(f"cd {dirs['O']} && gh pr checks 26 --watch && gh pr merge 26",
+    out, asked = run(f"cd {dirs['O'].as_posix()} && gh pr checks 26 --watch && gh pr merge 26",
                      dirs["S"], None)
     judge("chaining watch and merge still blocks on pending check",
           out, asked, BLOCK, ["other/repo#26"])
@@ -461,68 +441,6 @@ def run_target_cases(failures: list) -> int:
         )
     shutil.rmtree(tmp, ignore_errors=True)
     return len(TARGET_CASES) + 4
-
-
-# A verdict posted with `gh pr review --comment` is a review in state
-# COMMENTED, and its text is the review body, not an issue comment. On
-# 2026-11-23 (yw-workflow #218) the gate could not see it, so CI said "nothing
-# has reviewed it" on a reviewed PR. The cases below also pin the comment
-# path, the state filter, every body read, and no filter on the author.
-def _review(body, state="COMMENTED"):
-    # The PR author's own account, as on PR 214: an author filter must fail.
-    return {"state": state, "body": body, "authorAssociation": "OWNER",
-            "author": {"login": "pr-author"}}
-
-
-# (PR comment bodies, reviews, what review_status must return, label)
-REVIEW_BODY_CASES = [
-    ([], [_review("PASS\n\n## Executive TL;DR\nAll good.")], "ok",
-     "COMMENTED review by the PR author, PASS"),
-    ([], [_review("BLOCK 2\n\n## Executive TL;DR\nTwo defects.")], "ok",
-     "COMMENTED review, BLOCK"),
-    ([], [_review("Looks fine to me, nice work.")], "unreviewed",
-     "COMMENTED review, no verdict"),
-    ([], [_review("REVIEW 0\n\nA person decides.")], "unreviewed",
-     "COMMENTED review, REVIEW"),
-    (["PASS\n\n## Executive TL;DR\nAll good."], [], "ok",
-     "verdict in a PR comment only"),
-    ([], [_review("PASS", state="DISMISSED")], "unreviewed",
-     "DISMISSED review with a PASS body"),
-    ([], [_review(""), _review("PASS\n\nAll good.")], "ok",
-     "verdict in the second of two reviews"),
-    ([], [_review("PASS\n\nAll good."), _review("")], "ok",
-     "verdict in the first of two reviews"),
-]
-
-
-def run_review_body_cases(gate, failures: list) -> int:
-    """Call review_status with gate.gh replaced by a fake that runs the hook's
-    own jq filter over the given comments and reviews, so a wrong filter fails
-    here."""
-    if shutil.which("jq") is None:
-        failures.append("  review body cases need jq on PATH, and it is missing")
-        return len(REVIEW_BODY_CASES)
-    real_gh = gate.gh
-    try:
-        for comments, reviews, want, label in REVIEW_BODY_CASES:
-            data = {"comments": [{"body": b} for b in comments],
-                    "reviews": reviews}
-
-            def fake(sub, target, *args, _d=data):
-                if args[args.index("--json") + 1] == "files":
-                    return BIG
-                jq = args[args.index("--jq") + 1]
-                out = subprocess.run(["jq", "-r", jq], input=json.dumps(_d),
-                                     capture_output=True, text=True)
-                return out.stdout if out.returncode == 0 else ""
-
-            gate.gh = fake
-            got, _ = gate.review_status({})
-            if got != want:
-                failures.append(f"  {label}: wanted {want}, got {got}")
-    finally:
-        gate.gh = real_gh
-    return len(REVIEW_BODY_CASES)
 
 
 def main() -> int:
@@ -546,13 +464,7 @@ def main() -> int:
         failures.append("  detection took %.1fs on 40 flag-shaped words"
                         % (time.time() - started))
 
-    for body, want, label in CASES:
-        got = gate.has_verdict(body)
-        if got != want:
-            failures.append(f"  {label}: wanted {want}, got {got} for {body!r}")
-
-    total = (len(CASES) + run_target_cases(failures) + 1
-             + run_review_body_cases(gate, failures))
+    total = run_target_cases(failures) + 1
 
     if failures:
         print(f"FAIL: {len(failures)} failures in {total} cases", file=sys.stderr)
