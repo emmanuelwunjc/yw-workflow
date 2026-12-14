@@ -3,7 +3,7 @@ name: fresh-eye
 description: Dispatch an independent adversarial reviewer that did not write the code, in an isolated git worktree, to try to break a change rather than agree with it. Use before merging anything non-trivial, when asked for "a fresh eye", "a second opinion", "review this properly", "try to break this", or when you have just finished work and are about to call it done. Also use on the FIX for a previous review, because that is where the next defect usually is.
 origin: authored
 tags: [review, quality, adversarial, worktree]
-version: 1.12.0
+version: 1.13.0
 ---
 
 # Fresh eye
@@ -427,6 +427,19 @@ function, or line number, it belongs in Agent-facing specifics instead.
         `@container` query breakpoints (prefer centralizing in one breakpoints
         file or block), `1px` borders and hairlines, and fixed sizes on inline
         SVG icons.
+    15. For frontend and web UI diffs (HTML, CSS, client-side JS/TS, web
+        components, and web pages), enforce `GoogleChrome/modern-web-guidance`
+        (`https://github.com/GoogleChrome/modern-web-guidance`): prefer modern
+        native web platform APIs, CSS layout, accessibility, and performance
+        patterns over legacy JS/CSS patterns. When auditing or modernizing
+        frontend code, verify with `npx -y modern-web-guidance@latest search`,
+        `retrieve`, and `legacy-scan`. If outbound network access is blocked,
+        use `npx --offline` when the package is cached, or review against a
+        static checklist of modern web platform rules. Flag avoidable legacy
+        JS/CSS patterns, where a clean modern web platform alternative exists
+        in the guides, as BLOCKING. Backend, Python, CLI, and infrastructure
+        diffs are exempt. Items 13. and 14. take precedence if any generic
+        `modern-web-guidance` guide (e.g. a dark-mode guide) conflicts.
 
     Start with one decision line: BLOCK n if you found a blocking finding,
     else REVIEW n if a call only a person can make is open, else PASS.

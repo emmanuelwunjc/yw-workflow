@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Offline TDD self-test for light-mode-only and softcoded UI sizing skill rules."""
+"""Offline TDD self-test for light-mode-only, softcoded sizing, and modern-web-guidance rules."""
+import copy
+import json
 import pathlib
 import re
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 FRESH_EYE_PATH = ROOT / "skills" / "fresh-eye" / "SKILL.md"
 ELI5_PATH = ROOT / "skills" / "eli5" / "SKILL.md"
+HARNESS_PATH = ROOT / "agy" / "harness.json"
+PLUGIN_KEY = "modern-web-guidance@googlechrome"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "agy"))
+import sync_global  # noqa: E402
 
 
 def extract_frontmatter_version(text):
@@ -54,8 +62,8 @@ def check_fresh_eye(text):
     """Validate fresh-eye frontmatter version and Prompt skeleton visual rules."""
     errs = []
     ver = parse_semver(extract_frontmatter_version(text))
-    if ver is None or ver < (1, 12, 0):
-        errs.append("fresh-eye: frontmatter version must be >= 1.12.0")
+    if ver is None or ver < (1, 13, 0):
+        errs.append("fresh-eye: frontmatter version must be >= 1.13.0")
 
     sec = extract_section(text, "## Prompt skeleton")
     if sec is None:
@@ -90,7 +98,17 @@ def check_fresh_eye(text):
         ("1px borders and hairlines exception", lambda l, r: "1px" in l and ("border" in l or "hairline" in l)),
         ("fixed inline SVG icons exception", lambda l, r: "svg icon" in l),
     ]
+    web_clauses = [
+        ("modern-web-guidance repo requirement", lambda l, r: "googlechrome/modern-web-guidance" in l and "legacy" in l),
+        ("frontend/web UI scope with backend and CLI exemption", lambda l, r: "frontend" in l and "web ui" in l and "backend" in l and "cli" in l and "exempt" in l),
+        ("non-interactive search command", lambda l, r: "npx -y modern-web-guidance@latest search" in l),
+        ("retrieve and legacy-scan verification", lambda l, r: "retrieve" in l and "legacy-scan" in l),
+        ("offline or sandbox fallback", lambda l, r: "--offline" in l and "static checklist" in l),
+        ("legacy pattern BLOCKING severity", lambda l, r: re.search(r"legacy [^.]*as blocking", l) is not None),
+        ("items 13 and 14 precedence over dark-mode guide", lambda l, r: "13." in l and "14." in l and "take precedence" in l and "dark-mode guide" in l),
+    ]
     errs.extend(_require_clauses(low, sec, "fresh-eye", light_clauses))
+    errs.extend(_require_clauses(low, sec, "fresh-eye", web_clauses))
     errs.extend(_require_clauses(low, sec, "fresh-eye", sizing_clauses))
     return errs
 
@@ -123,7 +141,7 @@ def check_eli5(text):
 def run_negative_cases():
     """Verify dropping any required clause or restoring dual-mode text fails its check."""
     valid_fresh_eye = (
-        "---\nname: fresh-eye\nversion: 1.12.0\n---\n\n"
+        "---\nname: fresh-eye\nversion: 1.13.0\n---\n\n"
         "## Prompt skeleton\n\n"
         "    13. Light mode only by default: flag unsolicited dark mode, dark theme tokens, "
         "`prefers-color-scheme: dark`, theme toggles, chart dark themes (`plotly_dark`, "
@@ -138,6 +156,12 @@ def run_negative_cases():
         "BLOCKING. Require fluid responsive layouts, centralized CSS variables or sizing tokens, "
         "and container-driven chart sizing (`ResizeObserver`). Allowed exceptions: CSS `@media` "
         "and `@container` breakpoints, `1px` borders/hairlines, and fixed inline SVG icons.\n"
+        "    15. For frontend and web UI diffs, enforce `GoogleChrome/modern-web-guidance`: prefer "
+        "modern native platform APIs over legacy JS/CSS patterns. Verify with "
+        "`npx -y modern-web-guidance@latest search`, `retrieve`, and `legacy-scan`. When "
+        "offline, use `npx --offline` or a static checklist. Flag avoidable legacy patterns "
+        "as BLOCKING. Backend, Python, and CLI diffs are exempt. Items 13. and 14. take "
+        "precedence if a dark-mode guide conflicts.\n"
     )
     valid_eli5 = (
         "---\nname: eli5\nversion: 1.1.0\n---\n\n"
@@ -151,8 +175,8 @@ def run_negative_cases():
     errs = []
     fe_cases = [
         ("fresh-eye valid", valid_fresh_eye, None),
-        ("fresh-eye stale version", valid_fresh_eye.replace("1.12.0", "1.11.0"), "version must be >= 1.12.0"),
-        ("fresh-eye out of section", "---\nversion: 1.12.0\n---\n## Prompt skeleton\nEmpty.\n## Other\n" + valid_fresh_eye.split("## Prompt skeleton\n", 1)[1], "light-mode-only BLOCKING rule"),
+        ("fresh-eye stale version", valid_fresh_eye.replace("1.13.0", "1.12.0"), "version must be >= 1.13.0"),
+        ("fresh-eye out of section", "---\nversion: 1.13.0\n---\n## Prompt skeleton\nEmpty.\n## Other\n" + valid_fresh_eye.split("## Prompt skeleton\n", 1)[1], "light-mode-only BLOCKING rule"),
         ("fresh-eye drop light-mode BLOCKING", valid_fresh_eye.replace("Light mode only by default", "Colors by preference"), "light-mode-only BLOCKING rule"),
         ("fresh-eye drop unsolicited dark mode", valid_fresh_eye.replace("unsolicited dark mode, ", ""), "unsolicited dark mode trigger"),
         ("fresh-eye drop dark theme tokens", valid_fresh_eye.replace("dark theme tokens, ", ""), "dark theme tokens trigger"),
@@ -176,6 +200,16 @@ def run_negative_cases():
         ("fresh-eye drop ResizeObserver", valid_fresh_eye.replace("(`ResizeObserver`)", "(dynamic)"), "container-driven chart sizing with ResizeObserver"),
         ("fresh-eye drop @container", valid_fresh_eye.replace("and `@container` ", ""), "CSS @media and @container breakpoint exception"),
         ("fresh-eye drop 1px border", valid_fresh_eye.replace("`1px` borders/hairlines, ", ""), "1px borders and hairlines exception"),
+        ("fresh-eye drop mwg repo", valid_fresh_eye.replace("`GoogleChrome/modern-web-guidance`", "web guidance"), "modern-web-guidance repo requirement"),
+        ("fresh-eye drop frontend scope", valid_fresh_eye.replace("frontend and web UI diffs", "all diffs"), "frontend/web UI scope"),
+        ("fresh-eye drop CLI exemption", valid_fresh_eye.replace("Backend, Python, and CLI diffs are exempt. ", ""), "frontend/web UI scope"),
+        ("fresh-eye drop search -y", valid_fresh_eye.replace("npx -y modern", "npx modern"), "non-interactive search command"),
+        ("fresh-eye drop retrieve", valid_fresh_eye.replace("`retrieve`, and ", ""), "retrieve and legacy-scan verification"),
+        ("fresh-eye drop legacy-scan", valid_fresh_eye.replace("`legacy-scan`", "`lint`"), "retrieve and legacy-scan verification"),
+        ("fresh-eye drop offline", valid_fresh_eye.replace("`npx --offline` or a static checklist", "retry"), "offline or sandbox fallback"),
+        ("fresh-eye drop mwg BLOCKING", valid_fresh_eye.replace("as BLOCKING. Backend", "as findings. Backend"), "legacy pattern BLOCKING severity"),
+        ("fresh-eye drop precedence", valid_fresh_eye.replace("take precedence", "apply"), "items 13 and 14 precedence"),
+        ("fresh-eye drop dark-mode guide", valid_fresh_eye.replace("a dark-mode guide", "a guide"), "items 13 and 14 precedence"),
         ("fresh-eye drop svg icon", valid_fresh_eye.replace("inline SVG icons", "inline shapes"), "fixed inline SVG icons exception"),
     ]
     for label, sample, want in fe_cases:
@@ -205,8 +239,42 @@ def run_negative_cases():
     return errs
 
 
+def _discover(plugin_present, drop_entry=False):
+    """Run the real _discover_managed_skills on the real harness.json in an isolated temp plugin."""
+    conf = copy.deepcopy(json.loads(HARNESS_PATH.read_text(encoding="utf-8")))
+    skills = conf["skills"]
+    skills.update(auto_discover_repo=None, auto_discover_claude=None, agy_skills_dirs=[], entries=[])
+    if drop_entry:
+        skills["plugin_skill_includes"].pop("modern-web-guidance", None)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        for name in ("modern-web-guidance", "chrome-extensions"):
+            d = root / "skills" / name
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: |\n  Fixture {name}.\n---\n", encoding="utf-8")
+        settings = {"enabledPlugins": {PLUGIN_KEY: True}}
+        plugins = {"plugins": {PLUGIN_KEY: [{"installPath": str(root)}]} if plugin_present else {}}
+        entries, warns = sync_global._discover_managed_skills(conf, settings, plugins)
+        return entries, warns, str((root / "skills").resolve())
+
+
+def check_sync_behavior():
+    """Verify harness.json exposes modern-web-guidance only, and absent plugins are CI-safe."""
+    errs = []
+    entries, warns, base = _discover(True)
+    want = [{"path": base, "include_only": ["modern-web-guidance"]}]
+    if entries != want or warns:
+        errs.append(f"sync: installed plugin expected {want} with no warnings, got {entries} {warns}")
+    if _discover(False)[:2] != ([], []):
+        errs.append("sync: absent plugin must discover nothing with zero warnings")
+    if _discover(True, drop_entry=True)[:2] != ([], []):
+        errs.append("sync: without the harness.json entry nothing must be discovered")
+    return errs
+
+
 def main():
     errs = run_negative_cases()
+    errs.extend(check_sync_behavior())
     errs.extend(check_fresh_eye(FRESH_EYE_PATH.read_text(encoding="utf-8")))
     errs.extend(check_eli5(ELI5_PATH.read_text(encoding="utf-8")))
     for err in errs:
