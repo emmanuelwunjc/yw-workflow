@@ -264,11 +264,14 @@ with tempfile.TemporaryDirectory() as tmp_str:
     assert call("send_command_input", Input="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal")["decision"] == "deny"
 
     # 3c. Branch-name guard enforced through agy/hook.py.
+    # These ticket branches have no plan verdict, so keep loop1-plan-guard off here (it has its own self-test).
+    (tmp / ".handrail.toml").write_text("[rules]\nloop1_plan_guard = false\n", encoding="utf-8")
     assert call("run_command", CommandLine="git checkout -b eel")["decision"] == "deny"
     assert call("run_command", CommandLine="git checkout -b fix/2628-missing-data-line") is None
     assert call("run_command", CommandLine="gh issue develop 2628 --name loop-2646-read")["decision"] == "deny"
     assert call("run_command", CommandLine="orca worktree create --name eel --json")["decision"] == "deny"
     assert call("run_command", CommandLine="orca worktree create --name loop-2628-1 --branch fix/2628-missing-data-line --json") is None
+    (tmp / ".handrail.toml").unlink()
 
     # invoke_subagent enforces fork ban and agy_subagent_models (gemini-4-neon -> inherit or pro).
     assert call("invoke_subagent", TypeName="fork", Role="R", Prompt="p")["decision"] == "deny"
@@ -934,7 +937,8 @@ with tempfile.TemporaryDirectory() as cb_str:
     assert cb_pre("run_command", CommandLine="gh pr merge 1") is None
     assert cb_pre("run_command", CommandLine="git commit -m 'note'") is None
     cb_footer = "Generated with " + "Claude Code"
-    assert cb_pre("run_command", CommandLine=f"gh pr create --body '{cb_footer}'") is None
+    # SKIP_LOOP1_GATE: loop1-plan-guard is on under core-bot and is tested in agy-loop1-sync-selftest.py.
+    assert cb_pre("run_command", CommandLine=f"SKIP_LOOP1_GATE=1 gh pr create --body '{cb_footer}'") is None
 
     cb_tr = cb_home / "cb_stop.jsonl"
     cb_dash = chr(0x2014)
