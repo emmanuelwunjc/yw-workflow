@@ -39,7 +39,8 @@
       "mattpocock-skills": [{"subpath": "skills/engineering"}],
       "obsidian": [{"subpath": "skills"}],
       "ponytail": [{"subpath": "skills"}],
-      "document-skills": [{"subpath": "skills", "include_only": ["pdf", "docx", "pptx", "xlsx"]}]
+      "document-skills": [{"subpath": "skills", "include_only": ["pdf", "docx", "pptx", "xlsx"]}],
+      "modern-web-guidance": [{"subpath": "skills", "include_only": ["modern-web-guidance"]}]
     },
     "entries": []
   },
