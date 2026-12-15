@@ -7,8 +7,12 @@ dir=$(cd "$tests_dir/.." && pwd)
 # shellcheck source=cleanup_test_lib.sh
 . "$tests_dir/cleanup_test_lib.sh"
 
-fail=0
+# shellcheck source=parallel_lib.sh
+. "$tests_dir/parallel_lib.sh"
+# Each suite runs in its own subshell, with its own home, fixtures and close and remove logs.
 
+sp_suite() {
+fail=0; CLOSE_LOG=$work/closed-sp RM_LOG=$work/rm-sp
 # Regression tests: workspace folder names and --root paths containing spaces.
 sp_work="$work/space cases"
 sp_root="$sp_work/my root"
@@ -90,7 +94,11 @@ grep -q $'\tmy git ws\tretire\t' "$sp_home/ledger.tsv" && { echo "FAIL CLOSE_FAI
 grep -q $'\tmy git ws\tclose-terminal\t\t'"$sp_sha"$'\tfailed\tstandalone\t-\t-$' "$sp_home/ledger.tsv" || { echo "FAIL CLOSE_FAIL ledger missing failed close for my git ws"; cat "$sp_home/ledger.tsv"; fail=1; }
 
 [ $fail = 0 ] && echo "ok standalone workspace names with spaces pass"
+return $fail
+}
 
+ns_suite() {
+fail=0; CLOSE_LOG=$work/closed-ns RM_LOG=$work/rm-ns
 # Regression tests: standalone --root nested workspaces, symlinked --root, and local-only repo REMOVE guard.
 ns_work="$work/nested"
 ns_root="$ns_work/real-root"
@@ -144,7 +152,13 @@ want_ns_close=$(printf 'path:%s\n' "$ns_root/sub/nested-ws" "$ns_root/sub/deep/d
 rm -f "$CLOSE_LOG" "$ns_home/ledger.tsv"
 ns_single_sym=$(run_ns --standalone --root "$ns_work/sym-single" --apply 2>&1) || { echo "FAIL symlinked single --root exited $?: $ns_single_sym"; fail=1; }
 [ "$(cat "$CLOSE_LOG" 2>/dev/null)" = "path:$ns_sym/sym-target-ws" ] || { echo "FAIL symlinked single --root closed wrong path:"; cat "$CLOSE_LOG" 2>/dev/null; fail=1; }
+[ $fail = 0 ] && echo "ok standalone nested --root and symlinked --root pass"
 
+return $fail
+}
+
+lg_suite() {
+fail=0; CLOSE_LOG=$work/closed-lg RM_LOG=$work/rm-lg
 lg_work="$work/local-guard"
 lg_root="$lg_work/root"
 lg_home="$work/home-lg"
@@ -192,5 +206,10 @@ lg_apply=$(RM_MOVE=1 run_lg --standalone --root "$lg_root" --apply --remove 2>&1
 grep -q $'\tlocal-init-repo\tremove\t' "$lg_home/ledger.tsv" && { echo "FAIL ledger recorded remove for local-init-repo"; fail=1; }
 grep -q $'\tlocal-linked-wt\tremove\t.*\tok\tstandalone\tretired\tremoved$' "$lg_home/ledger.tsv" || { echo "FAIL ledger missing remove for local-linked-wt"; fail=1; }
 
-[ $fail = 0 ] && echo "ok standalone nested --root, symlinked --root, and local-only repo guard pass"
-exit $fail
+[ $fail = 0 ] && echo "ok standalone local-only repo guard pass"
+return $fail
+}
+
+par_dir=$work
+par_start sp sp_suite; par_start ns ns_suite; par_start lg lg_suite
+par_wait; exit $?
