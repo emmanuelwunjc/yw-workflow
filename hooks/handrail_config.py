@@ -79,10 +79,9 @@ DEFAULTS = {
     # more than one language would otherwise be blocked on every post.
     "slack_language": False,
     "model_rule": True,
-    "no_email_send": True,
-    "issue_first_guard": True,
-    "ste_guard": True,
+    "no_email_send": True, "issue_first_guard": True, "ste_guard": True,
     "english_only": True, "module_size": True, "light_mode_only": True, "loop1_plan_guard": True,
+    "bot_needs_you_guard": True, "bot_relay_sync_guard": True,
 }
 
 # What the CI action enforces no matter what a repo's config says. Eight rules are
@@ -149,6 +148,7 @@ VALUE_DEFAULTS = {
         "verdict_markers": [],
     },
     "pii_env_guard": {"allow_patterns": []},
+    "orca_bot": {"boss_bot": "", "boss_bot_names": [], "allow_bot_item_cjk": False},
     "issue_template_guard": {"exempt_labels": [], "label_templates": {}, "default_template": ""},
     "pr_template_guard": {"exempt_labels": [], "optional_sections": [], "default_template": ""},
     "module_size": {"split_trigger": 350, "hard_ceiling": 400, "legacy_exempt": []},
