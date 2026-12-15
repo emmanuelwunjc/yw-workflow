@@ -13,9 +13,13 @@ Run: ./hooks/tests/require-code-review-strict-selftest.py
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from require_review_testkit import in_process  # noqa: E402
 
 HOOK = pathlib.Path(__file__).resolve().parent.parent / "require-code-review.py"
 BOT = "yiming-reviewer[bot]"
@@ -93,88 +97,107 @@ UNKNOWN = [
     ("reviews API fails", {k: v for k, v in world(BIG, []).items() if not k.endswith("reviews")}),
 ]
 
-tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="rcr-strict-")))
-(tmp / "bin").mkdir()
-(tmp / "work").mkdir()
-(tmp / "other").mkdir()
-gh = tmp / "bin" / "gh"
-gh.write_text(FAKE_GH)
-gh.chmod(0o755)
-failures = []
+try:
+    tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="rcr-strict-")))
+    (tmp / "bin").mkdir()
+    (tmp / "work").mkdir()
+    (tmp / "other").mkdir()
+    gh = tmp / "bin" / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o755)
+    failures = []
+    hook_here = in_process(HOOK, FAKE_GH)
 
 
-def run(api, argv, event=None, **env_extra):
-    (tmp / "fx.json").write_text(json.dumps({"api": api, "cwd": str(tmp / "work")}))
-    env = dict(os.environ, PATH=str(tmp / "bin") + os.pathsep + os.environ["PATH"],
-               FAKE_GH_FIXTURES=str(tmp / "fx.json"))
-    for key in ("GH_REPO", "GH_HOST", "SKIP_REVIEW_GATE"):
-        env.pop(key, None)
-    env.update(env_extra)
-    return subprocess.run([sys.executable, str(HOOK)] + argv, capture_output=True, text=True,
-                          input=json.dumps(event) if event else "", env=env, cwd=tmp, timeout=90)
+    def run(api, argv, event=None, real=False, **env_extra):
+        """One hook run, in this process. `real` starts the command line instead."""
+        (tmp / "fx.json").write_text(json.dumps({"api": api, "cwd": str(tmp / "work")}))
+        env = dict(os.environ, PATH=str(tmp / "bin") + os.pathsep + os.environ["PATH"],
+                   FAKE_GH_FIXTURES=str(tmp / "fx.json"))
+        for key in ("GH_REPO", "GH_HOST", "SKIP_REVIEW_GATE"):
+            env.pop(key, None)
+        env.update(env_extra)
+        stdin = json.dumps(event) if event else ""
+        if not real:
+            return hook_here(stdin, tmp, env, argv)
+        return subprocess.run([sys.executable, str(HOOK)] + argv, capture_output=True, text=True,
+                              input=stdin, env=env, cwd=tmp, timeout=90)
 
 
-def merge(command, **event):
-    return {"tool_name": "Bash", "tool_input": {"command": command}, **event}
+    def merge(command, **event):
+        return {"tool_name": "Bash", "tool_input": {"command": command}, **event}
 
 
-def expect(label, out, code, *texts):
-    miss = [t for t in texts if t not in out.stderr]
-    if out.returncode != code or miss:
-        failures.append("  %s: wanted exit %d with %s, got exit %d: %s"
-                        % (label, code, texts, out.returncode, out.stderr.strip()[:200]))
+    def expect(label, out, code, *texts):
+        miss = [t for t in texts if t not in out.stderr]
+        if out.returncode != code or miss:
+            failures.append("  %s: wanted exit %d with %s, got exit %d: %s"
+                            % (label, code, texts, out.returncode, out.stderr.strip()[:200]))
 
 
-def judge(label, api, ok):
-    """Both modes. Blocked means exit 2 in the hook, exit 1 in CI, and the message
-    names the one login that counts."""
-    ci = run(api, ["check-pr", "7"], GH_REPO="own/repo")
-    hook = run(api, [], merge("gh pr merge 7 -R own/repo --squash"))
-    if ok:
-        expect(label + " (check-pr)", ci, 0)
-        expect(label + " (hook)", hook, 0)
-    else:
-        expect(label + " (check-pr)", ci, 1, BOT)
-        expect(label + " (hook)", hook, 2, BOT)
+    def judge(label, api, ok):
+        """Both modes. Blocked means exit 2 in the hook, exit 1 in CI, and the message
+        names the one login that counts."""
+        ci = run(api, ["check-pr", "7"], GH_REPO="own/repo")
+        hook = run(api, [], merge("gh pr merge 7 -R own/repo --squash"))
+        if ok:
+            expect(label + " (check-pr)", ci, 0)
+            expect(label + " (hook)", hook, 0)
+        else:
+            expect(label + " (check-pr)", ci, 1, BOT)
+            expect(label + " (hook)", hook, 2, BOT)
 
 
-for label, api, ok in CASES:
-    judge(label, api, ok)
+    for label, api, ok in CASES:
+        judge(label, api, ok)
 
-# The refusal reason from review_verdict.py is shown, not swallowed.
-out = run(CASES[8][1], [], merge("gh pr merge 7 -R own/repo"))
-expect("refusal detail is shown", out, 2, "newest verdict", "BLOCK 1")
-out = run(CASES[9][1], [], merge("gh pr merge 7 -R own/repo"))
-expect("a moved diff says so", out, 2, "changed since")
+    # The refusal reason from review_verdict.py is shown, not swallowed.
+    out = run(CASES[8][1], [], merge("gh pr merge 7 -R own/repo"))
+    expect("refusal detail is shown", out, 2, "newest verdict", "BLOCK 1")
+    out = run(CASES[9][1], [], merge("gh pr merge 7 -R own/repo"))
+    expect("a moved diff says so", out, 2, "changed since")
 
-# unknown: CI fails closed, the local hook warns and lets the merge through.
-for label, api in UNKNOWN:
-    expect("unknown, " + label + " (check-pr)", run(api, ["check-pr", "7"], GH_REPO="own/repo"),
-           1, "unknown")
-    expect("unknown, " + label + " (hook)", run(api, [], merge("gh pr merge 7 -R own/repo")),
+    # unknown: CI fails closed, the local hook warns and lets the merge through.
+    for label, api in UNKNOWN:
+        expect("unknown, " + label + " (check-pr)", run(api, ["check-pr", "7"], GH_REPO="own/repo"),
+               1, "unknown")
+        expect("unknown, " + label + " (hook)", run(api, [], merge("gh pr merge 7 -R own/repo")),
+               0, "unknown")
+
+    # Where the repo and the PR number come from. The PR is unreviewed, so a lookup
+    # that lands in the wrong place finds nothing and the hook would let it through.
+    blocked = world(BIG, [])
+    other = str(tmp / "other")
+    work = (tmp / "work").as_posix()
+    for label, command, env in [
+        ("PR URL", "gh pr merge https://github.com/own/repo/pull/7", {}),
+        ("-R as a URL", "gh pr merge 7 -R https://github.com/own/repo", {}),
+        ("GH_REPO prefix", "GH_REPO=own/repo gh pr merge 7", {}),
+        ("GH_REPO in the hook's environment", "gh pr merge 7", {"GH_REPO": "own/repo"}),
+        ("cd only", "cd %s && gh pr merge 7" % work, {}),
+    ]:
+        expect("resolution: " + label, run(blocked, [], merge(command, cwd=other), **env), 2, BOT)
+    expect("resolution: nothing names the repo", run(blocked, [], merge("gh pr merge 7", cwd=other)),
            0, "unknown")
 
-# Where the repo and the PR number come from. The PR is unreviewed, so a lookup
-# that lands in the wrong place finds nothing and the hook would let it through.
-blocked = world(BIG, [])
-other = str(tmp / "other")
-work = (tmp / "work").as_posix()
-for label, command, env in [
-    ("PR URL", "gh pr merge https://github.com/own/repo/pull/7", {}),
-    ("-R as a URL", "gh pr merge 7 -R https://github.com/own/repo", {}),
-    ("GH_REPO prefix", "GH_REPO=own/repo gh pr merge 7", {}),
-    ("GH_REPO in the hook's environment", "gh pr merge 7", {"GH_REPO": "own/repo"}),
-    ("cd only", "cd %s && gh pr merge 7" % work, {}),
-]:
-    expect("resolution: " + label, run(blocked, [], merge(command, cwd=other), **env), 2, BOT)
-expect("resolution: nothing names the repo", run(blocked, [], merge("gh pr merge 7", cwd=other)),
-       0, "unknown")
+    # SKIP_REVIEW_GATE=1: the hook honors it out loud, CI never does.
+    out = run(blocked, [], merge("export SKIP_REVIEW_GATE=1; gh pr merge 7 -R own/repo"))
+    expect("override in hook mode", out, 0, "review gate skipped")
+    expect("override ignored by check-pr", run(blocked, ["check-pr", "7"], GH_REPO="own/repo",
+                                               SKIP_REVIEW_GATE="1"), 1, BOT)
 
-# SKIP_REVIEW_GATE=1: the hook honors it out loud, CI never does.
-out = run(blocked, [], merge("export SKIP_REVIEW_GATE=1; gh pr merge 7 -R own/repo"))
-expect("override in hook mode", out, 0, "review gate skipped")
-expect("override ignored by check-pr", run(blocked, ["check-pr", "7"], GH_REPO="own/repo",
-                                           SKIP_REVIEW_GATE="1"), 1, BOT)
+    # Real command lines: the shebang, argv and stdin wiring, allow and block, both modes.
+    for label, argv, event, env, code in [
+        ("check-pr allow", ["check-pr", "7"], None, {"GH_REPO": "own/repo"}, 0),
+        ("check-pr block", ["check-pr", "7"], None, {"GH_REPO": "own/repo"}, 1),
+        ("hook allow", [], merge("gh pr merge 7 -R own/repo --squash"), {}, 0),
+        ("hook block", [], merge("gh pr merge 7 -R own/repo --squash"), {}, 2),
+    ]:
+        api = CASES[0][1] if code == 0 else CASES[1][1]
+        expect("real CLI, " + label, run(api, argv, event, real=True, **env), code,
+               *([BOT] if code else []))
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
 
 if failures:
     print("FAIL: %d failures" % len(failures), file=sys.stderr)

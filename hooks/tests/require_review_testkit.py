@@ -5,9 +5,10 @@ A helper for require-code-review-selftest.py, which holds the cases. Starting
 Python for the hook, for every fake `gh` call and for the verdict script is
 almost all of that test's run time.
 
-`in_process(hook, fake_gh_source)` returns `run(event, cwd, env)`. Its result
-reads like the subprocess.run of the hook: `returncode` and `stderr`. The hook's
-own code runs unchanged, gate._run included. The stand-in sits under it, at
+`in_process(hook, fake_gh_source)` returns `run(event, cwd, env, argv=())`. Its result
+reads like the subprocess.run of the hook: `returncode` and `stderr`.
+`argv` holds extra command-line arguments, e.g. `("check-pr", "7")`.
+The hook's own code runs unchanged, gate._run included. The stand-in sits under it, at
 subprocess.run, so it also catches the `gh` calls the verdict script makes.
 Every process-wide thing it changes is put back before it returns.
 """
@@ -64,18 +65,18 @@ def in_process(hook: pathlib.Path, fake_gh_source: str):
         is_gh = argv[0] == "gh"
         if not is_gh and argv[:2] != verdict_argv:
             return real_run(argv, cwd=cwd, env=env, **kwargs)
-        out = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         with _as_child(argv, cwd, env), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(err):
             code = (_exit_code(exec, fake_gh, {}) if is_gh
                     else _exit_code(verdict.main, argv[2:]))
-        return subprocess.CompletedProcess(argv, code, out.getvalue(), "")
+        return subprocess.CompletedProcess(argv, code, out.getvalue(), err.getvalue())
 
-    def run(event: str, cwd, env):
+    def run(event: str, cwd, env, argv=()):
         err = io.StringIO()
         with mock.patch.object(subprocess, "run", fake_run), \
                 mock.patch.object(sys, "stdin", io.StringIO(event)), \
-                contextlib.redirect_stderr(err), _as_child([str(hook)], cwd, env):
+                contextlib.redirect_stderr(err), _as_child([str(hook), *argv], cwd, env):
             code = _exit_code(gate.main)
         return subprocess.CompletedProcess([str(hook)], code, "", err.getvalue())
 
