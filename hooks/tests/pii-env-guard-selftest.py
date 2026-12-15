@@ -91,10 +91,10 @@ def _non_scratch_temp_base():
             return False
         return not any(p.is_relative_to(s) for s in scratch)
 
-    for cand in (os.environ.get("RUNNER_TEMP"), tempfile.gettempdir(), Path.home()):
+    for cand in (os.environ.get("RUNNER_TEMP"), tempfile.gettempdir(), "/var/tmp", Path.home()):
         if cand and outside_scratch(cand):
             return str(Path(cand).resolve())
-    return str(Path(__file__).resolve().parents[2])
+    raise RuntimeError("no writable directory outside /tmp for the fixtures")
 
 
 def main():
