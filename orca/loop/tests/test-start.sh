@@ -5,7 +5,7 @@ set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir "$T/bin"
-# Fake gh: lane comments come from $T/comments, Loop 1 is PASS. Fake orca: an empty ps; worker-start waits a moment (both racers pass the re-reads first) and counts each start.
+# Fake gh: lane comments come from $T/comments, Loop 1 is PASS. Fake orca: an empty ps; worker-start waits a moment when FAKE_RACE_SLEEP=1 (both racers pass the re-reads first) and counts each start.
 cat > "$T/bin/gh" <<'GH'
 #!/bin/bash
 case " $* " in
@@ -31,7 +31,7 @@ cat > "$T/bin/orca" <<'ORCA'
 case "$1 $2" in
   "worktree create") echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
   "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
-  "orchestration worker-start") sleep 1; echo x >> "$T/starts"; echo "dispatchId=d$$ workspace=id::/w/$$" ;;
+  "orchestration worker-start") [ "${FAKE_RACE_SLEEP:-0}" = 1 ] && sleep 0.25; echo x >> "$T/starts"; echo "dispatchId=d$$ workspace=id::/w/$$" ;;
 esac
 ORCA
 chmod +x "$T/bin/"*
@@ -51,8 +51,8 @@ fail=0
 
 race() { # $1 = script. Prints how many workers started.
   rm -rf "$T/locks" "$T/starts"
-  START_LOCKS="$T/locks" bash "$1" 7 "$T/spec" 652 280 >/dev/null 2>>"$T/err" &
-  START_LOCKS="$T/locks" bash "$1" 7 "$T/spec" 652 280 >/dev/null 2>>"$T/err" &
+  FAKE_RACE_SLEEP=1 START_LOCKS="$T/locks" bash "$1" 7 "$T/spec" 652 280 >/dev/null 2>>"$T/err" &
+  FAKE_RACE_SLEEP=1 START_LOCKS="$T/locks" bash "$1" 7 "$T/spec" 652 280 >/dev/null 2>>"$T/err" &
   wait
   wc -l < "$T/starts" 2>/dev/null | tr -d ' ' || echo 0
 }
@@ -65,8 +65,8 @@ check "two parallel starts: one worker" "$(race "$HERE/start.sh")" 1
 cp "$T/spec" "$T/adversarial.txt"
 prace() { # $1 = script, $2 = spec (default adversarial.txt), $3 = PR (default 701). Prints how many workers started.
   rm -rf "$T/locks" "$T/starts"
-  START_LOCKS="$T/locks" bash "$1" - "$T/${2:-adversarial.txt}" pr-${3:-701} >/dev/null 2>>"$T/err" &
-  START_LOCKS="$T/locks" bash "$1" - "$T/${2:-adversarial.txt}" pr-${3:-701} >/dev/null 2>>"$T/err" &
+  FAKE_RACE_SLEEP=1 START_LOCKS="$T/locks" bash "$1" - "$T/${2:-adversarial.txt}" pr-${3:-701} >/dev/null 2>>"$T/err" &
+  FAKE_RACE_SLEEP=1 START_LOCKS="$T/locks" bash "$1" - "$T/${2:-adversarial.txt}" pr-${3:-701} >/dev/null 2>>"$T/err" &
   wait
   wc -l < "$T/starts" 2>/dev/null | tr -d ' ' || echo 0
 }

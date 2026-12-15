@@ -22,7 +22,12 @@ chmod +x "$T/bin/orca"
 export T PATH="$T/bin:$PATH" BOT_HOME=$T/home ORCA_TERMINAL_HANDLE=term_boss ORCA_PANE_KEY=p_boss ORCA_AGENT_SESSION_ID=s_boss
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want $3, got $2"; fail=1; fi; }
-iso() { python3 -c 'import sys,datetime as d; print((d.datetime.now(d.timezone.utc)-d.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
+# One python3 call computes every relative UTC timestamp the cases use (seconds ago: 10 400 600 3600).
+# The smallest gap to the 120 s idle limit is over 100 s, so a slow run does not move a case.
+ISO_OFFSETS="10 400 600 3600"
+eval "$(python3 -c 'import sys,datetime as d; n=d.datetime.now(d.timezone.utc)
+for o in sys.argv[1:]: print("ISO_%s=%s" % (o, (n-d.timedelta(seconds=int(o))).strftime("%Y-%m-%dT%H:%M:%SZ")))' $ISO_OFFSETS)"
+iso() { local v="ISO_$1"; echo "${!v:?no precomputed timestamp for $1 s ago}"; }
 base() { # a worker that sent worker_done 10 minutes ago and is idle since
   rm -rf "$T/home" "$T/closed" "$T/close-not-ok" "$T/close-exit-1"; mkdir -p "$T/home/closing"
   echo '{"terminal":"term_w"}' > "$T/home/closing/ctx_1"
