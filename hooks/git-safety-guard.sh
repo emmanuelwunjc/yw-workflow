@@ -15,9 +15,12 @@
 set -uo pipefail
 
 input="$(cat)"
-cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
-sid="$(printf '%s' "$input" | jq -r '.session_id // "nosession"')"
-event_cwd="$(printf '%s' "$input" | jq -r '.cwd // empty')"
+# One jq call. @sh quotes each value, so newlines, tabs and quotes survive eval.
+cmd="" sid="nosession" event_cwd=""
+eval "$(printf '%s' "$input" | jq -r '
+  @sh "cmd=\(.tool_input.command // "" | tostring)",
+  @sh "sid=\(.session_id // "nosession" | tostring)",
+  @sh "event_cwd=\(.cwd // "" | tostring)"')"
 [ -z "$cmd" ] && exit 0
 case "$cmd" in *git*) ;; *) exit 0 ;; esac
 
@@ -43,7 +46,7 @@ target_dir() {
 # Expand known aliases into the string the rules actually match against, so
 # `git cm` is judged as what it really runs, not as a name.
 expand_aliases() {
-  local dir="$1" text="$2" name value key
+  local aliases="$1" text="$2" name value key
   local expanded="$text"
   while read -r name value; do
     [ -z "$name" ] && continue
@@ -51,7 +54,7 @@ expand_aliases() {
     if printf '%s' "$expanded" | grep -Eq "(^|[^A-Za-z0-9_-])git +$key(\$|[^A-Za-z0-9_-])"; then
       expanded="$expanded ## alias:$key expands to: git $value"
     fi
-  done < <(git -C "$dir" config --get-regexp '^alias\.' 2>/dev/null)
+  done <<< "$aliases"
   printf '%s' "$expanded"
 }
 
@@ -67,10 +70,16 @@ note() {
 }
 
 check_denies() {
-  local dir="$1" c_raw="$2" n_raw="$3" branch c_cmd n_cmd
+  local dir="$1" c_raw="$2" n_raw="$3" branch c_cmd n_cmd aliases
   branch="$(git -C "$dir" branch --show-current 2>/dev/null || true)"
-  c_cmd="$(expand_aliases "$dir" "$c_raw")"
-  n_cmd="$(expand_aliases "$dir" "$n_raw" | sed -E 's/git +(-C +[^ ]+ +|-c +[^ ]+ +)+/git /g')"
+  aliases="$(git -C "$dir" config --get-regexp '^alias\.' 2>/dev/null || true)"
+  # Both forms get expanded: c_raw keeps global flags such as -c, n_raw drops them.
+  c_cmd="$c_raw" n_cmd="$n_raw"
+  if [ -n "$aliases" ]; then
+    c_cmd="$(expand_aliases "$aliases" "$c_raw")"
+    if [ "$c_raw" = "$n_raw" ]; then n_cmd="$c_cmd"; else n_cmd="$(expand_aliases "$aliases" "$n_raw")"; fi
+  fi
+  n_cmd="$(printf '%s' "$n_cmd" | sed -E 's/git +(-C +[^ ]+ +|-c +[^ ]+ +)+/git /g')"
 
   # 1. Never skip hooks/signing on commit or push.
   if printf '%s' "$n_cmd" | grep -Eq 'git +(commit|push)[^;&|]*--no-verify\b'; then

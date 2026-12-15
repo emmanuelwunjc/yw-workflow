@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Companion path-helper self-tests for hooks/git-safety-guard.sh and hooks/git_safety_path.py.
+# Two layers: end-to-end calls run the real hook (decisions, notes, the shell
+# fallback floor, aliases), then one Python process checks the parser's exact
+# output for the command matrix.
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOK="${HOOK:-$(cd "$DIR/.." && pwd)/git-safety-guard.sh}"
@@ -33,7 +36,7 @@ WT_DIR="$SCRATCH/wt-feat"
 mkdir -p "$HOME_DIR" "$PARENT_DIR"
 
 for r_br in "$MAIN_SP:main" "$FEAT_SP:feat/x" "$MAIN_HOME:main" "$CHILD_MAIN:main"; do
-  r="${r_br%%:*}"; br="${r_br##*:}"
+  r="${r_br%:*}"; br="${r_br##*:}"
   git init -q -b "$br" "$r"
   git -C "$r" config user.email test@example.com
   git -C "$r" config user.name test
@@ -41,177 +44,65 @@ for r_br in "$MAIN_SP:main" "$FEAT_SP:feat/x" "$MAIN_HOME:main" "$CHILD_MAIN:mai
 done
 git -C "$MAIN_SP" worktree add -q "$WT_DIR" -b feat/wt
 
-echo "=== #15: quoted cd, spaces, ~, pushd ==="
+echo "=== deny, allow, fail closed, event cwd ==="
 out="$(run_hook "cd \"$MAIN_SP\" && git commit -m x" "$FEAT_SP")"
 ok 'denied "$out"' 'double-quoted cd with spaces to main is denied'
-out="$(run_hook "cd '$MAIN_SP' && git commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'single-quoted cd with spaces to main is denied'
-out="$(run_hook 'cd ~/on-main && git commit -m x' "$FEAT_SP")"
-ok 'denied "$out"' 'cd ~/on-main is denied'
-out="$(run_hook "cd -- '$MAIN_SP' && git commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'cd -- to main is denied'
-out="$(run_hook "pushd \"$MAIN_SP\" && git commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'pushd to main is denied'
-out="$(run_hook "pushd -n \"$MAIN_SP\" && git commit -m x" "$FEAT_SP")"
-ok '! denied "$out"' 'pushd -n skips cwd update on feature branch'
-out="$(run_hook "pushd \"$FEAT_SP\" && popd && git commit -m x" "$MAIN_SP")"
-ok 'denied "$out"' 'pushd + popd returns to main and is denied'
-
-echo "=== #15 / #74: dynamic, missing, or unreadable targets fail closed ==="
-for bad in \
-  'cd "$DIR" && git commit -m x' \
-  'cd "$DIR" && git push origin feat/x' \
-  'cd - && git commit -m x' \
-  'pushd +1 && git commit -m x' \
-  'cd $(pwd) && git commit -m x' \
-  'cd `pwd` && git commit -m x' \
-  'cd /tmp/no_such_dir_15_xyz && git commit -m x' \
-  'git -C "$DIR" commit -m x' \
-  'git -C /tmp/no_such_dir_15_xyz commit -m x' \
-  'git -C /tmp/no_such_dir_15_xyz push origin feat/x' \
-  'git commit -m "unterminated quote'
-do
-  out="$(run_hook "$bad" "$FEAT_SP")"
-  ok 'denied "$out" && deny_hint "$out"' "fail closed with hint: $bad"
-done
-out="$(run_hook 'cd "$DIR" && git status' "$FEAT_SP")"
-ok '! denied "$out"' 'dynamic cd before git status is allowed'
-
-echo "=== #27 / #69: git -C quoted, attached, chained, make -C, -m -C main ==="
 out="$(run_hook "git -C \"$WT_DIR\" commit -m x" "$MAIN_SP")"
 ok '! denied "$out"' 'quoted git -C to feature worktree from main is allowed'
-out="$(run_hook "git -C\"$WT_DIR\" commit -m x" "$MAIN_SP")"
-ok '! denied "$out"' 'attached quoted git -C to feature worktree is allowed'
-out="$(run_hook "git -C \"$MAIN_SP\" commit -m x" "$WT_DIR")"
-ok 'denied "$out"' 'quoted git -C to main from worktree is denied'
-out="$(run_hook "git -C ~/on-main commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'git -C ~/on-main is denied'
-out="$(run_hook "cd \"$MAIN_SP\" && git -C \"$FEAT_SP\" commit -m x" "$MAIN_SP")"
-ok '! denied "$out"' 'last absolute git -C overrides cd'
-out="$(run_hook "cd \"$FEAT_SP\" && git -C \"$MAIN_SP\" commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'git -C main overrides cd feature'
-out="$(run_hook "git -C \"$MAIN_SP\" -C \"$FEAT_SP\" commit -m x" "$MAIN_SP")"
-ok '! denied "$out"' 'sequential git -C uses last absolute target'
-out="$(run_hook "git -C \"$PARENT_DIR\" -C child-main commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'relative second -C resolves from first -C'
-out="$(run_hook "make -C \"$MAIN_SP\" && git commit -m x" "$FEAT_SP")"
-ok '! denied "$out"' 'make -C main does not redirect git commit'
-out="$(run_hook 'git commit -m "mentions -C main"' "$FEAT_SP")"
-ok '! denied "$out"' 'commit message mentioning -C main leaves target unchanged'
-
-echo "=== #69 / #74: heredocs and quoted strings in non-git commands ==="
-out="$(run_hook "echo \"git -C '$MAIN_SP' commit -m x\"" "$FEAT_SP")"
-ok '! denied "$out"' 'echo quoted git command is ignored'
-out="$(run_hook "python3 -c 'cd \"$MAIN_SP\" && git commit -m x'" "$FEAT_SP")"
-ok '! denied "$out"' 'python3 -c quoted git command is ignored'
-out="$(run_hook "jq -n --arg c 'git -C /main commit -m x' '{c:\$c}'" "$FEAT_SP")"
-ok '! denied "$out"' 'coordinator probe jq command is ignored'
-hd_quoted=$'cat <<\'EOF\'\ngit -C '"$MAIN_SP"$' commit -m x\nEOF'
-out="$(run_hook "$hd_quoted" "$FEAT_SP")"
-ok '! denied "$out"' 'complete quoted heredoc body is ignored'
-hd_tabs=$'cat <<-\'EOF\'\n\tgit -C /main commit -m x\n\tEOF'
-out="$(run_hook "$hd_tabs" "$FEAT_SP")"
-ok '! denied "$out"' 'tab-stripped heredoc body is ignored'
-hd_after=$'cat <<\'EOF\'\ngit -C '"$FEAT_SP"$' commit -m x\nEOF\ngit commit -m y'
+out="$(run_hook 'cd "$DIR" && git commit -m x' "$FEAT_SP")"
+ok 'denied "$out" && deny_hint "$out"' 'fail closed with hint: dynamic cd before commit'
+out="$(run_hook "git -C $MAIN_HOME commit -m x && git -C $WT_DIR commit -m y" "$FEAT_SP")"
+ok 'denied "$out"' 'compound command checks all resolved git directories'
+nv='--no-verify'
+out="$(run_hook "2>&1 git commit $nv -m x" "$FEAT_SP")"
+ok 'denied "$out"' '2>&1 before git --no-verify is denied'
+# Newlines, tabs, quotes and $() must reach the hook intact.
+hd_after=$'cat <<-\'EOF\'\n\tit\'s "$(x)" git -C '"$FEAT_SP"$' commit -m x\n\tEOF\ngit commit -m y'
 out="$(run_hook "$hd_after" "$MAIN_SP")"
 ok 'denied "$out"' 'git commit after heredoc on main is denied'
-hd_unterm=$'cat <<\'EOF\'\ngit -C /main commit -m x'
-out="$(run_hook "$hd_unterm" "$FEAT_SP")"
-ok 'denied "$out"' 'unterminated heredoc with git fails closed'
-
-echo "=== #16 part 1 & 2: event cwd and dirty second repo note ==="
+out="$(run_hook "$hd_after" "$FEAT_SP")"
+ok '! denied "$out"' 'same heredoc command on feature is allowed'
 out="$(run_hook 'git commit -m x' "$FEAT_SP" "$MAIN_SP")"
 ok 'denied "$out"' 'event cwd on main overrides process cwd on feature'
 out="$(run_hook 'git commit -m x' "$MAIN_SP" "$FEAT_SP")"
 ok '! denied "$out"' 'event cwd on feature overrides process cwd on main'
+# The event cwd holds spaces; an empty one falls back to the process cwd.
+out="$(run_hook 'git commit -m x' "$MAIN_SP")"
+ok 'denied "$out"' 'no event cwd uses the process cwd'
+
+echo "=== aliases behind global flags ==="
+git -C "$FEAT_SP" config alias.cm "commit $nv"
+git -C "$FEAT_SP" config alias.hp "-c core.hooksPath=/dev/null commit"
+out="$(run_hook 'git -c user.name=x cm -m x' "$FEAT_SP")"
+ok 'denied "$out"' 'alias to --no-verify behind git -c is denied'
+out="$(run_hook 'git hp -m x' "$FEAT_SP")"
+ok 'denied "$out"' 'alias that sets core.hooksPath is denied'
+out="$(run_hook 'git -c user.name=x log -1' "$FEAT_SP")"
+ok '! denied "$out"' 'unaliased git -c command stays allowed'
+
+echo "=== #16: dirty second repo note ==="
 rm -f "${TMPDIR:-/tmp}/claude-git-status-seen-selftest-p"
 echo dirty > "$FEAT_SP/dirty.txt"
 out="$(run_hook "cd \"$FEAT_SP\" && git switch -c feat/z" "$MAIN_SP")"
 ok 'has_note "$out"' 'dirty second repo reached via cd emits dirty-tree note'
+out="$(run_hook 'git -C /tmp/no_such_dir_15_xyz checkout -b b2' "$FEAT_SP")"
+ok '! has_note "$out"' 'missing -C checkout does not emit dirty-tree note for session dir'
 rm -f "$FEAT_SP/dirty.txt"; echo dirty > "$MAIN_SP/dirty.txt"
 out="$(run_hook "cd \"$FEAT_SP\" && git switch -c feat/w" "$MAIN_SP")"
 ok '! has_note "$out"' 'clean second repo with dirty session dir is silent'
 rm -f "$MAIN_SP/dirty.txt"
 
-echo "=== Operators, subshells, conditionals, compound commands, fallback ==="
-out="$(run_hook "echo ';' && cd \"$MAIN_SP\" && git commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'quoted semicolon does not split echo from cd main'
-out="$(run_hook "echo '&&' && git commit -m x" "$MAIN_SP")"
-ok 'denied "$out"' 'quoted && does not mask commit on main'
-out="$(run_hook "(true; cd $WT_DIR && git status) && git commit -m x" "$MAIN_SP")"
-ok 'denied "$out"' 'subshell cd to feature does not leak to outer main'
-out="$(run_hook "cd $WT_DIR | git commit -m x" "$MAIN_SP")"
-ok 'denied "$out"' 'pipeline cd to feature does not leak to git commit'
-out="$(run_hook "if true; then true; cd $WT_DIR; fi; git commit -m x" "$MAIN_SP")"
-ok 'denied "$out"' 'conditional if cd to feature does not mask main'
-out="$(run_hook "test -d $WT_DIR && cd $WT_DIR; git commit -m x" "$MAIN_SP")"
-ok 'denied "$out"' 'conditional && ; cd to feature does not mask main'
-out="$(run_hook "git -C $MAIN_HOME commit -m x && git -C $WT_DIR commit -m y" "$FEAT_SP")"
-ok 'denied "$out"' 'compound command checks all resolved git directories'
+echo "=== shell fallback floor ==="
 out="$(run_hook "bash -c \"git -C $MAIN_HOME commit -m x\"" "$FEAT_SP")"
 ok 'denied "$out"' 'bash -c fallback preserves origin/main guard floor'
-nv='--no-verify'
 out="$(run_hook "eval \"git commit $nv -m x\"" "$FEAT_SP")"
 ok 'denied "$out"' 'eval fallback preserves --no-verify guard floor'
 out="$(run_hook 'echo "$(git commit -m x)"' "$MAIN_SP")"
 ok 'denied "$out"' 'command substitution fallback preserves main guard floor'
-
-echo "=== Blocking 1: fd redirections and process substitutions ==="
-for c in \
-  '2>/dev/null git commit -m x' \
-  '1>>/tmp/log_15 git commit -m x' \
-  '&>/dev/null git commit -m x' \
-  '2>&- git commit -m x'
-do
-  out="$(run_hook "$c" "$MAIN_SP")"
-  ok 'denied "$out"' "fd redir before git on main is denied: $c"
-done
-out="$(run_hook '2>&1 git commit --no-verify -m x' "$FEAT_SP")"
-ok 'denied "$out"' '2>&1 before git --no-verify is denied'
-out="$(run_hook "cat <(git -C \"$MAIN_SP\" commit -m x)" "$FEAT_SP")"
-ok 'denied "$out"' 'process substitution <(git -C main commit) is denied'
-out="$(run_hook "cat >(git -C \"$MAIN_SP\" commit -m x)" "$FEAT_SP")"
-ok 'denied "$out"' 'process substitution >(git -C main commit) is denied'
-out="$(run_hook "cat <(cd \"$MAIN_SP\" && git status) && git commit -m x" "$FEAT_SP")"
-ok '! denied "$out"' 'process substitution cd main does not leak to outer feature'
-out="$(run_hook 'echo "2>1" && git commit -m x' "$FEAT_SP")"
-ok '! denied "$out"' 'quoted 2>1 is preserved on feature'
-
-echo "=== Blocking 2: wrapper options and safety floor ==="
-for c in \
-  'command -p git commit -m x' \
-  'exec -a g git commit -m x' \
-  'time -p git commit -m x' \
-  'env -u HOME git commit -m x' \
-  'nice -n 5 git commit -m x' \
-  'env -S git commit -m x' \
-  'sudo git commit -m x' \
-  'timeout 5 git commit -m x' \
-  'echo x | xargs git commit -m x'
-do
+for c in 'sudo git commit -m x' 'timeout 5 git commit -m x' 'echo x | xargs git commit -m x'; do
   out="$(run_hook "$c" "$MAIN_SP")"
   ok 'denied "$out"' "wrapper before git on main is denied: $c"
 done
-out="$(run_hook 'command -p git commit --no-verify -m x' "$FEAT_SP")"
-ok 'denied "$out"' 'command -p git --no-verify is denied'
-out="$(run_hook "env -C\"$MAIN_SP\" git commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'attached env -C main is denied'
-out="$(run_hook "env --chdir=\"$MAIN_SP\" git commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'env --chdir=main is denied'
-out="$(run_hook "env -C \"$FEAT_SP\" git commit -m x" "$MAIN_SP")"
-ok '! denied "$out"' 'env -C feature from main is allowed'
-
-echo "=== Blocking 3: conditional || after succeeding cd/pushd ==="
-out="$(run_hook "cd \"$MAIN_SP\" || cd \"$FEAT_SP\"; git commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'cd main || cd feat; git commit is denied'
-out="$(run_hook "cd \"$MAIN_SP\" || cd \"$FEAT_SP\" && git commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'cd main || cd feat && git commit is denied'
-out="$(run_hook "cd \"$MAIN_SP\" && true || cd \"$FEAT_SP\"; git commit -m x" "$FEAT_SP")"
-ok 'denied "$out"' 'cd main && true || cd feat; git commit is denied'
-out="$(run_hook "cd \"$FEAT_SP\" && git commit -m x" "$MAIN_SP")"
-ok '! denied "$out"' 'cd feature && git commit from main stays allowed'
-
-echo "=== Blocking 4: fallback preserves cd/pushd and earlier git -C ==="
 out="$(run_hook "cd \"$MAIN_SP\" && eval \"git commit -m x\"" "$FEAT_SP")"
 ok 'denied "$out"' 'cd main && eval git commit is denied'
 out="$(run_hook 'cd ~/on-main && bash -c "git commit -m x"' "$FEAT_SP")"
@@ -223,19 +114,150 @@ ok 'denied "$out"' 'earlier git -C main commit with later subshell and status is
 out="$(run_hook "cd \"$FEAT_SP\" && git commit -m \"\$(date)\"" "$MAIN_SP")"
 ok '! denied "$out"' 'cd feature && git commit with $(date) from main stays allowed'
 
-echo "=== Nits: pushd -- -dir and missing -C dirty-tree silence ==="
 DASH_MAIN="$MAIN_SP/-dir"
 git init -q -b main "$DASH_MAIN"
-git -C "$DASH_MAIN" config user.email test@example.com
-git -C "$DASH_MAIN" config user.name test
-git -C "$DASH_MAIN" commit -q --allow-empty -m init
-out="$(run_hook 'pushd -- -dir && git commit -m x' "$MAIN_SP")"
-ok 'denied "$out"' 'pushd -- -dir resolves literal path on main'
-rm -f "${TMPDIR:-/tmp}/claude-git-status-seen-selftest-p"
-echo dirty > "$FEAT_SP/dirty.txt"
-out="$(run_hook 'git -C /tmp/no_such_dir_15_xyz checkout -b b2' "$FEAT_SP")"
-ok '! has_note "$out"' 'missing -C checkout does not emit dirty-tree note for session dir'
-rm -f "$FEAT_SP/dirty.txt"
+
+echo "=== parser matrix (one Python process) ==="
+batch="$(HOME="$HOME_DIR" MAIN_SP="$MAIN_SP" FEAT_SP="$FEAT_SP" MAIN_HOME="$MAIN_HOME" \
+  PARENT_DIR="$PARENT_DIR" CHILD_MAIN="$CHILD_MAIN" WT_DIR="$WT_DIR" DASH_MAIN="$DASH_MAIN" \
+  PYTHONDONTWRITEBYTECODE=1 "${GIT_SAFETY_PYTHON:-python3}" - "$(dirname "$HOOK")" <<'PY'
+import os, sys
+sys.stdout.reconfigure(newline="\n")
+sys.path.insert(0, sys.argv[1])
+from git_safety_path import analyze_command
+
+W = os.environ["WT_DIR"]  # as typed: it goes into commands unquoted
+M, F, H, P, C, WT, DASH = (os.path.normpath(os.environ[k]) for k in (
+    "MAIN_SP", "FEAT_SP", "MAIN_HOME", "PARENT_DIR", "CHILD_MAIN", "WT_DIR", "DASH_MAIN"))
+MISSING = "/tmp/no_such_dir_15_xyz"
+NV = "--no-verify"
+total = [0, 0]
+
+
+def check(name, good, got):
+    total[0 if good else 1] += 1
+    print(f"  PASS: {name}" if good else f"  FAIL: {name}: {got}")
+
+
+def denies(name, cmd, cwd=F):
+    got = analyze_command(cmd, cwd)
+    check(name, got["action"] == "deny" and "git -C <literal path>" in got["reason"], got)
+
+
+def parsed(name, cmd, cwd, *want, keeps=""):
+    """want: one (subcommand, directory) per git invocation, in order."""
+    got = analyze_command(cmd, cwd)
+    seen = [(c["subcmd"], c["dirs"]) for c in got.get("commands", [])]
+    good = got["action"] == "parsed" and seen == [(s, [d] if d else []) for s, d in want]
+    check(name, good and all(keeps in c["norm_cmd"] for c in got["commands"]), got)
+
+
+def falls_back(name, cmd, cwd, *dirs):
+    got = analyze_command(cmd, cwd)
+    check(name, got["action"] == "fallback" and got["fallback_dirs"] == list(dirs), got)
+
+
+# #15: quoted cd, spaces, ~, pushd
+parsed("single-quoted cd with spaces", f"cd '{M}' && git commit -m x", F, ("commit", M))
+parsed("cd ~/on-main", "cd ~/on-main && git commit -m x", F, ("commit", H))
+parsed("cd -- to main", f"cd -- '{M}' && git commit -m x", F, ("commit", M))
+parsed("pushd to main", f'pushd "{M}" && git commit -m x', F, ("commit", M))
+parsed("pushd -n skips cwd update", f'pushd -n "{M}" && git commit -m x', F, ("commit", F))
+parsed("pushd + popd returns to main", f'pushd "{F}" && popd && git commit -m x', M, ("commit", M))
+parsed("pushd -- -dir resolves literal path", "pushd -- -dir && git commit -m x", M, ("commit", DASH))
+
+# #15 / #74: dynamic, missing, or unreadable targets fail closed
+for bad in ('cd "$DIR" && git push origin feat/x', "cd - && git commit -m x",
+            "pushd +1 && git commit -m x", "cd $(pwd) && git commit -m x",
+            "cd `pwd` && git commit -m x", f"cd {MISSING} && git commit -m x",
+            'git -C "$DIR" commit -m x', f"git -C {MISSING} commit -m x",
+            f"git -C {MISSING} push origin feat/x", 'git commit -m "unterminated quote'):
+    denies(f"fail closed with hint: {bad}", bad)
+parsed("dynamic cd before git status is allowed", 'cd "$DIR" && git status', F, ("status", None))
+
+# #27 / #69: git -C quoted, attached, chained, make -C, -m -C main
+parsed("attached quoted git -C to worktree", f'git -C"{W}" commit -m x', M, ("commit", WT))
+parsed("quoted git -C to main from worktree", f'git -C "{M}" commit -m x', W, ("commit", M))
+parsed("git -C ~/on-main", "git -C ~/on-main commit -m x", F, ("commit", H))
+parsed("last absolute git -C overrides cd", f'cd "{M}" && git -C "{F}" commit -m x', M, ("commit", F))
+parsed("git -C main overrides cd feature", f'cd "{F}" && git -C "{M}" commit -m x', F, ("commit", M))
+parsed("sequential git -C uses last target", f'git -C "{M}" -C "{F}" commit -m x', M, ("commit", F))
+parsed("relative second -C resolves from first", f'git -C "{P}" -C child-main commit -m x', F, ("commit", C))
+parsed("make -C does not redirect git", f'make -C "{M}" && git commit -m x', F, ("commit", F))
+parsed("commit message mentioning -C main", 'git commit -m "mentions -C main"', F, ("commit", F))
+
+# #69 / #74: heredocs and quoted strings in non-git commands
+parsed("echo quoted git command is ignored", f"echo \"git -C '{M}' commit -m x\"", F)
+parsed("python3 -c quoted git command is ignored", f"python3 -c 'cd \"{M}\" && git commit -m x'", F)
+parsed("jq probe command is ignored", "jq -n --arg c 'git -C /main commit -m x' '{c:$c}'", F)
+parsed("complete quoted heredoc body is ignored", f"cat <<'EOF'\ngit -C {M} commit -m x\nEOF", F)
+parsed("tab-stripped heredoc body is ignored", "cat <<-'EOF'\n\tgit -C /main commit -m x\n\tEOF", F)
+denies("unterminated heredoc with git fails closed", "cat <<'EOF'\ngit -C /main commit -m x")
+
+# Operators, subshells, conditionals
+parsed("quoted semicolon does not split", f"echo ';' && cd \"{M}\" && git commit -m x", F, ("commit", M))
+parsed("quoted && does not mask commit", "echo '&&' && git commit -m x", M, ("commit", M))
+parsed("subshell cd does not leak", f"(true; cd {W} && git status) && git commit -m x", M,
+       ("status", WT), ("commit", M))
+
+
+def reaches_main(name, cmd):
+    got = analyze_command(cmd, M)
+    seen = [c["dirs"] for c in got.get("commands", [])]
+    check(name, got["action"] == "parsed" and len(seen) == 1 and M in seen[0], got)
+
+
+reaches_main("pipeline cd does not leak", f"cd {W} | git commit -m x")
+reaches_main("conditional if cd does not mask main", f"if true; then true; cd {W}; fi; git commit -m x")
+reaches_main("conditional && ; cd does not mask main", f"test -d {W} && cd {W}; git commit -m x")
+
+# Blocking 1: fd redirections and process substitutions
+for c in ("2>/dev/null git commit -m x", "1>>/tmp/log_15 git commit -m x",
+          "&>/dev/null git commit -m x", "2>&- git commit -m x"):
+    parsed(f"fd redir before git: {c}", c, M, ("commit", M))
+for op in ("<", ">"):
+    parsed(f"process substitution {op}(git -C main commit)", f'cat {op}(git -C "{M}" commit -m x)', F,
+           ("commit", M))
+parsed("process substitution cd does not leak", f'cat <(cd "{M}" && git status) && git commit -m x', F,
+       ("status", M), ("commit", F))
+parsed("quoted 2>1 is preserved", 'echo "2>1" && git commit -m x', F, ("commit", F))
+
+# Blocking 2: wrapper options and safety floor
+for c in ("command -p git commit -m x", "exec -a g git commit -m x", "time -p git commit -m x",
+          "env -u HOME git commit -m x", "nice -n 5 git commit -m x"):
+    parsed(f"wrapper before git: {c}", c, M, ("commit", M))
+for c in ("env -S git commit -m x", "sudo git commit -m x", "timeout 5 git commit -m x",
+          "echo x | xargs git commit -m x"):
+    falls_back(f"wrapper falls back to the session dir: {c}", c, M, M)
+parsed("command -p git --no-verify is kept", f"command -p git commit {NV} -m x", F, ("commit", F),
+       keeps=NV)
+parsed("attached env -C main", f'env -C"{M}" git commit -m x', F, ("commit", M))
+parsed("env --chdir=main", f'env --chdir="{M}" git commit -m x', F, ("commit", M))
+parsed("env -C feature from main", f'env -C "{F}" git commit -m x', M, ("commit", F))
+
+
+# Blocking 3: || after a succeeding cd must keep main in play
+def keeps_main(name, cmd):
+    got = analyze_command(cmd, F)
+    dirs = [d for c in got.get("commands", []) for d in c["dirs"]]
+    check(name, got["action"] == "parsed" and M in dirs, got)
+
+
+keeps_main("cd main || cd feat; git commit", f'cd "{M}" || cd "{F}"; git commit -m x')
+keeps_main("cd main || cd feat && git commit", f'cd "{M}" || cd "{F}" && git commit -m x')
+keeps_main("cd main && true || cd feat; git commit", f'cd "{M}" && true || cd "{F}"; git commit -m x')
+parsed("cd feature && git commit from main", f'cd "{F}" && git commit -m x', M, ("commit", F))
+
+print(f"BATCH {total[0]} {total[1]}")
+PY
+)"
+printf '%s\n' "$batch" | grep -v '^BATCH '
+# No summary line means the batch crashed, which must fail the run.
+if [[ "$batch" =~ BATCH\ ([0-9]+)\ ([0-9]+)$ ]]; then
+  pass=$((pass+BASH_REMATCH[1])); fail=$((fail+BASH_REMATCH[2]))
+else
+  echo "  FAIL: parser matrix did not finish"; fail=$((fail+1))
+fi
 
 echo
 echo "RESULT: $pass passed, $fail failed"
