@@ -66,10 +66,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # The run block is bash -e, so each exit code is caught by hand: the
-      # first failure must not skip the wait for the second.
+      # One pool for the loop tests and the space cleanup classes, so the job
+      # never runs more processes than the runner has cores. Slowest class first.
       - name: Orca loop and space cleanup self-tests
         run: |
-          bash orca/loop/selftest.sh & p1=$!
-          python3 skills/space-cleanup/test_cleanup.py & p2=$!
-          fail=0; wait "$p1" || fail=1; wait "$p2" || fail=1; exit "$fail"
+          python3 tools/run_tests_parallel.py --glob 'orca/loop/tests/test-*.sh' \
+            --extra 'python3 skills/space-cleanup/test_cleanup.py Start' \
+            --extra 'python3 skills/space-cleanup/test_cleanup.py Close' \
+            --extra 'python3 skills/space-cleanup/test_cleanup.py StartLiveClash' \
+            --extra 'python3 skills/space-cleanup/test_cleanup.py Placement' \
+            --extra 'python3 skills/space-cleanup/test_cleanup.py Remove' \
+            --extra 'python3 skills/space-cleanup/test_cleanup.py ReportAndPrecheck' \
+            --extra 'python3 skills/space-cleanup/test_cleanup.py FailedRemove' \
+            --extra 'python3 skills/space-cleanup/test_cleanup.py Orphans' \
+            --extra 'python3 skills/space-cleanup/test_cleanup.py Nudge'
