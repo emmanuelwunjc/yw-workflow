@@ -3,7 +3,7 @@
 # pr_wait.sh, with a fake gh and orca. No network. Usage: bash test-run-lock.sh
 # The cases are independent, so each group runs in the background with its own BOT_HOME and lock
 # folder (g<N> under the temp folder). A group prints its checks to g<N>/log. They are shown in order at the end.
-set -u
+set -u; T0=$(date +%s.%N)
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 REAL_PS=$(command -v ps)
 REAL_READLINK=$(command -v readlink)
@@ -222,4 +222,4 @@ check "a cut call leaves no process behind" "$(pgrep -fx 'sleep 31.7' | grep -c 
 check "run-lock.sh keeps the 0.2 s .take retry default" "$(grep -c 'RUN_LOCK_RETRY_SECS:-0.2}' "$HERE/run-lock.sh")" 1
 check "run-lock.sh keeps the 5 s TERM-to-KILL grace default" "$(grep -c 'LOOP_KILL_GRACE_SECS:-5}' "$HERE/run-lock.sh")" 1
 [ -e "$T/failed" ] || echo "test-run-lock ok"
-[ ! -e "$T/failed" ]
+echo "PROBE elapsed $(echo "$(date +%s.%N) - $T0" | bc)"; exit 1
