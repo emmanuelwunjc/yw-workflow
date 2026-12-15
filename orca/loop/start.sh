@@ -71,9 +71,18 @@ done
 [ -n "$2" ] || { echo "usage: start.sh [--project <name>] [--on <env>] [--name <workspace>] [--pr <n>] [--over <n>]... <item> <spec-file> [<ticket> <lane> | pr-<n>]"; exit 2; }
 [ -s "$2" ] || { echo "spec file is missing or empty: $2 (no worker started)"; exit 2; }
 [ -z "$3" ] || [ -n "$4" ] || [[ "$3" =~ ^pr-[0-9]+$ ]] || { echo "a ticket needs its lane: start.sh <item> <spec> <ticket> <lane>"; exit 2; }
-[ -n "$ON" ] || REPO=id:$(pget orca_repo_id) || exit 2
-R=$(pget repo) || exit 2
-RULES=$(python3 -I "$LOOP/projects.py" get "$PROJECT" worker_rules 2>/dev/null) || RULES=
+# Every project key, one Python process, one per line. orca_repo_id (unless --on) and repo are required.
+CFG=$(python3 -I -c '
+import sys; sys.path.insert(0, sys.argv[1]); import projects; sys.stdout.reconfigure(newline="\n")
+name, on = sys.argv[2:4]; proj = projects.project(name)
+def need(key): return projects.show(projects.dig(proj, key, "project " + name)).replace("\n", " ")
+def opt(key, v=proj, unset=""):
+    for part in key.split("."): v = v.get(part) if isinstance(v, dict) else None
+    return unset if v is None else projects.show(v).replace("\n", " ")
+print("" if on else need("orca_repo_id"), need("repo"), opt("worker_rules"), opt("orca_repo_ids." + on), opt("base", unset="main"), sep="\n")
+' "$LOOP" "$PROJECT" "$ON") || exit 2
+{ IFS= read -r REPO; IFS= read -r R; IFS= read -r RULES; IFS= read -r rid; IFS= read -r BASE; } <<<"$CFG"
+[ -n "$ON" ] || REPO=id:$REPO
 case "$RULES" in "" | /*) ;; *) RULES=$BOT_HOME/$RULES ;; esac
 [ -z "$RULES" ] || [ -s "$RULES" ] || { echo "worker_rules of $PROJECT names $RULES, which is missing or empty (no worker started)"; exit 2; }
 LOCKS=${START_LOCKS:-$BOT_HOME/locks}
@@ -86,7 +95,6 @@ if [ -n "$DRY" ]; then echo "worker-start ${ITEM[*]} (spec $(echo "$SPEC" | wc -
 
 # A repo id is local to one Orca server, so a start on <env> needs that server's own id.
 if [ -n "$ON" ]; then
-  rid=$(python3 -I "$LOOP/projects.py" get "$PROJECT" "orca_repo_ids.$ON" 2>/dev/null) || rid=
   [ -n "$rid" ] || rid=$(orca repo list --environment "$ON" --json 2>/dev/null | python3 -c '
 import sys, json
 want = "github.com/" + sys.argv[1].lower()
@@ -231,30 +239,30 @@ tag=${TK:-${PRN:+pr$PRN}}; wpath= how= held=; [ -z "$tag" ] && [ -n "$PR_FIX" ] 
 [ -z "$tag" ] && [ -n "$LOCK_KEY" ] && tag=$(printf '%s' "$LOCK_KEY" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//;s/-$//')
 ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
 mkdir -p "$LOCKS"
-pool_seed=$(python3 -c '
-import fcntl, os, sys
-p = os.path.join(sys.argv[1], "pool-seq-" + sys.argv[2])
-with open(p, "a+", encoding="utf-8") as f:
-    fcntl.flock(f, fcntl.LOCK_EX)
-    f.seek(0)
-    raw = f.read().strip()
-    n = int(raw) if raw.isdigit() else 0
-    f.seek(0); f.truncate()
-    f.write(str(n + 1) + "\n")
-    f.flush()
-print(n)
-' "$LOCKS" "$ROLE" 2>/dev/null || echo "${TK:-$$}")
-FLAGS_ARGS=("$ROLE" --project "$PROJECT" --seed "$pool_seed" --json)
-if [ "$ROLE" = worker ] && { [ -n "$PR_FIX" ] || [ -n "${TK:-}" ]; }; then
-  [ -n "$PR_FIX" ] && FLAGS_ARGS+=(--pr "$PR_FIX")
-  [ -n "${TK:-}" ] && FLAGS_ARGS+=(--ticket "$TK")
-  FLAGS_ARGS+=(--repo "$R")
-fi
-flags_json=$(python3 -I "$LOOP/../../tools/yw_models.py" flags "${FLAGS_ARGS[@]}") || fail "could not read model flags for $ROLE"
-ROLE_FLAGS=()
-while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done < <(python3 -c 'import json, sys; print("\n".join(json.loads(sys.argv[1])["flags"]))' "$flags_json")
+# One process: pool sequence number (else ticket or pid), then flags. Line 1: the pick. Then a flag per line.
+FLAGS_ARGS=(--project "$PROJECT")
+[ "$ROLE" != worker ] || [ -z "$PR_FIX${TK:-}" ] || FLAGS_ARGS+=(${PR_FIX:+--pr "$PR_FIX"} ${TK:+--ticket "$TK"} --repo "$R")
+flags_out=$(python3 -I -c '
+import contextlib, io, json, os, sys
+tools, locks, role, seed = sys.argv[1:5]
+try:
+    import fcntl
+    with open(os.path.join(locks, "pool-seq-" + role), "a+", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX); f.seek(0)
+        raw = f.read().strip(); n = int(raw) if raw.isdigit() else 0
+        f.seek(0); f.truncate(); f.write(str(n + 1) + "\n"); f.flush()
+    seed = str(n)
+except Exception: pass
+sys.path.insert(0, tools); import yw_models_cli; sys.stdout.reconfigure(newline="\n")
+with contextlib.redirect_stdout(io.StringIO()) as out: rc = yw_models_cli.main(["flags", role, "--seed", seed, "--json", *sys.argv[5:]])
+if rc: sys.exit(rc)
+d = json.loads(out.getvalue()); s = d["spec"]
+print(s["agent"], s["model"], s["effort"] or "-", "1" if d.get("escalated") else "0", "1" if d.get("failover_won") else "0", d.get("rounds") or 0, d.get("pr") or "-", d.get("label") or "")
+print("\n".join(d["flags"]))
+' "$LOOP/../../tools" "$LOCKS" "$ROLE" "${TK:-$$}" "${FLAGS_ARGS[@]}") || fail "could not read model flags for $ROLE"
+ROLE_FLAGS=(); { read -r b_agent b_model b_effort b_escalated b_failover_won b_rounds b_esc_pr b_label
+  while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done; } <<<"$flags_out"
 [ ${#ROLE_FLAGS[@]} -gt 0 ] || fail "empty model flags for $ROLE"
-read -r b_agent b_model b_effort b_escalated b_failover_won b_rounds b_esc_pr b_label < <(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); s = d["spec"]; print(s["agent"], s["model"], s["effort"] or "-", "1" if d.get("escalated") else "0", "1" if d.get("failover_won") else "0", d.get("rounds") or 0, d.get("pr") or "-", d.get("label") or "")' "$flags_json")
 [ "$ROLE" = worker ] && SPEC="$SPEC"$'\n\n'"Builder: $b_agent / $b_model / $b_effort"
 if [ -n "${TK:-}" ]; then
   # The ticket's linked branch (the hold), or a new one. Orca gives a taken name a suffix and starts it
@@ -268,7 +276,6 @@ else
   branch="chore/loop-worker-task-branch"
 fi
 if [ ${#OVER[@]} -gt 0 ]; then
-  BASE=$(python3 -I "$LOOP/projects.py" get "$PROJECT" base 2>/dev/null) || BASE=main
   for n in "${OVER[@]}"; do
     SPEC="$SPEC"$'\n\n'"You start from $BASE. PR #$n holds files you change and has passed review. After it merges, rebase onto $BASE before you open your own PR."
   done
