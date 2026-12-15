@@ -7,13 +7,16 @@ dir=$(cd "$tests_dir/.." && pwd)
 # shellcheck source=cleanup_test_lib.sh
 . "$tests_dir/cleanup_test_lib.sh"
 
-fail=0
+# shellcheck source=parallel_lib.sh
+. "$tests_dir/parallel_lib.sh"
+# Each suite runs in its own subshell, with its own home, fixtures and close and remove logs.
 
-# Regression tests: workspace folder names and --root paths containing spaces.
-sp_work="$work/space cases"
+# sp_setup <tag>: workspace names and --root paths with spaces, in a folder of its own for each suite.
+sp_setup() {
+sp_work="$work/space cases $1"
 sp_root="$sp_work/my root"
-sp_home="$work/home-spaces"
-sp_fix="$work/fix-spaces"
+sp_home="$work/home-spaces-$1"
+sp_fix="$work/fix-spaces-$1"
 mkdir -p "$sp_root/my folder ws" "$sp_root/my" "$sp_home" "$sp_fix"
 g init -q "$sp_work/repo"
 g -C "$sp_work/repo" commit -q --allow-empty -m init
@@ -40,10 +43,17 @@ jq -n '{result: {messages: [
   {type: "worker_done", from_handle: "term_sp_git", subject: "done", body: "done", payload: null}
 ]}}' > "$sp_fix/inbox.json"
 
+want_sp_close=$(printf 'path:%s\n' "$sp_root/my folder ws" "$sp_root/my git ws" | sort)
+}
+
 run_sp() {
   env -u PROJECTS_JSON PATH="$sa_bin:$PATH" FIX="$sp_fix" BOT_HOME="$sp_home" \
     CLEANUP_LEDGER="$sp_home/ledger.tsv" bash "$dir/cleanup.sh" "$@"
 }
+
+sp_a_suite() {
+fail=0; CLOSE_LOG=$work/closed-spa RM_LOG=$work/rm-spa
+sp_setup a
 
 # 1) Plain folder and git worktree with spaces under --root with spaces; sibling "my" stays untouched.
 rm -f "$CLOSE_LOG" "$RM_LOG" "$sp_home/ledger.tsv"
@@ -58,7 +68,6 @@ for want_line in \
 done
 rm -f "$CLOSE_LOG" "$RM_LOG" "$sp_home/ledger.tsv"
 sp_apply=$(run_sp --standalone --root "$sp_root" --apply 2>&1) || { echo "FAIL spaces --apply exited $?: $sp_apply"; fail=1; }
-want_sp_close=$(printf 'path:%s\n' "$sp_root/my folder ws" "$sp_root/my git ws" | sort)
 [ "$(sort "$CLOSE_LOG" 2>/dev/null)" = "$want_sp_close" ] || { echo "FAIL spaces --apply closed wrong set:"; cat "$CLOSE_LOG" 2>/dev/null; fail=1; }
 grep -qxF "path:$sp_root/my" "$CLOSE_LOG" 2>/dev/null && { echo "FAIL spaces --apply touched sibling my"; fail=1; }
 grep -qxF "closed my folder ws" <<<"$sp_apply" || { echo "FAIL spaces --apply stdout missing closed my folder ws"; fail=1; }
@@ -73,6 +82,13 @@ sp_noroot=$(PS=ps-noroot.json run_sp --standalone --apply 2>&1) || { echo "FAIL 
 [ "$(cat "$CLOSE_LOG" 2>/dev/null)" = "path:$sp_root/my folder ws" ] || { echo "FAIL spaces without --root closed wrong path:"; cat "$CLOSE_LOG" 2>/dev/null; fail=1; }
 grep -qxF "closed my folder ws" <<<"$sp_noroot" || { echo "FAIL spaces without --root stdout missing closed my folder ws"; fail=1; }
 
+[ $fail = 0 ] && echo "ok standalone workspace names with spaces pass"
+return $fail
+}
+
+sp_b_suite() {
+fail=0; CLOSE_LOG=$work/closed-spb RM_LOG=$work/rm-spb
+sp_setup b
 # 3) --apply --remove on a git worktree with spaces in its name without word-splitting.
 rm -f "$CLOSE_LOG" "$RM_LOG" "$sp_home/ledger.tsv"
 lg 8 "my git ws" retire ok standalone done retired > "$sp_home/ledger.tsv"
@@ -89,8 +105,12 @@ CLOSE_FAIL=1 run_sp --standalone --root "$sp_root" --apply > /dev/null 2>&1 && {
 grep -q $'\tmy git ws\tretire\t' "$sp_home/ledger.tsv" && { echo "FAIL CLOSE_FAIL retired my git ws"; fail=1; }
 grep -q $'\tmy git ws\tclose-terminal\t\t'"$sp_sha"$'\tfailed\tstandalone\t-\t-$' "$sp_home/ledger.tsv" || { echo "FAIL CLOSE_FAIL ledger missing failed close for my git ws"; cat "$sp_home/ledger.tsv"; fail=1; }
 
-[ $fail = 0 ] && echo "ok standalone workspace names with spaces pass"
+[ $fail = 0 ] && echo "ok standalone spaces --remove and failed close pass"
+return $fail
+}
 
+ns_suite() {
+fail=0; CLOSE_LOG=$work/closed-ns RM_LOG=$work/rm-ns
 # Regression tests: standalone --root nested workspaces, symlinked --root, and local-only repo REMOVE guard.
 ns_work="$work/nested"
 ns_root="$ns_work/real-root"
@@ -144,7 +164,13 @@ want_ns_close=$(printf 'path:%s\n' "$ns_root/sub/nested-ws" "$ns_root/sub/deep/d
 rm -f "$CLOSE_LOG" "$ns_home/ledger.tsv"
 ns_single_sym=$(run_ns --standalone --root "$ns_work/sym-single" --apply 2>&1) || { echo "FAIL symlinked single --root exited $?: $ns_single_sym"; fail=1; }
 [ "$(cat "$CLOSE_LOG" 2>/dev/null)" = "path:$ns_sym/sym-target-ws" ] || { echo "FAIL symlinked single --root closed wrong path:"; cat "$CLOSE_LOG" 2>/dev/null; fail=1; }
+[ $fail = 0 ] && echo "ok standalone nested --root and symlinked --root pass"
 
+return $fail
+}
+
+lg_suite() {
+fail=0; CLOSE_LOG=$work/closed-lg RM_LOG=$work/rm-lg
 lg_work="$work/local-guard"
 lg_root="$lg_work/root"
 lg_home="$work/home-lg"
@@ -192,5 +218,10 @@ lg_apply=$(RM_MOVE=1 run_lg --standalone --root "$lg_root" --apply --remove 2>&1
 grep -q $'\tlocal-init-repo\tremove\t' "$lg_home/ledger.tsv" && { echo "FAIL ledger recorded remove for local-init-repo"; fail=1; }
 grep -q $'\tlocal-linked-wt\tremove\t.*\tok\tstandalone\tretired\tremoved$' "$lg_home/ledger.tsv" || { echo "FAIL ledger missing remove for local-linked-wt"; fail=1; }
 
-[ $fail = 0 ] && echo "ok standalone nested --root, symlinked --root, and local-only repo guard pass"
-exit $fail
+[ $fail = 0 ] && echo "ok standalone local-only repo guard pass"
+return $fail
+}
+
+par_dir=$work
+par_start spa sp_a_suite; par_start spb sp_b_suite; par_start ns ns_suite; par_start lg lg_suite
+par_wait; exit $?
