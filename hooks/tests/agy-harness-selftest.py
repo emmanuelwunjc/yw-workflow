@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,6 +21,8 @@ sys.path.insert(0, str(ROOT / "hooks"))
 import handrail_config  # noqa: E402
 import install  # noqa: E402
 import rules  # noqa: E402
+from agy_isolated_checks import isolated_checks  # noqa: E402
+from fork_run import background, forker  # noqa: E402
 from bot_handover_testkit import NEW_CHAT_MATCH_CASES, NEW_CHAT_NOMATCH_CASES  # noqa: E402
 
 with tempfile.TemporaryDirectory() as tmp_str:
@@ -173,27 +176,35 @@ with tempfile.TemporaryDirectory() as tmp_str:
     assert baks[0].read_text(encoding="utf-8") == orig_bak_text, "first daily backup must stay intact"
 
     # 3. Hook adapter PreToolUse tests.
-    # Default: run the installed adapter in-process (same main(), no interpreter start).
+    # Default: run the installed adapter in-process (same main()) and fork its Python guards.
     # e2e=True: real `python hook.py MODE` subprocess; asserts exit 0 and parses the JSON.
-    spec = importlib.util.spec_from_file_location("agy_plugin_hook", tmp / "plugin" / "hook.py")
-    plugin_hook = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(plugin_hook)
+    guard_run = types.SimpleNamespace(run=forker(str(tmp / "pyc")), SubprocessError=subprocess.SubprocessError)
 
-    def hook_raw(mode, payload, env_extra=None, e2e=False):
-        env = dict(os.environ, HOME=str(tmp), **(env_extra or {}))
+    def load_adapter(path, name):
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.subprocess = guard_run
+        return module
+
+    plugin_hook = load_adapter(tmp / "plugin" / "hook.py", "agy_plugin_hook")
+
+    def hook_raw(mode, payload, env_extra=None, e2e=False, adapter=plugin_hook, base_env=None):
+        env = {**(base_env or dict(os.environ, HOME=str(tmp))), **(env_extra or {})}
         stdin_text = payload if isinstance(payload, str) else json.dumps(payload)
         if e2e:
-            done = subprocess.run([sys.executable, str(tmp / "plugin" / "hook.py"), mode],
+            done = subprocess.run([sys.executable, adapter.__file__, mode],
                                   input=stdin_text, capture_output=True, text=True, check=True, env=env)
             out, err = done.stdout, done.stderr
         else:
             saved_env, saved_io = dict(os.environ), (sys.argv, sys.stdin)
             out_buf, err_buf = io.StringIO(), io.StringIO()
+            os.environ.clear()
             os.environ.update(env)
             sys.argv, sys.stdin = ["hook.py", mode], io.StringIO(stdin_text)
             try:
                 with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-                    plugin_hook.main()
+                    adapter.main()
             finally:
                 os.environ.clear()
                 os.environ.update(saved_env)
@@ -219,6 +230,8 @@ with tempfile.TemporaryDirectory() as tmp_str:
                 toml.unlink()
             else:
                 toml.write_text(saved, encoding="utf-8")
+
+    join_isolated = background(isolated_checks, tmp, load_adapter, hook_raw)
 
     def call(name, _e2e=False, **args):
         return hook("pre", {"conversationId": "t", "cwd": str(repo),
@@ -551,12 +564,11 @@ with tempfile.TemporaryDirectory() as tmp_str:
     (bot_home / "MEMORY.md").write_text("# Memory\n", encoding="utf-8")
     stub_orca = tmp / "stub-orca"
 
-    def set_stub_orca(is_home, hang=False):
+    def set_stub_orca(is_home):
         body = json.dumps({"ok": True, "result": {"chats": [
             {"id": "c1", "self": True, "home": is_home, "closed": False}
         ]}})
-        sleep_cmd = "exec sleep 5\n" if hang else ""
-        stub_orca.write_text(f"#!/bin/sh\n{sleep_cmd}cat <<'END'\n{body}\nEND\n", encoding="utf-8")
+        stub_orca.write_text(f"#!/bin/sh\ncat <<'END'\n{body}\nEND\n", encoding="utf-8")
         stub_orca.chmod(0o755)
 
     set_stub_orca(True)
@@ -675,9 +687,6 @@ with tempfile.TemporaryDirectory() as tmp_str:
     set_stub_orca(False)
     assert "BEGIN memory/HANDOFF.md" not in injected_text(hook("session-start", {"conversationId": "ss6", "cwd": str(bot_home)}, env_extra=orca_env))
 
-    set_stub_orca(True, hang=True)
-    ss_hung = injected_text(hook("session-start", {"conversationId": "ss7", "cwd": str(bot_home)}, env_extra=orca_env))
-    assert "# Fresh" in ss_hung and "chat metadata unavailable" in ss_hung
 
     # Side chat (home=False) emits no bot handover notice.
     set_stub_orca(False)
@@ -868,95 +877,6 @@ with tempfile.TemporaryDirectory() as tmp_str:
         assert call("write_file", Path="a", Content="fine")["decision"] == "deny"  # pre fails closed
     finally:
         (tmp / "plugin" / "paths.json").write_text(real_paths, encoding="utf-8")
-
-# 6. End-to-end zero-Claude core-bot runtime enforcement (Blocking 1 & 2).
-with tempfile.TemporaryDirectory() as cb_str:
-    cb_home = Path(cb_str)
-    cb_repo = cb_home / "workspace"
-    subprocess.run(["git", "init", "-q", "-b", "main", str(cb_repo)], check=True)
-    for idx in (1, 2):
-        f = cb_repo / f"work_{idx}.py"
-        f.write_text(f"x = {idx}\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(cb_repo), "add", f.name], check=True)
-        subprocess.run(["git", "-C", str(cb_repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", f"work {idx}"], check=True)
-
-    cb_settings = cb_home / ".gemini" / "antigravity-cli" / "settings.json"
-    cb_settings.parent.mkdir(parents=True)
-    cb_settings.write_text(json.dumps({"useG1Credits": True}), encoding="utf-8")
-
-    cb_conf = json.loads((ROOT / "agy" / "harness.json").read_text(encoding="utf-8"))
-    cb_conf["skills"]["plugin_skill_includes"] = {}
-    cb_conf_path = cb_home / "harness.json"
-    cb_conf_path.write_text(json.dumps(cb_conf), encoding="utf-8")
-
-    cb_env = dict(os.environ, HOME=str(cb_home))
-    for k in ("ORCA_BOTS_JSON", "ORCA_REPOS_JSON", "ORCA_AUTOMATIONS_JSON"):
-        cb_env.pop(k, None)
-    subprocess.run([sys.executable, str(ROOT / "agy" / "sync.py"), "--apply", "--profile", "core-bot", "--scope", "global", "--config", str(cb_conf_path)], env=cb_env, check=True, capture_output=True, text=True)
-    assert not (cb_home / ".claude").exists()
-
-    cb_hook_py = cb_home / ".gemini" / "config" / "plugins" / "yw-harness" / "hook.py"
-
-    def cb_hook(mode, payload):
-        done = subprocess.run([sys.executable, str(cb_hook_py), mode], input=json.dumps(payload), capture_output=True, text=True, check=True, env=cb_env)
-        return (json.loads(done.stdout) if done.stdout.strip() else None), done.stderr
-
-    def cb_pre(name, **args):
-        return cb_hook("pre", {"conversationId": "cb", "cwd": str(cb_repo), "toolCall": {"name": name, "args": args}})[0]
-
-    # Coding, PR-review, handoff, and prose guards are disabled under core-bot.
-    assert cb_pre("run_command", CommandLine="gh pr merge 1") is None
-    assert cb_pre("run_command", CommandLine="git commit -m 'note'") is None
-    cb_footer = "Generated with " + "Claude Code"
-    assert cb_pre("run_command", CommandLine=f"SKIP_LOOP1_GATE=1 gh pr create --body '{cb_footer}'") is None
-
-    cb_tr = cb_home / "cb_stop.jsonl"
-    cb_dash = chr(0x2014)
-    cb_tr.write_text("".join(json.dumps(s) + "\n" for s in (
-        {"type": "USER_INPUT", "content": "hi"},
-        {"type": "PLANNER_RESPONSE", "content": f"Not a chatbot. A colleague that edits real files. {cb_dash}"},
-    )), encoding="utf-8")
-    stop_out, stop_err = cb_hook("stop", {"conversationId": "cb-stop", "cwd": str(cb_repo), "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(cb_tr)})
-    assert stop_out == {"decision": ""}, f"core-bot stop should allow prose: {stop_out!r}"
-    assert "handoff-freshness" not in stop_err, f"unexpected handoff-freshness warning: {stop_err!r}"
-
-    # Core safety guards remain active under zero-Claude core-bot install.
-    assert cb_pre("mcp__gmail__send_email", to="user@example.com")["decision"] == "deny"
-    assert cb_pre("run_command", CommandLine="gws gmail +send --to user@example.com")["decision"] == "deny"
-    sample_email = "alice" + "@" + "fakecorp.com"
-    assert cb_pre("write_file", Path="/workspace/out.txt", Content=f"contact: {sample_email}")["decision"] == "deny"
-    assert cb_pre("run_command", CommandLine=f"git commit -m 'contact: {sample_email}'")["decision"] == "deny"
-    assert cb_pre("run_command", CommandLine="orca worktree create --name w1 --branch feat/test-core-bot-branch --agent claude --model sonnet --surface terminal")["decision"] == "deny"
-
-    # Runtime ~/.handrail.toml override takes effect under both Python 3.9 and 3.11+.
-    cb_hr = cb_home / ".handrail.toml"
-    cb_hr_saved = cb_hr.read_text(encoding="utf-8")
-    cb_hr.write_text(cb_hr_saved.replace("model_rule = true", "model_rule = false"), encoding="utf-8")
-    try:
-        assert cb_pre("run_command", CommandLine="orca worktree create --name w1 --branch feat/test-core-bot-branch --agent claude --model sonnet --surface terminal") is None
-    finally:
-        cb_hr.write_text(cb_hr_saved, encoding="utf-8")
-
-    # When claude_hooks_dir is configured, handrail_config still gates issue-first, ste-guard, english-only.
-    fake_cc_hooks = cb_home / "cc_hooks"
-    fake_cc_hooks.mkdir()
-    for fname in ("issue-first-guard.py", "ste-guard.py"):
-        fp = fake_cc_hooks / fname
-        fp.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'decision': 'block', 'reason': 'blocked by fake'}))\n", encoding="utf-8")
-        fp.chmod(0o755)
-    fake_eng = cb_home / "english.py"
-    fake_eng.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': 'NOTENGLISH'}}))\n", encoding="utf-8")
-    cb_paths_file = cb_home / ".gemini" / "config" / "plugins" / "yw-harness" / "paths.json"
-    cb_paths_saved = cb_paths_file.read_text(encoding="utf-8")
-    cb_paths_data = json.loads(cb_paths_saved)
-    cb_paths_data["claude_hooks_dir"] = str(fake_cc_hooks)
-    cb_paths_data["english_only"] = str(fake_eng)
-    cb_paths_file.write_text(json.dumps(cb_paths_data), encoding="utf-8")
-    try:
-        assert cb_pre("write_file", Path="a.txt", Content="NOTENGLISH") is None
-        cb_stop_gated, _ = cb_hook("stop", {"conversationId": "cb-stop-gated", "cwd": str(cb_repo), "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(cb_tr)})
-        assert cb_stop_gated == {"decision": ""}, f"disabled issue_first_guard/ste_guard must stay skipped: {cb_stop_gated!r}"
-    finally:
-        cb_paths_file.write_text(cb_paths_saved, encoding="utf-8")
+    join_isolated()
 
 print(f"agy harness self-test passed in {time.monotonic() - STARTED:.1f}s")
