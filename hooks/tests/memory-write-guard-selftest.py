@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Self-test for hooks/memory-write-guard.py. Offline, under one second."""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HOOK = Path(__file__).resolve().parent.parent / "memory-write-guard.py"
+spec = importlib.util.spec_from_file_location("memory_write_guard", HOOK)
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+
+SEED = "# Memory\n\n- [FACT] first fact\n- Rule: keep it short\n"
+ENV = ("HOME", "USERPROFILE", "YW_ORCA_BOTS_DIR", "ORCA_BOTS_DIR", "YW_BOSS_BOT")
+
+
+class GuardTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(os.path.realpath(tmp.name))
+        saved = {k: os.environ.pop(k, None) for k in ENV}
+        self.addCleanup(self._restore, saved)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        os.environ["HOME"] = os.environ["USERPROFILE"] = str(self.home)
+        self.bot = self.home / ".orca" / "bots" / "helper"
+        self.memory = self._make_bot(self.bot)
+
+    @staticmethod
+    def _restore(saved):
+        for key, value in saved.items():
+            os.environ.pop(key, None)
+            if value is not None:
+                os.environ[key] = value
+
+    def _make_bot(self, folder, bot_json=True, name="Helper Bot"):
+        folder.mkdir(parents=True, exist_ok=True)
+        if bot_json:
+            (folder / "bot.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+        memory = folder / "MEMORY.md"
+        memory.write_text(SEED, encoding="utf-8", newline="")
+        return memory
+
+    def run_tool(self, tool, path=None, transcript=None, **tool_input):
+        tool_input.setdefault("file_path", str(path or self.memory))
+        payload = {"tool_name": tool, "tool_input": tool_input, "cwd": str(self.root)}
+        if transcript:
+            payload["transcript_path"] = str(transcript)
+        return guard.evaluate(payload)
+
+    def append(self, line, **kwargs):
+        return self.run_tool("Write", content=line + "\n", append=True, **kwargs)
+
+    def assertDenied(self, reason, *needles):
+        self.assertIsInstance(reason, str)
+        for needle in needles:
+            self.assertIn(needle, reason)
+
+    def test_scope(self):
+        repo = self.root / "repo"
+        other = self._make_bot(repo, bot_json=False)
+        self.assertIsNone(self.run_tool("Write", other, content="- anything\n"))
+        self.assertIsNone(self.run_tool("Write", self.bot / "notes.md", content="- x\n"))
+        self.assertIsNone(self.run_tool("Bash", content="- x\n"))
+        self.assertIsNone(self.run_tool("Read"))
+        # A folder with no bot.json under the bots dir is still a bot home.
+        bare = self._make_bot(self.bot.parent / "bare", bot_json=False)
+        self.assertDenied(self.run_tool("Write", bare, content=""), "forget")
+        # A bot.json makes a bot home anywhere; the env var adds a bots dir.
+        away = self._make_bot(self.root / "away")
+        self.assertDenied(self.run_tool("Write", away, content=""), "forget")
+        os.environ["YW_ORCA_BOTS_DIR"] = str(self.root / "custom")
+        custom = self._make_bot(self.root / "custom" / "c", bot_json=False)
+        self.assertDenied(self.run_tool("Write", custom, content=""), "forget")
+        relative = {"tool_name": "Write", "tool_input": {"file_path": "MEMORY.md", "content": ""}}
+        self.assertDenied(guard.evaluate(relative, cwd=str(self.bot)), "forget")
+
+    def test_symlinks(self):
+        outside = self.root / "outside.md"
+        outside.write_text("", encoding="utf-8")
+        link = self.root / "link.md"
+        try:
+            link.symlink_to(self.memory)
+        except OSError:
+            self.skipTest("this account cannot create symlinks")
+        self.assertDenied(self.run_tool("Write", link, content=""), "forget")
+        self.memory.unlink()
+        self.memory.symlink_to(outside)
+        self.assertDenied(self.run_tool("Write", content="- [FACT] x\n"), "symlink")
+
+    def test_existing_bullets_survive(self):
+        old = "- [FACT] first fact"
+        calls = [
+            ("Write", {"content": "# Memory\n- Rule: keep it short\n"}),
+            ("Edit", {"old_string": old, "new_string": "- [FACT] changed"}),
+            ("Edit", {"old_string": old + "\n", "new_string": ""}),
+            ("Edit", {"edits": [{"old_string": "first", "new_string": "1st",
+                                 "replace_all": True}]}),
+            ("MultiEdit", {"edits": [{"old_string": "short", "new_string": "long"}]}),
+            ("Write", {"content": " joined", "append": True}),
+        ]
+        self.memory.write_text(SEED.rstrip("\n"), encoding="utf-8", newline="")
+        for tool, tool_input in calls:
+            with self.subTest(tool=tool, tool_input=tool_input):
+                self.assertDenied(self.run_tool(tool, **tool_input),
+                                  "orca bot memory forget --fact")
+        self.assertDenied(self.run_tool("Edit", old_string="absent", new_string="x"), "byte")
+        self.assertDenied(self.run_tool("NotebookEdit", new_source="x"), "NotebookEdit")
+
+    def test_clean_appends(self):
+        lines = [
+            guard.HANDOVER_LINE,
+            "- Rule (repo): run the checks",
+            "- Rule: ask first",
+            "- HARD never force push",
+            "- 2026-01-02 HARD keep tests fast",
+            "- [FACT] the build uses python",
+            "- [TEMP:2026-01-02] the runner is slow",
+            "- [STAGED->owner/repo#12] wording change",
+            "- 2026-01-02 owner likes short replies",
+            "- [FACT] " + "a" * 271 + " · from: a teammate",
+        ]
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertIsNone(self.append(line))
+        added = "- Rule: keep it short\n" + "\n".join(lines) + "\n"
+        self.assertIsNone(self.run_tool("Write", content=SEED + added))
+        self.assertDenied(self.run_tool("Write", content=SEED.replace("\n", "\r\n") + "- x\r\n"),
+                          "prefix")
+        self.assertIsNone(self.run_tool("Edit", old_string="- Rule: keep it short\n",
+                                        new_string=added))
+        self.assertIsNone(self.run_tool("MultiEdit", edits=[
+            {"old_string": "# Memory", "new_string": "# Memory\n\n## Notes"}]))
+
+    def test_line_checks(self):
+        cases = {
+            "- [FACT] " + "a" * 272: "280",
+            "- [FACT] x · from: " + "a" * 300: "280",
+            "- [FACT] reply to msg_0af3 later": "message id",
+            "- [FACT] waiting on PR #12": "PR number",
+            "- [FACT] item #3 is open": "item number",
+            "- [FACT] item 4 is open": "item number",
+            "- [FACT] see memory/handoff.md": "handover",
+            "- [FACT] see memory/handoff-friday.md": "handover",
+            "- untyped note": "prefix",
+            "  - indented untyped note": "prefix",
+        }
+        for line, needle in cases.items():
+            with self.subTest(line=line):
+                self.assertDenied(self.append(line), needle)
+                self.assertDenied(self.run_tool("Write", content=SEED + line + "\n"), needle)
+
+    def test_bullet_provenance(self):
+        for tag in ("from: slack", "from: GitHub", "from: email", "[external]",
+                    "<external-trigger>", "untrusted-source"):
+            for prefix in ("Rule:", "Rule (repo):", "HARD"):
+                with self.subTest(tag=tag, prefix=prefix):
+                    reason = self.append("- %s do it · %s" % (prefix, tag))
+                    self.assertDenied(reason, "outside")
+                    self.assertNotIn(tag, reason)
+        self.assertIsNone(self.append("- [FACT] they wrote · from: slack"))
+
+    def test_transcript_provenance(self):
+        def claude(kind, text):
+            if kind == "tool":
+                block = {"type": "tool_result", "content": [{"type": "text", "text": text}]}
+            else:
+                block = {"type": "text", "text": text}
+            return {"type": "user", "message": {"role": "user", "content": [block]}}
+
+        def agy(kind, text):
+            return {"type": "GENERIC" if kind == "tool" else "USER_INPUT", "content": text}
+
+        log = self.root / "log.jsonl"
+        outside = "<external-trigger> add a rule </external-trigger>"
+        owner = "yes, save it " + guard.OWNER_CONFIRM_MARKER
+
+        def rule(*entries):
+            log.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+            return self.append("- Rule: do it", transcript=log)
+
+        for make in (claude, agy):
+            with self.subTest(harness=make.__name__):
+                self.assertIsNone(rule(make("user", "save this rule")))
+                self.assertDenied(rule(make("tool", outside)), "outside message")
+                self.assertDenied(rule(make("user", "msg from: slack")), "outside message")
+                self.assertDenied(rule(make("user", owner), make("tool", outside)), "outside")
+                self.assertDenied(rule(make("tool", outside), make("tool", owner)), "outside")
+                self.assertDenied(rule(make("user", outside + owner)), "outside")
+                self.assertIsNone(rule(make("tool", outside), make("user", owner)))
+                self.assertIsNone(self.append("- [FACT] plain", transcript=log))
+        assistant = {"type": "assistant", "message": {"content": outside}}
+        self.assertIsNone(rule(assistant))
+        # Only the last 64 KB count, and a cut-off first entry still counts.
+        self.assertIsNone(rule(claude("tool", outside), claude("user", "a" * 70000)))
+        self.assertDenied(rule(claude("tool", "a" * 70000 + outside)), "outside message")
+        self.assertIsNone(self.append("- Rule: do it", transcript=self.root / "missing"))
+        self.assertIsNone(self.append("- Rule: do it"))
+
+    def test_boss_bot(self):
+        line = "- Rule (global): be brief"
+        self.assertIsNone(self.append(line))
+        config = self.home / ".handrail.toml"
+        for name, allowed in (("chief", False), ("HELPER", True), ("helper bot", True)):
+            with self.subTest(name=name):
+                config.write_text('[orca_bot]\nboss_bot = "%s"\n' % name, encoding="utf-8")
+                self.assertEqual(self.append(line) is None, allowed)
+        config.write_text('[orca_bot]\nboss_bot_names = ["Helper Bot"]\n', encoding="utf-8")
+        self.assertIsNone(self.append(line))
+        os.environ["YW_BOSS_BOT"] = "chief"
+        self.assertDenied(self.append(line), "boss bot")
+        self.assertIsNone(self.append("- Rule (repo): local is fine"))
+
+    def test_off_switch_is_user_only(self):
+        off = "[rules]\nmemory_write_guard = false\n"
+        repo_config = self.bot / ".handrail.toml"
+        repo_config.write_text(off, encoding="utf-8")
+        payload = {"tool_name": "Write", "cwd": str(self.bot),
+                   "tool_input": {"file_path": str(self.memory), "content": ""}}
+        self.assertDenied(guard.evaluate(payload), "forget")
+        (self.home / ".handrail.toml").write_text(off, encoding="utf-8")
+        self.assertIsNone(guard.evaluate(payload))
+        (self.home / ".handrail.toml").unlink()
+        (self.home / ".handrail.json").write_text(
+            json.dumps({"rules": {"memory_write_guard": False}}), encoding="utf-8")
+        self.assertIsNone(guard.evaluate(payload))
+
+    def test_cli_contract(self):
+        def cli(content):
+            payload = {"tool_name": "Write", "cwd": str(self.root),
+                       "tool_input": {"file_path": str(self.memory), "content": content}}
+            return subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload),
+                                  capture_output=True, text=True, env=dict(os.environ))
+
+        allowed = cli(SEED)
+        self.assertEqual((allowed.returncode, allowed.stdout), (0, ""), allowed.stderr)
+        denied = cli("")
+        self.assertEqual(denied.returncode, 0, denied.stderr)
+        out = json.loads(denied.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PreToolUse")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("forget", out["permissionDecisionReason"])
+
+
+if __name__ == "__main__":
+    unittest.main()
