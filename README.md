@@ -166,7 +166,7 @@ Each hook exists because a rule broke and prose was not enough. The 22 hooks wir
 | **plugin-lag.py** | SessionStart (`startup`, `clear`) | Prints one line with the update command when the installed plugin is older than its marketplace. Silent when current. |
 | **agy-repo-bridge.py** | SessionStart (`startup`, `clear`) | Injects repo `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, and unmirrored `.agents/skills/` into Claude Code when `CLAUDE.md` does not already mirror them, and warns on global `cc`/`agy` drift. |
 
-Two companion guard scripts sit alongside them in `hooks/` for non-plugin callers: `no-email-send.py` (invoked by `agy/hook.py` to block outbound email sends while allowing drafts) and `no-close-needs-owner.py` (invoked by `.github/actions/guards/` to block PR auto-closing keywords targeting `needs-owner` or `wayfinder:grilling` issues).
+Two companion guard scripts sit alongside them in `hooks/` for non-plugin callers: `no-email-send.py` (invoked by `agy/hook.py` to block outbound email sends while allowing drafts) and `no-close-needs-owner.py` (invoked by `.github/actions/guards/` to block PR auto-closing keywords targeting `needs-owner`, `wayfinder:grilling` or `needs-plan-review` issues).
 
 Wire these hooks in one place only. Wiring a hook here and in `~/.claude/settings.json` fires it twice.
 
@@ -204,7 +204,7 @@ bash orca/loop/selftest.sh
 python3 agy/sync.py --check --scope all
 ```
 
-The first three checks run in GitHub Actions (`.github/workflows/ci.yml`) on every pull request and push to `main`, alongside `.github/actions/guards/`. `claude-md-guard.py` is deliberately partial so it blocks a turn only on high-confidence matches; its known misses and false positives are documented in `hooks/tests/claude-md-guard-selftest.py`.
+The first three checks run in GitHub Actions (`.github/workflows/ci.yml`) on every pull request and push to `main`, and `.github/workflows/guards.yml` runs `.github/actions/guards/` on every pull request and review. `claude-md-guard.py` is deliberately partial so it blocks a turn only on high-confidence matches; its known misses and false positives are documented in `hooks/tests/claude-md-guard-selftest.py`.
 
 ### CI gate
 
