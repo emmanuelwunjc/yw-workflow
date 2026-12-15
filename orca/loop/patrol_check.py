@@ -17,7 +17,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import patrol_gh, patrol_quota  # noqa: E402
+import patrol_gh, patrol_needs_you, patrol_quota  # noqa: E402
 
 DEFAULT_HOLD_LABELS = {"on-hold", "deferred", "needs-owner", "needs-plan-review", "blocked"}
 REVIEW_PR_RE = re.compile(r"\b(?:review(?: of)?|fix round of) pr #?(\d+)\b", re.I)
@@ -216,11 +216,17 @@ def item_has_hold_marker(item, skip_labels):
 
 
 def run_core_bot(args, items, idx, now_ts):
-    """Evaluate Core Bot Kit checks (--no-github): DEAD_WORKER, STALE_WAIT, IDLE_QUEUE."""
+    """Evaluate Core Bot Kit checks (--no-github): DEAD_WORKER, STALE_WAIT, STALE_NEEDS_YOU, IDLE_QUEUE."""
     findings, excluded, planned = [], set(args.exclude_pr), []
     for it in items:
         st, num = (it.get("status") or "").lower(), it.get("number")
-        if st in ("done", "canceled", "needs_you") or is_snoozed(it, now_ts):
+        if st in ("done", "canceled") or is_snoozed(it, now_ts):
+            continue
+        if st == "needs_you":
+            stale = patrol_needs_you.check_stale_needs_you(
+                it, idx, "", "", excluded_prs=excluded, now_ts=now_ts,
+                item_has_working_agent_fn=item_has_working_agent, item_targets_fn=item_targets)
+            findings += [stale] if stale else []
             continue
         if st == "in_progress" and not item_has_working_agent(it, idx):
             findings.append(f"DEAD_WORKER item #{num}: {it.get('title') or 'untitled'} (zero working agents)")
@@ -283,6 +289,7 @@ def main(argv):
         timeout_secs = int(os.environ.get("PATROL_CALL_SECS") or os.environ.get("LOOP_CALL_SECS") or "20")
         worktrees = read_worktrees(timeout_secs)
         idx, items = index_worktrees(worktrees), read_bot_items(resolve_bot_name(args.bot), timeout_secs)
+        idx["ps_only"] = index_worktrees(worktrees)  # claim() below adds stopped workers to idx
         findings = patrol_quota.claim(patrol_quota.scan(worktrees, timeout_secs), items, idx)
         findings += run_core_bot(args, items, idx, now_ts) if args.no_github else patrol_gh.run_dev_loop(
             args, items, idx, now_ts, timeout_secs, globals())
