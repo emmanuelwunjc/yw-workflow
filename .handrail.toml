@@ -23,7 +23,6 @@ legacy_exempt = [
   "hooks/tests/yw-models-selftest.py",
   "orca/loop/tests/test-patrol-quota.sh",
   "orca/loop/tests/test-quota-watchdog.sh",
-  "orca/loop/tests/test-start.sh",
   "orca/loop/tests/test-status.sh",
   "skills/goal-tracker/test_tracker_p3.py",
   "skills/goal-tracker/test_tracker_sync.py",
