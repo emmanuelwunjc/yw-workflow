@@ -8,6 +8,9 @@
          directly. A .sh file with no exec bit runs through bash.
 --extra  one more command, split like a shell line. No shell runs it.
 
+Order: --extra commands first, in the order given. Then --glob files, largest
+first (ties by name), so the slow tests start early and no core sits idle.
+
 Output is held back per command. A failed command prints all of it. The run
 ends with the 5 slowest commands. Exit 1 when a command fails, when a --glob
 matches no file, or when there is nothing to run.
@@ -31,6 +34,22 @@ def script_command(path):
     return [path if os.path.dirname(path) else os.path.join(".", path)]
 
 
+def order_paths(paths):
+    return sorted(paths, key=lambda p: (-os.path.getsize(p), p))
+
+
+def build_tasks(patterns, extras):
+    """Return (tasks, patterns that match no file). --extra first, then --glob."""
+    tasks = [(c, shlex.split(c)) for c in extras]
+    missing = []
+    for pattern in patterns:
+        paths = [p for p in glob.glob(pattern) if os.path.isfile(p)]
+        if not paths:
+            missing.append(pattern)
+        tasks += [(p, script_command(p)) for p in order_paths(paths)]
+    return tasks, missing
+
+
 def run(task):
     name, command = task
     start = time.monotonic()
@@ -50,14 +69,9 @@ def main():
     parser.add_argument("--extra", action="append", default=[])
     args = parser.parse_args()
 
-    tasks, failed = [], []
-    for pattern in args.glob:
-        paths = sorted(p for p in glob.glob(pattern) if os.path.isfile(p))
-        if not paths:
-            print("FAIL no file matches %s" % pattern)
-            failed.append(pattern)
-        tasks += [(p, script_command(p)) for p in paths]
-    tasks += [(c, shlex.split(c)) for c in args.extra]
+    tasks, failed = build_tasks(args.glob, args.extra)
+    for pattern in failed:
+        print("FAIL no file matches %s" % pattern)
     if not tasks:
         print("FAIL nothing to run")
         return 1
