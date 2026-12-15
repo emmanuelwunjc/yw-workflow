@@ -34,9 +34,10 @@ case "$1 $2" in
     esac ;;
   "pr checks") checks || { echo "no checks reported" >&2; exit 1; }
     # For the detach case: stdin the merge reads, and a caffeinate in the merge's process group.
-    read -t 1 x && echo "stdin: $x" >> "$T/log"
+    [ "${FAKE_CHECK_STDIN:-0}" = 1 ] && read -t 1 x && echo "stdin: $x" >> "$T/log"
     command -v caffeinate >/dev/null && pgrep -g "$(ps -o pgid= -p $$ | tr -d ' ')" caffeinate >/dev/null &&
       echo "caffeinate in the merge group" >> "$T/log"
+    touch "$T/checks-ran"
     sleep "${FAKE_CHECKS_SECS:-0}"
     [ "${FAKE_CI_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
   "pr merge") # FAKE_STALE=<n>: the first n merges fail as out of date. FAKE_MERGE_ERR: every merge fails so.
@@ -177,16 +178,18 @@ grep -q "item comment failed" "$T/logs/merge-622.log" || { echo "FAIL background
 # whole group gets KILL, as when a chat turn ends. The merge must still write its FINAL: line.
 # The same case checks that --bg returns before the CI wait ends, that the merge reads no stdin of
 # its starter, and that caffeinate (where it exists) runs with the merge, not only with the starter.
-rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/logs/merge-622.log" "$T/returned"
+rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/logs/merge-622.log" "$T/returned" "$T/checks-ran"
 PATH="$T/bin:$PATH" T="$T" MERGE_LOG_DIR="$T/logs" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 \
-  FAKE_CHECKS_SECS=3 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+  FAKE_CHECK_STDIN=1 FAKE_CHECKS_SECS=2 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
   perl -e 'setpgrp(0, 0); exec @ARGV' \
   bash -c 'echo leaked | bash "$1" --bg 622 1 > /dev/null; touch "$T/returned"; sleep 60' _ "$HERE/merge.sh" &
 starter=$!
 for i in $(seq 1 100); do grep -q "pr checks" "$T/log" 2>/dev/null && break; sleep 0.1; done
 grep -q "pr checks" "$T/log" 2>/dev/null || { echo "FAIL detach case: the merge never reached its CI wait"; fail=1; }
-sleep 1  # the fake gh is in its 3 s CI wait: --bg must have returned, and stdin and caffeinate are logged
-[ -e "$T/returned" ] || { echo "FAIL merge.sh --bg did not return before the CI wait ended"; fail=1; }
+# The fake gh touches checks-ran once it has logged stdin and caffeinate, then waits 2 s in its CI wait.
+for i in $(seq 1 100); do [ -e "$T/checks-ran" ] && [ -e "$T/returned" ] && break; sleep 0.05; done
+[ -e "$T/checks-ran" ] || { echo "FAIL detach case: the fake gh never finished its stdin and caffeinate checks"; fail=1; }
+[ -e "$T/returned" ] && [ ! -e "$T/merged" ] || { echo "FAIL merge.sh --bg did not return before the CI wait ended"; fail=1; }
 kill -KILL -- -"$starter" 2>/dev/null; wait "$starter" 2>/dev/null
 grep -q "^stdin:" "$T/log" && { echo "FAIL the background merge read its starter's stdin"; fail=1; }
 if command -v caffeinate >/dev/null && ! grep -q "caffeinate in the merge group" "$T/log"; then
