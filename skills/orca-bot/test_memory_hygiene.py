@@ -8,6 +8,7 @@ Run:
 from argparse import Namespace
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -29,6 +30,7 @@ from memory_hygiene_testkit import (  # noqa: E402
     read_stub_calls,
     run_apply_with_payload,
     run_cli,
+    run_cli_inproc,
     setup_dry_run_bots,
     snapshot,
     write_dated_file,
@@ -49,8 +51,19 @@ class MemoryHygieneTests(unittest.TestCase):
                 ["--bot-home", str(bots / "alpha-bot"), "--all-bots"],
             ]
             for argv in bad_cases:
-                res = run_cli(argv)
+                res = run_cli_inproc(argv)
                 self.assertNotEqual(res.returncode, 0, argv)
+
+    def test_inproc_helper_restores_process_state(self):
+        with tempfile.TemporaryDirectory() as d:
+            before = (dict(os.environ), os.getcwd(), subprocess.run)
+            res = run_cli_inproc(
+                ["--no-such-flag"], env_extra={"ORCA_STUB_LOG": d}, cwd=d,
+                forget_runner=lambda cmd, **kwargs: None,
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("--no-such-flag", res.stderr)
+            self.assertEqual((dict(os.environ), os.getcwd(), subprocess.run), before)
 
     def test_dry_run_thresholds_pointers_and_json_no_mutation(self):
         with tempfile.TemporaryDirectory() as d:
@@ -178,7 +191,7 @@ class MemoryHygieneTests(unittest.TestCase):
             write_dated_file(home / "memory" / "handoff-1.md", "# old\n", 1700000000)
             before = snapshot(bots)
             for argv in empty_flag_cases(bots, stub):
-                res = run_cli(argv, cwd=str(bots))
+                res = run_cli_inproc(argv, cwd=str(bots))
                 self.assertNotEqual(res.returncode, 0, argv)
                 self.assertFalse(json.loads(res.stdout)["ok"], argv)
                 self.assertEqual(snapshot(bots), before, argv)
@@ -192,14 +205,17 @@ class MemoryHygieneTests(unittest.TestCase):
                     resolve_targets(ns)
 
     def test_forget_payload_validation_rejects_zero_match_and_keeps_valid_shapes(self):
-        for payload in FAIL_FORGET_PAYLOADS:
-            res, out, calls, handoff_exists = run_apply_with_payload(payload)
+        # The first payload of each table also runs through real subprocesses.
+        fail_cases = [(FAIL_FORGET_PAYLOADS[0], True)] + [(p, False) for p in FAIL_FORGET_PAYLOADS]
+        ok_cases = [(OK_FORGET_PAYLOADS[0], True)] + [(p, False) for p in OK_FORGET_PAYLOADS]
+        for payload, real in fail_cases:
+            res, out, calls, handoff_exists = run_apply_with_payload(payload, real)
             self.assertNotEqual(res.returncode, 0, payload)
             self.assertFalse(out["ok"], payload)
             self.assertEqual(len(calls), 1, payload)
             self.assertTrue(handoff_exists, payload)
-        for payload in OK_FORGET_PAYLOADS:
-            res, out, calls, handoff_exists = run_apply_with_payload(payload)
+        for payload, real in ok_cases:
+            res, out, calls, handoff_exists = run_apply_with_payload(payload, real)
             self.assertEqual(res.returncode, 0, (payload, res.stderr))
             self.assertTrue(out["ok"], payload)
             self.assertEqual(len(calls), 2, payload)
@@ -216,11 +232,11 @@ class MemoryHygieneTests(unittest.TestCase):
                 stub, log = make_stub_orca(tmp)
                 prepare_symlink_case(label, bots, outside)
 
-                dry = run_cli(["--bot", "bad-bot", "--bots-root", str(bots), "--json"])
+                dry = run_cli_inproc(["--bot", "bad-bot", "--bots-root", str(bots), "--json"])
                 self.assertNotEqual(dry.returncode, 0, label)
                 self.assertIn("symlink", dry.stderr.lower(), label)
 
-                app = run_cli(
+                app = run_cli_inproc(
                     ["--apply", "--bot", "bad-bot", "--bots-root", str(bots),
                      "--orca-cmd", str(stub), "--json"],
                     env_extra={"ORCA_STUB_LOG": str(log)},
@@ -241,7 +257,7 @@ class MemoryHygieneTests(unittest.TestCase):
             write_dated_file(old2, "newest\n", 1700000200)
             write_dated_file(existing_arch, "keep-archive\n", 1700000050)
 
-            res = run_cli(
+            res = run_cli_inproc(
                 ["--apply", "--bot", "alpha-bot", "--bots-root", str(bots),
                  "--orca-cmd", str(stub), "--promote-latest", "--json"],
                 env_extra={"ORCA_STUB_LOG": str(log)},
@@ -264,7 +280,7 @@ class MemoryHygieneTests(unittest.TestCase):
 
             # Second run with existing memory/HANDOFF.md never overwrites it.
             write_dated_file(home / "memory" / "handoff-2026-12-03.md", "later\n", 1700000300)
-            res2 = run_cli(
+            res2 = run_cli_inproc(
                 ["--apply", "--bot", "alpha-bot", "--bots-root", str(bots),
                  "--orca-cmd", str(stub), "--promote-latest", "--json"],
                 env_extra={"ORCA_STUB_LOG": str(log)},
@@ -280,13 +296,13 @@ class MemoryHygieneTests(unittest.TestCase):
             stub, log = make_stub_orca(tmp)
             a = make_bot(bots, "alpha-bot", memory_lines=["- 2026-12-01 Handover: memory/handoff-a.md"])
             make_bot(bots, "beta-bot", memory_lines=["- 2026-12-02 Handover: memory/handoff-b.md"])
-            dry_text = run_cli(["--bot-home", str(a)])
+            dry_text = run_cli_inproc(["--bot-home", str(a)])
             self.assertEqual(dry_text.returncode, 0, dry_text.stderr)
             self.assertIn("Mode: dry-run", dry_text.stdout)
             self.assertIn("Handover: memory/handoff-a.md", dry_text.stdout)
-            bad = run_cli(["--apply", "--bot-home", str(a), "--bot", "wrong-bot", "--orca-cmd", str(stub)])
+            bad = run_cli_inproc(["--apply", "--bot-home", str(a), "--bot", "wrong-bot", "--orca-cmd", str(stub)])
             self.assertNotEqual(bad.returncode, 0)
-            all_res = run_cli(
+            all_res = run_cli_inproc(
                 ["--apply", "--all-bots", "--bots-root", str(bots), "--orca-cmd", str(stub)],
                 env_extra={"ORCA_STUB_LOG": str(log)},
             )
