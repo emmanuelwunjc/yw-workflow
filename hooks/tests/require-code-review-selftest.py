@@ -3,19 +3,19 @@
 
 What counts as a verdict is tools/review_verdict.py's job, and the strict
 selftest next to this one pins it. This file pins WHICH repo the hook asks
-about. On 2026-09-17 a session
-started in one repo ran `cd <a second repo> && gh pr merge 24`, and the hook
-looked up PR 24 of the session's repo. It blocked a reviewed PR. The mirror is
-worse: it would pass an unreviewed PR whenever the session repo's PR with the
-same number happens to be reviewed. Those cases run the real hook as a
-subprocess against a fake `gh` on PATH, which answers per repo and logs which
-repo each call resolved to, so a test can assert the question as well as the
-answer.
+about. On 2026-09-17 a session started in one repo ran `cd <a second repo> &&
+gh pr merge 24`, and the hook looked up PR 24 of the session's repo. It blocked
+a reviewed PR. The mirror is worse: it would pass an unreviewed PR whenever the
+session repo's PR with the same number happens to be reviewed. A fake `gh`
+answers per repo and logs which repo each call resolved to, so a test can
+assert the question as well as the answer. The table cases call the hook's
+main() in this process, through require_review_testkit.py, to save Python
+start-ups. The smoke checks after them run the real hook, fake `gh` and verdict
+script as subprocesses.
 
 Run: ./hooks/tests/require-code-review-selftest.py
 """
 
-import importlib.util
 import json
 import os
 import pathlib
@@ -24,6 +24,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from require_review_testkit import in_process, load
 
 HOOK = pathlib.Path(__file__).resolve().parent.parent / "require-code-review.py"
 
@@ -348,31 +350,32 @@ def run_target_cases(failures: list) -> int:
     tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="rcr-selftest-")))
     dirs = {"S": tmp / "sess", "O": tmp / "other", "SP": tmp / "with space",
             "H": tmp / "home" / "homerepo"}
-    for d in dirs.values():
+    for d in [*dirs.values(), tmp / "bin"]:
         d.mkdir(parents=True)
-    (tmp / "bin").mkdir()
     fake = tmp / "bin" / "gh"
     fake.write_text(FAKE_GH)
     fake.chmod(0o755)
-    log = tmp / "gh.log"
-    fixtures = tmp / "fixtures.json"
+    log, fixtures = tmp / "gh.log", tmp / "fixtures.json"
     fixtures.write_text(json.dumps({"repos": REPOS, "cwds": {
         str(dirs["S"]): "sess/repo", str(dirs["O"]): "other/repo",
         str(dirs["SP"]): "space/repo", str(dirs["H"]): "home/repo"}}))
     env = dict(os.environ, PATH=str(tmp / "bin") + os.pathsep + os.environ["PATH"],
                HOME=str(tmp / "home"), USERPROFILE=str(tmp / "home"), FAKE_GH_FIXTURES=str(fixtures),
                FAKE_GH_LOG=str(log))
-    env.pop("GH_REPO", None)
-    env.pop("GH_HOST", None)
-    env.pop("SKIP_REVIEW_GATE", None)
+    for name in ("GH_REPO", "GH_HOST", "SKIP_REVIEW_GATE"):
+        env.pop(name, None)
+    hook_here = in_process(HOOK, FAKE_GH)
 
-    def run(command, cwd, event_cwd):
+    def run(command, cwd, event_cwd=None, child=True):
         log.write_text("")
         event = {"tool_name": "Bash", "tool_input": {"command": command}}
         if event_cwd:
             event["cwd"] = str(event_cwd)
-        out = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event),
-                             capture_output=True, text=True, env=env, cwd=cwd)
+        if child:
+            out = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event),
+                                 capture_output=True, text=True, env=env, cwd=cwd)
+        else:
+            out = hook_here(json.dumps(event), cwd, env)
         # consecutive duplicates collapse: one PR is asked about up to five times
         asked = []
         for line in log.read_text().split():
@@ -387,12 +390,18 @@ def run_target_cases(failures: list) -> int:
 
     paths = {k: v.as_posix() for k, v in dirs.items()}
     for command, want_exit, want_asked, label in TARGET_CASES:
-        out, asked = run(command.format(**paths), dirs["S"], None)
+        out, asked = run(command.format(**paths), dirs["S"], child=False)
         judge(label, out, asked, want_exit, want_asked)
         # Blocked without asking gh anything means the target was unreadable,
         # and that message has to say what to type instead.
         if want_exit == BLOCK and not want_asked and "-R owner/repo" not in out.stderr:
             failures.append(f"  {label}: the block message does not ask for -R owner/repo")
+
+    # Real CLI smoke checks: these two and every run() below start the hook, the
+    # fake gh and the verdict script as real processes.
+    for number, want_exit in (("24", ALLOW), ("25", BLOCK)):
+        out, asked = run(f"cd {paths['O']} && gh pr merge {number}", dirs["S"])
+        judge(f"subprocess: cd && merge {number}", out, asked, want_exit, [f"other/repo#{number}"])
 
     # The event's cwd is where the Bash tool's shell is now, and an earlier
     # call may have cd'd it away from the folder the hook process starts in.
@@ -408,17 +417,15 @@ def run_target_cases(failures: list) -> int:
     # are ever looked up. So it takes a reviewed PR, which is allowed and
     # therefore checked every time, and the raw call count. Three targets cost
     # fifteen calls, one costs five (repo, checks, files, reviews, PR).
-    out, asked = run("echo 'gh pr merge 25' 'gh pr merge 25' 'gh pr merge 25'",
-                     dirs["S"], None)
+    out, asked = run("echo 'gh pr merge 25' 'gh pr merge 25' 'gh pr merge 25'", dirs["S"])
     calls = len(log.read_text().split())
     judge("three mentions of one PR", out, asked, ALLOW, ["sess/repo#25"])
     if calls > 5:
-        failures.append("  three mentions of one PR cost %d gh calls, wanted 5"
-                        % calls)
+        failures.append("  three mentions of one PR cost %d gh calls, wanted 5" % calls)
 
     # An honored override says so on stderr. An override nobody sees is an
     # override nobody reconsiders.
-    out, asked = run("SKIP_REVIEW_GATE=1 gh pr merge 24", dirs["S"], None)
+    out, asked = run("SKIP_REVIEW_GATE=1 gh pr merge 24", dirs["S"])
     judge("an honored override allows the merge", out, asked, ALLOW, [])
     if "review gate skipped" not in out.stderr:
         failures.append("  the honored override is not announced on stderr")
@@ -426,27 +433,20 @@ def run_target_cases(failures: list) -> int:
     # Gate 1 blocks a whole Bash call before any watch command in it can run,
     # so the message tells the caller to watch in one call and merge in the
     # next (#276).
-    out, asked = run(f"cd {dirs['O'].as_posix()} && gh pr checks 26 --watch && gh pr merge 26",
-                     dirs["S"], None)
+    out, asked = run(f"cd {paths['O']} && gh pr checks 26 --watch && gh pr merge 26", dirs["S"])
     judge("chaining watch and merge still blocks on pending check",
           out, asked, BLOCK, ["other/repo#26"])
-    want_watch_msg = (
-        "Run `gh pr checks 26 --watch` in its own Bash call, "
-        "then run the merge in the next call."
-    )
+    want_watch_msg = ("Run `gh pr checks 26 --watch` in its own Bash call, "
+                      "then run the merge in the next call.")
     if want_watch_msg not in out.stderr:
-        failures.append(
-            "  pending-check block message does not tell caller to watch in "
-            "its own Bash call and merge in the next call"
-        )
+        failures.append("  pending-check block message does not tell caller to watch in "
+                        "its own Bash call and merge in the next call")
     shutil.rmtree(tmp, ignore_errors=True)
-    return len(TARGET_CASES) + 4
+    return len(TARGET_CASES) + 6
 
 
 def main() -> int:
-    spec = importlib.util.spec_from_file_location("gate", HOOK)
-    gate = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gate)
+    gate = load("gate", HOOK)
 
     failures = []
 
