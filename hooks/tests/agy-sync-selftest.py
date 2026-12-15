@@ -7,8 +7,11 @@ zero live network/Orca calls. Covers idempotency, bidirectional fast-forward,
 secret redaction, repo bridging, dynamic .claude/settings.json dispatch, bots,
 agents, and repos scopes.
 """
+import contextlib
+import io
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -18,13 +21,40 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SYNC_PY = ROOT / "agy" / "sync.py"
 BRIDGE_PY = ROOT / "hooks" / "agy-repo-bridge.py"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "agy"))
+import sync  # noqa: E402
 
 
-def run_sync(args, env, check_code=None):
-    done = subprocess.run(
-        [sys.executable, str(SYNC_PY)] + list(args),
-        capture_output=True, text=True, env=env,
-    )
+@contextlib.contextmanager
+def in_process(env):
+    """Run agy code here under `env`, then put the process back as it was."""
+    environ, cwd, path, modules = dict(os.environ), os.getcwd(), list(sys.path), set(sys.modules)
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        os.environ.clear()
+        os.environ.update(env)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            yield out, err
+    finally:
+        os.environ.clear()
+        os.environ.update(environ)
+        os.chdir(cwd)
+        sys.path[:] = path
+        # Drop repo modules imported by this call, so the next call imports them fresh.
+        for name in set(sys.modules) - modules:
+            if str(getattr(sys.modules[name], "__file__", None)).startswith(str(ROOT)):
+                del sys.modules[name]
+
+
+def run_sync(args, env, check_code=None, cli=False):
+    """Call sync.run() in this process; cli=True starts the real command line."""
+    if cli:
+        done = subprocess.run([sys.executable, str(SYNC_PY), *args], capture_output=True, text=True, env=env)
+    else:
+        with in_process(env) as (out, err):
+            code = sync.run(list(args))
+        done = subprocess.CompletedProcess(args, code, out.getvalue(), err.getvalue())
     if check_code is not None and done.returncode != check_code:
         raise AssertionError(
             f"sync {args} exited {done.returncode}, expected {check_code}\n"
@@ -106,11 +136,12 @@ def main():
         # Pre-existing agy settings.json with billing key and custom permission.
         settings_json = home / ".gemini" / "antigravity-cli" / "settings.json"
         settings_json.parent.mkdir(parents=True)
-        settings_json.write_text(json.dumps({
+        settings_orig = json.dumps({
             "useG1Credits": True,
             "colorScheme": "dark",
             "permissions": {"ask": ["command(custom-ask)"]},
-        }), encoding="utf-8")
+        })
+        settings_json.write_text(settings_orig, encoding="utf-8")
 
         # Empty 0-byte mcp_config.json (real-world agy initial state) + ~/.claude.json with non-MCP key + secret MCP.
         agy_mcp = home / ".gemini" / "config" / "mcp_config.json"
@@ -140,15 +171,11 @@ def main():
         # 1. Pre-validation: malformed JSON or missing path aborts (exit 3) with ZERO writes.
         # ------------------------------------------------------------------
         settings_json.write_text("{malformed json", encoding="utf-8")
-        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=3)
+        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=3, cli=True)
         assert not (home / ".gemini" / "config" / "rules").exists(), "malformed JSON must abort before writing rules"
         assert not (home / ".gemini" / "config" / "plugins" / "yw-harness").exists(), "malformed JSON must abort before plugin"
         # Restore valid settings.json.
-        settings_json.write_text(json.dumps({
-            "useG1Credits": True,
-            "colorScheme": "dark",
-            "permissions": {"ask": ["command(custom-ask)"]},
-        }), encoding="utf-8")
+        settings_json.write_text(settings_orig, encoding="utf-8")
 
         bad_conf = json.loads(json.dumps(conf))
         bad_conf["paths"]["english_only"] = str(home / "does-not-exist.py")
@@ -160,10 +187,10 @@ def main():
         # ------------------------------------------------------------------
         # 2. Initial check -> apply -> idempotent re-check & re-apply (mtimes unchanged).
         # ------------------------------------------------------------------
-        r_check1 = run_sync(["--check", "--scope", "global", "--config", str(conf_path), "--json"], env, check_code=1)
+        r_check1 = run_sync(["--check", "--scope", "global", "--config", str(conf_path), "--json"], env, check_code=1, cli=True)
         assert secret_cc not in r_check1.stdout, "secret leaked in --check --json"
 
-        r_apply1 = run_sync(["--apply", "--scope", "global", "--config", str(conf_path), "--json"], env, check_code=0)
+        r_apply1 = run_sync(["--apply", "--scope", "global", "--config", str(conf_path), "--json"], env, check_code=0, cli=True)
         assert secret_cc not in r_apply1.stdout, "secret leaked in --apply --json"
 
         # Orca hooks.json untouched, custom skills & inherits preserved, disabled skill excluded.
@@ -265,7 +292,7 @@ def main():
         assert "<!-- yw-sync:dropped=0 -->" in r01_intact
         rule01.write_text(r01_intact.replace("<!-- yw-sync:dropped=0 -->\n", ""), encoding="utf-8")
         time.sleep(0.02)
-        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=2)
+        run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, check_code=2, cli=True)
         assert cc_main.read_text(encoding="utf-8") == cc_before_anchor
         assert cc_main.stat().st_mtime_ns == cc_mtime_before_anchor
         run_sync(["--apply", "--scope", "global", "--resolve", "prefer-agy", "--config", str(conf_path)], env, check_code=2)
@@ -543,14 +570,19 @@ def main():
         # AGENTS.md that holds only a path (a symlink checked out with
         # core.symlinks=false) warns too. A real copy is silent.
         agents_copy = demo_repo / "AGENTS.md"
+        bridge_messages = runpy.run_path(str(plugin_hook))["_repo_bridge_messages"]
+
+        def bridge_text():
+            with in_process(env):
+                return "\n".join(bridge_messages(str(demo_repo)))
+
         for cid, text, warns in (
             ("ss1-path", "CLAUDE.md", True),
             ("ss1-dir-path", "../shared/rules\n", True),
             ("ss1-copy", (demo_repo / "CLAUDE.md").read_text(encoding="utf-8"), False),
         ):
             agents_copy.write_text(text, encoding="utf-8")
-            out = run_hook(plugin_hook, "session-start", {"conversationId": cid, "cwd": str(demo_repo)}, env)
-            got = "\n".join(s["systemMessage"]["systemMessage"] for s in out["injectSteps"])
+            got = bridge_text()
             assert ("holds only a file path" in got) is warns, (cid, got)
             assert ("WARNING" in got) is warns, (cid, got)
             assert "SENTINEL-CLAUDE-111" not in got, (cid, got)
@@ -560,8 +592,7 @@ def main():
         # first: `cp` onto a link to CLAUDE.md fails.
         for cid, target in (("ss1-link", "CLAUDE.md"), ("ss1-dangling", "gone.md")):
             agents_copy.symlink_to(target)
-            out = run_hook(plugin_hook, "session-start", {"conversationId": cid, "cwd": str(demo_repo)}, env)
-            got = "\n".join(s["systemMessage"]["systemMessage"] for s in out["injectSteps"])
+            got = bridge_text()
             assert "is a symlink" in got and "WARNING" in got, (cid, got)
             assert "rm AGENTS.md && cp CLAUDE.md AGENTS.md" in got, (cid, got)
             agents_copy.unlink()
@@ -842,9 +873,6 @@ def main():
 
         # Regression: raw tools/models.json fallback (top-level roles is a list) must resolve
         # presets[default_preset] and plan_agents must never crash on a list-valued roles field.
-        agy_dir = str(ROOT / "agy")
-        if agy_dir not in sys.path:
-            sys.path.insert(0, agy_dir)
         import sync_scopes
         raw_catalog = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))
         assert isinstance(raw_catalog["roles"], list), "tools/models.json top-level roles must stay covered as a list"
@@ -853,26 +881,15 @@ def main():
         assert isinstance(fallback_preset["roles"].get("bot"), dict)
         # Also exercise plan_agents when _active_preset_summary returns a raw catalog dict directly.
         orig_summary = sync_scopes._active_preset_summary
-        orig_auto = os.environ.get("ORCA_AUTOMATIONS_JSON")
-        orig_bots = os.environ.get("ORCA_BOTS_JSON")
         try:
             sync_scopes._active_preset_summary = lambda _m: raw_catalog
-            os.environ["ORCA_AUTOMATIONS_JSON"] = env_scoped["ORCA_AUTOMATIONS_JSON"]
-            os.environ["ORCA_BOTS_JSON"] = env_scoped["ORCA_BOTS_JSON"]
-            raw_plan = sync_scopes.plan_agents({}, {}, bots_list=[])
+            with in_process(env_scoped):
+                raw_plan = sync_scopes.plan_agents({}, {}, bots_list=[])
             raw_units = {u["unit"]: u for u in raw_plan["units"]}
             assert raw_units["automations"]["status"] == "drift"
             assert "Daily (antigravity != claude)" in raw_units["automations"]["detail"]
         finally:
             sync_scopes._active_preset_summary = orig_summary
-            if orig_auto is None:
-                os.environ.pop("ORCA_AUTOMATIONS_JSON", None)
-            else:
-                os.environ["ORCA_AUTOMATIONS_JSON"] = orig_auto
-            if orig_bots is None:
-                os.environ.pop("ORCA_BOTS_JSON", None)
-            else:
-                os.environ["ORCA_BOTS_JSON"] = orig_bots
 
         # Repos scope records baseline hashes, flags unbridged skill & broken symlink, and catches divergence.
         run_sync(["--apply", "--scope", "repos", "--config", str(conf_path)], env_scoped, check_code=0)
@@ -1098,15 +1115,16 @@ def main():
             "sys.argv = [sys.argv[1]] + sys.argv[2:]\n"
             "runpy.run_path(sys.argv[0], run_name='__main__')\n"
         )
-        r_notoml_chk = subprocess.run(
-            [
-                sys.executable, "-c", no_toml_script, str(SYNC_PY),
-                "--check", "--profile", "core-bot", "--preset", "agy-week",
-                "--skills", "orca-bot,missing-skill-xyz", "--bot", "demo-named-bot",
-                "--config", str(cb_conf_path),
-            ],
-            capture_output=True, text=True, env=cb_env,
-        )
+        def run_no_tomllib(args):
+            return subprocess.run(
+                [sys.executable, "-c", no_toml_script, str(SYNC_PY), *args, "--config", str(cb_conf_path)],
+                capture_output=True, text=True, env=cb_env,
+            )
+
+        r_notoml_chk = run_no_tomllib([
+            "--check", "--profile", "core-bot", "--preset", "agy-week",
+            "--skills", "orca-bot,missing-skill-xyz", "--bot", "demo-named-bot",
+        ])
         assert r_notoml_chk.returncode == 0, f"no-tomllib check failed: {r_notoml_chk.stdout}\n{r_notoml_chk.stderr}"
 
         # Edit ~/.handrail.toml without a handrail baseline and test --apply without tomllib.
@@ -1115,27 +1133,16 @@ def main():
         cb_state_doc.get("units", {}).pop("global:handrail", None)
         cb_state_file.write_text(json.dumps(cb_state_doc, indent=2) + "\n", encoding="utf-8")
         cb_handrail.write_text("[rules]\nrequire_review = true\n", encoding="utf-8")
-        r_notoml_app = subprocess.run(
-            [
-                sys.executable, "-c", no_toml_script, str(SYNC_PY),
-                "--apply", "--profile", "core-bot", "--preset", "agy-3tier",
-                "--bot", "demo-named-bot",
-                "--config", str(cb_conf_path),
-            ],
-            capture_output=True, text=True, env=cb_env,
-        )
+        r_notoml_app = run_no_tomllib([
+            "--apply", "--profile", "core-bot", "--preset", "agy-3tier",
+            "--bot", "demo-named-bot",
+        ])
         assert r_notoml_app.returncode == 0, f"no-tomllib apply failed: {r_notoml_app.stdout}\n{r_notoml_app.stderr}"
         assert "require_review = false" in cb_handrail.read_text(encoding="utf-8")
 
         # Malformed TOML without tomllib aborts in Phase 1 (exit 3) with zero writes.
         cb_handrail.write_text("[rules\nbroken = \n", encoding="utf-8")
-        r_notoml_bad = subprocess.run(
-            [
-                sys.executable, "-c", no_toml_script, str(SYNC_PY),
-                "--apply", "--profile", "core-bot", "--config", str(cb_conf_path),
-            ],
-            capture_output=True, text=True, env=cb_env,
-        )
+        r_notoml_bad = run_no_tomllib(["--apply", "--profile", "core-bot"])
         assert r_notoml_bad.returncode == 3, f"malformed TOML without tomllib must exit 3, got {r_notoml_bad.returncode}"
 
         # Regression: multi-line arrays, triple-quoted strings, and [[items]] after [rules]
@@ -1165,14 +1172,7 @@ def main():
         cb_state_doc.get("units", {}).pop("global:handrail", None)
         cb_state_file.write_text(json.dumps(cb_state_doc, indent=2) + "\n", encoding="utf-8")
         cb_handrail.write_text(complex_toml, encoding="utf-8")
-        r_complex = subprocess.run(
-            [
-                sys.executable, "-c", no_toml_script, str(SYNC_PY),
-                "--apply", "--profile", "core-bot", "--bot", "demo-named-bot",
-                "--config", str(cb_conf_path),
-            ],
-            capture_output=True, text=True, env=cb_env,
-        )
+        r_complex = run_no_tomllib(["--apply", "--profile", "core-bot", "--bot", "demo-named-bot"])
         assert r_complex.returncode == 0, f"complex TOML apply failed: {r_complex.stdout}\n{r_complex.stderr}"
         merged_complex = cb_handrail.read_text(encoding="utf-8")
         rules_part, items_part = merged_complex.split("[[items]]", 1)
