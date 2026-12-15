@@ -12,8 +12,25 @@
 # ${MERGE_LOG_DIR:-$BOT_HOME/logs}/merge-<pr>.log. The CI wait can pass a 120 s tool limit.
 # The log's last line starts with "FINAL:" when the merge is over (merged, or not merged and why).
 # It runs in its own session, so it outlives the chat that started it (#358).
-LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
-[ "$ALL_PROJECTS" = 0 ] || { echo "merge.sh takes one project"; exit 2; }
+LOOP=$(cd "$(dirname "$0")" && pwd)
+[ -n "${BOT_HOME:-}" ] || { echo "BOT_HOME is not set: export the bot's home folder, e.g. BOT_HOME=~/.orca/bots/<bot>" >&2; exit 2; }
+for arg in "$@"; do [ "$arg" != --all-projects ] || { echo "merge.sh takes one project"; exit 2; }; done
+# One Python start takes --project out of the arguments and reads every project value used below.
+# It stands in for project.sh, which starts Python once for the name and once per pget.
+# A change to how project.sh reads its arguments belongs here too.
+CFG=$(python3 -I -c 'import shlex, sys
+sys.path.insert(0, sys.argv[1])
+import projects
+name, rest = projects.from_argv(sys.argv[2:])
+if "--project" in rest:
+    print("--project needs a name", file=sys.stderr)
+    sys.exit(2)
+p = projects.project(name)
+values = {"PROJECT": name, "R": p.get("repo", ""), "CHECK": p.get("review_check", False),
+          "PR_CAP": p.get("pr_cap", ""), "CLONE_DIR": p.get("git_dir", ""), "BASE": p.get("base", "")}
+out = [k + "=" + shlex.quote(projects.show(v)) for k, v in values.items()]
+print("; ".join(out + [" ".join(["set", "--"] + [shlex.quote(a) for a in rest])]))' "$LOOP" "$@") || exit 2
+eval "$CFG"
 if [ "$1" = --bg ]; then
   shift
   [ -n "$1" ] && [ -n "$2" ] || { echo "usage: merge.sh [--project <name>] --bg <pr> <item-number>"; exit 2; }
@@ -35,8 +52,7 @@ fi
 set -e
 PR=$1; ITEM=$2
 [ -n "$PR" ] && [ -n "$ITEM" ] || { echo "usage: merge.sh [--project <name>] <pr> <item-number>"; exit 2; }
-R=$(pget repo)
-CHECK=$(pget review_check 2>/dev/null) || CHECK=false
+[ -n "$R" ] || { echo "projects: no key 'repo' in project $PROJECT" >&2; exit 2; }
 case "$CHECK" in true|false) ;; *) echo "review_check must be true or false, not '$CHECK': not merged"; exit 2 ;; esac
 POLL=${MERGE_POLL_SECS:-10}
 
@@ -93,7 +109,8 @@ check_and_merge() {
 # pr_cap PRs are open, so pr_cap + 1 tries covers the usual case. A PR still behind after that is not
 # merged (exit 1) and stays open. No script merges it again: the bot must run merge.sh again.
 # MERGE_TRIES overrides.
-TRIES=${MERGE_TRIES:-$(( $(pget pr_cap) + 1 ))}
+[ -n "${MERGE_TRIES:-}$PR_CAP" ] || { echo "projects: no key 'pr_cap' in project $PROJECT" >&2; exit 2; }
+TRIES=${MERGE_TRIES:-$((PR_CAP + 1))}
 case "$TRIES" in ''|*[!0-9]*|0) echo "MERGE_TRIES must be a whole number of 1 or more, got: $TRIES"; exit 2 ;; esac
 try=0
 while :; do
@@ -103,11 +120,8 @@ while :; do
   [ "$try" -lt "$TRIES" ] || { echo "#$PR still out of date after $TRIES tries: not merged"; exit 1; }
 done
 sync_clone() {
-  local dir base gd gcd gd_abs gcd_abs branch status err
-  dir=$(python3 -I "$LOOP/projects.py" get "$PROJECT" git_dir 2>/dev/null) || dir=
+  local dir=$CLONE_DIR base=${BASE:-main} gd gcd gd_abs gcd_abs branch status err
   [ -n "$dir" ] || return 0
-  base=$(python3 -I "$LOOP/projects.py" get "$PROJECT" base 2>/dev/null) || base=
-  [ -n "$base" ] || base=main
   if [ ! -d "$dir" ] || [ "$(git -C "$dir" rev-parse --is-inside-work-tree 2>/dev/null || true)" != true ]; then
     echo "clone sync skipped: $dir is not a git checkout"
     return 0
