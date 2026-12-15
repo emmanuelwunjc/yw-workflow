@@ -47,15 +47,17 @@ sha=${2#*/commits/}; sha=${sha%/pulls}
 grep -qx "$sha" "$FIX/gh-error" 2>/dev/null && { echo '{"message":"No commit found for SHA","status":"422"}'; exit 1; }
 grep -qx "$sha" "$FIX/pr-commits" 2>/dev/null && echo 1 || echo 0
 FAKE
+# cleanup.sh calls git several times per workspace, so this fake forks nothing.
 cat > "$work/bin/git" <<'FAKE'
-#!/usr/bin/env bash
+#!/bin/bash
 [ -e "$2/.git" ] && exec "$REAL_GIT" "$@"
-f="$FIX/$(basename "$2")"
+p=${2%/} f="$FIX/${p##*/}"
+out() { local l; while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$1"; }
 case "$3" in
-  rev-parse) [ "$4" = --abbrev-ref ] || exit 0; [ -f "$f/upstream" ] && cat "$f/upstream" || exit 1 ;;
-  symbolic-ref) [ -f "$f/branch" ] && cat "$f/branch" || exit 1 ;;
-  rev-list) cat "$f/unpushed" 2>/dev/null || echo 0 ;;
-  status) cat "$f/status" 2>/dev/null || true ;;
+  rev-parse) [ "$4" = --abbrev-ref ] || exit 0; [ -f "$f/upstream" ] && out "$f/upstream" || exit 1 ;;
+  symbolic-ref) [ -f "$f/branch" ] && out "$f/branch" || exit 1 ;;
+  rev-list) if [ -f "$f/unpushed" ]; then out "$f/unpushed"; else echo 0; fi ;;
+  status) if [ -f "$f/status" ]; then out "$f/status"; fi ;;
 esac
 FAKE
 # lsof exits 1 when nothing listens. The DONE line must still come.
@@ -70,5 +72,18 @@ printf '#!/usr/bin/env bash\necho "FAIL gh called in standalone mode: $*" >> "%s
 chmod +x "$sa_bin/git" "$sa_bin/gh"
 
 g() { "$REAL_GIT" -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
-ago() { python3 -c 'import sys, datetime as d; print((d.datetime.now(d.timezone.utc) - d.timedelta(days=float(sys.argv[1]))).astimezone().strftime("%Y-%m-%dT%H:%M:%S%z"))' "$1"; }
+# ago <days>: that many days before now, as a ledger time. The offsets the
+# fixtures use are computed by one Python start; any other offset starts its own.
+AGO_PY='import sys, datetime as d
+now = d.datetime.now(d.timezone.utc)
+for a in sys.argv[1:]:
+    t = (now - d.timedelta(days=float(a))).astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
+    print(f"ago_{a}={t}" if len(sys.argv) > 2 else t)'
+eval "$(python3 -c "$AGO_PY" 1 2 3 8 9 10)"
+ago() {
+  case "$1" in
+    1 | 2 | 3 | 8 | 9 | 10) local v=ago_$1; printf '%s\n' "${!v}" ;;
+    *) python3 -c "$AGO_PY" "$1" ;;
+  esac
+}
 lg() { printf '%s\tdaily\t%s\t%s\tx\t-\t%s\t%s\t%s\t%s\n' "$(ago "$1")" "$2" "$3" "$4" "${5:-alpha}" "$6" "$7"; }

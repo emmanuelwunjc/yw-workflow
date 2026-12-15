@@ -56,15 +56,32 @@ if [ "$standalone" = 0 ]; then
     for p in $names; do echo "PROJECT $p"; bash "$0" --project "$p" "$@" || rc=1; done
     exit $rc
   fi
-  root=$(pget ws_root)
-  repo=$(pget repo)
-  # Untracked symlinks into the primary checkout come from the session setup
-  # (e.g. .venv), so they are not worker output. One target per line.
-  setup_target=$(python3 -I "$LOOP/projects.py" get "$PROJECT" setup_links 2>/dev/null || true)
-  # Any checkout of the repo. Every workspace shares its `origin`.
-  git_dir=$(pget git_dir)
+  # One Python call reads every field as shell assignments. A missing field exits
+  # 2 in projects.py. setup_links is optional, and retire_hold_days is read only
+  # when RETIRE_HOLD_DAYS is unset. -B: the import leaves no __pycache__ here.
+  # git_dir is any checkout of the repo: every workspace shares its `origin`.
+  # setup_target: untracked symlinks into the primary checkout come from the
+  # session setup (e.g. .venv), so they are not worker output. One per line.
+  fields=$(python3 -I -B -c '
+import shlex, sys
+sys.path.insert(0, sys.argv[1])
+import projects
+
+name = sys.argv[2]
+proj = projects.project(name)
+
+def get(key):
+    return projects.show(projects.dig(proj, key, f"project {name}")).rstrip("\n")
+
+out = {"root": get("ws_root"), "repo": get("repo")}
+out["setup_target"] = get("setup_links") if "setup_links" in proj else ""
+out["git_dir"] = get("git_dir")
+out["hold"] = sys.argv[3] or get("retire_hold_days")
+for key, value in out.items():
+    print(f"{key}={shlex.quote(value)}")
+' "$LOOP" "$PROJECT" "${RETIRE_HOLD_DAYS:-}") || exit 2
+  eval "$fields"
   project=$PROJECT
-  hold=${RETIRE_HOLD_DAYS:-$(pget retire_hold_days)}
 else
   set -- ${rest[@]+"${rest[@]}"}
   PROJECT=standalone project=standalone root=${root:-} repo= setup_target= git_dir=

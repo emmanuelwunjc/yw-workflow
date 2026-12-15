@@ -1,17 +1,24 @@
 # Workspace verdict and lifecycle decision logic, sourced by cleanup.sh.
+# report() runs once per workspace and judges it in one pass. Lookups in the
+# tab-separated row strings are bash builtins: a fork per lookup is what made
+# this slow. Fields that can be empty are never split with `IFS=$'\t' read`,
+# which joins two tabs into one.
 
-ws_name() { # dir -> display name
-  local n
-  n=$(awk -F'\t' -v p="$1" '$2 == p {print $1; exit}' "$WS_MAP")
-  printf '%s\n' "${n:-${1##*/}}"
+ws_name() { # dir -> sets NAME, the display name
+  local n p
+  NAME=${1##*/}
+  while IFS=$'\t' read -r n p; do
+    [ "$p" = "$1" ] && { NAME=$n; return; }
+  done < "$WS_MAP"
 }
 
-ws_path_for() { # display name -> workspace path
-  local p
-  p=$(awk -F'\t' -v n="$1" '$1 == n {print $2; exit}' "$WS_MAP")
-  if [ -n "$p" ]; then printf '%s\n' "$p"
-  elif [ -n "${root:-}" ]; then printf '%s\n' "${root%/}/$1"
-  else printf '%s\n' "$1"; fi
+rows_of() { # rows key -> sets ROWS to the lines whose first tab field is key
+  local line
+  ROWS=
+  while IFS= read -r line; do
+    [ "${line%%$'\t'*}" = "$2" ] && ROWS+=$line$'\n'
+  done <<<"$1"
+  ROWS=${ROWS%$'\n'}
 }
 
 setup_link() { # link target -> exit 0 when it starts with one of the setup_links
@@ -31,38 +38,51 @@ is_local_only_repo() { # dir -> exit 0 when standalone local-only repo (git-dir 
   [ -z "$remotes" ]
 }
 
-decide() { # dir -> prints "CLOSE|KEEP <reason>"
-  local dir=$1 name row waits branch up states own unpushed status line tracked=0 untracked=0 ignored=0 p kind n item remotes repo_heads
-  name=$(ws_name "$dir")
-  row=$(awk -F'\t' -v p="$dir" '$1 == p' <<<"$ps_rows")
-  [ -z "$row" ] && { echo "KEEP no orca worktree ps row"; return; }
-  [ "$(cut -f3 <<<"$row")" = 1 ] && { echo "KEEP bot home or main worktree"; return; }
-  # skip_live (the lifecycle check): a closed terminal is no reason to stay.
-  [ -z "${skip_live:-}" ] && [ "$(cut -f4 <<<"$row")" = 0 ] && { echo "KEEP no live terminal"; return; }
-  case "${dir##*/}" in grill*) echo "KEEP grill"; return ;; esac
-  [ "$(cut -f2 <<<"$row")" = 1 ] && { echo "KEEP agent working"; return; }
-  [ "$scoped" = true ] && [ "$(cut -f5 <<<"$row")" != 1 ] && { echo "KEEP not every agent done, run-scoped"; return; }
-  waits=$(awk -F'\t' -v p="$dir" '$1 == p' <<<"$wait_rows")
+# decide() gives two verdicts. V is the printed one. R is for the lifecycle
+# (Done -> Retired -> removed), where a closed terminal or a report is no reason
+# to stay or to go. Both follow the same rules until a rule sets V alone.
+verdict() { R=$1; V=${V:-$1}; } # a rule that ends both
+
+decide() { # dir name -> sets V ("CLOSE|KEEP <reason>", then WAITING or NUDGE lines) and R
+  local dir=$1 name=$2 row working main live alldone waits first why nodone item kind branch up b s states own unpushed status line tracked=0 untracked=0 ignored=0 p n remotes repo_heads
+  V= R=
+  rows_of "$ps_rows" "$dir"; row=${ROWS%%$'\n'*}
+  [ -z "$row" ] && { verdict "KEEP no orca worktree ps row"; return; }
+  IFS=$'\t' read -r _ working main live alldone _ <<<"$row"
+  [ "$main" = 1 ] && { verdict "KEEP bot home or main worktree"; return; }
+  if [ "$live" = 0 ]; then
+    V="KEEP no live terminal"
+    [ "$scoped" = true ] && return # a Run-scoped run moves no lifecycle
+  fi
+  case "${dir##*/}" in grill*) verdict "KEEP grill"; return ;; esac
+  [ "$working" = 1 ] && { verdict "KEEP agent working"; return; }
+  [ "$scoped" = true ] && [ "$alldone" != 1 ] && { verdict "KEEP not every agent done, run-scoped"; return; }
+  rows_of "$wait_rows" "$dir"; waits=$ROWS
   # Run-scoped: a dispatch that succeeded in another Run is not visible, so a
   # missing worker_done is no wait there, except for a detached HEAD (below).
-  nodone=; if [ "$scoped" = true ]; then
+  nodone=
+  if [ "$scoped" = true ] && [ -n "$waits" ]; then
     nodone=$(awk -F'\t' '$3 == "no worker_done"' <<<"$waits"); waits=$(awk -F'\t' '$3 != "no worker_done"' <<<"$waits")
   fi
-  [ -n "$waits" ] && { echo "KEEP waits: $(head -1 <<<"$waits" | cut -f3)"; awk -F'\t' -v n="$name" -v p="$dir" '{print ($5 == "" ? "WAITING\t" n "\t" p "\t" $2 " " $4 : "NUDGE:\t" n "\t" p "\t" $2 " PR " $5 " merged")}' <<<"$waits"; return; }
-  if [ "$standalone" = 1 ]; then
-    item=$(awk -F'\t' -v p="$dir" '$1 == p {print $2; exit}' <<<"$held_rows")
-    [ -n "$item" ] && { echo "KEEP $item, no retire"; return; }
+  if [ -n "$waits" ]; then
+    first=${waits%%$'\n'*}; why=${first#*$'\t'}; why=${why#*$'\t'}
+    verdict "KEEP waits: ${why%%$'\t'*}"$'\n'"$(awk -F'\t' -v n="$name" -v p="$dir" '{print ($5 == "" ? "WAITING\t" n "\t" p "\t" $2 " " $4 : "NUDGE:\t" n "\t" p "\t" $2 " PR " $5 " merged")}' <<<"$waits")"
+    return
   fi
-  kind=$(awk -F'\t' -v p="$dir" '$1 == p {print $2}' <<<"$kind_rows")
+  if [ "$standalone" = 1 ]; then
+    rows_of "$held_rows" "$dir"; item=${ROWS%%$'\n'*}; item=${item#*$'\t'}
+    [ -n "$item" ] && { verdict "KEEP $item, no retire"; return; }
+  fi
+  rows_of "$kind_rows" "$dir"; kind=${ROWS#*$'\t'}
   if ! git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     if [ "$standalone" = 1 ]; then
-      case "$kind" in report | review) [ -z "${skip_live:-}" ] && { echo "CLOSE kind $kind"; return; } ;; esac
-      [ "$kind" = pr ] && { echo "KEEP kind pr, no MERGED PR"; return; }
-      [ "$(cut -f5 <<<"$row")" != 1 ] && { echo "KEEP not every agent done"; return; }
-      [ -n "${skip_live:-}" ] && { echo "KEEP plain folder"; return; }
-      echo "CLOSE folder"; return
+      case "$kind" in report | review) V=${V:-"CLOSE kind $kind"} ;; esac
+      [ "$kind" = pr ] && { verdict "KEEP kind pr, no MERGED PR"; return; }
+      [ "$alldone" != 1 ] && { verdict "KEEP not every agent done"; return; }
+      V=${V:-"CLOSE folder"} R="KEEP plain folder"
+      return
     fi
-    echo "KEEP not a git worktree"; return
+    verdict "KEEP not a git worktree"; return
   fi
   branch=$(git -C "$dir" symbolic-ref --short -q HEAD || true)
   if [ "$standalone" = 1 ]; then
@@ -74,14 +94,20 @@ decide() { # dir -> prints "CLOSE|KEEP <reason>"
       if [ -n "$repo_heads" ] || git -C "$dir" rev-parse --verify -q refs/remotes/origin/main >/dev/null 2>&1; then
         unpushed=$(git -C "$dir" rev-list --count --ignore-missing HEAD ^origin/main --stdin <<<"$repo_heads")
       else
-        echo "KEEP remote unreachable"; return
+        verdict "KEEP remote unreachable"; return
       fi
     fi
     states=""
   else
     # A branch may push under another name (local r3/x, upstream origin/feat/x): its PR has the upstream name.
-    up=$([ -n "$branch" ] && git -C "$dir" rev-parse --abbrev-ref '@{u}' 2>/dev/null | sed 's|^origin/||')
-    states=$([ -n "$branch" ] && awk -F'\t' -v b="$branch" -v u="${up:-}" '$1 == b || (u != "" && $1 == u) {print $2}' <<<"$pr_rows" | sort -u | tr '\n' ' ')
+    up=; [ -n "$branch" ] && up=$(git -C "$dir" rev-parse --abbrev-ref '@{u}' 2>/dev/null); up=${up#origin/}
+    states= # each state of a PR of this branch once, each with a space after it
+    if [ -n "$branch" ]; then
+      while IFS=$'\t' read -r b s; do
+        [ "$b" = "$branch" ] || { [ -n "$up" ] && [ "$b" = "$up" ]; } || continue
+        case " $states" in *" $s "*) ;; *) states+="$s " ;; esac
+      done <<<"$pr_rows"
+    fi
     # Pushed: on origin/main or on a live remote branch. The branch's own origin
     # ref counts only after its PR merged (squash-merged, then deleted on GitHub).
     # Other stale origin refs never count, for a branch or a detached HEAD.
@@ -97,7 +123,7 @@ decide() { # dir -> prints "CLOSE|KEEP <reason>"
       [ "$n" != 0 ] && unpushed=0
     fi
   fi
-  [ "$unpushed" != 0 ] && { echo "KEEP $unpushed unpushed commits"; return; }
+  [ "$unpushed" != 0 ] && { verdict "KEEP $unpushed unpushed commits"; return; }
   # --ignored: `git worktree remove` deletes ignored files, e.g. a run record
   # in exports/. Caches and the session-setup links do not count.
   status=$(git -C "$dir" status --porcelain --untracked-files=all --ignored)
@@ -109,37 +135,44 @@ decide() { # dir -> prints "CLOSE|KEEP <reason>"
     if [ -L "$dir/$p" ] && setup_link "$(readlink "$dir/$p")"; then continue; fi
     if [ "${line:0:2}" = "!!" ]; then ignored=$((ignored + 1)); else untracked=$((untracked + 1)); fi
   done <<<"$status"
-  [ "$tracked" != 0 ] && { echo "KEEP $tracked tracked-file changes"; return; }
-  [ "$untracked" != 0 ] && { echo "KEEP $untracked untracked files"; return; }
-  [ "$ignored" != 0 ] && { echo "KEEP $ignored ignored files"; return; }
-  [ -z "$branch" ] && [ -n "$nodone" ] && { echo "KEEP detached, no worker_done after its last ask, run-scoped"; return; }
-  # A report or review closes its terminal with no MERGED PR. The lifecycle
-  # check (skip_live) skips this, so an OPEN or CLOSED-only PR never retires.
-  case "$kind" in report | review) [ -z "${skip_live:-}" ] && { echo "CLOSE kind $kind"; return; } ;; esac
-  [ "$kind" = pr ] && [[ " $states" != *" MERGED "* ]] && { echo "KEEP kind pr, no MERGED PR"; return; }
-  [ -z "$branch" ] && { echo "CLOSE detached"; return; }
-  case " $states" in *" OPEN "*) echo "KEEP OPEN PR"; return ;; esac
-  case " $states" in *" MERGED "*) echo "CLOSE MERGED"; return ;; esac
-  [ "$scoped" = true ] && { echo "KEEP no MERGED PR, run-scoped"; return; }
-  [ -z "$states" ] && [ "$(cut -f5 <<<"$row")" != 1 ] && { echo "KEEP no PR, not every agent done"; return; }
-  [ -z "$states" ] && { echo "CLOSE no PR"; return; }
-  echo "KEEP PR ${states% } only"
+  [ "$tracked" != 0 ] && { verdict "KEEP $tracked tracked-file changes"; return; }
+  [ "$untracked" != 0 ] && { verdict "KEEP $untracked untracked files"; return; }
+  [ "$ignored" != 0 ] && { verdict "KEEP $ignored ignored files"; return; }
+  [ -z "$branch" ] && [ -n "$nodone" ] && { verdict "KEEP detached, no worker_done after its last ask, run-scoped"; return; }
+  # A report or review closes its terminal with no MERGED PR. R goes on, so an
+  # OPEN or CLOSED-only PR never retires.
+  case "$kind" in report | review) V=${V:-"CLOSE kind $kind"} ;; esac
+  [ "$kind" = pr ] && [[ " $states" != *" MERGED "* ]] && { verdict "KEEP kind pr, no MERGED PR"; return; }
+  [ -z "$branch" ] && { verdict "CLOSE detached"; return; }
+  case " $states" in *" OPEN "*) verdict "KEEP OPEN PR"; return ;; esac
+  case " $states" in *" MERGED "*) verdict "CLOSE MERGED"; return ;; esac
+  [ "$scoped" = true ] && { verdict "KEEP no MERGED PR, run-scoped"; return; }
+  [ -z "$states" ] && [ "$alldone" != 1 ] && { verdict "KEEP no PR, not every agent done"; return; }
+  [ -z "$states" ] && { verdict "CLOSE no PR"; return; }
+  verdict "KEEP PR ${states% } only"
 }
 
-report() { # tab-delimited <verdict>\t<name>\t<path>\t<reason> lines
-  local v first r row name st age item
-  v=$(decide "$1"); first=${v%%$'\n'*}; name=$(ws_name "$1")
+report() { # dir -> tab-delimited <verdict>\t<name>\t<path>\t<reason> lines
+  local first name sha r st= age= item live alldone sidebar
+  ws_name "$1"; name=$NAME
+  decide "$1" "$name"; first=${V%%$'\n'*}
   printf '%s\t%s\t%s\t%s\n' "${first%% *}" "$name" "$1" "${first#* }"
-  [ "$v" = "$first" ] || printf '%s\n' "${v#*$'\n'}"
-  read -r st age <<<"$(awk -F'\t' -v n="$name" '$1 == n {print $2, $3}' <<<"$life_rows")"
+  [ "$V" = "$first" ] || printf '%s\n' "${V#*$'\n'}"
+  # The HEAD for every ledger line of this workspace, read once, here in parallel.
+  if [ -d "$1" ] && sha=$(git -C "$1" rev-parse --short HEAD 2>/dev/null) && [ -n "$sha" ]; then
+    printf 'SHA\t%s\t%s\t%s\n' "$name" "$1" "$sha"
+  fi
+  rows_of "$life_rows" "$name"; IFS=$'\t' read -r _ st age <<<"${ROWS%%$'\n'*}"
   case "$first" in "KEEP agent working" | "KEEP waits: open dispatch" | "KEEP waits: state "*) [ "$st" = retired ] && printf 'BACK\t%s\t%s\t%s\n' "$name" "$1" "${first#KEEP }"; return 0 ;; esac
   [ "$scoped" = true ] && return 0
-  case "$first" in "KEEP no live terminal" | CLOSE*) r=$(skip_live=1 decide "$1" | head -1) ;; *) return 0 ;; esac
-  row=$(awk -F'\t' -v p="$1" '$1 == p' <<<"$ps_rows")
-  [ "$(cut -f4 <<<"$row")" = 0 ] || [ "$(cut -f5 <<<"$row")" = 1 ] || return 0
-  [ "$(cut -f6 <<<"$row")" = completed ] || grep -qxF -- "$1" <<<"$canceled_paths" || return 0
+  case "$first" in "KEEP no live terminal" | CLOSE*) r=$R ;; *) return 0 ;; esac
+  rows_of "$ps_rows" "$1"; IFS=$'\t' read -r _ _ _ live alldone sidebar <<<"${ROWS%%$'\n'*}"
+  [ "$live" = 0 ] || [ "$alldone" = 1 ] || return 0
+  if [ "$sidebar" != completed ]; then
+    case $'\n'"$canceled_paths"$'\n' in *$'\n'"$1"$'\n'*) ;; *) return 0 ;; esac
+  fi
   case "$r" in CLOSE*) ;; *) return 0 ;; esac
-  item=$(awk -F'\t' -v p="$1" '$1 == p {print $2; exit}' <<<"$held_rows")
+  rows_of "$held_rows" "$1"; item=${ROWS%%$'\n'*}; item=${item#*$'\t'}
   [ -n "$item" ] && { printf 'KEEP\t%s\t%s\t%s\n' "$name" "$1" "$item, no retire"; return 0; }
   if [ "$st" != retired ]; then printf 'RETIRE\t%s\t%s\t%s\n' "$name" "$1" "${r#* }"
   elif [ "$age" -lt "$hold" ]; then printf 'HOLD\t%s\t%s\t%s\n' "$name" "$1" "retired ${age}d ago, hold ${hold}d"
@@ -148,10 +181,10 @@ report() { # tab-delimited <verdict>\t<name>\t<path>\t<reason> lines
 }
 
 cleanup_evaluate() {
-  export -f decide report setup_link ws_name is_local_only_repo
+  export -f decide verdict report rows_of setup_link ws_name is_local_only_repo
   export ps_rows pr_rows setup_target live_heads wait_rows scoped repo kind_rows life_rows hold canceled_paths held_rows standalone WS_MAP
   [ "$scoped" = true ] && echo "NOTE worker-list is scoped to one Run (--run-scoped): the waits guard was not checked for dispatches outside it. CLOSE needs every agent done and a MERGED PR or a detached HEAD."
   # Each workspace costs several git calls, so 8 run at a time.
-  lines=$(python3 -I -c 'import sys; sys.stdout.write("\0".join(l.rstrip("\n").split("\t", 1)[1] for l in open(sys.argv[1]) if "\t" in l))' "$WS_MAP" \
+  lines=$(while IFS=$'\t' read -r _ p; do if [ -n "$p" ]; then printf '%s\0' "$p"; fi; done < "$WS_MAP" \
     | xargs -0 -P 8 -I{} bash -c 'report "$1"' _ {} | sort -t$'\t' -k2,2)
 }

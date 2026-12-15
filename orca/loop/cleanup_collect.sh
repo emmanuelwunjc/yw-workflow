@@ -24,24 +24,63 @@ cleanup_collect() {
     (if ([.agents[]? | recurse(.children[]?) | .state] | length > 0 and all(. == "done"))
         or ((.agents // []) == [] and ($c | has($p))) then 1 else 0 end),
     (.workspaceStatus // "-")] | @tsv' <<<"$ps_json")
-  # workspace TAB state (retired, removed, in-progress) TAB whole days since,
-  # from the newest `ok` move line of this project in the ledger.
-  life_rows=$(python3 - "$ledger" "$project" <<'PY'
-import sys, datetime as d
+  # One Python call for both local reads, the ledger and the workspace map.
+  # stdout: workspace TAB state (retired, removed, in-progress) TAB whole days
+  # since, from the newest `ok` move line of this project in the ledger.
+  # $WS_MAP gets one `name TAB path` line per workspace to judge: each folder of
+  # ws_root, or in standalone mode the orca worktree ps paths under --root
+  # (compared by realpath). The name is the folder name, or the path when two
+  # workspaces share a folder name.
+  life_rows=$(python3 -I -c '
+import datetime as d, json, os, sys
+from collections import Counter
+
+ledger, project, standalone, raw_root, map_path = sys.argv[1:]
+standalone = standalone == "1"
+
 last = {}
 try:
-    lines = open(sys.argv[1]).read().splitlines()
+    lines = open(ledger).read().splitlines()
 except FileNotFoundError:
     lines = []
 for line in lines:
     f = line.split("\t")
-    if len(f) == 10 and f[6] == "ok" and f[7] == sys.argv[2] and f[9] in ("retired", "removed", "in-progress"):
+    if len(f) == 10 and f[6] == "ok" and f[7] == project and f[9] in ("retired", "removed", "in-progress"):
         last[f[2]] = (f[9], f[0])
 now = d.datetime.now(d.timezone.utc)
 for ws, (state, t) in sorted(last.items()):
-    print(f"{ws}\t{state}\t{(now - d.datetime.strptime(t, '%Y-%m-%dT%H:%M:%S%z')).days}")
-PY
-)
+    age = (now - d.datetime.strptime(t, "%Y-%m-%dT%H:%M:%S%z")).days
+    print(f"{ws}\t{state}\t{age}")
+
+root = raw_root.rstrip("/") or ("/" if raw_root else "")
+ps = json.load(sys.stdin)
+ps_paths = [w.get("path") for w in (ps.get("result") or {}).get("worktrees") or [] if w.get("path")]
+
+if not standalone:
+    paths = [os.path.join(root, n) for n in sorted(os.listdir(root))
+             if not n.startswith(".") and os.path.isdir(os.path.join(root, n))] if os.path.isdir(root) else []
+elif root:
+    real_root = os.path.realpath(root)
+    prefix = "/" if real_root == "/" else real_root + "/"
+    paths = []
+    seen = set()
+    for raw_p in ps_paths:
+        p = raw_p.rstrip("/") or "/"
+        real_p = os.path.realpath(p)
+        if (real_p == real_root or real_p.startswith(prefix)) and p not in seen:
+            seen.add(p)
+            paths.append(p)
+else:
+    paths = list(dict.fromkeys(p.rstrip("/") or "/" for p in ps_paths))
+
+counts = Counter(os.path.basename(p.rstrip("/")) or p for p in paths)
+with open(map_path, "w") as f:
+    for p in paths:
+        p = p.rstrip("/") or "/"
+        base = os.path.basename(p) or p
+        name = base if counts[base] == 1 else p
+        f.write(f"{name}\t{p}\n")
+' "$ledger" "$project" "$standalone" "${root:-}" "$WS_MAP" <<<"$ps_json")
   # Every supervised dispatch, newest first, over all pages.
   workers='[]' cursor=
   while :; do
@@ -152,41 +191,4 @@ PY
   else
     live_heads=$({ git -C "$git_dir" ls-remote --heads origin | cut -f1; jq -r '.[].headRefOid // empty' <<<"$prs"; } | sed 's/^/^/')
   fi
-
-  python3 -I -c '
-import json, os, sys
-from collections import Counter
-
-standalone = sys.argv[1] == "1"
-raw_root = sys.argv[2]
-root = raw_root.rstrip("/") or ("/" if raw_root else "")
-map_path = sys.argv[3]
-ps = json.load(sys.stdin)
-ps_paths = [w.get("path") for w in (ps.get("result") or {}).get("worktrees") or [] if w.get("path")]
-
-if not standalone:
-    paths = [os.path.join(root, d) for d in sorted(os.listdir(root))
-             if not d.startswith(".") and os.path.isdir(os.path.join(root, d))] if os.path.isdir(root) else []
-elif root:
-    real_root = os.path.realpath(root)
-    prefix = "/" if real_root == "/" else real_root + "/"
-    paths = []
-    seen = set()
-    for raw_p in ps_paths:
-        p = raw_p.rstrip("/") or "/"
-        real_p = os.path.realpath(p)
-        if (real_p == real_root or real_p.startswith(prefix)) and p not in seen:
-            seen.add(p)
-            paths.append(p)
-else:
-    paths = list(dict.fromkeys(p.rstrip("/") or "/" for p in ps_paths))
-
-counts = Counter(os.path.basename(p.rstrip("/")) or p for p in paths)
-with open(map_path, "w") as f:
-    for p in paths:
-        p = p.rstrip("/") or "/"
-        base = os.path.basename(p) or p
-        name = base if counts[base] == 1 else p
-        f.write(f"{name}\t{p}\n")
-' "$standalone" "${root:-}" "$WS_MAP" <<<"$ps_json"
 }

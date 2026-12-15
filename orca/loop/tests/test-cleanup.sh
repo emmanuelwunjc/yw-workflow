@@ -16,6 +16,7 @@ cases() { # script -> prints FAIL lines, returns 1 on any failure
   cl() { cp "$work/ledger-seed" "$CLEANUP_LEDGER"; bash "$script" "$@"; }
   rm -f "$CLOSE_LOG"
   out=$(cl 2>&1)
+  dry_out=$out # the total, live and REASON checks below read this run too
   [ -e "$CLOSE_LOG" ] && { echo "FAIL dry run closed a workspace"; fail=1; }
   while read -r name want _; do
     got=$(awk -v n="$name" '$2 == n && $1 ~ /^(CLOSE|KEEP)$/ {print $1}' <<<"$out")
@@ -97,13 +98,13 @@ cases() { # script -> prints FAIL lines, returns 1 on any failure
   grep -qx 'TOTAL 0 CLOSE, 0 KEEP, dry run' <<<"$sout" || { echo "FAIL --project beta TOTAL: $(grep '^TOTAL' <<<"$sout")"; fail=1; }
   grep -q 'o/alpha' "$GH_LOG" && { echo "FAIL --project beta read alpha's repo"; fail=1; }
   grep -q -- '-R o/beta' "$GH_LOG" || { echo "FAIL --project beta did not read beta's repo"; fail=1; }
-  sout=$(PROJECTS_JSON=$work/projects.json cl --all-projects 2>&1)
+  sout=$(PROJECTS_JSON=$work/lean.json PS=ps-lean.json cl --all-projects 2>&1)
   [ "$(grep '^PROJECT ' <<<"$sout" | tr '\n' ' ')" = "PROJECT alpha PROJECT beta " ] || { echo "FAIL --all-projects PROJECT lines"; fail=1; }
   [ "$(grep -c '^TOTAL ' <<<"$sout")" = 2 ] && grep -q '^CLOSE ' <<<"$sout" || { echo "FAIL --all-projects did not run alpha and beta"; fail=1; }
   PROJECTS_JSON=$work/projects.json cl --all-projects --project beta > /dev/null 2>&1 && { echo "FAIL --all-projects with --project ran"; fail=1; }
   # One failed project fails the --all-projects run, and the other project still runs.
-  jq 'del(.projects.beta.git_dir)' "$work/projects.json" > "$work/betabad.json"
-  sout=$(PROJECTS_JSON=$work/betabad.json cl --all-projects 2>&1) && { echo "FAIL --all-projects exits 0 when beta fails"; fail=1; }
+  jq 'del(.projects.beta.git_dir)' "$work/lean.json" > "$work/betabad.json"
+  sout=$(PROJECTS_JSON=$work/betabad.json PS=ps-lean.json cl --all-projects 2>&1) && { echo "FAIL --all-projects exits 0 when beta fails"; fail=1; }
   grep -q '^TOTAL ' <<<"$sout" || { echo "FAIL --all-projects did not run alpha when beta fails"; fail=1; }
   # The daily run may act by rule, but --run-scoped needs the owner in chat.
   if CLEANUP_KIND=daily WL_SCOPE=bound cl --run-scoped > /dev/null 2>&1; then
@@ -136,10 +137,25 @@ cases() { # script -> prints FAIL lines, returns 1 on any failure
   return $fail
 }
 
+# A lean alpha for checks that do not read the whole matrix: six of its
+# workspaces, with the same fake git fixtures (keyed by folder name), ps rows
+# and expected verdicts.
+lean="$work/lean"
+for n in merged detached nopr nopridle nolive tracked; do
+  mkdir -p "$lean/ws/$n"; grep "^$n " "$work/expect" >> "$lean/expect"
+done
+printf '%s\n' detached merged nolive nopr > "$lean/expect-retire0"
+jq --arg r "$lean/ws" '.projects.alpha.ws_root = $r' "$work/projects.json" > "$work/lean.json"
+jq '{live_terminal_max, projects: {alpha: .projects.alpha}}' "$work/lean.json" > "$work/lean-alpha.json"
+jq --arg f "$work/ws/" --arg t "$lean/ws/" --rawfile e "$lean/expect" '($e | split("\n") | map(split(" ")[0])) as $names
+  | .result.worktrees |= [.[] | select((.path | startswith($f)) and (.path[($f | length):] | IN($names[]))) | .path |= $t + .[($f | length):]]' \
+  "$FIX/ps.json" > "$FIX/ps-lean.json"
+lean_run() { PROJECTS_JSON=$work/lean-alpha.json PS=${PS:-ps-lean.json} bash "$dir/cleanup.sh" "$@"; }
+
 fail=0
 if cases "$dir/cleanup.sh"; then echo "ok cases pass"; else fail=1; fi
 total="TOTAL $(awk '$2 == "CLOSE"' "$work/expect" | wc -l | tr -d ' ') CLOSE, $(awk '$2 == "KEEP"' "$work/expect" | wc -l | tr -d ' ') KEEP, dry run"
-out=$(bash "$dir/cleanup.sh")
+out=$dry_out
 grep -qx "$total" <<<"$out" || { echo "FAIL total line, want $total"; fail=1; }
 # Live terminals over every ps row: 1 per workspace row, 2 for working,
 # 0 for nolive, 3 outside the root.
@@ -148,14 +164,14 @@ live="LIVE $((rows - 1 + 1 + 3)) live terminals in $rows workspaces (all of orca
 grep -qx "$live" <<<"$out" && echo "ok $live" || { echo "FAIL live line, want $live"; fail=1; }
 # The ledger: one line per workspace verdict and per REMOVE line, 7 fields,
 # appended, never rewritten. A bad CLEANUP_KIND stops the run.
-rm -f "$CLEANUP_LEDGER"; bash "$dir/cleanup.sh" > /dev/null 2>&1; cp "$CLEANUP_LEDGER" "$work/ledger1"
-CLEANUP_KIND=load bash "$dir/cleanup.sh" > /dev/null 2>&1
-want=$(( $(wc -l < "$work/expect") + $(wc -l < "$work/expect-retire0") ))
+rm -f "$CLEANUP_LEDGER"; lean_run > /dev/null 2>&1; cp "$CLEANUP_LEDGER" "$work/ledger1"
+CLEANUP_KIND=load lean_run > /dev/null 2>&1
+want=$(( $(wc -l < "$lean/expect") + $(wc -l < "$lean/expect-retire0") ))
 if [ "$(wc -l < "$work/ledger1" | tr -d ' ')" = "$want" ] && [ "$(head -n "$want" "$CLEANUP_LEDGER")" = "$(cat "$work/ledger1")" ] \
   && [ "$(wc -l < "$CLEANUP_LEDGER" | tr -d ' ')" = $((want * 2)) ] && awk -F'\t' 'NF != 10 {exit 1}' "$CLEANUP_LEDGER" \
   && grep -q $'\tmanual\ttracked\tkeep\t1 tracked-file changes\t-\t-\talpha\t-\t-$' "$work/ledger1" \
   && grep -q $'\tload\tnolive\tretire\tdetached\t-\tdry-run\talpha\tdone\tretired$' "$CLEANUP_LEDGER" \
-  && ! CLEANUP_KIND=x bash "$dir/cleanup.sh" > /dev/null 2>&1; then
+  && ! CLEANUP_KIND=x lean_run > /dev/null 2>&1; then
   echo "ok ledger: $want lines per dry run, appended"
 else echo "FAIL ledger"; fail=1; fi
 # A remove line in the ledger has the HEAD sha of the workspace, read before
@@ -197,17 +213,17 @@ sed 's/^ *"live_terminal_max": 40,/"live_terminal_max": 39,/; s/{"live_terminal_
   && echo "ok load.sh reads live_terminal_max when LIVE_MAX is unset" || { echo "FAIL load.sh live_terminal_max"; fail=1; }
 # A workspace whose terminal close_done.py closed has no agent row. It retires like one whose agents are
 # all done, and keeps the worker_done kind: a `kind: pr` with no MERGED PR stays.
-jq '(.result.worktrees[] | select(.path | endswith("/nopr") or endswith("/detached"))) |= (.agents = [] | .liveTerminalCount = 0)' "$FIX/ps.json" > "$FIX/ps-closed.json"
-closedrun() { cp "$work/ledger-seed" "$CLEANUP_LEDGER"; PS=ps-closed.json bash "$dir/cleanup.sh" 2>/dev/null | awk '$1 == "RETIRE" && ($2 == "nopr" || $2 == "detached") {print $2}' | sort | tr '\n' ' '; }
+jq '(.result.worktrees[] | select(.path | endswith("/nopr") or endswith("/detached"))) |= (.agents = [] | .liveTerminalCount = 0)' "$FIX/ps-lean.json" > "$FIX/ps-closed.json"
+closedrun() { cp "$work/ledger-seed" "$CLEANUP_LEDGER"; PS=ps-closed.json lean_run 2>/dev/null | awk '$1 == "RETIRE" && ($2 == "nopr" || $2 == "detached") {print $2}' | sort | tr '\n' ' '; }
 mkdir -p "$BOT_HOME/logs"; rm -f "$BOT_HOME/logs/closed.tsv"
 [ "$(closedrun)" = "detached " ] && echo "ok no closed list: no agent row retires no branch with no PR" || { echo "FAIL no closed list: $(closedrun)"; fail=1; }
-printf '%s\treport\n%s\tpr\n' "$work/ws/nopr" "$work/ws/detached" > "$BOT_HOME/logs/closed.tsv"
+printf '%s\treport\n%s\tpr\n' "$lean/ws/nopr" "$lean/ws/detached" > "$BOT_HOME/logs/closed.tsv"
 [ "$(closedrun)" = "nopr " ] && echo "ok closed report retires, closed kind pr with no MERGED PR stays" || { echo "FAIL closed list: $(closedrun)"; fail=1; }
 # A line there says nothing about a workspace that still has an agent row: its agent state and kind count.
-verdict() { cp "$work/ledger-seed" "$CLEANUP_LEDGER"; bash "$dir/cleanup.sh" 2>/dev/null | awk -v n="$1" '$2 == n && $1 ~ /^(CLOSE|KEEP)$/ {print $1}'; }
-printf '%s\treport\n' "$work/ws/nopridle" > "$BOT_HOME/logs/closed.tsv"
+verdict() { cp "$work/ledger-seed" "$CLEANUP_LEDGER"; lean_run 2>/dev/null | awk -v n="$1" '$2 == n && $1 ~ /^(CLOSE|KEEP)$/ {print $1}'; }
+printf '%s\treport\n' "$lean/ws/nopridle" > "$BOT_HOME/logs/closed.tsv"
 [ "$(verdict nopridle)" = KEEP ] && echo "ok closed list: an idle agent row still holds its workspace" || { echo "FAIL closed list hides an idle agent: $(verdict nopridle)"; fail=1; }
-printf '%s\tpr\n' "$work/ws/detached" > "$BOT_HOME/logs/closed.tsv"
+printf '%s\tpr\n' "$lean/ws/detached" > "$BOT_HOME/logs/closed.tsv"
 [ "$(verdict detached)" = CLOSE ] && echo "ok closed list: its kind does not replace that of a live agent row" || { echo "FAIL closed list kind on an agent row: $(verdict detached)"; fail=1; }
 rm -f "$BOT_HOME/logs/closed.tsv"
 exit $fail
