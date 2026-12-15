@@ -204,4 +204,4 @@ sleep 0.5
 check "a cut call leaves no process behind" "$(pgrep -fx 'sleep 31.7' | grep -c .)" 0
 unset LOOP_CALL_SECS
 [ $fail = 0 ] && echo "test-run-lock ok"
-exit $fail
+exit 1
