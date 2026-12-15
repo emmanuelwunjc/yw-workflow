@@ -12,7 +12,6 @@ race() { # $1 = script. Prints how many workers started.
   wait
   wc -l < "$T/starts" 2>/dev/null | tr -d ' ' || echo 0
 }
-check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want $3, got $2"; fail=1; fi; }
 
 check "two parallel starts: one worker" "$(race "$HERE/start.sh")" 1
 
