@@ -8,12 +8,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
 HOOKS_DIR = TESTS_DIR.parent
 REPO_ROOT = HOOKS_DIR.parent
 HOOK = str(HOOKS_DIR / "pr-template-guard.py")
 sys.path.insert(0, str(HOOKS_DIR))
+sys.path.insert(0, str(TESTS_DIR))
 sys.path.insert(0, str(REPO_ROOT / "agy"))
 
 import gh_shell_lib  # noqa: E402
@@ -21,15 +23,19 @@ import pr_cmd_parser  # noqa: E402
 import pr_template_lookup  # noqa: E402
 import pr_template_validate  # noqa: E402
 
+import inprocess_hook_testkit as tk  # noqa: E402
+
+guard = tk.load("pr_template_guard", HOOK)
+
+
+def payload_for(command, cwd):
+    return json.dumps({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}})
+
 
 def run_hook(command, cwd, env_extra=None):
-    env = dict(os.environ, YW_PR_TEMPLATE_NO_REMOTE="1", PYTHONDONTWRITEBYTECODE="1")
-    if env_extra:
-        env.update(env_extra)
-    payload = json.dumps({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}})
-    return subprocess.run(
-        [sys.executable, HOOK], input=payload, capture_output=True, text=True, env=env, cwd=str(cwd),
-    )
+    """In-process run with the remote template lookup switched off."""
+    env = dict(env_extra or {}, YW_PR_TEMPLATE_NO_REMOTE="1")
+    return tk.call(guard.main, stdin=payload_for(command, cwd), env=env, cwd=cwd)
 
 
 def init_repo(path, origin=None):
@@ -289,7 +295,6 @@ class PrTemplateGuardTests(unittest.TestCase):
             "f0": {"text": "## ELI5\n## Summary\n"},
             "d1": {"entries": [{"name": "bug.md", "type": "blob", "object": {"text": "## ELI5\n## Cause\n"}}]},
         }}})
-        from unittest.mock import patch
         fake_done = subprocess.CompletedProcess([], 0, stdout=resp, stderr="")
         old_norem = os.environ.pop("YW_PR_TEMPLATE_NO_REMOTE", None)
         try:
@@ -323,13 +328,17 @@ class PrTemplateGuardTests(unittest.TestCase):
             os.chmod(fake_bin / "gh", 0o755)
         env_off = dict(self.env, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
         env_off.pop("YW_PR_TEMPLATE_NO_REMOTE", None)
-        r = subprocess.run(
-            [sys.executable, HOOK],
-            input=json.dumps({"tool_name": "Bash", "cwd": str(self.nonrepo),
-                              "tool_input": {"command": 'gh pr create -R example-org/unknown -t "x"'}}),
-            capture_output=True, text=True, env=env_off, cwd=str(self.nonrepo),
-        )
+        r = tk.smoke(HOOK, payload_for('gh pr create -R example-org/unknown -t "x"', self.nonrepo),
+                     env=env_off, cwd=self.nonrepo)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_real_process_allow_and_block(self):
+        """Fresh processes: real stdin, argv and stderr, one allowed and one blocked command."""
+        for text, want in (("## ELI5\nPlain fix.", 0), ("no heading", 2)):
+            r = tk.smoke(HOOK, payload_for('gh pr create -t "x" -b "%s"' % text, self.repo),
+                         env=dict(self.env, YW_PR_TEMPLATE_NO_REMOTE="1"), cwd=self.repo)
+            self.assertEqual(r.returncode, want, r.stderr)
+            self.assertEqual(bool(r.stderr.strip()), want == 2, r.stderr)
 
     def test_agy_hook_dispatch(self):
         import hook as agy_hook
@@ -339,35 +348,16 @@ class PrTemplateGuardTests(unittest.TestCase):
                       "pr_template_lookup.py", "pr_template_validate.py",
                       "issue_template_lookup.py", "handrail_config.py"):
             shutil.copy2(HOOKS_DIR / fname, fake_hooks / fname)
-        old_norem = os.environ.get("YW_PR_TEMPLATE_NO_REMOTE")
-        old_home = os.environ.get("HOME")
-        old_userprofile = os.environ.get("USERPROFILE")
-        old_load = agy_hook.load_config
         (self.home / ".handrail.toml").write_text(
             "[rules]\nai_attribution = false\ngit_safety = false\n", encoding="utf-8"
         )
-        os.environ["HOME"] = str(self.home)
-        os.environ["USERPROFILE"] = str(self.home)
-        os.environ["YW_PR_TEMPLATE_NO_REMOTE"] = "1"
-        agy_hook.load_config = lambda: {"hooks": fake_hooks}
-        try:
-            deny = agy_hook.pre({
-                "conversationId": "conv1", "cwd": str(self.repo),
-                "toolCall": {"name": "run_command", "args": {"CommandLine": 'gh pr create -t "No ELI5" -b "hi"'}},
-            })
-            self.assertIsNotNone(deny)
-            allow = agy_hook.pre({
-                "conversationId": "conv1", "cwd": str(self.repo),
-                "toolCall": {"name": "run_command", "args": {"CommandLine": 'gh pr create -t "Ok" -b "## ELI5\nGood."'}},
-            })
-            self.assertIsNone(allow)
-        finally:
-            agy_hook.load_config = old_load
-            for k, v in (("YW_PR_TEMPLATE_NO_REMOTE", old_norem), ("HOME", old_home), ("USERPROFILE", old_userprofile)):
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+        env = {"HOME": str(self.home), "USERPROFILE": str(self.home), "YW_PR_TEMPLATE_NO_REMOTE": "1"}
+        calls = [('gh pr create -t "No ELI5" -b "hi"', False), ('gh pr create -t "Ok" -b "## ELI5\nGood."', True)]
+        with patch.dict(os.environ, env), patch.object(agy_hook, "load_config", lambda: {"hooks": fake_hooks}):
+            for cmd, allowed in calls:
+                got = agy_hook.pre({"conversationId": "conv1", "cwd": str(self.repo),
+                                    "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+                self.assertEqual(got is None, allowed, cmd)
 
 
 if __name__ == "__main__":
