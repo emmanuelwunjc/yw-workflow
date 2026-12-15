@@ -75,6 +75,9 @@ run() { # name expected-exit expected-output-substring [--project <name>]
   if [ "$rc" = "$2" ] && grep -q "$3" <<<"$out"; then echo "ok   $1"; else echo "FAIL $1 (exit $rc): $out"; fail=1; fi
 }
 export FAKE_UPDATE_OUT="✓ PR branch updated"
+# By default the head is new and has checks at once, so a case costs few fake gh calls.
+# The late head, late checks case sets higher counts.
+export FAKE_HEAD_AFTER=1 FAKE_CHECKS_AFTER=0
 # The bug on PRs 622 and 632: the head moves late and checks appear late.
 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "late head, late checks: merges" 0 "merged #622"
 [ "$(cat "$T/merged" 2>/dev/null)" = new ] || { echo "FAIL merged before the new head had checks"; fail=1; }
@@ -90,7 +93,7 @@ FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS
 [ "$(cat "$T/head")" = 2 ] || { echo "FAIL waited for a new head on an up-to-date branch"; fail=1; }
 # The newest verdict is not PASS (#344): stop, do not merge.
 FAKE_REVIEWS='[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old","user":{"login":"'$BOT'"}},{"id":2,"state":"COMMENTED","body":"BLOCK 1","commit_id":"old","user":{"login":"'$BOT'"}}]' \
-  FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "newest verdict BLOCK 1: stops" 1 "the merge check refused"
+  run "newest verdict BLOCK 1: stops" 1 "the merge check refused"
 grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no PASS"; fail=1; }
 # A push lands after the check reads the PR: GitHub refuses the first merge, the retry checks the new head, then merges it.
 FAKE_MOVE_IN_CHECK=pulls FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \
@@ -115,19 +118,19 @@ FAKE_EMPTY_HEAD=1 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFT
 grep -q "pr merge\|/reviews" "$T/log" && { echo "FAIL the check or the merge ran on an empty head"; fail=1; }
 # A PASS from a login other than the Reviewer app: stop, do not merge.
 FAKE_REVIEWS='[{"id":1,"state":"COMMENTED","body":"PASS","commit_id":"old","user":{"login":"someone"}}]' \
-  FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "PASS from another login: stops" 1 "counts only from"
+  run "PASS from another login: stops" 1 "counts only from"
 grep -q "pr merge" "$T/log" && { echo "FAIL merge called on a PASS from another login"; fail=1; }
 # No verdict review at all: stop, do not merge.
-FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "no verdict: stops" 1 "no PASS"
+FAKE_REVIEWS='[]' run "no verdict: stops" 1 "no PASS"
 grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no verdict"; fail=1; }
 
 # The check is off (no review_check key): merge as before, read no review, and say so on the item.
 export PROJECTS_JSON=$T/off.json
-FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "check off, no verdict: merges" 0 "merged #622"
+FAKE_REVIEWS='[]' run "check off, no verdict: merges" 0 "merged #622"
 grep -q "/reviews" "$T/log" && { echo "FAIL the check ran with review_check off"; fail=1; }
 grep -q "merge check is off" "$T/orca.log" || { echo "FAIL the item does not say the check is off"; fail=1; }
 # The check is off, and the update gives a head with another change and no PASS (#628): stop.
-FAKE_CHANGED=1 FAKE_REVIEWS='[]' FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+FAKE_CHANGED=1 FAKE_REVIEWS='[]' \
   run "check off, updated head has another change and no PASS: stops" 1 "no PASS for the new head"
 grep -q "pr merge" "$T/log" && { echo "FAIL merged an updated head with no PASS"; fail=1; }
 # The check is off and the merge fails: exit 1, never a false "merged".
@@ -136,25 +139,25 @@ FAKE_MERGE_FAIL=1 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFT
 [ -e "$T/orca.log" ] && { echo "FAIL the item was told about a merge that failed"; fail=1; }
 # A review_check value other than true or false: stop, do not merge.
 export PROJECTS_JSON=$T/bad.json
-FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "review_check is 'yes': stops" 2 "must be true or false"
+run "review_check is 'yes': stops" 2 "must be true or false"
 [ -e "$T/log" ] && { echo "FAIL gh called with a bad review_check"; fail=1; }
 export PROJECTS_JSON=$T/alpha.json
 
 # Several merges at once (#365): each merge moves the base, so the others fail "not up to date".
 # The bound is pr_cap + 1 tries (alpha: pr_cap 2, so 3 tries).
-FAKE_STALE=2 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "out of date twice: updates, waits, merges" 0 "merged #622"
+FAKE_STALE=2 run "out of date twice: updates, waits, merges" 0 "merged #622"
 [ "$(grep -c 'pr update-branch' "$T/log") $(grep -c 'pr merge' "$T/log")" = "3 3" ] ||
   { echo "FAIL want 3 branch updates and 3 merge calls on 2 stale merges"; fail=1; }
 FAKE_STALE=1 FAKE_STALE_MSG="GraphQL: Base branch was modified. Review and try the merge again." \
-  FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "base branch was modified: tries again, merges" 0 "merged #622"
-FAKE_STALE=3 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "out of date past the bound: stops" 1 "still out of date after 3 tries"
+  run "base branch was modified: tries again, merges" 0 "merged #622"
+FAKE_STALE=3 run "out of date past the bound: stops" 1 "still out of date after 3 tries"
 [ -e "$T/merged" ] && { echo "FAIL merged past the bound"; fail=1; }
-FAKE_MERGE_ERR="GraphQL: Pull request is not mergeable" FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+FAKE_MERGE_ERR="GraphQL: Pull request is not mergeable" \
   run "another merge error: no retry" 1 "not mergeable"
 [ "$(grep -c 'pr merge' "$T/log")" = 1 ] || { echo "FAIL retried a merge that failed for another reason"; fail=1; }
-FAKE_STALE=1 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 MERGE_TRIES=1 run "MERGE_TRIES=1: one try only" 1 "after 1 tries"
+FAKE_STALE=1 MERGE_TRIES=1 run "MERGE_TRIES=1: one try only" 1 "after 1 tries"
 for bad in abc 0 2.5; do
-  MERGE_TRIES=$bad FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "MERGE_TRIES=$bad: exit 2" 2 "whole number of 1 or more"
+  MERGE_TRIES=$bad run "MERGE_TRIES=$bad: exit 2" 2 "whole number of 1 or more"
   [ -e "$T/log" ] && { echo "FAIL MERGE_TRIES=$bad called gh"; fail=1; }
 done
 
@@ -163,15 +166,15 @@ bg() { # name expected-final-substring [--project <name>]
   rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/moved" "$T/orca.log" "$T/logs/merge-622.log"
   out=$(PATH="$T/bin:$PATH" T="$T" MERGE_LOG_DIR="$T/logs" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 bash "$HERE/merge.sh" "${@:3}" --bg 622 1 2>&1)
   grep -q "Log: $T/logs/merge-622.log" <<<"$out" || { echo "FAIL $1: no log path printed: $out"; fail=1; return; }
-  for i in $(seq 1 100); do tail -1 "$T/logs/merge-622.log" 2>/dev/null | grep -q '^FINAL:' && break; sleep 0.1; done
+  for i in $(seq 1 500); do tail -1 "$T/logs/merge-622.log" 2>/dev/null | grep -q '^FINAL:' && break; sleep 0.02; done
   last=$(tail -1 "$T/logs/merge-622.log" 2>/dev/null)
   if grep -q "$2" <<<"$last"; then echo "ok   $1"; else echo "FAIL $1: last line: $last"; fail=1; fi
 }
-FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 bg "background merge: FINAL merged" "^FINAL: merged #622"
-FAKE_CI_FAIL=1 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=0 bg "background CI fail: FINAL not merged" "^FINAL: not merged #622 (exit 1)"
+bg "background merge: FINAL merged" "^FINAL: merged #622"
+FAKE_CI_FAIL=1 bg "background CI fail: FINAL not merged" "^FINAL: not merged #622 (exit 1)"
 grep -q "CI did not pass" "$T/logs/merge-622.log" || { echo "FAIL background log lacks the reason"; fail=1; }
 # The item comment fails after the merge: FINAL still says merged, and the log says the comment failed.
-FAKE_ORCA_RC=1 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 bg "background merge, comment fails: FINAL merged" "^FINAL: merged #622"
+FAKE_ORCA_RC=1 bg "background merge, comment fails: FINAL merged" "^FINAL: merged #622"
 grep -q "item comment failed" "$T/logs/merge-622.log" || { echo "FAIL background log does not say the comment failed"; fail=1; }
 # The bug of 2026-11-29: a --bg merge died with the chat that started it, in its CI wait, with no
 # FINAL: line. The starter runs in its own process group. Once the merge is in its CI wait, the
@@ -180,14 +183,14 @@ grep -q "item comment failed" "$T/logs/merge-622.log" || { echo "FAIL background
 # its starter, and that caffeinate (where it exists) runs with the merge, not only with the starter.
 rm -f "$T/log" "$T/head" "$T/rollup" "$T/clock" "$T/merged" "$T/merges" "$T/logs/merge-622.log" "$T/returned" "$T/checks-ran"
 PATH="$T/bin:$PATH" T="$T" MERGE_LOG_DIR="$T/logs" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0 \
-  FAKE_CHECK_STDIN=1 FAKE_CHECKS_SECS=2 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+  FAKE_CHECK_STDIN=1 FAKE_CHECKS_SECS=0.5 \
   perl -e 'setpgrp(0, 0); exec @ARGV' \
   bash -c 'echo leaked | bash "$1" --bg 622 1 > /dev/null; touch "$T/returned"; sleep 60' _ "$HERE/merge.sh" &
 starter=$!
-for i in $(seq 1 100); do grep -q "pr checks" "$T/log" 2>/dev/null && break; sleep 0.1; done
+for i in $(seq 1 500); do grep -q "pr checks" "$T/log" 2>/dev/null && break; sleep 0.02; done
 grep -q "pr checks" "$T/log" 2>/dev/null || { echo "FAIL detach case: the merge never reached its CI wait"; fail=1; }
-# The fake gh touches checks-ran once it has logged stdin and caffeinate, then waits 2 s in its CI wait.
-for i in $(seq 1 100); do [ -e "$T/checks-ran" ] && [ -e "$T/returned" ] && break; sleep 0.05; done
+# The fake gh touches checks-ran once it has logged stdin and caffeinate, then waits 0.5 s in its CI wait.
+for i in $(seq 1 500); do [ -e "$T/checks-ran" ] && [ -e "$T/returned" ] && break; sleep 0.02; done
 [ -e "$T/checks-ran" ] || { echo "FAIL detach case: the fake gh never finished its stdin and caffeinate checks"; fail=1; }
 [ -e "$T/returned" ] && [ ! -e "$T/merged" ] || { echo "FAIL merge.sh --bg did not return before the CI wait ended"; fail=1; }
 kill -KILL -- -"$starter" 2>/dev/null; wait "$starter" 2>/dev/null
@@ -195,15 +198,15 @@ grep -q "^stdin:" "$T/log" && { echo "FAIL the background merge read its starter
 if command -v caffeinate >/dev/null && ! grep -q "caffeinate in the merge group" "$T/log"; then
   echo "FAIL caffeinate does not run in the background merge's process group"; fail=1
 fi
-for i in $(seq 1 100); do tail -1 "$T/logs/merge-622.log" 2>/dev/null | grep -q '^FINAL:' && break; sleep 0.1; done
+for i in $(seq 1 500); do tail -1 "$T/logs/merge-622.log" 2>/dev/null | grep -q '^FINAL:' && break; sleep 0.02; done
 if tail -1 "$T/logs/merge-622.log" | grep -q "^FINAL: merged #622"; then echo "ok   background merge outlives its starter's process group"
 else echo "FAIL background merge died with its starter's process group: $(tail -1 "$T/logs/merge-622.log")"; fail=1; fi
 # Projects (#243): merge.sh works on the named project's repo, in the foreground and in the background.
 export PROJECTS_JSON=$T/projects.json
-FAKE_REPO=o/beta FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "--project beta: merges beta's PR" 0 "merged #622" --project beta
-FAKE_REPO=o/beta FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 bg "--project beta in the background: FINAL merged" "^FINAL: merged #622" --project beta
+FAKE_REPO=o/beta run "--project beta: merges beta's PR" 0 "merged #622" --project beta
+FAKE_REPO=o/beta bg "--project beta in the background: FINAL merged" "^FINAL: merged #622" --project beta
 # The bound comes from the project's pr_cap: beta has pr_cap 0, so 1 try.
-FAKE_REPO=o/beta FAKE_STALE=1 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "--project beta, pr_cap 0: one try" 1 "after 1 tries" --project beta
+FAKE_REPO=o/beta FAKE_STALE=1 run "--project beta, pr_cap 0: one try" 1 "after 1 tries" --project beta
 run "two projects and no --project: exit 2" 2 "name one with --project"
 [ -e "$T/log" ] && { echo "FAIL gh called with two projects and no --project"; fail=1; }
 
@@ -223,7 +226,7 @@ c2=$(g -C "$T/seed" rev-parse HEAD)
 
 jq --arg d "$T/clone" '{projects: {alpha: (.projects.alpha + {git_dir: $d})}}' "$T/projects.json" > "$T/sync.json"
 export PROJECTS_JSON=$T/sync.json
-FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "clean main clone fast-forwards after merge" 0 "clone synced:"
+FAKE_REPO=o/alpha run "clean main clone fast-forwards after merge" 0 "clone synced:"
 if [ "$(g -C "$T/clone" log -1 --format=%H)" != "$c2" ] || [ "$(g -C "$T/clone" rev-parse origin/main)" != "$c2" ]; then
   echo "FAIL clean main clone did not fast-forward to origin/main ($c2)"; fail=1
 fi
@@ -232,7 +235,7 @@ fi
 g -C "$T/seed" commit -q --allow-empty -m c3
 g -C "$T/seed" push -q origin main
 c3=$(g -C "$T/seed" rev-parse HEAD)
-FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 bg "background merge syncs clean main clone" "^FINAL: merged #622"
+FAKE_REPO=o/alpha bg "background merge syncs clean main clone" "^FINAL: merged #622"
 if ! grep -q "clone synced:" "$T/logs/merge-622.log" || [ "$(g -C "$T/clone" log -1 --format=%H)" != "$c3" ]; then
   echo "FAIL background merge did not fast-forward clean main clone"; fail=1
 fi
@@ -242,7 +245,7 @@ g -C "$T/seed" commit -q --allow-empty -m c4
 g -C "$T/seed" push -q origin main
 c4=$(g -C "$T/seed" rev-parse HEAD)
 echo dirty > "$T/clone/untracked.txt"
-FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "dirty clone is skipped" 0 "clone sync skipped:.*has local changes"
+FAKE_REPO=o/alpha run "dirty clone is skipped" 0 "clone sync skipped:.*has local changes"
 if [ "$(g -C "$T/clone" log -1 --format=%H)" != "$c3" ] || [ "$(cat "$T/clone/untracked.txt")" != dirty ]; then
   echo "FAIL dirty clone was modified or updated"; fail=1
 fi
@@ -250,7 +253,7 @@ rm "$T/clone/untracked.txt"
 
 # Non-main branch: skipped with one clear log line, HEAD stays on the other branch.
 g -C "$T/clone" checkout -qb feat/other
-FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "non-main branch is skipped" 0 "clone sync skipped:.*not main"
+FAKE_REPO=o/alpha run "non-main branch is skipped" 0 "clone sync skipped:.*not main"
 if [ "$(g -C "$T/clone" symbolic-ref --short HEAD)" != feat/other ] || [ "$(g -C "$T/clone" log -1 --format=%H)" != "$c3" ]; then
   echo "FAIL non-main branch clone was touched"; fail=1
 fi
@@ -258,7 +261,7 @@ fi
 # Linked worktree on main: skipped and left untouched.
 g -C "$T/clone" worktree add -q "$T/wt" main
 jq --arg d "$T/wt" '{projects: {alpha: (.projects.alpha + {git_dir: $d})}}' "$T/projects.json" > "$T/sync-wt.json"
-PROJECTS_JSON=$T/sync-wt.json FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+PROJECTS_JSON=$T/sync-wt.json FAKE_REPO=o/alpha \
   run "linked worktree on main is skipped" 0 "clone sync skipped:.*worktree"
 if [ "$(g -C "$T/wt" log -1 --format=%H)" != "$c3" ]; then
   echo "FAIL linked worktree was updated"; fail=1
@@ -269,7 +272,7 @@ g -C "$T/clone" worktree remove -f "$T/wt"
 g -C "$T/clone" checkout -q main
 g -C "$T/clone" commit -q --allow-empty -m local1
 local1=$(g -C "$T/clone" rev-parse HEAD)
-FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "diverged main is skipped" 0 "clone sync skipped:.*could not fast-forward"
+FAKE_REPO=o/alpha run "diverged main is skipped" 0 "clone sync skipped:.*could not fast-forward"
 if [ "$(g -C "$T/clone" log -1 --format=%H)" != "$local1" ]; then
   echo "FAIL diverged main was altered"; fail=1
 fi
@@ -284,7 +287,7 @@ g -C "$T/seed" commit -q --allow-empty -m t2
 g -C "$T/seed" push -q origin trunk
 t2=$(g -C "$T/seed" rev-parse HEAD)
 jq --arg d "$T/clone" '{projects: {alpha: (.projects.alpha + {git_dir: $d, base: "trunk"})}}' "$T/projects.json" > "$T/sync-base.json"
-PROJECTS_JSON=$T/sync-base.json FAKE_REPO=o/alpha FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 \
+PROJECTS_JSON=$T/sync-base.json FAKE_REPO=o/alpha \
   run "configured base branch fast-forwards" 0 "clone synced:.*(trunk at"
 if [ "$(g -C "$T/clone" log -1 --format=%H)" != "$t2" ]; then
   echo "FAIL configured base branch trunk did not fast-forward"; fail=1
