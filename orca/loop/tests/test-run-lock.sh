@@ -11,9 +11,12 @@ echo '{"projects": {"alpha": {"repo": "o/alpha", "ws_root": "'"$T/ws"'", "git_di
 export PROJECTS_JSON=$T/projects.json BOT_HOME=$T/home PATH="$T/bin:$PATH"
 L=$T/home/locks
 # The fake gh and orca answer with empty lists. FAKE_SLEEP makes each call wait first (a slow or hung call).
+# While $BOT_HOME/hold exists, each call also waits (9 to 10 s at most), so a run keeps its lock.
 cat > bin/gh <<'SH'
 #!/bin/bash
-echo "gh $*" >> "$BOT_HOME/calls"; sleep "${FAKE_SLEEP:-0}"; echo '[]'
+echo "gh $*" >> "$BOT_HOME/calls"; sleep "${FAKE_SLEEP:-0}"
+while [ -e "$BOT_HOME/hold" ] && [ $SECONDS -lt 10 ]; do sleep 0.05; done
+echo '[]'
 SH
 cat > bin/orca <<'SH'
 #!/bin/bash
@@ -26,6 +29,7 @@ if [ -n "${FAKE_STUBBORN:-}" ]; then
   trap '' TERM; for _ in $(seq 1 100); do sleep 0.2; done; exit 1
 fi
 sleep "${FAKE_SLEEP:-0}"
+while [ -e "$BOT_HOME/hold" ] && [ $SECONDS -lt 10 ]; do sleep 0.05; done
 echo '{"result":{"truncated":false,"worktrees":[],"workers":[],"messages":[],"bots":[],"items":[],"scope":{"source":"all"},"page":{"hasMore":false}}}'
 SH
 chmod +x bin/*
@@ -55,11 +59,12 @@ for s in cleanup status-sync pr_wait; do
 done
 
 # A real run in another time zone and locale holds its lock for a run in C and UTC.
-FAKE_SLEEP=2 TZ=Asia/Tokyo LC_ALL=de_DE.UTF-8 bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1 &
+touch "$BOT_HOME/hold"
+TZ=Asia/Tokyo LC_ALL=de_DE.UTF-8 bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1 &
 for _ in $(seq 1 50); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.1; done
 TZ=UTC LC_ALL=C bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
 check "a holder in another TZ and locale: the second run exits 3" "$?" 3
-wait; rm -f "$L/pr_wait-alpha"
+rm -f "$BOT_HOME/hold"; wait; rm -f "$L/pr_wait-alpha"
 # A ps that prints nothing: for a live holder, the lock holds (kill -0). For the run itself, it stops.
 mkdir "$T/psshim"; cat > "$T/psshim/ps" <<SH
 #!/bin/bash
@@ -89,24 +94,27 @@ PATH="$T/shim:$PATH" bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
 check "a lock that went live before the take: exit 3, and it stays" "$?:$(readlink "$L/pr_wait-alpha")" "3:$me"
 rm -f "$L/pr_wait-alpha" "$BOT_HOME/shim-used"
 # A run removes only its own lock: a lock another run took in the meantime stays.
-FAKE_SLEEP=2 bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1 &
+touch "$BOT_HOME/hold"
+bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1 &
 for _ in $(seq 1 50); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.1; done
-ln -sfn "$me" "$L/pr_wait-alpha"; wait
+ln -sfn "$me" "$L/pr_wait-alpha"; rm -f "$BOT_HOME/hold"; wait
 check "the end of a run leaves another run's lock" "$(readlink "$L/pr_wait-alpha")" "$me"
 rm -f "$L/pr_wait-alpha"
 
 # Two real runs at once: the second exits at once, the first goes on.
-export FAKE_SLEEP=2
+touch "$BOT_HOME/hold"
 ( bash "$HERE/pr_wait.sh" --project alpha > "$T/first" 2>&1; echo $? > "$T/first.rc" ) &
 for _ in $(seq 1 50); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.1; done
 start=$SECONDS; out=$(bash "$HERE/pr_wait.sh" --project alpha 2>&1); rc=$?
 check "two runs at once: the second exits 3" "$rc" 3
 check "two runs at once: the second exits at once" "$([ $((SECONDS - start)) -le 1 ] && echo fast || echo slow)" fast
 check "two runs at once: the second says BUSY" "$(grep -c '^BUSY pr_wait.sh --project alpha' <<<"$out")" 1
-wait
+rm -f "$BOT_HOME/hold"; wait
 check "two runs at once: the first run ends with exit 0" "$(cat "$T/first.rc")" 0
 check "two runs at once: no lock is left" "$(ls "$L")" ""
 # Many runs race for one free lock: exactly one wins.
+# The winner must hold its lock while the others try: well above the 0.2 s .take retry.
+export FAKE_SLEEP=0.8
 for i in 1 2 3 4 5 6; do (bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1; echo $? > "$T/race$i") & done; wait
 check "6 runs at once: exactly one runs" "$(cat "$T"/race* | grep -c '^0$'):$(cat "$T"/race* | grep -c '^3$')" 1:5
 # Many runs race for one stale lock: exactly one wins.
