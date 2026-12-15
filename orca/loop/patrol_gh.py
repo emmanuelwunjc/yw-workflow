@@ -5,9 +5,11 @@ import json, math, os, re, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import branch_name  # noqa: E402
+import patrol_needs_you  # noqa: E402
 import projects  # noqa: E402
 import taxonomy  # noqa: E402
 
+PR_LIST_LIMIT = 200
 OK_CI = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 FAIL_CI = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 BLOCK_RE = re.compile(r"^\s*BLOCK\b")
@@ -171,11 +173,18 @@ def _is_target_closed(kind, target_repo, num, open_prs, open_issues, default_rep
 
 
 def _check_items(items, idx, prs_by_num, issues_by_num, repo, proj_name, excluded, stall_mins, now_ts, timeout_secs, h):
-    """Evaluate REVIEWER_STALLED, DEAD_WORKER (items), and STALE_WAIT."""
+    """Evaluate REVIEWER_STALLED, DEAD_WORKER (items), STALE_WAIT, and STALE_NEEDS_YOU."""
     findings, stalled_items, dead_issues = [], set(), set()
     for it in items:
         st, num = (it.get("status") or "").lower(), it.get("number")
-        if st in ("done", "canceled", "needs_you") or h["is_snoozed"](it, now_ts):
+        if st in ("done", "canceled") or h["is_snoozed"](it, now_ts):
+            continue
+        if st == "needs_you":
+            stale = patrol_needs_you.check_stale_needs_you(
+                it, idx, repo, proj_name, repo=repo, prs_by_num=prs_by_num, issues_by_num=issues_by_num,
+                open_prs_truncated=len(prs_by_num) >= PR_LIST_LIMIT, excluded_prs=excluded, now_ts=now_ts,
+                item_has_working_agent_fn=h["item_has_working_agent"], item_targets_fn=h["item_targets"])
+            findings += [stale] if stale else []
             continue
         issues, prs, ambig = h["item_targets"](it, repo, proj_name)
         if st in ("waiting", "in_progress"):
@@ -252,7 +261,7 @@ def run_dev_loop(args, items, idx, now_ts, timeout_secs, h):
     work_prefixes = (work_pfx,) if isinstance(work_pfx, str) else tuple(work_pfx or ())
 
     open_prs = run_json([
-        "gh", "pr", "list", "-R", repo, "--state", "open", "--limit", "200",
+        "gh", "pr", "list", "-R", repo, "--state", "open", "--limit", str(PR_LIST_LIMIT),
         "--json", "number,title,headRefName,headRefOid,mergeable,updatedAt,statusCheckRollup,reviews,isDraft",
     ], timeout_secs)
     owner, name = repo.split("/", 1)
