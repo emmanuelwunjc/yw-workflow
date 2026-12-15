@@ -91,10 +91,13 @@ class GuardTests(unittest.TestCase):
         self.assertIsNone(self.check(tool_name="Write"))
         for key in ("agent_id", "parentConversationId"):
             self.assertIsNone(self.check(**{key: "a1"}))
-        for key in ("ORCA_TASK_ID", "ORCA_TERMINAL_ID"):
-            os.environ[key] = "x"
+        for key, value in (("ORCA_TASK_ID", "x"), ("ORCA_TERMINAL_ID", "term_123")):
+            os.environ[key] = value
             self.assertIsNone(self.check())
             del os.environ[key]
+        os.environ["ORCA_TERMINAL_ID"] = "orca_session_id:abc"
+        self.assertDenied(self.check())  # a bot chat, not a worker
+        del os.environ["ORCA_TERMINAL_ID"]
         self.assertIsNone(self.check(cwd=self.home))  # not a bot home
         other = self.root / "helper"
         other.mkdir()

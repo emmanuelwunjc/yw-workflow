@@ -28,7 +28,6 @@ MAX_BODY_BYTES = 1024 * 1024
 MAX_TITLE = 120
 SHELL_TOOLS = {"Bash": "command", "run_command": "CommandLine"}
 SUBAGENT_KEYS = ("agent_id", "agentId", "parentConversationId", "parent_conversation_id")
-WORKER_ENV = ("ORCA_TASK_ID", "ORCA_TERMINAL_ID")
 PREFIX_WORDS = ("env", "command", "exec", "time", "if", "then", "do", "else", "!")
 BOOLEAN_FLAGS = ("--json", "--full", "--help", "--interrupt")
 _HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
@@ -244,7 +243,8 @@ def evaluate(payload, cwd=None, run=subprocess.run):
     """Return a deny reason for one PreToolUse payload, or None to allow."""
     command = command_of(payload) if isinstance(payload, dict) else ""
     if ("orchestration" not in command or any(payload.get(k) for k in SUBAGENT_KEYS)
-            or any(os.environ.get(k) for k in WORKER_ENV)):
+            or os.environ.get("ORCA_TASK_ID")
+            or os.environ.get("ORCA_TERMINAL_ID", "").startswith("term_")):
         return None
     base = cwd or payload.get("cwd") or os.getcwd()
     relays = find_relays(command, base)
