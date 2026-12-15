@@ -10,13 +10,13 @@ wbin orca <<'ORCA'
 #!/bin/bash
 echo "$1 $2" >> "$T/calls"
 case "$1 $2" in
-  "worktree create") printf '%s\n' "$@" > "$T/create-args"; [ ! -f "$T/hang" ] || { touch "$T/hanging"; sleep 30; }
+  "worktree create") printf '%s\n' "$@" > "$T/create-args"; [ ! -f "$T/hang" ] || { touch "$T/hanging"; exec sleep 30; }
     echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
   "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
   "terminal read") echo '{"result":{"terminal":{"source":"screen","tail":["\u276f"]}}}' ;;
   "bot item") printf '%s\n' "$@" > "$T/link-args"; [ ! -f "$T/link-fails" ] || exit 1 ;;
   "repo list") printf '%s\n' "$@" > "$T/list-args"; cat "$T/repos" ;;
-  "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; [ ! -f "$T/hang" ] || { touch "$T/hanging"; sleep 30; }
+  "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; [ ! -f "$T/hang" ] || { touch "$T/hanging"; exec sleep 30; }
     [ ! -f "$T/start-fails" ] || exit 1
     echo "dispatchId=d workspace=id::/w/y" ;;
 esac
@@ -77,8 +77,12 @@ for _ in range(1000):
     time.sleep(0.02)
 else: sys.exit("the start never reached orca")
 if not os.path.isdir(os.environ["START_LOCKS"] + "/652"): sys.exit("no lock was taken")
-os.killpg(p.pid, getattr(signal, "SIG" + sys.argv[1]))
-print(p.wait(timeout=20), end="")' "$1" "$T/hanging" bash "$HERE/start.sh" "${@:2}"
+sig = getattr(signal, "SIG" + sys.argv[1])
+for _ in range(40):  # a signal sent while a child is still forking can be lost, so send it again until the start exits
+    os.killpg(p.pid, sig)
+    try: print(p.wait(timeout=0.5), end=""); break
+    except subprocess.TimeoutExpired: pass
+else: sys.exit("the start ignored " + sys.argv[1])' "$1" "$T/hanging" bash "$HERE/start.sh" "${@:2}"
   echo " $(held)"; rm -f "$T/hang"
 }
 check "TERM during a remote start frees the lock" "$(cut TERM --on EG377 7 "$T/spec" 652 652)" "143 dropped"
