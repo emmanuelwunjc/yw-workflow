@@ -5,7 +5,9 @@ A fake `orca` on PATH answers `automations list` and `bot list`, and HOME is a
 temp folder, so the defaults apply unless a case writes ~/.yw-models.json or
 ~/.handrail.toml. Nothing real starts.
 
-Table cases call main() in this process. `real=True` and `spawn` start the hook.
+Table cases call main() in this process, and orca, gh and git calls for a path
+other than the escalation repo are stubbed (see `model_rule_testkit.fake_tools`). `real=True` and
+`spawn` start the hook, for the few checks that cover the command line itself.
 """
 import contextlib
 import importlib.util
@@ -19,6 +21,10 @@ import tempfile
 import traceback
 from pathlib import Path
 from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from inprocess_hook_testkit import patch_run  # noqa: E402
+from model_rule_testkit import fake_tools  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = str(ROOT / "hooks" / "model-rule.py")
@@ -434,6 +440,8 @@ REPOS = {"result": {"repos": [
 ]}}
 
 
+REPLIES = {("bot", "list"): BOTS, ("automations", "list"): LIST, ("repo", "list"): REPOS}
+
 SPEC = importlib.util.spec_from_file_location("model_rule_mod", HOOK)
 MOD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MOD)  # loaded once; it puts tools/ on sys.path
@@ -468,7 +476,7 @@ def copy_hook(dest):
 def main():
     failures = []
     extra_cases = 0
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, patch_run(fake_tools(Path(tmp, "esc_repo"), REPLIES)):
         orca = Path(tmp, "orca")
         orca.write_text(
             "#!/bin/sh\n"
@@ -527,8 +535,8 @@ def main():
             if got.returncode != want:
                 failures.append("launch from a grill folder, %s: want %d got %d" % (flg, want, got.returncode))
 
-        for name, data, want, model in AGENT:
-            got = run("Agent", data, real=True)
+        for i, (name, data, want, model) in enumerate(AGENT):
+            got = run("Agent", data, real=(i == 0))
             out = json.loads(got.stdout)["hookSpecificOutput"] if got.stdout.strip() else None
             ok = got.returncode == want
             if model:
@@ -548,29 +556,28 @@ def main():
         if got_remote_agy.returncode != BLOCK or "`--agent claude --model sonnet --effort medium`" not in got_remote_agy.stderr:
             failures.append("agy-week remote worker-start deny message: got %r" % got_remote_agy.stderr)
         # Synthetic catalog fixture keeps per-bot exception handling covered
-        iso_bots = Path(tmp, "bot_exception_repo")
-        copy_hook(iso_bots)
         syn_cat = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))
         syn_cat.pop("pinned_automations", None)
         syn_cat["presets"]["alt"] = json.loads(json.dumps(syn_cat["presets"]["agy-week"]))
         syn_cat["presets"]["alt"]["automations_follow_bot"] = False
-        syn_cat["presets"]["alt"]["roles"]["automation"] = {
-            "agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"
-        }
-        syn_cat["presets"]["alt"]["bots"] = {
-            "Boss Bot": {"agent": "claude", "model": "opus", "effort": "", "surface": "chat"}
-        }
-        (iso_bots / "tools" / "models.json").write_text(json.dumps(syn_cat), encoding="utf-8")
+        syn_cat["presets"]["alt"]["roles"]["automation"] = {"agent": "antigravity", "model": "gemini-4-neon", "effort": "high", "surface": "terminal"}
+        syn_cat["presets"]["alt"]["bots"] = {"Boss Bot": {"agent": "claude", "model": "opus", "effort": "", "surface": "chat"}}
+        syn_file = Path(tmp, "syn-models.json")
+        syn_file.write_text(json.dumps(syn_cat), encoding="utf-8")
         Path(tmp, ".yw-models.json").write_text(json.dumps({"preset": "alt"}), encoding="utf-8")
-        syn_hook = str(iso_bots / "hooks" / "model-rule.py")
-        for name, want, command in SYNTHETIC_BOT_EXCEPTION_BASH:
-            check("bot-exception, %s" % name, spawn(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": tmp}), hook=syn_hook), want)
-        for name, want, command in (
-            ("failed lookup blocks model edit", BLOCK, "orca automations edit --agent antigravity --model gemini-4-neon --effort high boss-1"),
-            ("failed lookup allows --agent bot", ALLOW, "orca automations edit --agent bot boss-1"),
-        ):
-            check("bot-exception, %s" % name, spawn(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": tmp}),
-                        extra_env={"FAKE_ORCA_FAIL": "1"}, hook=syn_hook), want)
+        real_data_file = MOD.yw_models.DATA_FILE
+        MOD.yw_models.DATA_FILE = syn_file
+        try:
+            for name, want, command in SYNTHETIC_BOT_EXCEPTION_BASH:
+                check("bot-exception, %s" % name, run("Bash", {"command": command}), want)
+            for name, want, command in (
+                ("failed lookup blocks model edit", BLOCK, "orca automations edit --agent antigravity --model gemini-4-neon --effort high boss-1"),
+                ("failed lookup allows --agent bot", ALLOW, "orca automations edit --agent bot boss-1"),
+            ):
+                check("bot-exception, %s" % name,
+                      run("Bash", {"command": command}, extra_env={"FAKE_ORCA_FAIL": "1"}), want)
+        finally:
+            MOD.yw_models.DATA_FILE = real_data_file
         # Failed lookup and unknown id must fail closed for all edit model/agent flags under claude preset
         ywm("use", "claude", "--no-automations")
         for fail_label, fail_cmd, fail_extra in (
@@ -581,7 +588,7 @@ def main():
             ("unknown id blocks --agent bot edit", "orca automations edit nope --agent bot", None),
         ):
             extra_cases += 1
-            got_fail = run("Bash", {"command": fail_cmd}, extra_env=fail_extra, real=True)
+            got_fail = run("Bash", {"command": fail_cmd}, extra_env=fail_extra)
             if got_fail.returncode != BLOCK or "Traceback" in got_fail.stderr or len(got_fail.stderr.strip().splitlines()) != 1:
                 failures.append("%s: want %d got %d %s" % (fail_label, BLOCK, got_fail.returncode, got_fail.stderr))
         ywm("use", "agy-week", "--no-automations")
@@ -656,25 +663,7 @@ def main():
         ywm("trial", "stop")
 
         # 4-round escalation exemption via YW_ESCALATE=<owner/repo>#<pr-number> (Claude Code + --agy)
-        gh_esc = Path(tmp, "gh")
         gh_esc_data = Path(tmp, "gh-esc.json")
-        gh_esc.write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
-            "if os.environ.get('FAKE_GH_FAIL'):\n"
-            "    sys.stderr.write('gh timed out\\n')\n"
-            "    sys.exit(1)\n"
-            "args = sys.argv[1:]\n"
-            "data = json.load(open(os.environ['FAKE_GH_DATA']))\n"
-            "if args[:1] == ['api']:\n"
-            "    p = next((a for a in args if a.startswith('repos/')), None)\n"
-            "    if p not in data: sys.exit(1)\n"
-            "    print(json.dumps([data[p]] if '--slurp' in args else data[p]))\n"
-            "    sys.exit(0)\n"
-            "sys.exit(2)\n",
-            encoding="utf-8",
-        )
-        gh_esc.chmod(0o755)
         esc_repo = Path(tmp, "esc_repo")
         esc_repo.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=str(esc_repo), check=True)
@@ -763,7 +752,6 @@ def main():
         ywm("failover", "worker", "--quota", "anthropic", "--no-automations")
         check_esc("active failover blocks opus at 4 rounds", BLOCK, esc_cmd)
         ywm("reset", "--no-automations")
-        gh_esc.unlink()
         gh_esc_data.unlink()
         esc_proj_json.unlink()
 
@@ -940,7 +928,7 @@ def main():
             ("non-dict toolCall.args list", {"toolCall": {"name": "run_command", "args": []}}),
         ]
         for label, bad_payload in malformed_payloads:
-            check_agy_deny(label, spawn(json.dumps(bad_payload), ("--agy",)))
+            check_agy_deny(label, in_process(MOD.main, ["--agy"], env, tmp, json.dumps(bad_payload)))
             extra_cases += 1
             res = MOD.check_agy(bad_payload, home=tmp)
             if not (isinstance(res, dict) and res.get("decision") == "deny" and res.get("reason")):
