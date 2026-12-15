@@ -35,6 +35,7 @@ from memory_hygiene_testkit import (  # noqa: E402
     snapshot,
     write_dated_file,
 )
+from test_memory_hygiene_checks import MemoryHygieneChecksTests  # noqa: E402, F401
 from test_memory_hygiene_nits import MemoryHygieneNitTests  # noqa: E402, F401
 
 

@@ -4,6 +4,11 @@
 Default mode is --dry-run (read-only audit). Mutations require --apply plus
 --bot <name> or --all-bots, and remove MEMORY.md lines strictly through
 `orca bot memory forget --bot <name> --fact "<exact text>" --json`.
+
+--precheck is the read-only weekly trigger:
+  exit 0  every bot is healthy (no output, or JSON with --json)
+  exit 1  something needs cleanup or graduation (one line per bot)
+  exit 2  bad flags, unreadable home or symlink
 """
 import argparse
 import json
@@ -15,7 +20,8 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from memory_hygiene_apply import apply_bot  # noqa: E402
+from memory_hygiene_apply import apply_bot, plan_removals  # noqa: E402
+from memory_hygiene_checks import findings  # noqa: E402
 from memory_hygiene_lib import (  # noqa: E402
     CLIFF_LINES,
     HygieneError,
@@ -28,6 +34,8 @@ from memory_hygiene_lib import (  # noqa: E402
 )
 
 DEFAULT_BOTS_ROOT = Path.home() / ".orca" / "bots"
+RECEIPT_ARGS = ("graduated_to", "superseded_by", "owner_approved", "repo_root")
+APPLY_ONLY_ARGS = ("forget_fact", "promote_latest") + RECEIPT_ARGS
 
 
 def parse_args(argv):
@@ -53,6 +61,16 @@ def parse_args(argv):
                         help="Additional fact text to forget in --apply mode (repeatable)")
     parser.add_argument("--promote-latest", action="store_true",
                         help="Copy newest memory/handoff-*.md to memory/HANDOFF.md if missing")
+    parser.add_argument("--precheck", action="store_true",
+                        help="Read-only health check: exit 0 healthy, 1 findings, 2 error")
+    parser.add_argument("--graduated-to",
+                        help="--apply receipt: PR reference or file that holds the rule")
+    parser.add_argument("--superseded-by",
+                        help="--apply receipt: line that stays in MEMORY.md")
+    parser.add_argument("--owner-approved",
+                        help="--apply receipt: item id of the owner's approval")
+    parser.add_argument("--repo-root",
+                        help="Base for a relative --graduated-to path")
     args = parser.parse_args(argv)
 
     for flag, val in (
@@ -60,6 +78,10 @@ def parse_args(argv):
         ("--bot-home", args.bot_home),
         ("--bots-root", args.bots_root),
         ("--orca-cmd", args.orca_cmd),
+        ("--graduated-to", args.graduated_to),
+        ("--superseded-by", args.superseded_by),
+        ("--owner-approved", args.owner_approved),
+        ("--repo-root", args.repo_root),
     ):
         if val is not None and not val.strip():
             raise HygieneError("%s cannot be empty" % flag)
@@ -67,6 +89,9 @@ def parse_args(argv):
         if not raw.strip() or not normalize_fact(raw):
             raise HygieneError("--forget-fact normalized to empty string: %r" % raw)
 
+    if args.precheck and (args.dry_run or args.apply or any(
+            getattr(args, name) not in (None, False, []) for name in APPLY_ONLY_ARGS)):
+        raise HygieneError("--precheck takes no --dry-run, --apply or apply-only flag")
     if args.dry_run and args.apply:
         raise HygieneError("cannot combine --dry-run and --apply")
     if args.bot is not None and args.all_bots:
@@ -196,24 +221,41 @@ def _format_text(report):
     return "\n".join(lines)
 
 
+def _finish_precheck(report, use_json):
+    """Print the precheck result and return 1 when any bot has findings."""
+    for bot in report["bots"]:
+        bot["findings"] = findings(bot)
+    report["has_findings"] = any(bot["findings"] for bot in report["bots"])
+    if use_json:
+        print(json.dumps(report, indent=2))
+    else:
+        for bot in report["bots"]:
+            if bot["findings"]:
+                print("%s: %s" % (bot["bot_name"], "; ".join(bot["findings"])))
+    return 1 if report["has_findings"] else 0
+
+
 def run_cli(argv):
     """Run the memory hygiene CLI and return process exit code."""
     use_json = "--json" in argv
-    mode = "apply" if "--apply" in argv else "dry-run"
+    # "--pre" also catches argparse's short form of --precheck.
+    precheck = any(arg.startswith("--pre") for arg in argv)
+    mode = "precheck" if precheck else "apply" if "--apply" in argv else "dry-run"
     try:
         args = parse_args(argv)
         use_json = args.json
-        mode = "apply" if args.apply else "dry-run"
+        mode = "precheck" if args.precheck else "apply" if args.apply else "dry-run"
         raw_orca = args.orca_cmd if args.orca_cmd is not None else os.environ.get("ORCA_CLI_COMMAND", "")
         orca_cmd = raw_orca.strip() or "orca"
 
         targets = resolve_targets(args)
         audits = [audit_bot(target) for target in targets]
         if args.apply:
-            for audit in audits:
-                audit["apply"] = apply_bot(
-                    audit, orca_cmd, args.forget_fact, args.promote_latest,
-                )
+            receipts = {name: getattr(args, name) for name in RECEIPT_ARGS}
+            # Every bot passes the gate before any bot changes.
+            plans = [plan_removals(a, args.forget_fact, receipts) for a in audits]
+            for audit, plan in zip(audits, plans):
+                audit["apply"] = apply_bot(audit, orca_cmd, plan, args.promote_latest)
 
         report = {
             "ok": True,
@@ -221,6 +263,8 @@ def run_cli(argv):
             "bots": audits,
             "summary": _build_summary(audits),
         }
+        if args.precheck:
+            return _finish_precheck(report, use_json)
         if use_json:
             print(json.dumps(report, indent=2))
         else:
@@ -230,7 +274,7 @@ def run_cli(argv):
         if use_json:
             print(json.dumps({"ok": False, "mode": mode, "error": str(exc)}, indent=2))
         print("orca-bot memory-hygiene: %s" % exc, file=sys.stderr)
-        return 1
+        return 2 if precheck else 1
 
 
 if __name__ == "__main__":

@@ -151,6 +151,7 @@ def work_state_reasons(line):
 
 def _read_regular_text(path):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_BINARY", 0)  # Windows: count the bytes on disk
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -176,12 +177,15 @@ def threshold_status(line_count):
     return "ok", False
 
 
-def audit_bot(bot_home):
+def audit_bot(bot_home, today=None):
     """Audit a single bot home without making any filesystem changes."""
+    from memory_hygiene_checks import run_checks  # it imports this module
+
     verify_bot_paths(bot_home)
     bot_name = resolve_bot_name(bot_home)
     memory_md = bot_home / "MEMORY.md"
-    lines = _read_regular_text(memory_md).splitlines() if os.path.lexists(memory_md) else []
+    content = _read_regular_text(memory_md) if os.path.lexists(memory_md) else ""
+    lines = content.splitlines()
     line_count = len(lines)
     status, over_cliff = threshold_status(line_count)
 
@@ -218,7 +222,7 @@ def audit_bot(bot_home):
                 })
         unarchived.sort(key=lambda item: (item["mtime_ns"], item["name"]))
 
-    return {
+    report = {
         "bot_name": bot_name,
         "dir_name": bot_home.name,
         "bot_home": str(bot_home),
@@ -231,3 +235,5 @@ def audit_bot(bot_home):
         "unarchived_handoff_files": unarchived,
         "work_state_candidates": work_state,
     }
+    report.update(run_checks(content, bot_home, today=today))
+    return report

@@ -52,12 +52,26 @@ python3 skills/orca-bot/memory_diff_gate.py --bot-home ~/.orca/bots/<bot-name> -
 The first command only reads. The second copies `MEMORY.md` into
 `memory/archive/`, and never overwrites an older copy.
 
-A `--precheck` flag is planned for the follow-up wiring ticket (#765). It does
-not exist yet.
+For a silent weekly trigger, run the precheck. It only reads.
+
+```bash
+python3 skills/orca-bot/memory_hygiene.py --precheck --bot <bot-name>
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | Healthy. Nothing is printed. Stop here. |
+| 1 | Findings, one line per bot. Go on with this runbook. |
+| 2 | The check could not run: bad flags, unreadable home or symlink. |
+
+It reports line and byte size, near-duplicate bullets, expired `[TEMP]` notes,
+`[STAGED->...]` bullets, bullets with no date or source, broken `memory/*.md`
+links, old handover pointers and files, and work-state lines. Add `--json` for
+the details.
 
 ## Removing lines
 
-Always record first, then forget. The gate matches a fact against the lines
+For a removal by hand, always record first, then forget. The gate matches a fact against the lines
 that are still in the file.
 
 ```bash
@@ -83,9 +97,11 @@ These carry no rule, so they need no receipt and no judgment:
 
 - **Old handover pointers and files** (`memory/handoff-*.md`). This applies the
   cleanup. It forgets stale pointers and moves old files into the archive.
-  Record each pointer the dry run listed before you apply. If the gate refuses
-  one, do not apply: that pointer line holds a rule. Apply to your own bot.
-  Another bot's memory goes through the owner (rule 3 in `SKILL.md`).
+  `--apply` runs the gate itself, snapshots `MEMORY.md` and writes the ledger,
+  so do not record first. It changes nothing when the gate refuses any line:
+  that pointer line holds a rule, so add the receipt that is true. Apply to
+  your own bot. Another bot's memory goes through the owner (rule 3 in
+  `SKILL.md`).
 
   ```bash
   python3 skills/orca-bot/memory_hygiene.py --apply --bot <bot-name>
