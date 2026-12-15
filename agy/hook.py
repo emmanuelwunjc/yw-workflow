@@ -543,14 +543,27 @@ def _load_steps(transcript):
     """Load agy transcript steps, switching to transcript_full.jsonl when truncated."""
     tpath = Path(transcript)
     steps = _read_jsonl(tpath)
-    if any(
-        isinstance(tf, (list, tuple, set)) and "content" in tf
-        for tf in (s.get("truncated_fields") for s in steps)
-    ):
+    if any(isinstance(tf, (list, tuple, set)) and ("content" in tf or "tool_calls" in tf)
+           for tf in (s.get("truncated_fields") for s in steps)):
         full = tpath.with_name("transcript_full.jsonl")
         if full.is_file():
             return _read_jsonl(full)
     return steps
+
+
+def _tool_use_blocks(calls):
+    """Claude-shaped tool_use blocks. Malformed calls are skipped, bad input is {}."""
+    blocks = []
+    for call in calls if isinstance(calls, list) else []:
+        if isinstance(call, dict) and isinstance(call.get("name"), str) and call["name"]:
+            inp = call.get("args", call.get("arguments", call.get("input")))
+            try:
+                inp = json.loads(inp) if isinstance(inp, str) else inp
+            except ValueError:
+                inp = None
+            inp = inp if isinstance(inp, dict) else {}
+            blocks.append({"type": "tool_use", "name": call["name"], "input": inp})
+    return blocks
 
 
 def turn_entries(transcript, cwd=None):
@@ -565,36 +578,28 @@ def turn_entries(transcript, cwd=None):
     first_user = None
     for i, s in enumerate(steps):
         if s.get("type") == "USER_INPUT":
-            if first_user is None:
-                first_user = s.get("content") or ""
-            start = i
-            final = False
+            first_user = (s.get("content") or "") if first_user is None else first_user
+            start, final = i, False
         elif final and s.get("type") == "SYSTEM_MESSAGE":
-            start = i
-            final = False
+            start, final = i, False
         if s.get("type") == "PLANNER_RESPONSE":
             final = not s.get("tool_calls")
 
     entries = []
     if first_user is not None:
-        entry = {"type": "user", "message": {"role": "user", "content": first_user}}
-        if cwd:
-            entry["cwd"] = cwd
-        entries.append(entry)
+        entries.append({"type": "user", "message": {"role": "user", "content": first_user},
+                        **({"cwd": cwd} if cwd else {})})
     if start > 0:
-        trigger = steps[start]
-        if trigger.get("type") == "USER_INPUT":
-            entries.append({"type": "user", "message": {
-                "role": "user", "content": trigger.get("content") or ""}})
-        elif trigger.get("type") == "SYSTEM_MESSAGE":
-            entries.append({"type": "user", "message": {
-                "role": "user", "content": "Stop hook feedback: continue"}})
+        kind, text = steps[start].get("type"), "Stop hook feedback: continue"
+        if kind == "USER_INPUT":
+            text = steps[start].get("content") or ""
+        if kind in ("USER_INPUT", "SYSTEM_MESSAGE"):
+            entries.append({"type": "user", "message": {"role": "user", "content": text}})
     for s in steps[start:]:
-        if s.get("type") == "PLANNER_RESPONSE" and s.get("content"):
-            entries.append({"message": {
-                "role": "assistant",
-                "content": [{"type": "text", "text": s["content"]}],
-            }})
+        content, calls = s.get("content"), s.get("tool_calls")
+        if s.get("type") == "PLANNER_RESPONSE" and (content or calls):
+            blocks = ([{"type": "text", "text": content}] if content else []) + _tool_use_blocks(calls)
+            entries.append({"type": "assistant", "message": {"role": "assistant", "content": blocks}})
     return entries
 
 
@@ -841,14 +846,9 @@ def stop(data):
         if isinstance(transcript_path, str) and transcript_path and os.path.isfile(transcript_path)
         else []
     )
-    assistant_texts = [
-        b["text"]
-        for e in entries
-        if (e.get("message") or {}).get("role") == "assistant"
-        for b in (e["message"].get("content") or [])
-        if isinstance(b, dict) and b.get("type") == "text"
-    ]
-    last_message = "\n\n".join(assistant_texts)
+    last_message = "\n\n".join(
+        b["text"] for e in entries if e.get("type") == "assistant"
+        for b in e["message"]["content"] if b.get("type") == "text")
 
     old_cwd = os.getcwd()
     try:
