@@ -4,13 +4,17 @@
 All synthetic secret and PII fixtures are assembled at runtime from pieces so
 this file contains zero literal tokens, emails, or billing IDs.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import traceback
 from pathlib import Path
+from types import SimpleNamespace
 
 HOOK = Path(__file__).resolve().parent.parent / "pii-env-guard.py"
 
@@ -48,7 +52,24 @@ def init_repo(path):
     return path
 
 
-def invoke(payload, home, cwd):
+def load_hook():
+    """Import the hook once, leaving sys.path as it was."""
+    saved_path = sys.path[:]
+    try:
+        spec = importlib.util.spec_from_file_location("pii_env_guard", HOOK)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path[:] = saved_path
+    return mod
+
+
+HOOK_MOD = load_hook()
+GIT_ROOTS = {}  # resolved start directory -> what the real _git_root returned
+
+
+def invoke_cli(payload, home, cwd):
+    """Run the hook as Claude Code does: a new process (the smoke checks)."""
     env = dict(os.environ, HOME=str(home))
     return subprocess.run(
         [sys.executable, str(HOOK)],
@@ -58,6 +79,41 @@ def invoke(payload, home, cwd):
         capture_output=True,
         text=True,
     )
+
+
+def invoke(payload, home, cwd):
+    """Run main() in this process and return what a CLI run would."""
+    config = HOOK_MOD.handrail_config
+    real_git_root = config._git_root
+
+    def git_root(start):
+        key = str(Path(start).resolve())
+        if key not in GIT_ROOTS:
+            GIT_ROOTS[key] = real_git_root(start)
+        return GIT_ROOTS[key]
+
+    saved_env, saved_cwd, saved_stdin = dict(os.environ), os.getcwd(), sys.stdin
+    out, err, code = io.StringIO(), io.StringIO(), 0
+    try:
+        config._git_root = git_root
+        os.environ["HOME"] = str(home)
+        os.chdir(cwd)
+        sys.stdin = io.StringIO(json.dumps(payload))
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                HOOK_MOD.main()
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+            except Exception:
+                traceback.print_exc()
+                code = 1
+    finally:
+        config._git_root = real_git_root
+        sys.stdin = saved_stdin
+        os.chdir(saved_cwd)
+        os.environ.clear()
+        os.environ.update(saved_env)
+    return SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
 
 
 def parse_decision(proc):
@@ -101,10 +157,10 @@ def main():
     failures = []
     cases = 0
 
-    def expect_deny(name, payload, home, cwd, want_category, forbidden_raw=()):
+    def expect_deny(name, payload, home, cwd, want_category, forbidden_raw=(), real=False):
         nonlocal cases
         cases += 1
-        proc = invoke(payload, home, cwd)
+        proc = (invoke_cli if real else invoke)(payload, home, cwd)
         decision, reason = parse_decision(proc)
         if "Traceback" in proc.stderr:
             failures.append(f"FAIL {name}: traceback on stderr: {proc.stderr!r}")
@@ -155,7 +211,7 @@ def main():
         # --- Category 1: email_address ---
         expect_deny("email: real .com blocked",
                     write_payload("setup.py", f'OWNER = "{FAKE_EMAIL_1}"\n'),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
+                    home, repo, "real email address", [FAKE_EMAIL_1], real=True)
         expect_deny("email: real .edu blocked",
                     write_payload("docs.md", f"Contact {FAKE_EMAIL_2} for help.\n"),
                     home, repo, "real email address", [FAKE_EMAIL_2])
@@ -198,25 +254,18 @@ def main():
                      home, repo)
 
         # --- Category 3: gcp_service_account ---
-        expect_deny("sa: concrete iam.gserviceaccount blocked",
-                    write_payload("deploy.sh", f"SA={FAKE_SA_IAM}\n"),
-                    home, repo, "concrete GCP service account address", [FAKE_SA_IAM])
-        expect_deny("sa: developer.gserviceaccount blocked",
-                    write_payload("deploy.sh", f"acct: {FAKE_SA_DEV}\n"),
-                    home, repo, "concrete GCP service account address", [FAKE_SA_DEV])
-        expect_deny("sa: sentence-ending period blocked",
-                    write_payload("docs.md", f"Use {FAKE_SA_IAM}.\n"),
-                    home, repo, "concrete GCP service account address", [FAKE_SA_IAM])
-        expect_deny("sa: angle brackets around concrete SA blocked",
-                    write_payload("docs.md", f"Use <{FAKE_SA_IAM}> for deploys\n"),
-                    home, repo, "concrete GCP service account address", [FAKE_SA_IAM])
-        expect_deny("sa: braces around concrete SA blocked",
-                    write_payload("docs.md", f"{{{FAKE_SA_IAM}}}\n"),
-                    home, repo, "concrete GCP service account address", [FAKE_SA_IAM])
-        expect_deny("sa: html code tag around concrete SA blocked",
-                    write_payload("docs.html", f"<code>{FAKE_SA_IAM}</code>\n"),
-                    home, repo, "concrete GCP service account address", [FAKE_SA_IAM])
-
+        for name, rel, body, sa in (
+            ("concrete iam.gserviceaccount", "deploy.sh", f"SA={FAKE_SA_IAM}\n", FAKE_SA_IAM),
+            ("developer.gserviceaccount", "deploy.sh", f"acct: {FAKE_SA_DEV}\n", FAKE_SA_DEV),
+            ("sentence-ending period", "docs.md", f"Use {FAKE_SA_IAM}.\n", FAKE_SA_IAM),
+            ("angle brackets around concrete SA", "docs.md",
+             f"Use <{FAKE_SA_IAM}> for deploys\n", FAKE_SA_IAM),
+            ("braces around concrete SA", "docs.md", f"{{{FAKE_SA_IAM}}}\n", FAKE_SA_IAM),
+            ("html code tag around concrete SA", "docs.html",
+             f"<code>{FAKE_SA_IAM}</code>\n", FAKE_SA_IAM),
+        ):
+            expect_deny(f"sa: {name} blocked", write_payload(rel, body),
+                        home, repo, "concrete GCP service account address", [sa])
         # Verify service account is NOT misclassified as real email address
         cases += 1
         sa_proc = invoke(write_payload("sa.txt", f"{FAKE_SA_IAM}\n"), home, repo)
@@ -335,7 +384,7 @@ def main():
                      home, repo)
         expect_deny("edit: add new email blocked",
                     edit_payload("app.py", "x = 1\n", f'x = 1\nOWNER = "{FAKE_EMAIL_1}"\n'),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
+                    home, repo, "real email address", [FAKE_EMAIL_1], real=True)
         expect_deny("edit: replace email with different email blocked",
                     edit_payload("app.py",
                                  f'OWNER = "{FAKE_EMAIL_1}"\n',
@@ -400,7 +449,7 @@ def main():
         expect_deny("write: tracked .env blocked",
                     write_payload(".env", f"GCP_PROJECT={FAKE_PROJ_VAL}\n"),
                     home, repo, "hardcoded sensitive environment variable assignment",
-                    [FAKE_PROJ_VAL])
+                    [FAKE_PROJ_VAL], real=True)
         subprocess.run(["git", "-C", str(repo), "rm", "-q", "--cached", ".env"],
                        check=True, capture_output=True)
         (repo / ".env").unlink()
@@ -408,22 +457,19 @@ def main():
         # --- Bash tool ---
         expect_deny("bash: git commit -m with email",
                     bash_payload(f'git commit -m "fix for {FAKE_EMAIL_1}"'),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
+                    home, repo, "real email address", [FAKE_EMAIL_1], real=True)
 
         msg_file = repo / "commit-msg.txt"
         msg_file.write_text(f"feat: deploy\n\nBilling: {FAKE_BILLING}\n", encoding="utf-8")
-        expect_deny("bash: git commit -F message file",
-                    bash_payload("git commit -F commit-msg.txt"),
-                    home, repo, "GCP billing account ID", [FAKE_BILLING])
-        expect_deny("bash: git commit --file= message file",
-                    bash_payload("git commit --file=commit-msg.txt"),
-                    home, repo, "GCP billing account ID", [FAKE_BILLING])
-        expect_deny("bash: git commit -F- stdin redirect",
-                    bash_payload("git commit -F- < commit-msg.txt"),
-                    home, repo, "GCP billing account ID", [FAKE_BILLING])
-        expect_deny("bash: gh pr create --body-file=- stdin redirect",
-                    bash_payload("gh pr create --title x --body-file=- < commit-msg.txt"),
-                    home, repo, "GCP billing account ID", [FAKE_BILLING])
+        for name, cmd in (
+            ("git commit -F message file", "git commit -F commit-msg.txt"),
+            ("git commit --file= message file", "git commit --file=commit-msg.txt"),
+            ("git commit -F- stdin redirect", "git commit -F- < commit-msg.txt"),
+            ("gh pr create --body-file=- stdin redirect",
+             "gh pr create --title x --body-file=- < commit-msg.txt"),
+        ):
+            expect_deny(f"bash: {name}", bash_payload(cmd),
+                        home, repo, "GCP billing account ID", [FAKE_BILLING])
         expect_deny("bash: gh pr -R repo create with email",
                     bash_payload(f'gh pr -R o/r create --title x --body "{FAKE_EMAIL_1}"'),
                     home, repo, "real email address", [FAKE_EMAIL_1])
@@ -459,30 +505,19 @@ def main():
         expect_deny("bash: no-space redirect into repo file",
                     bash_payload(f'echo "{FAKE_EMAIL_1}">secret.py'),
                     home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: noclobber >| redirect into repo file",
-                    bash_payload(f'echo "{FAKE_EMAIL_1}" >| secret.py'),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: zsh noclobber >>| redirect into repo file",
-                    bash_payload(f'echo "{FAKE_EMAIL_1}" >>| secret.py'),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: zsh noclobber >! redirect into repo file",
-                    bash_payload(f'echo "{FAKE_EMAIL_1}" >! secret.py'),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: zsh noclobber >>! redirect into repo file",
-                    bash_payload(f'echo "{FAKE_EMAIL_1}" >>! secret.py'),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_allow("bash: zsh noclobber >! redirect into /tmp allowed",
-                     bash_payload(f'echo "{FAKE_EMAIL_1}" >! /tmp/scratch-out.txt'),
-                     home, repo)
-        expect_allow("bash: zsh noclobber >>| redirect into /tmp allowed",
-                     bash_payload(f'echo "{FAKE_EMAIL_1}" >>| /tmp/scratch-out.txt'),
-                     home, repo)
-        expect_deny("bash: heredoc with 2>/dev/null still scanned",
-                    bash_payload(f"dd of=x.py <<'EOF' 2>/dev/null\n{FAKE_EMAIL_1}\nEOF"),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: heredoc with 2>&1 still scanned",
-                    bash_payload(f"dd of=x.py <<'EOF' 2>&1\n{FAKE_EMAIL_1}\nEOF"),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
+        for name, op in (("noclobber >|", ">|"), ("zsh noclobber >>|", ">>|"),
+                         ("zsh noclobber >!", ">!"), ("zsh noclobber >>!", ">>!")):
+            expect_deny(f"bash: {name} redirect into repo file",
+                        bash_payload(f'echo "{FAKE_EMAIL_1}" {op} secret.py'),
+                        home, repo, "real email address", [FAKE_EMAIL_1])
+        for op in (">!", ">>|"):
+            expect_allow(f"bash: zsh noclobber {op} redirect into /tmp allowed",
+                         bash_payload(f'echo "{FAKE_EMAIL_1}" {op} /tmp/scratch-out.txt'),
+                         home, repo)
+        for tail in ("2>/dev/null", "2>&1"):
+            expect_deny(f"bash: heredoc with {tail} still scanned",
+                        bash_payload(f"dd of=x.py <<'EOF' {tail}\n{FAKE_EMAIL_1}\nEOF"),
+                        home, repo, "real email address", [FAKE_EMAIL_1])
         expect_deny("bash: heredoc with single-quoted semicolon still scanned",
                     bash_payload(
                         "python3 -c 'import sys; open(\"x.py\",\"w\").write(sys.stdin.read())' <<'EOF'\n"
@@ -522,27 +557,24 @@ def main():
         expect_allow("bash: hyphenated heredoc to /tmp with safe trailing command allowed",
                      bash_payload(f"cat <<'END-FILE' > /tmp/ok.txt\n{FAKE_EMAIL_1}\nEND-FILE\necho done"),
                      home, repo)
-        expect_deny("bash: arithmetic shift $((1 << 2)) does not swallow trailing redirect",
-                    bash_payload(f'echo $((1 << 2)) > /tmp/ok.txt\necho "{FAKE_EMAIL_1}" > secret.py'),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: nested subshell ((true); dd <<EOF) still scanned",
-                    bash_payload(f"((true); dd of=x.py <<'EOF')\n{FAKE_EMAIL_1}\nEOF"),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: nested subshell ((true) || true) && dd <<EOF still scanned",
-                    bash_payload(f"((true) || true) && dd of=x.py <<'EOF'\n{FAKE_EMAIL_1}\nEOF"),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: nested arithmetic parens $(( ((1 + 2) + 3) )) && dd <<EOF still scanned",
-                    bash_payload(f"echo $(( ((1 + 2) + 3) )) && dd of=x.py <<'EOF'\n{FAKE_EMAIL_1}\nEOF"),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: nested parens before shift $(( (1 + (2)) << 1 )) does not swallow redirect",
-                    bash_payload(f'echo $(( (1 + (2)) << 1 )) > /tmp/ok.txt\necho "{FAKE_EMAIL_1}" > secret.py'),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: cmd subst subshell $((true); dd <<EOF) still scanned",
-                    bash_payload(f"echo $((true); dd of=x.py <<'EOF')\n{FAKE_EMAIL_1}\nEOF"),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: bare arith (( (1 + (2)) << 1 )) does not swallow redirect",
-                    bash_payload(f'(( (1 + (2)) << 1 )) > /tmp/ok.txt\necho "{FAKE_EMAIL_1}" > secret.py'),
-                    home, repo, "real email address", [FAKE_EMAIL_1])
+        for name, cmd in (
+            ("arithmetic shift $((1 << 2)) does not swallow trailing redirect",
+             f'echo $((1 << 2)) > /tmp/ok.txt\necho "{FAKE_EMAIL_1}" > secret.py'),
+            ("nested subshell ((true); dd <<EOF) still scanned",
+             f"((true); dd of=x.py <<'EOF')\n{FAKE_EMAIL_1}\nEOF"),
+            ("nested subshell ((true) || true) && dd <<EOF still scanned",
+             f"((true) || true) && dd of=x.py <<'EOF'\n{FAKE_EMAIL_1}\nEOF"),
+            ("nested arithmetic parens $(( ((1 + 2) + 3) )) && dd <<EOF still scanned",
+             f"echo $(( ((1 + 2) + 3) )) && dd of=x.py <<'EOF'\n{FAKE_EMAIL_1}\nEOF"),
+            ("nested parens before shift $(( (1 + (2)) << 1 )) does not swallow redirect",
+             f'echo $(( (1 + (2)) << 1 )) > /tmp/ok.txt\necho "{FAKE_EMAIL_1}" > secret.py'),
+            ("cmd subst subshell $((true); dd <<EOF) still scanned",
+             f"echo $((true); dd of=x.py <<'EOF')\n{FAKE_EMAIL_1}\nEOF"),
+            ("bare arith (( (1 + (2)) << 1 )) does not swallow redirect",
+             f'(( (1 + (2)) << 1 )) > /tmp/ok.txt\necho "{FAKE_EMAIL_1}" > secret.py'),
+        ):
+            expect_deny(f"bash: {name}", bash_payload(cmd),
+                        home, repo, "real email address", [FAKE_EMAIL_1])
         expect_allow("bash: heredoc piped via |& into /tmp allowed",
                      bash_payload(f"cat <<'EOF' |& cat > /tmp/ok.txt\n{FAKE_EMAIL_1}\nEOF"),
                      home, repo)
@@ -552,57 +584,33 @@ def main():
                         f"safe\nEOF\n{FAKE_EMAIL_1}\nEOF2"
                     ),
                     home, repo, "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: cd from /tmp into repo then redirect",
-                    bash_payload(f'cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: cd -P from /tmp into repo then redirect",
-                    bash_payload(f'cd -P {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: cd -L -P -- from /tmp into repo then redirect",
-                    bash_payload(f'cd -L -P -- {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: cd -P -e from /tmp into repo then redirect",
-                    bash_payload(f'cd -P -e {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: env assignment before cd from /tmp into repo",
-                    bash_payload(f'FOO=1 cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: negated cd from /tmp into repo",
-                    bash_payload(f'! cd {repo} || echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: time cd from /tmp into repo",
-                    bash_payload(f'time cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: while cd from /tmp into repo",
-                    bash_payload(f'while cd {repo}; do echo "{FAKE_EMAIL_1}" > secret.py; break; done', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: command -- cd from /tmp into repo",
-                    bash_payload(f'command -- cd {repo} && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: bare cd from /tmp then redirect",
-                    bash_payload(f'cd && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: bare cd -P from /tmp then redirect",
-                    bash_payload(f'cd -P && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: bare cd -- from /tmp then redirect",
-                    bash_payload(f'cd -- && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: env assignment bare cd from /tmp then redirect",
-                    bash_payload(f'FOO=1 cd && echo "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_deny("bash: bare cd before newline from /tmp then redirect",
-                    bash_payload(f'cd\necho "{FAKE_EMAIL_1}" > secret.py', cwd="/tmp"),
-                    home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
-        expect_allow("bash: non-command cd word in /tmp keeps scratch allow",
-                     bash_payload(f'echo cd && echo "{FAKE_EMAIL_1}" > scratch.txt', cwd="/tmp"),
-                     home, Path("/tmp"))
-        expect_allow("bash: echo cd then /tmp redirect allowed",
-                     bash_payload(f'echo cd && echo "{FAKE_EMAIL_1}" > /tmp/ok.txt', cwd="/tmp"),
-                     home, Path("/tmp"))
-        expect_allow("bash: command -v cd does not change directory",
-                     bash_payload(f'command -v cd && echo "{FAKE_EMAIL_1}" > scratch.txt', cwd="/tmp"),
-                     home, Path("/tmp"))
+        redirect = f'echo "{FAKE_EMAIL_1}" > secret.py'
+        for name, cmd in (
+            ("cd from /tmp into repo then redirect", f"cd {repo} && {redirect}"),
+            ("cd -P from /tmp into repo then redirect", f"cd -P {repo} && {redirect}"),
+            ("cd -L -P -- from /tmp into repo then redirect", f"cd -L -P -- {repo} && {redirect}"),
+            ("cd -P -e from /tmp into repo then redirect", f"cd -P -e {repo} && {redirect}"),
+            ("env assignment before cd from /tmp into repo", f"FOO=1 cd {repo} && {redirect}"),
+            ("negated cd from /tmp into repo", f"! cd {repo} || {redirect}"),
+            ("time cd from /tmp into repo", f"time cd {repo} && {redirect}"),
+            ("while cd from /tmp into repo", f"while cd {repo}; do {redirect}; break; done"),
+            ("command -- cd from /tmp into repo", f"command -- cd {repo} && {redirect}"),
+            ("bare cd from /tmp then redirect", f"cd && {redirect}"),
+            ("bare cd -P from /tmp then redirect", f"cd -P && {redirect}"),
+            ("bare cd -- from /tmp then redirect", f"cd -- && {redirect}"),
+            ("env assignment bare cd from /tmp then redirect", f"FOO=1 cd && {redirect}"),
+            ("bare cd before newline from /tmp then redirect", f"cd\n{redirect}"),
+        ):
+            expect_deny(f"bash: {name}", bash_payload(cmd, cwd="/tmp"),
+                        home, Path("/tmp"), "real email address", [FAKE_EMAIL_1])
+        for name, cmd in (
+            ("non-command cd word in /tmp keeps scratch allow",
+             f'echo cd && echo "{FAKE_EMAIL_1}" > scratch.txt'),
+            ("echo cd then /tmp redirect allowed", f'echo cd && echo "{FAKE_EMAIL_1}" > /tmp/ok.txt'),
+            ("command -v cd does not change directory",
+             f'command -v cd && echo "{FAKE_EMAIL_1}" > scratch.txt'),
+        ):
+            expect_allow(f"bash: {name}", bash_payload(cmd, cwd="/tmp"), home, Path("/tmp"))
 
         # cd sub && redirect to tracked sub/.env must be blocked
         sub_dir = repo / "sub"
@@ -641,24 +649,19 @@ def main():
                      home, repo)
 
         # Committing / staging .env files via git
-        expect_deny("bash: git add .env blocked",
-                    bash_payload("git add .env"),
-                    home, repo, "staging or committing a local .env file")
-        expect_deny("bash: git add -f .env.local blocked",
-                    bash_payload("git add -f .env.local"),
-                    home, repo, "staging or committing a local .env file")
-        expect_deny("bash: git commit .env blocked",
-                    bash_payload("git commit -m 'oops' -- .env"),
-                    home, repo, "staging or committing a local .env file")
-        expect_allow("bash: git add .env.example allowed",
-                     bash_payload("git add .env.example"),
-                     home, repo)
-        expect_allow("bash: git commit mentioning .env in message allowed",
-                     bash_payload('git commit -m "docs: explain .env setup"'),
-                     home, repo)
-        expect_allow("bash: git commit --message .env allowed",
-                     bash_payload('git commit --message ".env"'),
-                     home, repo)
+        for name, cmd in (
+            ("git add .env", "git add .env"),
+            ("git add -f .env.local", "git add -f .env.local"),
+            ("git commit .env", "git commit -m 'oops' -- .env"),
+        ):
+            expect_deny(f"bash: {name} blocked", bash_payload(cmd),
+                        home, repo, "staging or committing a local .env file")
+        for name, cmd in (
+            ("git add .env.example", "git add .env.example"),
+            ("git commit mentioning .env in message", 'git commit -m "docs: explain .env setup"'),
+            ("git commit --message .env", 'git commit --message ".env"'),
+        ):
+            expect_allow(f"bash: {name} allowed", bash_payload(cmd), home, repo)
 
         # --- .handrail.toml config ---
         # Repo cannot disable (the ratchet)
@@ -722,11 +725,8 @@ def main():
                 failures.append(f"FAIL {name}: rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}")
 
         # --- Public scan_text() helper ---
-        spec = importlib.util.spec_from_file_location("pii_env_guard", HOOK)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
         cases += 1
-        counts = mod.scan_text(f"{FAKE_EMAIL_1}\n{FAKE_BILLING}\n{FAKE_SA_IAM}\n{FAKE_PEM_RSA}\nGCP_PROJECT={FAKE_PROJ_VAL}\n")
+        counts = HOOK_MOD.scan_text(f"{FAKE_EMAIL_1}\n{FAKE_BILLING}\n{FAKE_SA_IAM}\n{FAKE_PEM_RSA}\nGCP_PROJECT={FAKE_PROJ_VAL}\n")
         want_counts = {
             "email_address": 1,
             "gcp_billing_id": 1,
@@ -740,7 +740,7 @@ def main():
         # Hook and self-test files themselves must contain zero literal matches
         for self_file in (HOOK, Path(__file__)):
             cases += 1
-            self_hits = mod.scan_text(self_file.read_text(encoding="utf-8"))
+            self_hits = HOOK_MOD.scan_text(self_file.read_text(encoding="utf-8"))
             if self_hits:
                 failures.append(f"FAIL self-clean {self_file.name}: {self_hits!r}")
 
