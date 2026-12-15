@@ -17,6 +17,7 @@ the yw-workflow repo.
   `require-code-review`, `loop1-plan-guard`, `slack-language`, `github-pause`, `zsh-trap-guard`,
   `tmp-body-guard`, `issue-template-guard`, `pr-template-guard`,
   `model-rule`, `pii-env-guard`, `light-mode-only`, and `module-size` when present, repo `.claude/settings.json`
-  hooks, `context-handoff`, `bot-handover`, `bot-delegation-guard`, and Stop guards (`claude-md-guard`,
+  hooks, `context-handoff`, `bot-handover`, `bot-delegation-guard`, `memory-write-guard`,
+  `bot-relay-sync-guard`, and Stop guards (`bot-needs-you-guard`, `claude-md-guard`,
   `orca-final-language`, `issue-first-guard`, `handoff-freshness`, and
   `ste-guard` when active). Follow any other rule yourself.

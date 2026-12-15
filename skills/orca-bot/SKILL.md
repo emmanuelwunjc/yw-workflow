@@ -238,6 +238,11 @@ setup is a separate step.
   and never changes its status. Source: owner, 2026-11-24: a daily reminder
   moved 5 owner-blocked items from Needs you to Waiting, and the owner had to
   ask where they were.
+- **Three guards hold the bot rules as hooks.** `memory-write-guard.py` checks
+  each edit to `MEMORY.md`. `bot-needs-you-guard.py` stops a turn that leaves a
+  `Needs you` item unset or stale. `bot-relay-sync-guard.py` asks a relay from
+  the boss to name the peer's waiting item. Their switches are in
+  `docs/HOOKS.md` of this plugin. Source: issue #767, 2026-12-14.
 - **Look for an agent path before putting an admin-only step on the owner.**
   When a step looks admin-only, search for an agent path to the same result
   first. Try delete and recreate first, e.g. deleting a GitHub comment revision
