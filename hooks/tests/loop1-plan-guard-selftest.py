@@ -2,7 +2,11 @@
 """Self-test for tools/loop1_verdict.py and hooks/loop1-plan-guard.py.
 
 A fake gh answers from a JSON file (one key per API path; a missing path fails
-like an API error), and a sitecustomize shim routes `gh` to it on every OS. No network.
+like an API error). The bulk cases call main(), hook() and ci() in this process
+with subprocess.run patched, so `gh` goes to the fake and every other command (e.g. real
+git) runs for real. review_verdict and the hook share the one subprocess module, so one
+patch covers `api()` however loop1_verdict bound it. A few real command-line runs per
+entry point use a sitecustomize shim to route `gh` to the same fake. No network.
 """
 import json
 import os
@@ -15,8 +19,13 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 VERDICT, HOOK = ROOT / "tools" / "loop1_verdict.py", ROOT / "hooks" / "loop1-plan-guard.py"
 sys.path.insert(0, str(ROOT / "hooks"))
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handrail_config  # noqa: E402
+import inprocess_hook_testkit as tk  # noqa: E402
 from review_verdict import REVIEWER_LOGIN as BOT  # noqa: E402
+
+guard = tk.load("loop1_plan_guard", HOOK)
+lv = tk.load("loop1_verdict", VERDICT)
 
 REPO = "o/r"
 FAKE_GH = r'''
@@ -69,14 +78,29 @@ BASE.update(issue(5, [PASS5]))
 BASE.update(issue(6, [HOLD6], labels=["needs-plan-review"]))
 
 
-def run(argv, data, stdin=None, cwd=None, **env_extra):
+FAKE_CODE = compile(FAKE_GH, "fake_gh", "exec")
+
+
+def fake_gh(cmd, **kw):
+    """subprocess.run stand-in: `gh` runs the fake script in memory, anything else returns None (runs for real)."""
+    if cmd[:1] != ["gh"]:
+        return None
+    return tk.call(lambda: exec(FAKE_CODE, {"__name__": "fake_gh"}), argv=cmd[1:])
+
+
+def run(fn, data, stdin="", cwd=None, **env_extra):
     (TMP / "data.json").write_text(json.dumps(data), encoding="utf-8")
-    env = dict(os.environ, FAKE_GH=str(TMP / "fake_gh.py"), FAKE_GH_DATA=str(TMP / "data.json"),
-               PYTHONPATH=str(TMP), PYTHONDONTWRITEBYTECODE="1", GH_REPO=REPO)
-    env.pop("SKIP_LOOP1_GATE", None)
-    env.update(env_extra)
-    return subprocess.run([sys.executable] + argv, input=stdin, capture_output=True, text=True,
-                          env=env, cwd=str(cwd) if cwd else None)
+    env = {"GH_REPO": REPO, "FAKE_GH_DATA": str(TMP / "data.json"), **env_extra}
+    with tk.patch_run(fake_gh):
+        return tk.call(fn, stdin=stdin, env=env, cwd=cwd, unset=("SKIP_LOOP1_GATE",))
+
+
+def real(script, argv, data, stdin="", cwd=None):
+    """One real process with `gh` routed to the fake by the sitecustomize shim."""
+    (TMP / "data.json").write_text(json.dumps(data), encoding="utf-8")
+    env = dict(FAKE_GH=str(TMP / "fake_gh.py"), FAKE_GH_DATA=str(TMP / "data.json"), PYTHONPATH=str(TMP),
+               GH_REPO=REPO, SKIP_LOOP1_GATE="")
+    return tk.smoke(script, stdin, argv, env, cwd)
 
 
 def expect(name, got, want, out="", must=""):
@@ -84,14 +108,14 @@ def expect(name, got, want, out="", must=""):
         FAILS.append("%s: exit %s (want %s), output %r (want %r)" % (name, got, want, out[:200], must))
 
 
-def verdict(name, data, want, must="", n="5"):
-    p = run([str(VERDICT), n, "-R", REPO], data)
+def verdict(name, data, want, must="", args=("5", "-R", REPO)):
+    p = run(lambda: lv.main(list(args)), data)
     expect("verdict: " + name, p.returncode, want, p.stdout + p.stderr, must)
 
 
 def hook(name, cmd, want, data=BASE, cwd=None, must="", **env_extra):
     payload = json.dumps({"tool_name": "Bash", "cwd": str(cwd or ROOT), "tool_input": {"command": cmd}})
-    p = run([str(HOOK)], data, stdin=payload, cwd=cwd, **env_extra)
+    p = run(guard.hook, data, stdin=payload, cwd=cwd, **env_extra)
     expect("hook: " + name, p.returncode, want, p.stdout + p.stderr, must)
 
 
@@ -114,10 +138,8 @@ def test_verdict():
     raw = issue(5, [])
     raw["repos/%s/issues/5/comments#raw" % REPO] = "{not json"
     verdict("malformed JSON", raw, 1)
-    p = run([str(VERDICT), "x", "-R", REPO], BASE)
-    expect("verdict: bad issue", p.returncode, 2)
-    p = run([str(VERDICT), "5"], BASE)
-    expect("verdict: no repo", p.returncode, 2)
+    verdict("bad issue", BASE, 2, args=("x", "-R", REPO))
+    verdict("no repo", BASE, 2, args=("5",))
 
 
 def test_branches():
@@ -191,8 +213,8 @@ def test_pr_create():
     hook("skip", "SKIP_LOOP1_GATE=1 " + pr % "none", 0, cwd=big)
 
 
-def ci(name, data, want, **env_extra):
-    p = run([str(HOOK), "check-pr", "9"], data, **env_extra)
+def ci(name, data, want, argv=("9",), **env_extra):
+    p = run(lambda: guard.ci(list(argv)), data, **env_extra)
     expect("check-pr: " + name, p.returncode, want, p.stdout + p.stderr)
 
 
@@ -218,12 +240,28 @@ def test_check_pr():
     ci("zero files", pull("Closes #5", []), 1)
     ci("API error", {}, 1)
     ci("skip is ignored", pull("none", [code(25)]), 1, SKIP_LOOP1_GATE="1")
-    p = run([str(HOOK), "check-pr"], BASE)
-    expect("check-pr: no pr number", p.returncode, 2)
+    ci("no pr number", BASE, 2, argv=())
+
+
+def test_real_processes():
+    """Real command lines: allow and block exit codes, stdin and stderr for all three entry points."""
+    p = real(VERDICT, ["5", "-R", REPO], BASE)
+    expect("real verdict allow", p.returncode, 0, p.stdout, "https://example.test/c1")
+    p = real(VERDICT, ["6", "-R", REPO], BASE)
+    expect("real verdict block", p.returncode, 1, p.stdout, "needs-plan-review")
+    for cmd, want, must in (("git checkout -b feat/5-x", 0, ""), ("git checkout -b feat/6-x", 2, "needs-plan-review")):
+        payload = json.dumps({"tool_name": "Bash", "cwd": str(ROOT), "tool_input": {"command": cmd}})
+        p = real(HOOK, [], BASE, stdin=payload)
+        expect("real hook " + cmd, p.returncode, want, p.stdout + p.stderr, must)
+    d = pull("none", [{"filename": "a.py", "changes": 24}])
+    expect("real check-pr allow", real(HOOK, ["check-pr", "9"], d).returncode, 0)
+    d = pull("none", [{"filename": "a.py", "changes": 25}])
+    p = real(HOOK, ["check-pr", "9"], d)
+    expect("real check-pr block", p.returncode, 1, p.stdout, "Blocked")
 
 
 if __name__ == "__main__":
-    for suite in (test_verdict, test_branches, test_pr_create, test_check_pr):
+    for suite in (test_verdict, test_branches, test_pr_create, test_check_pr, test_real_processes):
         suite()
     print("\n".join(FAILS) if FAILS else "loop1-plan-guard-selftest: all cases passed")
     sys.exit(1 if FAILS else 0)
