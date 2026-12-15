@@ -36,7 +36,7 @@ case "$1 $2" in
 esac
 ORCA
 echo "fix #652" > "$T/spec"
-export T PATH="$T/bin:$PATH" HOME="$T/user-home" SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=1  # a watcher that start.sh leaves ends with $T
+export T PATH="$T/bin:$PATH" HOME="$T/user-home" SUBMIT_WAIT_SECS=0 SUBMIT_TRIES=0 CLOSE_POLL_SECS=1  # no brief retries outside submit(); a watcher that start.sh leaves ends with $T
 mkdir -p "$HOME"
 # A fake bot home and two fake projects. alpha has its own worker rules (a path under BOT_HOME).
 export BOT_HOME=$T/home; mkdir -p "$BOT_HOME"; echo "Alpha rule: read ALPHA.md first." > "$BOT_HOME/rules-alpha.txt"
@@ -158,7 +158,7 @@ printf '❯ fix #652\n  working\n───\n❯\n───\n' > "$T/sent"
 echo screen > "$T/source"
 submit() { # $1 = Enters needed, $2 = script. Prints "<enters> <exit>".
   rm -f "$T/enters"; echo "$1" > "$T/clear_after"
-  SUBMIT_WAIT_SECS=0 bash "${2:-$HERE/start.sh}" - "$T/spec" > "$T/out" 2>>"$T/err"; rc=$?
+  SUBMIT_TRIES= SUBMIT_WAIT_SECS=0 bash "${2:-$HERE/start.sh}" - "$T/spec" > "$T/out" 2>>"$T/err"; rc=$?
   echo "$(cat "$T/enters" 2>/dev/null | wc -l | tr -d ' ') $rc"
 }
 check "brief sent at once: no Enter" "$(submit 0)" "0 0"
