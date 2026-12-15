@@ -40,14 +40,14 @@ os.environ.update(
 )
 (ROOT / "projects.json").write_text('{"projects": {}}', encoding="utf-8")
 # Only ask.sh reaches this file: it shells out to `orca` itself.
-(BIN / "orca").write_text("""#!/bin/sh
+(BIN / "orca").write_bytes(b"""#!/bin/sh
 printf '%s\\n' "$*" >> "$T/orca.log"
 case "$1 $2 $3" in
   "bot item set") [ -z "$BOT_ITEM_SET_FAIL" ] || { echo "bot item set failed" >&2; exit 1; } ;;
   "bot item show") exec cat "$T/item-show.json" ;;
 esac
 echo '{"ok":true,"result":{"items":[],"bots":[]}}'
-""", encoding="utf-8", newline="\n")
+""")
 (BIN / "orca").chmod(0o755)
 
 sys.path[:0] = [str(LOOP), str(TOOLS)]
