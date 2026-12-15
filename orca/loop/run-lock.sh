@@ -6,7 +6,8 @@
 #                A lock whose pid is dead, or alive with another start time (a reused pid),
 #                is stale: it is removed and taken over. The EXIT trap removes the lock.
 #                A script with its own EXIT trap calls run_unlock in it.
-#   tl <s> cmd   runs cmd, cut at <s> seconds: TERM to its process group, KILL 5 s later,
+#   RUN_LOCK_RETRY_SECS (default 0.2) is the wait between .take tries. Tests shorten it.
+#   tl <s> cmd   runs cmd, cut at <s> seconds: TERM to its process group, KILL 5 s later (LOOP_KILL_GRACE_SECS),
 #                one `TIMEOUT after <s>s: <cmd>` line on stderr, exit 124 (stock macOS has
 #                no timeout binary, so perl does it).
 #   gh, orca     every shell call is `tl $LOOP_CALL_SECS` (default 300, set below). A call that waits on a
@@ -44,7 +45,7 @@ run_lock() {
         rmdir "$RUN_LOCK.take"
         ;;
       2)
-        sleep 0.2
+        sleep "${RUN_LOCK_RETRY_SECS:-0.2}"
         ;;
       *)
         echo "ERROR $(basename "$0") --project $PROJECT: could not take $RUN_LOCK.take. This run exits." >&2
@@ -57,17 +58,20 @@ run_lock() {
 }
 run_unlock() { [ "$(readlink "$RUN_LOCK" 2>/dev/null)" = "${RUN_LOCK_ME:-}" ] && rm -f "$RUN_LOCK"; return 0; }
 tl() {
+  local g=${LOOP_KILL_GRACE_SECS:-5}
+  case $g in ''|*[!0-9]*) g=5 ;; esac
+  [ "$g" -ge 1 ] || g=5   # alarm 0 cancels the timer, so a zero grace would never send KILL
   perl -e '
-    my $s = shift; my $p = fork; defined $p or die "tl: fork: $!\n";
+    my $s = shift; my $g = shift; my $p = fork; defined $p or die "tl: fork: $!\n";
     if (!$p) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; print STDERR "tl: cannot run $ARGV[0]: $!\n"; exit 127 }
     my $cut = 0;
-    $SIG{ALRM} = sub { kill($cut++ ? "KILL" : "TERM", -$p); alarm 5 };
+    $SIG{ALRM} = sub { kill($cut++ ? "KILL" : "TERM", -$p); alarm $g };
     alarm $s;
     while (waitpid($p, 0) == -1) { last unless $!{EINTR} }
     my $rc = $?; alarm 0;
     if ($cut) { kill "KILL", -$p; print STDERR "TIMEOUT after ${s}s: @ARGV\n"; exit 124 }
     exit($rc & 127 ? 128 + ($rc & 127) : $rc >> 8);
-  ' "$1" "${@:2}"
+  ' "$1" "$g" "${@:2}"
 }
 # The one default of the limit. pr_wait.sh's Python reads it from the environment.
 export LOOP_CALL_SECS=${LOOP_CALL_SECS:-300}

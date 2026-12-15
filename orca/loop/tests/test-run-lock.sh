@@ -10,6 +10,8 @@ mkdir -p "$T/bin" "$T/home" "$T/ws"; cd "$T"
 echo '{"projects": {"alpha": {"repo": "o/alpha", "ws_root": "'"$T/ws"'", "git_dir": "'"$T"'", "retire_hold_days": 7, "labels": {"owner_wait": "needs-owner"}}}}' > projects.json
 export PROJECTS_JSON=$T/projects.json BOT_HOME=$T/home PATH="$T/bin:$PATH"
 L=$T/home/locks
+# Short waits for the test: the .take retry and the TERM-to-KILL grace. run-lock.sh keeps 0.2 and 5 when unset.
+export RUN_LOCK_RETRY_SECS=0.02 LOOP_KILL_GRACE_SECS=1
 # The fake gh and orca answer with empty lists. FAKE_SLEEP makes each call wait first (a slow or hung call).
 # While $BOT_HOME/hold exists, each call also waits (9 to 10 s at most), so a run keeps its lock.
 cat > bin/gh <<'SH'
@@ -61,7 +63,7 @@ done
 # A real run in another time zone and locale holds its lock for a run in C and UTC.
 touch "$BOT_HOME/hold"
 TZ=Asia/Tokyo LC_ALL=de_DE.UTF-8 bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1 &
-for _ in $(seq 1 50); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.1; done
+for _ in $(seq 1 250); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.02; done
 TZ=UTC LC_ALL=C bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1
 check "a holder in another TZ and locale: the second run exits 3" "$?" 3
 rm -f "$BOT_HOME/hold"; wait; rm -f "$L/pr_wait-alpha"
@@ -96,7 +98,7 @@ rm -f "$L/pr_wait-alpha" "$BOT_HOME/shim-used"
 # A run removes only its own lock: a lock another run took in the meantime stays.
 touch "$BOT_HOME/hold"
 bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1 &
-for _ in $(seq 1 50); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.1; done
+for _ in $(seq 1 250); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.02; done
 ln -sfn "$me" "$L/pr_wait-alpha"; rm -f "$BOT_HOME/hold"; wait
 check "the end of a run leaves another run's lock" "$(readlink "$L/pr_wait-alpha")" "$me"
 rm -f "$L/pr_wait-alpha"
@@ -104,7 +106,7 @@ rm -f "$L/pr_wait-alpha"
 # Two real runs at once: the second exits at once, the first goes on.
 touch "$BOT_HOME/hold"
 ( bash "$HERE/pr_wait.sh" --project alpha > "$T/first" 2>&1; echo $? > "$T/first.rc" ) &
-for _ in $(seq 1 50); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.1; done
+for _ in $(seq 1 250); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.02; done
 start=$SECONDS; out=$(bash "$HERE/pr_wait.sh" --project alpha 2>&1); rc=$?
 check "two runs at once: the second exits 3" "$rc" 3
 check "two runs at once: the second exits at once" "$([ $((SECONDS - start)) -le 1 ] && echo fast || echo slow)" fast
@@ -113,8 +115,8 @@ rm -f "$BOT_HOME/hold"; wait
 check "two runs at once: the first run ends with exit 0" "$(cat "$T/first.rc")" 0
 check "two runs at once: no lock is left" "$(ls "$L")" ""
 # Many runs race for one free lock: exactly one wins.
-# The winner must hold its lock while the others try: well above the 0.2 s .take retry.
-export FAKE_SLEEP=0.8
+# The winner must hold its lock while the others try: well above the 0.02 s .take retry.
+export FAKE_SLEEP=0.15
 for i in 1 2 3 4 5 6; do (bash "$HERE/pr_wait.sh" --project alpha >/dev/null 2>&1; echo $? > "$T/race$i") & done; wait
 check "6 runs at once: exactly one runs" "$(cat "$T"/race* | grep -c '^0$'):$(cat "$T"/race* | grep -c '^3$')" 1:5
 # Many runs race for one stale lock: exactly one wins.
@@ -166,30 +168,40 @@ if [ "$(id -u)" -ne 0 ]; then
   check "cleanup.sh: unwritable locks dir (EACCES) on .take: exit 1, ERROR on stderr" "$rc:$(grep -c '^ERROR ' "$T/err")" "1:1"
 fi
 
+# Production defaults stay 0.2 s and 5 s when the two test variables are unset.
+check "run-lock.sh keeps the 0.2 s .take retry default" "$(grep -c 'RUN_LOCK_RETRY_SECS:-0.2}' "$HERE/run-lock.sh")" 1
+check "run-lock.sh keeps the 5 s TERM-to-KILL grace default" "$(grep -c 'LOOP_KILL_GRACE_SECS:-5}' "$HERE/run-lock.sh")" 1
 # A hung call is cut at the limit (LOOP_CALL_SECS), and the run fails and says which call.
-export FAKE_SLEEP=31.7 LOOP_CALL_SECS=1
-start=$SECONDS; out=$(bash "$HERE/pr_wait.sh" --project alpha 2>&1); rc=$?
-check "a hung gh call: the run fails (exit 1)" "$rc" 1
-check "a hung gh call: cut within a few seconds" "$([ $((SECONDS - start)) -le 4 ] && echo cut || echo hung)" cut
-check "a hung gh call: one TIMEOUT line names the call" "$(grep -c '^TIMEOUT after 1s: gh pr list' <<<"$out")" 1
-check "a hung call: no lock is left" "$(ls "$L")" ""
-start=$SECONDS; out=$(bash "$HERE/status-sync.sh" --project alpha 2>&1); rc=$?
-check "a hung orca call in status-sync.sh: the run fails" "$([ "$rc" != 0 ] && echo failed || echo passed)" failed
-check "a hung orca call in status-sync.sh: cut within a few seconds" "$([ $((SECONDS - start)) -le 4 ] && echo cut || echo hung)" cut
-check "a hung orca call in status-sync.sh: says TIMEOUT" "$(grep -c '^TIMEOUT after 1s: orca worktree ps' <<<"$out")" 1
-start=$SECONDS; out=$(bash "$HERE/cleanup.sh" --project alpha 2>&1); rc=$?
-check "a hung orca call in cleanup.sh: the run fails and is cut" "$([ "$rc" != 0 ] && [ $((SECONDS - start)) -le 4 ] && echo cut || echo "rc $rc")" cut
-check "a hung orca call in cleanup.sh: says TIMEOUT" "$(grep -c '^TIMEOUT after 1s: orca worktree ps' <<<"$out")" 1
+# The four cases wait on a clock, so they run side by side, each in its own BOT_HOME and lock folder.
+# A case writes its exit code, its seconds and its output under $T/h<N>; the checks run after all four end.
+export LOOP_CALL_SECS=1
+hung() { # <n> <script>: FAKE_SLEEP and FAKE_STUBBORN are set by the caller
+  local h=$T/h$1 start=$SECONDS out rc
+  mkdir -p "$h/home"
+  out=$(BOT_HOME=$h/home perl -e 'alarm 30; exec @ARGV' bash "$HERE/$2.sh" --project alpha 2>&1); rc=$?
+  printf '%s\n' "$rc" > "$h/rc"; printf '%s\n' $((SECONDS - start)) > "$h/secs"; printf '%s\n' "$out" > "$h/out"
+}
+FAKE_SLEEP=31.7 hung 1 pr_wait & FAKE_SLEEP=31.7 hung 2 status-sync & FAKE_SLEEP=31.7 hung 3 cleanup &
+FAKE_STUBBORN=1 hung 4 status-sync &
+wait
+cut() { [ "$(cat "$T/h$1/secs")" -le "$2" ] && echo cut || echo hung; }
+check "a hung gh call: the run fails (exit 1)" "$(cat "$T/h1/rc")" 1
+check "a hung gh call: cut within a few seconds" "$(cut 1 4)" cut
+check "a hung gh call: one TIMEOUT line names the call" "$(grep -c '^TIMEOUT after 1s: gh pr list' "$T/h1/out")" 1
+check "a hung call: no lock is left" "$(ls "$T/h1/home/locks")" ""
+check "a hung orca call in status-sync.sh: the run fails" "$([ "$(cat "$T/h2/rc")" != 0 ] && echo failed || echo passed)" failed
+check "a hung orca call in status-sync.sh: cut within a few seconds" "$(cut 2 4)" cut
+check "a hung orca call in status-sync.sh: says TIMEOUT" "$(grep -c '^TIMEOUT after 1s: orca worktree ps' "$T/h2/out")" 1
+check "a hung orca call in cleanup.sh: the run fails and is cut" "$([ "$(cat "$T/h3/rc")" != 0 ] && [ "$(cut 3 4)" = cut ] && echo cut || echo "rc $(cat "$T/h3/rc")")" cut
+check "a hung orca call in cleanup.sh: says TIMEOUT" "$(grep -c '^TIMEOUT after 1s: orca worktree ps' "$T/h3/out")" 1
+# A call that ignores TERM gets KILL one grace period later (1 s here), and the TERM goes to its whole process group.
+# $SECONDS counts whole seconds, so 1 s call + 1 s grace reads as 1 to 3 s. The fake lives 20 s: a cut under 6 s is the KILL.
+check "a call that ignores TERM: cut by KILL after the grace (TIMEOUT, 1 s to 6 s)" "$(grep -c '^TIMEOUT after 1s: orca' "$T/h4/out"):$([ "$(cat "$T/h4/secs")" -ge 1 ] && [ "$(cat "$T/h4/secs")" -le 6 ] && echo cut || echo "rc $(cat "$T/h4/rc"), $(cat "$T/h4/secs") s")" 1:cut
+check "the TERM reaches the call's child (its process group)" "$(cat "$T/h4/home/child-term" 2>/dev/null)" term
 # The cut kills the whole process group of the call, so the fake's own sleep goes too.
+# Checked once, after all four cases end: the stubborn case also runs a sleep 31.7 until its KILL.
 sleep 0.5
 check "a cut call leaves no process behind" "$(pgrep -fx 'sleep 31.7' | grep -c .)" 0
-unset FAKE_SLEEP
-# A call that ignores TERM gets KILL 5 s later, and the TERM goes to its whole process group.
-rm -f "$BOT_HOME/child-term"; start=$SECONDS
-out=$(FAKE_STUBBORN=1 perl -e 'alarm 30; exec @ARGV' bash "$HERE/status-sync.sh" --project alpha 2>&1); rc=$?
-t=$((SECONDS - start))
-check "a call that ignores TERM: cut by KILL 5 s after TERM (TIMEOUT, 5 s to 15 s)" "$(grep -c '^TIMEOUT after 1s: orca' <<<"$out"):$([ $t -ge 5 ] && [ $t -le 15 ] && echo cut || echo "rc $rc, $t s")" 1:cut
-check "the TERM reaches the call's child (its process group)" "$(cat "$BOT_HOME/child-term" 2>/dev/null)" term
 unset LOOP_CALL_SECS
 [ $fail = 0 ] && echo "test-run-lock ok"
 exit $fail
