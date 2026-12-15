@@ -109,44 +109,38 @@ for name, tmpl, ship, want_list in EXACT_CASES:
         failures += 1
         print("FAIL %s: want %r, got %r" % (name, want_list, got))
 
+def copy_repo(tmp):
+    """Copy the repo into `tmp`, with the git index check-repo reads."""
+    files = subprocess.run(
+        ["git", "ls-files", "-co", "--exclude-standard"], cwd=ROOT,
+        capture_output=True, text=True, check=True).stdout.splitlines()
+    for rel in files:
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        # a symlink (e.g. skills/orca-loop) stays a symlink, or the copy loses a skill
+        if (ROOT / rel).is_symlink():
+            os.symlink(os.readlink(ROOT / rel), tmp / rel)
+        elif (ROOT / rel).is_file():
+            shutil.copy2(ROOT / rel, tmp / rel)
+    # commit + origin/main ref: the copy looks like the trunk, so the version check passes
+    for args in (["init", "-q"], ["add", "-A"],
+                 ["commit", "-q", "--no-verify", "-m", "copy"],
+                 ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
+                        "-c", "commit.gpgsign=false", *args], cwd=tmp, check=True)
 
 
-def check_repo_in_copy(drop, path=None):
-    """Run tools/check-repo.py in a copy of the repo, modifying `path`
-    (default: the ticket template) by removing `drop` or calling `drop(text)`
-    when callable. The copy gets a git index, because check-repo reads exec
-    bits from it. Return (exit code, output)."""
-    tmp = pathlib.Path(tempfile.mkdtemp())
+def check_repo_in_copy(tmp, drop, path=None):
+    """check-repo.py with `drop` removed from (or applied to) `path`, then restored."""
+    f = tmp / (path or tp.TEMPLATE)
+    saved = f.read_bytes()
     try:
-        files = subprocess.run(
-            ["git", "ls-files", "-co", "--exclude-standard"], cwd=ROOT,
-            capture_output=True, text=True, check=True).stdout.splitlines()
-        for rel in files:
-            # a symlink (e.g. skills/orca-loop) stays a symlink, or the copy loses a skill
-            if (ROOT / rel).is_symlink():
-                (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
-                os.symlink(os.readlink(ROOT / rel), tmp / rel)
-            elif (ROOT / rel).is_file():
-                (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / rel, tmp / rel)
         if drop:
-            f = tmp / (path or tp.TEMPLATE)
             text = f.read_text()
             f.write_text(drop(text) if callable(drop) else text.replace(drop, ""))
-        # the commit and the origin/main ref make the copy look like the trunk,
-        # so the version check has a trunk to compare against and passes
-        for args in (["init", "-q"], ["add", "-A"],
-                     ["commit", "-q", "--no-verify", "-m", "copy"],
-                     ["update-ref", "refs/remotes/origin/main", "HEAD"]):
-            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
-                            "-c", "commit.gpgsign=false", *args],
-                           cwd=tmp, check=True)
-        run = subprocess.run([sys.executable, "tools/check-repo.py"], cwd=tmp,
-                             capture_output=True, text=True)
+        run = subprocess.run([sys.executable, "tools/check-repo.py"], cwd=tmp, capture_output=True, text=True)
         return run.returncode, run.stdout + run.stderr
     finally:
-        shutil.rmtree(tmp)
-
+        f.write_bytes(saved)
 
 # The cases above test the comparison. These test that check-repo.py calls it
 # and acts on the result, and the last one tests check-repo's orca/README.md
@@ -168,12 +162,18 @@ WIRED = [
     ("check-repo fails when AGENTS.md differs from CLAUDE.md",
      "# yw-workflow\n", "AGENTS.md", 1, "FAIL AGENTS.md equals CLAUDE.md"),
 ]
-for name, drop, path, want_code, want_text in WIRED:
-    code, out = check_repo_in_copy(drop, path)
-    if code != want_code or want_text not in out:
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = pathlib.Path(tmp)
+    copy_repo(tmp)
+    for name, drop, path, want_code, want_text in WIRED:
+        code, out = check_repo_in_copy(tmp, drop, path)
+        if code != want_code or want_text not in out:
+            failures += 1
+            print("FAIL %s: want exit %d and %r, got exit %d\n%s" % (name, want_code, want_text, code, out[-1500:]))
+    # a change left behind would leak into the next case
+    if subprocess.run(["git", "diff", "--quiet"], cwd=tmp).returncode:
         failures += 1
-        print("FAIL %s: want exit %d and %r, got exit %d\n%s"
-              % (name, want_code, want_text, code, out[-1500:]))
+        print("FAIL a case did not put its file back")
 
 total = len(CASES) + len(EXACT_CASES) + len(WIRED)
 print("ticket-parts: all %d checks pass" % total if not failures

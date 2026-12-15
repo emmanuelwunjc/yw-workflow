@@ -8,7 +8,11 @@
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOK="${HOOK:-$(cd "$DIR/.." && pwd)/git-safety-guard.sh}"
-SCRATCH="${TMPDIR:-/tmp}/git-safety-guard-selftest-fixtures"
+# A folder per run, and TMPDIR points into it, so the hook's marker files are
+# not shared with a test that runs at the same time.
+SCRATCH="$(mktemp -d)" || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 
 pass=0; fail=0
 ok() { if eval "$1"; then echo "  PASS: $2"; pass=$((pass+1)); else echo "  FAIL: $2"; fail=$((fail+1)); fi; }
@@ -26,7 +30,6 @@ FEATURE_REPO="$SCRATCH/feature-repo"  # on branch "work"
 
 # Fixtures are rebuilt every run so the fixture state can't itself drift and
 # produce a false pass/fail; this is deliberately cheap (two tiny repos).
-rm -rf "$SCRATCH"
 git init -q -b scratch "$MAIN_REPO"
 git -C "$MAIN_REPO" config user.email t@t.com
 git -C "$MAIN_REPO" config user.name t
@@ -97,9 +100,6 @@ echo "uncommitted" > "$FEATURE_REPO/dirty.txt"
 out="$( ( cd "$FEATURE_REPO" && jq -n --arg cmd 'git checkout -b other' '{tool_input:{command:$cmd}, session_id:"selftest-dirty"}' | "$HOOK" ) )"
 ok 'printf "%s" "$out" | jq -e ".systemMessage | strings | test(\"uncommitted changes\")" >/dev/null 2>&1' "checkout in a dirty tree without prior git status emits a warning"
 rm -f "$FEATURE_REPO/dirty.txt" "${TMPDIR:-/tmp}/claude-git-status-seen-selftest-dirty"
-
-echo "=== Companion path-helper self-test ==="
-ok 'bash "$DIR/git-safety-guard-path-selftest.sh"' "companion path-helper selftest passes"
 
 echo
 echo "RESULT: $pass passed, $fail failed"

@@ -3,7 +3,10 @@
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOK="${HOOK:-$(cd "$DIR/.." && pwd)/git-safety-guard.sh}"
-SCRATCH="${TMPDIR:-/tmp}/git-safety-guard-path-fixtures"
+# A folder per run, and TMPDIR points into it (see git-safety-guard-selftest.sh).
+SCRATCH="$(mktemp -d)" || exit 1
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 
 pass=0; fail=0
 ok() { if eval "$1"; then echo "  PASS: $2"; pass=$((pass+1)); else echo "  FAIL: $2"; fail=$((fail+1)); fi; }
@@ -20,7 +23,6 @@ run_hook() {
   fi
 }
 
-rm -rf "$SCRATCH"
 HOME_DIR="$SCRATCH/home"
 MAIN_SP="$SCRATCH/main with space"
 FEAT_SP="$SCRATCH/feat with space"
@@ -235,7 +237,6 @@ out="$(run_hook 'git -C /tmp/no_such_dir_15_xyz checkout -b b2' "$FEAT_SP")"
 ok '! has_note "$out"' 'missing -C checkout does not emit dirty-tree note for session dir'
 rm -f "$FEAT_SP/dirty.txt"
 
-rm -rf "$SCRATCH"
 echo
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
