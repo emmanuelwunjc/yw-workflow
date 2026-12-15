@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 
-SHOWN_SLOWEST = 5
+SHOWN_SLOWEST = 200
 SLOW_SECONDS = 1.0
 
 
