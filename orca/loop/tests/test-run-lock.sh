@@ -36,7 +36,7 @@ echo '{"result":{"truncated":false,"worktrees":[],"workers":[],"messages":[],"bo
 SH
 chmod +x bin/*
 fail=0
-check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want $3, got $2"; fail=1; fi; }
+check() { printf "%s " "$(date +%s.%N)"; if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want $3, got $2"; fail=1; fi; }
 me="$$ $(LC_ALL=C TZ=UTC0 ps -o lstart= -p $$)"   # a live holder: this test's own shell
 
 for s in cleanup status-sync pr_wait; do
