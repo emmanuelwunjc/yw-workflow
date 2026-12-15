@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Run require-code-review.py inside the test's own process.
 
 A helper for require-code-review-selftest.py, which holds the cases. Starting
