@@ -8,7 +8,8 @@ The hook simulates the file after the call. Every existing bullet must survive
 (Orca restores lines deleted on disk). Every new bullet must pass length, work
 state, prefix and provenance checks.
 
-Off switch (user config only): `[rules] memory_write_guard = false`. Boss bot: `[orca_bot] boss_bot` / `boss_bot_names`, or env YW_BOSS_BOT.
+Off switch (user config only): `[rules] memory_write_guard = false`. Boss bot
+(user config or env YW_BOSS_BOT): `[orca_bot] boss_bot` / `boss_bot_names`.
 """
 import json
 import os
@@ -74,20 +75,16 @@ def load_policy(cwd):
     user = _user_config()
     rules, bot = user.get("rules"), user.get("orca_bot")
     enabled = not (isinstance(rules, dict) and rules.get(RULE, True) is False)
-    bot = dict(bot) if isinstance(bot, dict) else {}
-    # Once handrail_config registers these keys, its ratcheted answer wins.
-    registered = handrail_config.VALUE_DEFAULTS.get("orca_bot", {})
-    if RULE in handrail_config.DEFAULTS or registered:
+    # Once handrail_config registers the rule, its ratcheted answer wins.
+    if RULE in handrail_config.DEFAULTS:
         try:
-            cfg = handrail_config.load(cwd=cwd)
-            if RULE in handrail_config.DEFAULTS:
-                enabled = cfg.enabled(RULE)
-            for key in ("boss_bot", "boss_bot_names"):
-                if key in registered:
-                    bot[key] = cfg.value("orca_bot", key)
+            enabled = handrail_config.load(cwd=cwd).enabled(RULE)
         except Exception as exc:
             sys.stderr.write("handrail: config unreadable (%s), using user file for %s\n"
                              % (handrail_config.safe_error(exc), RULE))
+    # Trust boundary: a bot can write config files in its own folder, so the
+    # boss name never comes from handrail_config.load(), which merges those in.
+    bot = bot if isinstance(bot, dict) else {}
     override = os.environ.get("YW_BOSS_BOT", "").strip()
     if override:
         names = [override]
@@ -313,9 +310,11 @@ def evaluate(payload, cwd=None):
 
 def main():
     try:
-        reason = evaluate(json.load(sys.stdin))
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     except ValueError:
-        return 0
+        reason = "memory-write-guard: the hook input is unreadable, so the write is refused."
+    else:
+        reason = evaluate(payload)
     if reason:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",

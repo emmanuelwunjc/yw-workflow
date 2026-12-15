@@ -216,6 +216,20 @@ class GuardTests(unittest.TestCase):
         self.assertDenied(self.append(line), "boss bot")
         self.assertIsNone(self.append("- Rule (repo): local is fine"))
 
+    def test_boss_bot_is_user_only(self):
+        # A bot can write files in its own home, so no config there may name the boss.
+        (self.home / ".handrail.toml").write_text('[orca_bot]\nboss_bot = "chief"\n',
+                                                  encoding="utf-8")
+        payload = {"tool_name": "Write", "cwd": str(self.bot), "tool_input": {
+            "file_path": str(self.memory), "content": SEED + "- Rule (global): mine\n"}}
+        for setting in ('boss_bot = "helper"', 'boss_bot = ""',
+                        'boss_bot_names = ["helper", "Helper Bot"]'):
+            with self.subTest(setting=setting):
+                (self.bot / ".handrail.toml").write_text("[orca_bot]\n%s\n" % setting,
+                                                         encoding="utf-8")
+                self.assertDenied(guard.evaluate(payload), "boss bot")
+                self.assertDenied(guard.evaluate(payload, cwd=str(self.bot)), "boss bot")
+
     def test_off_switch_is_user_only(self):
         off = "[rules]\nmemory_write_guard = false\n"
         repo_config = self.bot / ".handrail.toml"
@@ -231,20 +245,25 @@ class GuardTests(unittest.TestCase):
         self.assertIsNone(guard.evaluate(payload))
 
     def test_cli_contract(self):
-        def cli(content):
-            payload = {"tool_name": "Write", "cwd": str(self.root),
-                       "tool_input": {"file_path": str(self.memory), "content": content}}
-            return subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload),
-                                  capture_output=True, text=True, env=dict(os.environ))
+        def cli(stdin):
+            done = subprocess.run([sys.executable, str(HOOK)], input=stdin,
+                                  capture_output=True, env=dict(os.environ))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.decode("utf-8")
 
-        allowed = cli(SEED)
-        self.assertEqual((allowed.returncode, allowed.stdout), (0, ""), allowed.stderr)
-        denied = cli("")
-        self.assertEqual(denied.returncode, 0, denied.stderr)
-        out = json.loads(denied.stdout)["hookSpecificOutput"]
-        self.assertEqual(out["hookEventName"], "PreToolUse")
-        self.assertEqual(out["permissionDecision"], "deny")
-        self.assertIn("forget", out["permissionDecisionReason"])
+        def payload(content):
+            data = {"tool_name": "Write", "cwd": str(self.root),
+                    "tool_input": {"file_path": str(self.memory), "content": content}}
+            return json.dumps(data, ensure_ascii=False).encode("utf-8")
+
+        # Non-ASCII bytes must be read as UTF-8 whatever the machine code page is.
+        self.assertEqual(cli(payload(SEED + "- [FACT] caf\u00e9 \u00b7 from: a teammate\n")), "")
+        for stdin, needle in ((payload(""), "forget"), (b"{not json", "unreadable"),
+                              (b"", "unreadable")):
+            out = json.loads(cli(stdin))["hookSpecificOutput"]
+            self.assertEqual(out["hookEventName"], "PreToolUse")
+            self.assertEqual(out["permissionDecision"], "deny")
+            self.assertIn(needle, out["permissionDecisionReason"])
 
 
 if __name__ == "__main__":
