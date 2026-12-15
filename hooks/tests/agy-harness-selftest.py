@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Self-test for agy/: hook adapter, rules generator, and installer wrapper."""
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -9,10 +12,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+STARTED = time.monotonic()
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "agy"))
 sys.path.insert(0, str(ROOT / "hooks"))
+import handrail_config  # noqa: E402
 import install  # noqa: E402
 import rules  # noqa: E402
 from bot_handover_testkit import NEW_CHAT_MATCH_CASES, NEW_CHAT_NOMATCH_CASES  # noqa: E402
@@ -168,51 +173,84 @@ with tempfile.TemporaryDirectory() as tmp_str:
     assert baks[0].read_text(encoding="utf-8") == orig_bak_text, "first daily backup must stay intact"
 
     # 3. Hook adapter PreToolUse tests.
-    def hook_raw(mode, payload, env_extra=None):
-        env = dict(os.environ, HOME=str(tmp))
-        if env_extra:
-            env.update(env_extra)
+    # Default: run the installed adapter in-process (same main(), no interpreter start).
+    # e2e=True: real `python hook.py MODE` subprocess; asserts exit 0 and parses the JSON.
+    spec = importlib.util.spec_from_file_location("agy_plugin_hook", tmp / "plugin" / "hook.py")
+    plugin_hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(plugin_hook)
+
+    def hook_raw(mode, payload, env_extra=None, e2e=False):
+        env = dict(os.environ, HOME=str(tmp), **(env_extra or {}))
         stdin_text = payload if isinstance(payload, str) else json.dumps(payload)
-        done = subprocess.run(
-            [sys.executable, str(tmp / "plugin" / "hook.py"), mode],
-            input=stdin_text, capture_output=True, text=True, check=True, env=env,
-        )
-        return (json.loads(done.stdout) if done.stdout.strip() else None), done.stderr
+        if e2e:
+            done = subprocess.run([sys.executable, str(tmp / "plugin" / "hook.py"), mode],
+                                  input=stdin_text, capture_output=True, text=True, check=True, env=env)
+            out, err = done.stdout, done.stderr
+        else:
+            saved_env, saved_io = dict(os.environ), (sys.argv, sys.stdin)
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            os.environ.update(env)
+            sys.argv, sys.stdin = ["hook.py", mode], io.StringIO(stdin_text)
+            try:
+                with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                    plugin_hook.main()
+            finally:
+                os.environ.clear()
+                os.environ.update(saved_env)
+                sys.argv, sys.stdin = saved_io
+            out, err = out_buf.getvalue(), err_buf.getvalue()
+        return (json.loads(out) if out.strip() else None), err
 
-    def hook(mode, payload, env_extra=None):
-        out, _ = hook_raw(mode, payload, env_extra=env_extra)
-        return out
+    def hook(mode, payload, env_extra=None, e2e=False):
+        return hook_raw(mode, payload, env_extra=env_extra, e2e=e2e)[0]
 
-    def call(name, **args):
+    @contextlib.contextmanager
+    def rules_only(*keep, **extra):
+        """Run only the named guards: write ~/.handrail.toml for the block, restore it after."""
+        toml = tmp / ".handrail.toml"
+        saved = toml.read_text(encoding="utf-8") if toml.exists() else None
+        flags = {rule: rule in keep for rule in handrail_config.DEFAULTS}
+        flags.update(extra)
+        toml.write_text("[rules]\n" + "".join(f"{k} = {str(v).lower()}\n" for k, v in flags.items()), encoding="utf-8")
+        try:
+            yield
+        finally:
+            if saved is None:
+                toml.unlink()
+            else:
+                toml.write_text(saved, encoding="utf-8")
+
+    def call(name, _e2e=False, **args):
         return hook("pre", {"conversationId": "t", "cwd": str(repo),
-                            "toolCall": {"name": name, "args": args}})
+                            "toolCall": {"name": name, "args": args}}, e2e=_e2e)
 
     footer = "Generated with " + "Claude Code"
-    assert call("run_command", CommandLine="echo hi") is None
+    assert call("run_command", _e2e=True, CommandLine="echo hi") is None
     assert call("view_file", Path="x") is None
-    assert call("run_command", CommandLine="git commit -m x")["decision"] == "deny"  # on main
-    assert call("run_command", CommandLine=f"gh pr create --body '{footer}'")["decision"] == "deny"
-    assert call("run_command", CommandLine="gh pr create --body 'Generated with Antigravity'")["decision"] == "deny"
-    assert call("run_command", CommandLine="git commit -m 'Co-Authored-By: Gemini <noreply@google.com>'")["decision"] == "deny"
+    assert call("run_command", _e2e=True, CommandLine="git commit -m x")["decision"] == "deny"  # on main
+    assert call("run_command", _e2e=True, CommandLine=f"gh pr create --body '{footer}'")["decision"] == "deny"
+    with rules_only("english_only", "ai_attribution"):
+        assert call("run_command", CommandLine="gh pr create --body 'Generated with Antigravity'")["decision"] == "deny"
+        assert call("run_command", CommandLine="git commit -m 'Co-Authored-By: Gemini <noreply@google.com>'")["decision"] == "deny"
 
-    # PR #401 blocker 2: manage_task(send_input) and run_workflow(Script) must be gated.
-    assert call("manage_task", Action="send_input", Input="echo NOTENGLISH")["decision"] == "deny"
-    assert call("manage_task", Action="send_input", Input=f"gh pr create --body '{footer}'")["decision"] == "deny"
-    assert call("manage_task", Action="status", TaskId="1") is None
-    assert call("run_workflow", Script="print('NOTENGLISH')")["decision"] == "deny"
-    assert call("run_workflow", Script=f"msg = '{footer}'")["decision"] == "deny"
-    assert call("run_workflow", Script="print('clean python')") is None
+        # PR #401 blocker 2: manage_task(send_input) and run_workflow(Script) must be gated.
+        assert call("manage_task", Action="send_input", Input="echo NOTENGLISH")["decision"] == "deny"
+        assert call("manage_task", Action="send_input", Input=f"gh pr create --body '{footer}'")["decision"] == "deny"
+        assert call("manage_task", Action="status", TaskId="1") is None
+        assert call("run_workflow", Script="print('NOTENGLISH')")["decision"] == "deny"
+        assert call("run_workflow", Script=f"msg = '{footer}'")["decision"] == "deny"
+        assert call("run_workflow", Script="print('clean python')") is None
 
-    # Kills OLD_KEYS, SKIP_KEYS, and old/new swap mutants on Edit tools.
-    assert call("write_file", Path="a", Content="NOTENGLISH")["decision"] == "deny"
-    assert call("write_file", Path="NOTENGLISH/a", Content="fine") is None
-    assert call("edit_file", Path="a", Target="NOTENGLISH", Replacement="NOTENGLISH") is None
-    assert call("edit_file", Path="a", Target="NOTENGLISH", Replacement="clean") is None
-    assert call("edit_file", Path="a", Target="clean", Replacement="NOTENGLISH")["decision"] == "deny"
-    assert call("edit_file", Path="a", Edits=[{"Target": "c", "Replacement": "NOTENGLISH"}])["decision"] == "deny"
-    assert call("multi_replace_file_content", TargetFile="a", ReplacementChunks=[
-        {"TargetContent": "o", "ReplacementContent": "NOTENGLISH"}])["decision"] == "deny"
-    assert call("write_file", Path="a", Content="fine") is None
+        # Kills OLD_KEYS, SKIP_KEYS, and old/new swap mutants on Edit tools.
+        assert call("write_file", Path="a", Content="NOTENGLISH")["decision"] == "deny"
+        assert call("write_file", Path="NOTENGLISH/a", Content="fine") is None
+        assert call("edit_file", Path="a", Target="NOTENGLISH", Replacement="NOTENGLISH") is None
+        assert call("edit_file", Path="a", Target="NOTENGLISH", Replacement="clean") is None
+        assert call("edit_file", Path="a", Target="clean", Replacement="NOTENGLISH")["decision"] == "deny"
+        assert call("edit_file", Path="a", Edits=[{"Target": "c", "Replacement": "NOTENGLISH"}])["decision"] == "deny"
+        assert call("multi_replace_file_content", TargetFile="a", ReplacementChunks=[
+            {"TargetContent": "o", "ReplacementContent": "NOTENGLISH"}])["decision"] == "deny"
+        assert call("write_file", Path="a", Content="fine") is None
 
     # Regression: edit_file/multi_replace_file_content preserve old_string, new_string, and edits together.
     import hook as agy_hook  # noqa: E402
@@ -236,50 +274,52 @@ with tempfile.TemporaryDirectory() as tmp_str:
 
     # git-safety-guard non-blocking warning forwarded to stderr without returning "allow".
     out, err = hook_raw("pre", {"conversationId": "warn1", "cwd": str(repo),
-                                "toolCall": {"name": "run_command", "args": {"CommandLine": "git reset --hard"}}})
+                                "toolCall": {"name": "run_command", "args": {"CommandLine": "git reset --hard"}}}, e2e=True)
     assert out is None and "git status" in err
 
     # 3b. End-to-end yw-models phase 2 enforcement through agy/hook.py -> hooks/model-rule.py --agy.
     ywm_cli = str(ROOT / "tools" / "yw-models")
     ywm_env = dict(os.environ, HOME=str(tmp))
     # Default claude preset: orchestrator and cli require opus terminal.
-    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent claude --model sonnet --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent claude --model opus --surface terminal") is None
-    assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model sonnet --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal") is None
+    with rules_only("model_rule", "bot_delegation_guard"):
+        assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent claude --model sonnet --surface terminal")["decision"] == "deny"
+        assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent claude --model opus --surface terminal") is None
+        assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model sonnet --surface terminal")["decision"] == "deny"
+        assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal") is None
 
     # Switch to agy-week, tier orchestrator to low, and set subagent to antigravity gemini-4-neon.
     subprocess.run([ywm_cli, "use", "agy-week", "--no-automations"], env=ywm_env, check=True, capture_output=True)
     subprocess.run([ywm_cli, "tier", "orchestrator", "low"], env=ywm_env, check=True, capture_output=True)
     subprocess.run([ywm_cli, "set", "subagent", "antigravity", "gemini-4-neon"], env=ywm_env, check=True, capture_output=True)
 
-    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent antigravity --model gemini-4-neon --effort high --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent antigravity --model gemini-4-neon --effort low --surface terminal") is None
-    assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent antigravity --model gemini-4-neon --effort high --surface terminal") is None
-    assert call("run_command", CommandLine="orca worktree create --name w-1 --branch feat/test-worker-role --agent antigravity --model gemini-4-neon --effort high --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name w-1 --branch feat/test-worker-role --agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name w-1 --branch feat/test-worker-role --agent claude --model sonnet --effort medium --surface terminal") is None
-    assert call("manage_task", Action="send_input", TaskId="t1", Input="orca orchestration worker-start --spec x")["decision"] == "deny"
-    assert call("send_command_input", Input="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal")["decision"] == "deny"
+    with rules_only("model_rule", "bot_delegation_guard"):
+        assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent antigravity --model gemini-4-neon --effort high --surface terminal")["decision"] == "deny"
+        assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent antigravity --model gemini-4-neon --effort low --surface terminal") is None
+        assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal")["decision"] == "deny"
+        assert call("run_command", CommandLine="orca worktree create --name cli-1 --branch feat/test-cli-role --agent antigravity --model gemini-4-neon --effort high --surface terminal") is None
+        assert call("run_command", CommandLine="orca worktree create --name w-1 --branch feat/test-worker-role --agent antigravity --model gemini-4-neon --effort high --surface terminal")["decision"] == "deny"
+        assert call("run_command", CommandLine="orca worktree create --name w-1 --branch feat/test-worker-role --agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal")["decision"] == "deny"
+        assert call("run_command", CommandLine="orca worktree create --name w-1 --branch feat/test-worker-role --agent claude --model sonnet --effort medium --surface terminal") is None
+        assert call("manage_task", Action="send_input", TaskId="t1", Input="orca orchestration worker-start --spec x")["decision"] == "deny"
+        assert call("send_command_input", Input="orca worktree create --name cli-1 --branch feat/test-cli-role --agent claude --model opus --surface terminal")["decision"] == "deny"
 
-    (tmp / ".handrail.toml").write_text("[rules]\nloop1_plan_guard = false\n", encoding="utf-8")  # 3c. Branch-name guard via agy/hook.py; loop1 off (own self-test).
-    assert call("run_command", CommandLine="git checkout -b eel")["decision"] == "deny"
-    assert call("run_command", CommandLine="git checkout -b fix/2628-missing-data-line") is None
-    assert call("run_command", CommandLine="gh issue develop 2628 --name loop-2646-read")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name eel --json")["decision"] == "deny"
-    assert call("run_command", CommandLine="orca worktree create --name loop-2628-1 --branch fix/2628-missing-data-line --json") is None
+    with rules_only("branch_name_guard", "model_rule", "bot_delegation_guard"):  # 3c. Branch-name guard + invoke_subagent via agy/hook.py
+        assert call("run_command", CommandLine="git checkout -b eel")["decision"] == "deny"
+        assert call("run_command", CommandLine="git checkout -b fix/2628-missing-data-line") is None
+        assert call("run_command", CommandLine="gh issue develop 2628 --name loop-2646-read")["decision"] == "deny"
+        assert call("run_command", CommandLine="orca worktree create --name eel --json")["decision"] == "deny"
+        assert call("run_command", CommandLine="orca worktree create --name loop-2628-1 --branch fix/2628-missing-data-line --json") is None
 
-    # invoke_subagent enforces fork ban and agy_subagent_models (gemini-4-neon -> inherit or pro).
-    assert call("invoke_subagent", TypeName="fork", Role="R", Prompt="p")["decision"] == "deny"
-    assert call("invoke_subagent", TypeName="research", Role="R", Prompt="p", Model="flash")["decision"] == "deny"
-    assert call("invoke_subagent", TypeName="research", Role="R", Prompt="p", Model="pro") is None
-    assert call("invoke_subagent", TypeName="research", Role="R", Prompt="p") is None
+        # invoke_subagent enforces fork ban and agy_subagent_models (gemini-4-neon -> inherit or pro).
+        assert call("invoke_subagent", TypeName="fork", Role="R", Prompt="p")["decision"] == "deny"
+        assert call("invoke_subagent", TypeName="research", Role="R", Prompt="p", Model="flash")["decision"] == "deny"
+        assert call("invoke_subagent", TypeName="research", Role="R", Prompt="p", Model="pro") is None
+        assert call("invoke_subagent", TypeName="research", Role="R", Prompt="p") is None
 
     # Malformed pre payloads fail closed with deny JSON.
     for bad_pre in ("[]", '"bad"', {"toolCall": "run_command"},
                     {"toolCall": {"name": "run_command", "args": "bad"}}):
-        assert hook("pre", bad_pre)["decision"] == "deny", f"expected deny for {bad_pre!r}"
+        assert hook("pre", bad_pre, e2e=True)["decision"] == "deny", f"expected deny for {bad_pre!r}"
 
     state_file = tmp / ".yw-models.json"
     if state_file.exists():
@@ -289,100 +329,103 @@ with tempfile.TemporaryDirectory() as tmp_str:
     transcript = tmp / "t.jsonl"
     dash = chr(0x2014)
 
-    def stop_call(reply, conversation, **extra):
+    def stop_call(reply, conversation, e2e=False, **extra):
         transcript.write_text("".join(json.dumps(s) + "\n" for s in (
             {"type": "USER_INPUT", "content": "q"},
             {"type": "PLANNER_RESPONSE", "content": reply},
         )), encoding="utf-8")
         payload = {"conversationId": conversation, "cwd": str(repo), "transcriptPath": str(transcript)}
         payload.update(extra)
-        return hook("stop", payload)
+        return hook("stop", payload, e2e=e2e)
 
-    assert stop_call(f"one {dash} two", "s1", terminationReason="NO_TOOL_CALL")["decision"] == "continue"
-    assert stop_call("one. two.", "s2", terminationReason="NO_TOOL_CALL") == {"decision": ""}
+    assert stop_call(f"one {dash} two", "s1", e2e=True, terminationReason="NO_TOOL_CALL")["decision"] == "continue"
+    assert stop_call("one. two.", "s2", e2e=True, terminationReason="NO_TOOL_CALL") == {"decision": ""}
 
     # terminationReason != NO_TOOL_CALL must NOT restart canceled/errored turns.
-    assert stop_call(f"one {dash} two", "s_cancel", terminationReason="USER_CANCELED") == {"decision": ""}
-    assert stop_call(f"one {dash} two", "s_err", terminationReason="ERROR") == {"decision": ""}
+    with rules_only("em_dash"):
+        assert stop_call(f"one {dash} two", "s_cancel", terminationReason="USER_CANCELED") == {"decision": ""}
+        assert stop_call(f"one {dash} two", "s_err", terminationReason="ERROR") == {"decision": ""}
 
-    # continuationActive=True must NOT loop or burn block budget.
-    assert stop_call(f"one {dash} two", "s_cont", terminationReason="NO_TOOL_CALL", continuationActive=True) == {"decision": ""}
-    assert stop_call(f"one {dash} two", "s_cont", terminationReason="NO_TOOL_CALL", continuationActive=False)["decision"] == "continue"
+        # continuationActive=True must NOT loop or burn block budget.
+        assert stop_call(f"one {dash} two", "s_cont", terminationReason="NO_TOOL_CALL", continuationActive=True) == {"decision": ""}
+        assert stop_call(f"one {dash} two", "s_cont", terminationReason="NO_TOOL_CALL", continuationActive=False)["decision"] == "continue"
 
     # Default negation fires without ~/.handrail.toml; user false disables it; repo .handrail.toml re-enables it.
     neg_text = "Not a chatbot. A colleague that edits real files."
     assert stop_call(neg_text, "s_neg_def", terminationReason="NO_TOOL_CALL")["decision"] == "continue"
-    (tmp / ".handrail.toml").write_text("[rules]\nnegation = false\n", encoding="utf-8")
-    assert stop_call(neg_text, "s_neg_off", terminationReason="NO_TOOL_CALL") == {"decision": ""}
-    (repo / ".handrail.toml").write_text("[rules]\nnegation = true\n", encoding="utf-8")
-    assert stop_call(neg_text, "s_neg_repo", terminationReason="NO_TOOL_CALL")["decision"] == "continue"
-    (repo / ".handrail.toml").unlink()
-    (tmp / ".handrail.toml").unlink()
+    with rules_only("em_dash", negation=False):
+        assert stop_call(neg_text, "s_neg_off", terminationReason="NO_TOOL_CALL") == {"decision": ""}
+        (repo / ".handrail.toml").write_text("[rules]\nnegation = true\n", encoding="utf-8")
+        try:
+            assert stop_call(neg_text, "s_neg_repo", terminationReason="NO_TOOL_CALL")["decision"] == "continue"
+        finally:
+            (repo / ".handrail.toml").unlink()
+    with rules_only("em_dash"):
 
-    # Compact transcript with truncated_fields=["content"] reads sibling transcript_full.jsonl.
-    tdir = tmp / "tr"
-    tdir.mkdir()
-    compact = tdir / "transcript.jsonl"
-    full = tdir / "transcript_full.jsonl"
-    compact.write_text(
-        json.dumps({"type": "USER_INPUT", "content": "q"}) + "\n"
-        + json.dumps({"type": "PLANNER_RESPONSE", "content": "short...", "truncated_fields": ["content"]}) + "\n",
-        encoding="utf-8",
-    )
-    full.write_text(
-        json.dumps({"type": "USER_INPUT", "content": "q"}) + "\n"
-        + json.dumps({"type": "PLANNER_RESPONSE", "content": f"full {dash} text"}) + "\n",
-        encoding="utf-8",
-    )
-    assert hook("stop", {"conversationId": "s_trunc", "cwd": str(repo),
-                         "terminationReason": "NO_TOOL_CALL",
-                         "transcriptPath": str(compact)})["decision"] == "continue"
-
-    # Non-collection truncated_fields values (int, bool, str) never crash stop() or switch to full.
-    tdir_bad = tmp / "tr_bad_tf"
-    tdir_bad.mkdir()
-    bad_compact = tdir_bad / "transcript.jsonl"
-    (tdir_bad / "transcript_full.jsonl").write_text(
-        json.dumps({"type": "USER_INPUT", "content": "q"}) + "\n"
-        + json.dumps({"type": "PLANNER_RESPONSE", "content": "clean."}) + "\n",
-        encoding="utf-8",
-    )
-    for idx, bad_tf in enumerate((123, True, "content")):
-        bad_compact.write_text(
+        # Compact transcript with truncated_fields=["content"] reads sibling transcript_full.jsonl.
+        tdir = tmp / "tr"
+        tdir.mkdir()
+        compact = tdir / "transcript.jsonl"
+        full = tdir / "transcript_full.jsonl"
+        compact.write_text(
             json.dumps({"type": "USER_INPUT", "content": "q"}) + "\n"
-            + json.dumps({"type": "PLANNER_RESPONSE", "content": f"one {dash} two", "truncated_fields": bad_tf}) + "\n",
+            + json.dumps({"type": "PLANNER_RESPONSE", "content": "short...", "truncated_fields": ["content"]}) + "\n",
             encoding="utf-8",
         )
-        res = hook("stop", {"conversationId": f"s_bad_tf_{idx}", "cwd": str(repo),
-                            "terminationReason": "NO_TOOL_CALL",
-                            "transcriptPath": str(bad_compact)})
-        assert res["decision"] == "continue", (
-            f"expected Stop guard to fire for truncated_fields={bad_tf!r}, got {res!r}"
+        full.write_text(
+            json.dumps({"type": "USER_INPUT", "content": "q"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "content": f"full {dash} text"}) + "\n",
+            encoding="utf-8",
         )
+        assert hook("stop", {"conversationId": "s_trunc", "cwd": str(repo),
+                             "terminationReason": "NO_TOOL_CALL",
+                             "transcriptPath": str(compact)})["decision"] == "continue"
 
-    # Mid-turn SYSTEM_MESSAGE after tool_calls must NOT hide earlier PLANNER_RESPONSE (kills `final and` mutant).
-    transcript.write_text("".join(json.dumps(s) + "\n" for s in (
-        {"type": "USER_INPUT", "content": "q"},
-        {"type": "PLANNER_RESPONSE", "content": f"mid {dash} text", "tool_calls": [{"name": "read_file"}]},
-        {"type": "SYSTEM_MESSAGE", "content": "tool done"},
-        {"type": "PLANNER_RESPONSE", "content": "clean end."},
-    )), encoding="utf-8")
-    assert hook("stop", {"conversationId": "s_mid", "cwd": str(repo),
-                         "terminationReason": "NO_TOOL_CALL",
-                         "transcriptPath": str(transcript)})["decision"] == "continue"
+        # Non-collection truncated_fields values (int, bool, str) never crash stop() or switch to full.
+        tdir_bad = tmp / "tr_bad_tf"
+        tdir_bad.mkdir()
+        bad_compact = tdir_bad / "transcript.jsonl"
+        (tdir_bad / "transcript_full.jsonl").write_text(
+            json.dumps({"type": "USER_INPUT", "content": "q"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "content": "clean."}) + "\n",
+            encoding="utf-8",
+        )
+        for idx, bad_tf in enumerate((123, True, "content")):
+            bad_compact.write_text(
+                json.dumps({"type": "USER_INPUT", "content": "q"}) + "\n"
+                + json.dumps({"type": "PLANNER_RESPONSE", "content": f"one {dash} two", "truncated_fields": bad_tf}) + "\n",
+                encoding="utf-8",
+            )
+            res = hook("stop", {"conversationId": f"s_bad_tf_{idx}", "cwd": str(repo),
+                                "terminationReason": "NO_TOOL_CALL",
+                                "transcriptPath": str(bad_compact)})
+            assert res["decision"] == "continue", (
+                f"expected Stop guard to fire for truncated_fields={bad_tf!r}, got {res!r}"
+            )
 
-    # Post-final SYSTEM_MESSAGE starts a new judgement window for the corrected reply.
-    transcript.write_text("".join(json.dumps(s) + "\n" for s in (
-        {"type": "USER_INPUT", "content": "q"},
-        {"type": "PLANNER_RESPONSE", "content": dash},
-        {"type": "SYSTEM_MESSAGE", "content": "retry"},
-        {"type": "PLANNER_RESPONSE", "content": "fixed."},
-    )), encoding="utf-8")
-    assert hook("stop", {"conversationId": "s3", "cwd": str(repo),
-                         "transcriptPath": str(transcript)}) == {"decision": ""}
+        # Mid-turn SYSTEM_MESSAGE after tool_calls must NOT hide earlier PLANNER_RESPONSE (kills `final and` mutant).
+        transcript.write_text("".join(json.dumps(s) + "\n" for s in (
+            {"type": "USER_INPUT", "content": "q"},
+            {"type": "PLANNER_RESPONSE", "content": f"mid {dash} text", "tool_calls": [{"name": "read_file"}]},
+            {"type": "SYSTEM_MESSAGE", "content": "tool done"},
+            {"type": "PLANNER_RESPONSE", "content": "clean end."},
+        )), encoding="utf-8")
+        assert hook("stop", {"conversationId": "s_mid", "cwd": str(repo),
+                             "terminationReason": "NO_TOOL_CALL",
+                             "transcriptPath": str(transcript)})["decision"] == "continue"
 
-    # Block budget ends repeat loop.
-    stop_call(f"a {dash} b", "s1")
+        # Post-final SYSTEM_MESSAGE starts a new judgement window for the corrected reply.
+        transcript.write_text("".join(json.dumps(s) + "\n" for s in (
+            {"type": "USER_INPUT", "content": "q"},
+            {"type": "PLANNER_RESPONSE", "content": dash},
+            {"type": "SYSTEM_MESSAGE", "content": "retry"},
+            {"type": "PLANNER_RESPONSE", "content": "fixed."},
+        )), encoding="utf-8")
+        assert hook("stop", {"conversationId": "s3", "cwd": str(repo),
+                             "transcriptPath": str(transcript)}) == {"decision": ""}
+
+        # Block budget ends repeat loop.
+        stop_call(f"a {dash} b", "s1")
     assert stop_call(f"a {dash} b", "s1") == {"decision": ""}, "the block budget must end a loop"
 
     # 5. Context handoff & bot handover via PreInvocation, PostInvocation, and Stop.
@@ -406,14 +449,14 @@ with tempfile.TemporaryDirectory() as tmp_str:
     def iso_ago(hours):
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
 
+    def usage_tr(path, ago, tokens, *tail, model="gemini-4-hydrogen-high", first="start"):
+        """Write a transcript: one USER_INPUT, one usage row, then any extra rows."""
+        rows = [{"type": "USER_INPUT", "created_at": iso_ago(ago), "content": first}, json.loads(agy_usage_line(tokens, model=model)), *tail]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
     # 5a. Worker below threshold is silent; at/above 30% winds down and blocks one Stop.
     ctx_tr = tmp / "ctx_worker.jsonl"
-    ctx_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(299_999) + "\n"
-        + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.5), "content": "next"}) + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(ctx_tr, 1, 299_999, {"type": "USER_INPUT", "created_at": iso_ago(0.5), "content": "next"})
     assert hook("pre-invocation", {
         "conversationId": "w1", "cwd": str(repo), "transcriptPath": str(ctx_tr), "invocationNum": 1,
     }) == {}
@@ -421,12 +464,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "conversationId": "w1", "cwd": str(repo), "transcriptPath": str(ctx_tr),
     }) == {}
 
-    ctx_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(300_000) + "\n"
-        + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.5), "content": "next"}) + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(ctx_tr, 1, 300_000, {"type": "USER_INPUT", "created_at": iso_ago(0.5), "content": "next"})
     w_pre = hook("pre-invocation", {
         "conversationId": "w1", "cwd": str(repo), "transcriptPath": str(ctx_tr), "invocationNum": 1,
     })
@@ -436,31 +474,18 @@ with tempfile.TemporaryDirectory() as tmp_str:
     assert not (tmp / ".claude" / "state" / "context-handoff" / "w1").exists()
 
     # Same step on PostInvocation stays silent; next 10% step (400k) warns again.
-    ctx_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(330_000) + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(ctx_tr, 1, 330_000)
     assert hook("post-invocation", {
         "conversationId": "w1", "cwd": str(repo), "transcriptPath": str(ctx_tr),
     }) == {}
-    ctx_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(400_000) + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(ctx_tr, 1, 400_000)
     w_post = hook("post-invocation", {
         "conversationId": "w1", "cwd": str(repo), "transcriptPath": str(ctx_tr),
     })
     assert "Wind down now" in injected_text(w_post) and "400k" in injected_text(w_post)
 
     # Stop blocks once while docs/HANDOFF.md is untouched, then allows the next Stop.
-    ctx_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(400_000) + "\n"
-        + json.dumps({"type": "PLANNER_RESPONSE", "content": "Done."}) + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(ctx_tr, 1, 400_000, {"type": "PLANNER_RESPONSE", "content": "Done."})
     stop_blk = hook("stop", {
         "conversationId": "w1", "cwd": str(repo),
         "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(ctx_tr),
@@ -473,27 +498,15 @@ with tempfile.TemporaryDirectory() as tmp_str:
 
     # 5b. Unlisted Gemini execution models use 1M window; unknown non-Gemini falls back to 200k; display modelName resolves via models.json.
     flash_tr = tmp / "ctx_flash_agy.jsonl"
-    flash_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(60_000, model="gemini-flash-worker-agy") + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(flash_tr, 1, 60_000, model="gemini-flash-worker-agy")
     assert hook("post-invocation", {
         "conversationId": "w_flash_agy", "cwd": str(repo), "transcriptPath": str(flash_tr),
     }) == {}
-    flash_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(299_999, model="gemini-flash-worker-agy") + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(flash_tr, 1, 299_999, model="gemini-flash-worker-agy")
     assert hook("post-invocation", {
         "conversationId": "w_flash_agy", "cwd": str(repo), "transcriptPath": str(flash_tr),
     }) == {}
-    flash_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(300_000, model="gemini-flash-worker-agy") + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(flash_tr, 1, 300_000, model="gemini-flash-worker-agy")
     flash_txt = injected_text(hook("post-invocation", {
         "conversationId": "w_flash_agy", "cwd": str(repo), "transcriptPath": str(flash_tr),
     }))
@@ -501,11 +514,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
 
     # Repo .handrail.toml windows override still wins by longest-prefix match.
     (repo / ".handrail.toml").write_text('[context_handoff]\nwindows = { "gemini-flash" = 200000 }\n', encoding="utf-8")
-    flash_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(60_000, model="gemini-flash-worker-agy") + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(flash_tr, 1, 60_000, model="gemini-flash-worker-agy")
     override_txt = injected_text(hook("post-invocation", {
         "conversationId": "w_flash_ovr", "cwd": str(repo), "transcriptPath": str(flash_tr),
     }))
@@ -513,38 +522,22 @@ with tempfile.TemporaryDirectory() as tmp_str:
     (repo / ".handrail.toml").unlink()
 
     unk_tr = tmp / "ctx_unk.jsonl"
-    unk_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(59_999, model="unknown-agy-model") + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(unk_tr, 1, 59_999, model="unknown-agy-model")
     assert hook("post-invocation", {
         "conversationId": "w_unk", "cwd": str(repo), "transcriptPath": str(unk_tr),
     }) == {}
-    unk_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(60_000, model="unknown-agy-model") + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(unk_tr, 1, 60_000, model="unknown-agy-model")
     assert "~60k" in injected_text(hook("post-invocation", {
         "conversationId": "w_unk", "cwd": str(repo), "transcriptPath": str(unk_tr),
     }))
 
     disp_tr = tmp / "ctx_disp.jsonl"
-    disp_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(299_999, model=None) + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(disp_tr, 1, 299_999, model=None)
     assert hook("post-invocation", {
         "conversationId": "w_disp", "cwd": str(repo), "transcriptPath": str(disp_tr),
         "modelName": "Gemini 4 Neon (High)",
     }) == {}
-    disp_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-        + agy_usage_line(300_000, model=None) + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(disp_tr, 1, 300_000, model=None)
     assert "Wind down now" in injected_text(hook("post-invocation", {
         "conversationId": "w_disp", "cwd": str(repo), "transcriptPath": str(disp_tr),
         "modelName": "Gemini 4 Neon (High)",
@@ -562,7 +555,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
         body = json.dumps({"ok": True, "result": {"chats": [
             {"id": "c1", "self": True, "home": is_home, "closed": False}
         ]}})
-        sleep_cmd = "sleep 5\n" if hang else ""
+        sleep_cmd = "exec sleep 5\n" if hang else ""
         stub_orca.write_text(f"#!/bin/sh\n{sleep_cmd}cat <<'END'\n{body}\nEND\n", encoding="utf-8")
         stub_orca.chmod(0o755)
 
@@ -571,45 +564,26 @@ with tempfile.TemporaryDirectory() as tmp_str:
 
     bot_tr = tmp / "bot_home.jsonl"
     # Below near threshold: silent.
-    bot_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(6), "content": "hi"}) + "\n"
-        + agy_usage_line(200_000, model="gemini-pro-orchestrator-neon") + "\n"
-        + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.2), "content": "mail"}) + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(bot_tr, 6, 200_000, {"type": "USER_INPUT", "created_at": iso_ago(0.2), "content": "mail"}, model="gemini-pro-orchestrator-neon", first="hi")
     assert hook("pre-invocation", {
         "conversationId": "b1", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
     }, env_extra=orca_env) == {}
 
     # Near limit (240k) and >=4h old: asks for canonical memory/HANDOFF.md and single MEMORY.md pointer, not new-chat yet.
-    bot_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(6), "content": "hi"}) + "\n"
-        + agy_usage_line(240_000, model="gemini-pro-orchestrator-neon") + "\n"
-        + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.2), "content": "mail"}) + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(bot_tr, 6, 240_000, {"type": "USER_INPUT", "created_at": iso_ago(0.2), "content": "mail"}, model="gemini-pro-orchestrator-neon", first="hi")
     b_near = injected_text(hook("pre-invocation", {
         "conversationId": "b1", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
     }, env_extra=orca_env))
     assert "memory/HANDOFF.md" in b_near and "memory/archive/handoff-" in b_near and "MEMORY.md" in b_near and "orca bot new-chat" not in b_near
 
     # At limit (300k) even inside 4h: limit wins over 4h guard, and mid-turn PreInvocation skips WRITE spam.
-    bot_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "hi"}) + "\n"
-        + agy_usage_line(300_000, model="gemini-pro-orchestrator-neon") + "\n"
-        + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.1), "content": "mail"}) + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(bot_tr, 1, 300_000, {"type": "USER_INPUT", "created_at": iso_ago(0.1), "content": "mail"}, model="gemini-pro-orchestrator-neon", first="hi")
     b_lim = injected_text(hook("pre-invocation", {
         "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 1,
     }, env_extra=orca_env))
     assert "memory/HANDOFF.md" in b_lim and "limit wins" in b_lim and "Wind down now" in b_lim
 
-    bot_tr.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "hi"}) + "\n"
-        + agy_usage_line(300_000, model="gemini-pro-orchestrator-neon") + "\n",
-        encoding="utf-8",
-    )
+    usage_tr(bot_tr, 1, 300_000, model="gemini-pro-orchestrator-neon", first="hi")
     assert hook("pre-invocation", {
         "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr), "invocationNum": 2,
     }, env_extra=orca_env) == {}
@@ -633,48 +607,49 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
     }, env_extra=orca_env) == {}
 
-    # Reply-first PreToolUse guard denies once per turn, then allows retry in agy.
-    pre_reply = hook("pre", {
-        "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
-        "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}},
-    }, env_extra=orca_env)
-    assert pre_reply["decision"] == "deny" and "Reply-first guard:" in pre_reply["reason"]
-    assert hook("pre", {
-        "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
-        "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}},
-    }, env_extra=orca_env) is None
-    for idx_c, cmd in enumerate(NEW_CHAT_MATCH_CASES):
-        pre_ch = hook("pre", {
-            "conversationId": f"b2_ch_{idx_c}", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
-            "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+    with rules_only("bot_handover"):
+        # Reply-first PreToolUse guard denies once per turn, then allows retry in agy.
+        pre_reply = hook("pre", {
+            "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}},
         }, env_extra=orca_env)
-        assert pre_ch is not None and pre_ch["decision"] == "deny" and "Reply-first guard:" in pre_ch["reason"], repr((cmd, pre_ch))
-    for idx_n, cmd in enumerate(NEW_CHAT_NOMATCH_CASES):
-        pre_ok = hook("pre", {
-            "conversationId": f"b2_nomatch_{idx_n}", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
-            "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
-        }, env_extra=orca_env)
-        assert pre_ok is None, repr((cmd, pre_ok))
-    # Reply-first allows agy turns that owe no reply or already delivered via run_command.
-    for conv_id, prompt_txt in (("b2_nudge", "[Orca: Item 1 is In progress.]"),
-                                ("b2_wd", "──── From: TERM_1 (term_1) (worker_done) ────\nSubject: Done")):
-        tr_ok = tmp / f"{conv_id}.jsonl"
-        tr_ok.write_text(json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": prompt_txt}) + "\n"
-                         + agy_usage_line(300_000, model="gemini-pro-orchestrator-neon") + "\n", encoding="utf-8")
-        assert hook("pre", {"conversationId": conv_id, "cwd": str(bot_home), "transcriptPath": str(tr_ok),
+        assert pre_reply["decision"] == "deny" and "Reply-first guard:" in pre_reply["reason"]
+        assert hook("pre", {
+            "conversationId": "b2", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}},
+        }, env_extra=orca_env) is None
+        for idx_c, cmd in enumerate(NEW_CHAT_MATCH_CASES):
+            pre_ch = hook("pre", {
+                "conversationId": f"b2_ch_{idx_c}", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            }, env_extra=orca_env)
+            assert pre_ch is not None and pre_ch["decision"] == "deny" and "Reply-first guard:" in pre_ch["reason"], repr((cmd, pre_ch))
+        for idx_n, cmd in enumerate(NEW_CHAT_NOMATCH_CASES):
+            pre_ok = hook("pre", {
+                "conversationId": f"b2_nomatch_{idx_n}", "cwd": str(bot_home), "transcriptPath": str(bot_tr),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            }, env_extra=orca_env)
+            assert pre_ok is None, repr((cmd, pre_ok))
+        # Reply-first allows agy turns that owe no reply or already delivered via run_command.
+        for conv_id, prompt_txt in (("b2_nudge", "[Orca: Item 1 is In progress.]"),
+                                    ("b2_wd", "──── From: TERM_1 (term_1) (worker_done) ────\nSubject: Done")):
+            tr_ok = tmp / f"{conv_id}.jsonl"
+            tr_ok.write_text(json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": prompt_txt}) + "\n"
+                             + agy_usage_line(300_000, model="gemini-pro-orchestrator-neon") + "\n", encoding="utf-8")
+            assert hook("pre", {"conversationId": conv_id, "cwd": str(bot_home), "transcriptPath": str(tr_ok),
+                                "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}}},
+                        env_extra=orca_env) is None
+        tr_del = tmp / "b2_del.jsonl"
+        tr_del.write_text(
+            json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "What is the plan?"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-pro-orchestrator-neon", "input_tokens": 300_000,
+                          "tool_calls": [{"name": "run_command", "args": {"CommandLine": 'orca bot reply --text "Plan"'}}]}) + "\n"
+            + json.dumps({"type": "GENERIC", "content": "Created At: x\nCommand exited with code 0.\n"}) + "\n",
+            encoding="utf-8",
+        )
+        assert hook("pre", {"conversationId": "b2_del", "cwd": str(bot_home), "transcriptPath": str(tr_del),
                             "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}}},
                     env_extra=orca_env) is None
-    tr_del = tmp / "b2_del.jsonl"
-    tr_del.write_text(
-        json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "What is the plan?"}) + "\n"
-        + json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-pro-orchestrator-neon", "input_tokens": 300_000,
-                      "tool_calls": [{"name": "run_command", "args": {"CommandLine": 'orca bot reply --text "Plan"'}}]}) + "\n"
-        + json.dumps({"type": "GENERIC", "content": "Created At: x\nCommand exited with code 0.\n"}) + "\n",
-        encoding="utf-8",
-    )
-    assert hook("pre", {"conversationId": "b2_del", "cwd": str(bot_home), "transcriptPath": str(tr_del),
-                        "toolCall": {"name": "run_command", "args": {"CommandLine": "orca bot new-chat"}}},
-                env_extra=orca_env) is None
 
     # SessionStart auto-injection in agy: normal, missing, empty, symlink rejected, oversized truncated, non-Home-Chat skipped, timeout fail-open.
     ss_norm = injected_text(hook("session-start", {"conversationId": "ss1", "cwd": str(bot_home)}, env_extra=orca_env))
@@ -765,15 +740,10 @@ with tempfile.TemporaryDirectory() as tmp_str:
     bad_paths = json.loads(saved_paths_text)
     bad_paths.pop("antigravity_default_window", None)
     bad_paths["config_path"] = str(bad_harness)
-    paths_file.write_text(json.dumps(bad_paths), encoding="utf-8")
     try:
+        paths_file.write_text(json.dumps(bad_paths), encoding="utf-8")
         claude_tr = tmp / "ctx_claude_421.jsonl"
-        claude_tr.write_text(
-            json.dumps({"type": "USER_INPUT", "created_at": iso_ago(1), "content": "start"}) + "\n"
-            + agy_usage_line(300_000, model="claude-opus-4-6") + "\n"
-            + json.dumps({"type": "USER_INPUT", "created_at": iso_ago(0.1), "content": "next"}) + "\n",
-            encoding="utf-8",
-        )
+        usage_tr(claude_tr, 1, 300_000, {"type": "USER_INPUT", "created_at": iso_ago(0.1), "content": "next"}, model="claude-opus-4-6")
         bad_cfg_pre = hook("pre-invocation", {
             "conversationId": "c421", "cwd": str(repo), "transcriptPath": str(claude_tr), "invocationNum": 1,
         })
@@ -886,14 +856,18 @@ with tempfile.TemporaryDirectory() as tmp_str:
 
     # Stop fails open on invalid JSON stdin and on missing claude-md-guard.py.
     assert hook("stop", "{not json") == {"decision": ""}
+    real_paths = (tmp / "plugin" / "paths.json").read_text(encoding="utf-8")
     (tmp / "plugin" / "paths.json").write_text(json.dumps(
         dict(conf["paths"], hooks=str(tmp / "missing_hooks"), english_only=str(tmp / "gone"))
     ), encoding="utf-8")
-    assert hook("pre-invocation", {"conversationId": "f2", "cwd": str(repo), "transcriptPath": str(ctx_tr)}) == {}
-    assert hook("post-invocation", {"conversationId": "f2", "cwd": str(repo), "transcriptPath": str(ctx_tr)}) == {}
-    assert hook("stop", {"conversationId": "s_fail", "cwd": str(repo),
-                         "transcriptPath": str(transcript)}) == {"decision": ""}
-    assert call("write_file", Path="a", Content="fine")["decision"] == "deny"  # pre fails closed
+    try:
+        assert hook("pre-invocation", {"conversationId": "f2", "cwd": str(repo), "transcriptPath": str(ctx_tr)}) == {}
+        assert hook("post-invocation", {"conversationId": "f2", "cwd": str(repo), "transcriptPath": str(ctx_tr)}) == {}
+        assert hook("stop", {"conversationId": "s_fail", "cwd": str(repo),
+                             "transcriptPath": str(transcript)}) == {"decision": ""}
+        assert call("write_file", Path="a", Content="fine")["decision"] == "deny"  # pre fails closed
+    finally:
+        (tmp / "plugin" / "paths.json").write_text(real_paths, encoding="utf-8")
 
 # 6. End-to-end zero-Claude core-bot runtime enforcement (Blocking 1 & 2).
 with tempfile.TemporaryDirectory() as cb_str:
@@ -956,8 +930,12 @@ with tempfile.TemporaryDirectory() as cb_str:
 
     # Runtime ~/.handrail.toml override takes effect under both Python 3.9 and 3.11+.
     cb_hr = cb_home / ".handrail.toml"
-    cb_hr.write_text(cb_hr.read_text(encoding="utf-8").replace("model_rule = true", "model_rule = false"), encoding="utf-8")
-    assert cb_pre("run_command", CommandLine="orca worktree create --name w1 --branch feat/test-core-bot-branch --agent claude --model sonnet --surface terminal") is None
+    cb_hr_saved = cb_hr.read_text(encoding="utf-8")
+    cb_hr.write_text(cb_hr_saved.replace("model_rule = true", "model_rule = false"), encoding="utf-8")
+    try:
+        assert cb_pre("run_command", CommandLine="orca worktree create --name w1 --branch feat/test-core-bot-branch --agent claude --model sonnet --surface terminal") is None
+    finally:
+        cb_hr.write_text(cb_hr_saved, encoding="utf-8")
 
     # When claude_hooks_dir is configured, handrail_config still gates issue-first, ste-guard, english-only.
     fake_cc_hooks = cb_home / "cc_hooks"
@@ -969,12 +947,16 @@ with tempfile.TemporaryDirectory() as cb_str:
     fake_eng = cb_home / "english.py"
     fake_eng.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': 'NOTENGLISH'}}))\n", encoding="utf-8")
     cb_paths_file = cb_home / ".gemini" / "config" / "plugins" / "yw-harness" / "paths.json"
-    cb_paths_data = json.loads(cb_paths_file.read_text(encoding="utf-8"))
+    cb_paths_saved = cb_paths_file.read_text(encoding="utf-8")
+    cb_paths_data = json.loads(cb_paths_saved)
     cb_paths_data["claude_hooks_dir"] = str(fake_cc_hooks)
     cb_paths_data["english_only"] = str(fake_eng)
     cb_paths_file.write_text(json.dumps(cb_paths_data), encoding="utf-8")
-    assert cb_pre("write_file", Path="a.txt", Content="NOTENGLISH") is None
-    cb_stop_gated, _ = cb_hook("stop", {"conversationId": "cb-stop-gated", "cwd": str(cb_repo), "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(cb_tr)})
-    assert cb_stop_gated == {"decision": ""}, f"disabled issue_first_guard/ste_guard must stay skipped: {cb_stop_gated!r}"
+    try:
+        assert cb_pre("write_file", Path="a.txt", Content="NOTENGLISH") is None
+        cb_stop_gated, _ = cb_hook("stop", {"conversationId": "cb-stop-gated", "cwd": str(cb_repo), "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(cb_tr)})
+        assert cb_stop_gated == {"decision": ""}, f"disabled issue_first_guard/ste_guard must stay skipped: {cb_stop_gated!r}"
+    finally:
+        cb_paths_file.write_text(cb_paths_saved, encoding="utf-8")
 
-print("agy harness self-test passed")
+print(f"agy harness self-test passed in {time.monotonic() - STARTED:.1f}s")
