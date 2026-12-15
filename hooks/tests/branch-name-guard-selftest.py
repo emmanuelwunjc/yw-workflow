@@ -12,27 +12,25 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import inprocess_hook_testkit as tk  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "hooks" / "branch-name-guard.py"
 DATA = ROOT / "hooks" / "branch_names.json"
+guard = tk.load("branch_name_guard", HOOK)
 
 failures = []
 cases = 0
 
 
+def payload_for(cmd, cwd):
+    return json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd)})
+
+
 def run_hook(cmd, cwd, home=None):
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    if home is not None:
-        env["HOME"] = str(home)
-    payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd)}
-    return subprocess.run(
-        [sys.executable, str(HOOK)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        cwd=str(cwd),
-        env=env,
-    )
+    env = {"HOME": str(home), "USERPROFILE": str(home)} if home is not None else {}
+    return tk.call(guard.main, stdin=payload_for(cmd, cwd), env=env, cwd=cwd)
 
 
 def check(label, cmd, want_block, cwd, home=None, want_text=None):
@@ -154,14 +152,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "feat/123-" + ("a" * 8) + "-" + ("b" * 8) + "-" + ("c" * 8) + "-" + ("d" * 8) + "-" + ("e" * 7) + "-" + ("f" * 7),
     ]
     for name in invalid_names:
-        check(
-            f"invalid checkout -b {name}",
-            f"git checkout -b {name}",
-            True,
-            repo,
-            home,
-            want_text=spec["example"],
-        )
+        check(f"invalid checkout -b {name}", f"git checkout -b {name}", True, repo, home, want_text=spec["example"])
     check(
         "block message prints exact allowed format",
         "git checkout -b eel",
@@ -365,6 +356,13 @@ with tempfile.TemporaryDirectory() as tmp_str:
     for flag in ("--project x", "--project-host-setup x", "--environment other", "--pairing-code orca://pair?x"):
         check(f"repo not knowable here: {flag}", f"orca worktree create {flag} --branch ticket-2670", True, twenty, home)
     os.environ["PATH"] = real_path
+
+    # 9. Real command line: one allow and one block through a fresh process (stdin, stderr, exit code).
+    for cmd, want, text in (("git checkout -b fix/2628-missing-data-line", 0, ""), ("git checkout -b eel", 2, spec["example"])):
+        cases += 1
+        res = tk.smoke(HOOK, payload_for(cmd, repo), cwd=repo, env={"HOME": home, "USERPROFILE": home})
+        if res.returncode != want or text not in res.stderr:
+            failures.append(f"FAIL real process {cmd!r}: exit {res.returncode}, stderr {res.stderr!r}")
 
 print(
     f"branch-name-guard: all {cases} checks pass"
