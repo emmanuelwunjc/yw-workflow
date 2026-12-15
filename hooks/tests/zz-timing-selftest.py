@@ -15,3 +15,4 @@ for name in ("yw-models-selftest.py", "model-rule-escalation-selftest.py"):
         runs.append(time.perf_counter() - start)
         assert done.returncode == 0, done.stdout[-500:] + done.stderr[-500:]
     print("TIMING %s runs=%s median=%.2fs" % (name, ["%.2f" % r for r in runs], statistics.median(runs)))
+sys.exit(1)  # fail on purpose so the runner shows the output
