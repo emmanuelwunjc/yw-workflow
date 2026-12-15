@@ -24,6 +24,8 @@ bash <skill>/ask.sh <item> <same args as orca bot item set>
 
 On `--status needs-you`, `ask.sh` refuses (exit 1) when `--comment`, `--comment-file`, or `--ask` text names a manual owner step (`run`, `open`, `terminal`, `secpol`, `command`, `admin`, `powershell`, `pid`). Pass `--agent-cannot "<reason>"` only when no agent and no bot can do the step, and state why. Calls with any other status pass straight through.
 
+`ask.sh` also refuses when another open `Needs you` item, of any bot, names the same GitHub issue or PR (a URL or `owner/repo#N`). It searches this item's title, description and links plus the new title, description, comment and ask text. Reuse or update the item it names. Pass `--allow-duplicate` only when yours asks a different question. If a read fails, it warns and lets the call through.
+
 ## 2. Spend asks read live limits first
 
 Before a card asks about money, read the live limits and the owner's budget decisions in `<bot-home>/memory/`:
@@ -41,6 +43,7 @@ Run offline with a fake `orca` on `PATH` (nothing is written to Orca):
 ```bash
 bash <skill>/ask.sh --selftest
 python3 <skill>/test_ask.py
+python3 <skill>/test_dedup.py
 ```
 
 CI runs it through `hooks/tests/needs-you-selftest.py`.
