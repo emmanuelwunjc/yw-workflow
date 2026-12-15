@@ -5,6 +5,8 @@ Each case runs the real runner in a temp folder of small fake tests.
 
 Run: ./hooks/tests/run-tests-parallel-selftest.py
 """
+import importlib.util
+import os
 import pathlib
 import shlex
 import subprocess
@@ -82,6 +84,24 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the summary lists the 5 slowest", code == 0 and len(tail) == 5, out)
     check("the slowest is first and is flagged",
           bool(tail) and "time.sleep" in tail[0] and "> 1.0s" in tail[0], out)
+
+    # Ordering is checked on the pure helper, not on thread-pool timing.
+    spec = importlib.util.spec_from_file_location("run_tests_parallel", RUNNER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for name, size in (("o-big.sh", 300), ("o-small.sh", 10), ("o-b.sh", 50), ("o-a.sh", 50)):
+        script(tmp, name, "#" * size, 0o755)
+    here = os.getcwd()
+    os.chdir(tmp)
+    try:
+        tasks, missing = mod.build_tasks(["o-*.sh", "none-*.sh"], ["echo one", "echo two"])
+    finally:
+        os.chdir(here)
+    names = [t[0] for t in tasks]
+    check("order: --extra first, then --glob by size, ties by name",
+          names == ["echo one", "echo two", "o-big.sh", "o-a.sh", "o-b.sh", "o-small.sh"],
+          str(names))
+    check("order: a glob with no match is reported", missing == ["none-*.sh"], str(missing))
 
 print("run-tests-parallel: all checks pass" if not failures
       else "run-tests-parallel: %d FAILED" % len(failures))
