@@ -284,6 +284,21 @@ def check_agy_integration(fx):
     assert sub_out is None
 
 
+def check_cli_smoke(fx):
+    """Real guard CLI: stdin JSON, environment, state kept between processes."""
+    read = {
+        "session_id": "cli", "cwd": str(fx.bot),
+        "tool_name": "Read", "tool_input": {"file_path": "~/code/demo-repo/app.py"},
+    }
+    for _ in range(2):
+        assert fx.run_guard(read, real=True) == (False, "")
+    denied, msg = fx.run_guard(read, real=True)
+    assert denied and "Rule 2" in msg, f"CLI must cap the third repo read: {msg}"
+    assert fx.run_guard(read) == (denied, msg), "in-process and CLI verdicts differ"
+    bypass = fx.run_guard(read, extra_env={"ORCA_TASK_ID": "task_123"}, real=True)
+    assert bypass == (False, ""), "ORCA_TASK_ID must bypass the CLI too"
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         fx = EnvFixture(tmp)
@@ -292,6 +307,7 @@ def main():
         check_rule2_and_rule3(fx)
         check_allowlist_and_offswitch(fx)
         check_agy_integration(fx)
+        check_cli_smoke(fx)
     print("bot-delegation-guard-selftest: all checks passed")
 
 

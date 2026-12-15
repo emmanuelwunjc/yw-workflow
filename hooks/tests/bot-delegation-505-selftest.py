@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Regression self-test for #505: bot skill reads, scripts/gh, and agy subagents."""
 import json
-import os
 import sqlite3
 import sys
 import tempfile
@@ -99,8 +98,6 @@ def check_fix1_bot_skill_reads(fx):
         denied, msg = fx.run_guard({"session_id": "f1-ok", "cwd": str(fx.bot), "tool_name": tool, "tool_input": inp})
         assert not denied, f"sysgen read should be allowlisted: {tool} ({msg})"
     # Writes to .system_generated/** remain non-allowlisted; .. traversal rejected.
-    os.environ["HOME"] = str(fx.home)
-    os.environ["YW_ORCA_BOTS_DIR"] = str(fx.bots_dir)
     bdir = bot_home(str(fx.bot))
     assert classify_tool_call("Write", {"file_path": str(sysgen_out), "content": "x"}, bdir, str(fx.bot))[0] == "other"
     trav_sysgen = str(fx.home / ".gemini" / "antigravity-cli" / "brain" / "c1" / ".system_generated" / ".." / ".system_generated" / "steps" / "14" / "output.txt")
@@ -258,41 +255,68 @@ def check_fix3_agy_subagents(fx):
     # Both DB-registered and transcript-fallback agy subagents bypass without parentConversationId.
     for cid, tr in ((sub_db_id, sub_db_tr), (sub_tr_id, sub_fb_tr)):
         for i in range(5):
-            out = fx.run_agy(agy_hook, "pre", {
+            out = fx.pre_agy(agy_hook, {
                 "conversationId": cid, "cwd": str(fx.bot), "transcriptPath": str(tr),
                 "toolCall": {"name": "read_file", "args": {"AbsolutePath": str(fx.code / f"app{i}.py")}},
             })
             assert out is None, f"agy subagent {cid} blocked on read {i}: {out}"
-        assert fx.run_agy(agy_hook, "pre", {
+        assert fx.pre_agy(agy_hook, {
             "conversationId": cid, "cwd": str(fx.bot), "transcriptPath": str(tr),
             "toolCall": {"name": "write_file", "args": {"Path": str(fx.code / "x.py"), "Content": "x"}},
         }) is None
 
     # Top-level bot chat (even with spoofed USER_INPUT) remains strictly enforced.
     for cid, tr in ((parent_id, app_dir / "brain" / parent_id / ".system_generated" / "logs" / "transcript.jsonl"), (spoof_id, spoof_tr)):
-        res_w = fx.run_agy(agy_hook, "pre", {
+        res_w = fx.pre_agy(agy_hook, {
             "conversationId": cid, "cwd": str(fx.bot), "transcriptPath": str(tr),
             "toolCall": {"name": "write_file", "args": {"Path": str(fx.code / "x.py"), "Content": "x"}},
         })
         assert res_w and res_w["decision"] == "deny", f"top-level chat {cid} must be enforced"
         for i in range(2):
-            assert fx.run_agy(agy_hook, "pre", {
+            assert fx.pre_agy(agy_hook, {
                 "conversationId": cid, "cwd": str(fx.bot), "transcriptPath": str(tr),
                 "toolCall": {"name": "read_file", "args": {"AbsolutePath": str(fx.code / "app.py")}},
             }) is None
-        res_r = fx.run_agy(agy_hook, "pre", {
+        res_r = fx.pre_agy(agy_hook, {
             "conversationId": cid, "cwd": str(fx.bot), "transcriptPath": str(tr),
             "toolCall": {"name": "read_file", "args": {"AbsolutePath": str(fx.code / "app.py")}},
         })
         assert res_r and res_r["decision"] == "deny"
 
+    # Real adapter subprocess: same verdicts as the in-process calls above.
+    sub_read = {
+        "conversationId": sub_db_id, "cwd": str(fx.bot), "transcriptPath": str(sub_db_tr),
+        "toolCall": {"name": "read_file", "args": {"AbsolutePath": str(fx.code / "app.py")}},
+    }
+    assert fx.run_agy(agy_hook, "pre", sub_read) is None
+    top_write = {
+        "conversationId": spoof_id, "cwd": str(fx.bot), "transcriptPath": str(spoof_tr),
+        "toolCall": {"name": "write_file", "args": {"Path": str(fx.code / "x.py"), "Content": "x"}},
+    }
+    res = fx.run_agy(agy_hook, "pre", top_write)
+    assert res and res["decision"] == "deny" and "Rule 1" in res["reason"]
+    assert res == fx.pre_agy(agy_hook, top_write), "in-process and adapter CLI differ"
+
+
+def check_cli_smoke(fx):
+    """Real guard CLI: stdin JSON in, exit 0, deny JSON or nothing on stdout."""
+    call = {"session_id": "cli", "cwd": str(fx.bot), "tool_name": "Bash"}
+    allowed = dict(call, tool_input={"command": "gh issue list"})
+    assert fx.run_guard(allowed, real=True) == (False, "")
+    write = dict(call, tool_input={"command": "rm ~/code/demo-repo/app.py"})
+    denied, msg = fx.run_guard(write, real=True)
+    assert denied and "Rule 1" in msg, f"CLI must deny a repo write: {msg}"
+    assert fx.run_guard(write) == (denied, msg), "in-process and CLI verdicts differ"
+
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         fx = EnvFixture(tmp)
-        check_fix1_bot_skill_reads(fx)
+        with fx.environ():  # direct classifier calls read HOME from os.environ
+            check_fix1_bot_skill_reads(fx)
         check_fix2_scripts_and_gh(fx)
         check_fix3_agy_subagents(fx)
+        check_cli_smoke(fx)
     print("bot-delegation-505-selftest: all checks passed")
 
 
