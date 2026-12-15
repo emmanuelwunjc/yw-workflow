@@ -155,39 +155,45 @@ check_notes() {
 }
 
 plan="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/git_safety_path.py" 2>/dev/null || true)"
-action="$(printf '%s' "$plan" | jq -r '.action // empty' 2>/dev/null || true)"
+# One jq call for the whole plan. hit_* hold one row per (command, directory).
+action="" reason=""
+fallback_dirs=() hit_dirs=() hit_check=() hit_norm=()
+eval "$(printf '%s' "$plan" | jq -r '
+  [.commands[]? | . as $c | .dirs[] | {d: ., c: $c.check_cmd, n: $c.norm_cmd}] as $hits
+  | @sh "action=\(.action // "")",
+    @sh "reason=\(.reason // "")",
+    "fallback_dirs=(\(.fallback_dirs // [] | @sh))",
+    "hit_dirs=(\($hits | map(.d) | @sh))",
+    "hit_check=(\($hits | map(.c) | @sh))",
+    "hit_norm=(\($hits | map(.n) | @sh))"' 2>/dev/null)"
 
 if [ "$action" = "deny" ]; then
-  reason="$(printf '%s' "$plan" | jq -r '.reason')"
   deny "$reason"
 fi
 
-if [ "$action" = "parsed" ] || [ "$action" = "fallback" ]; then
-  while IFS= read -r entry; do
-    c_cmd="$(printf '%s' "$entry" | jq -r '.check_cmd')"
-    n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
-    while IFS= read -r d; do
-      check_denies "$d" "$c_cmd" "$n_cmd"
-    done < <(printf '%s' "$entry" | jq -r '.dirs[]')
-  done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
-fi
+# Index loops: Bash 3.2 rejects "${empty[@]}" under set -u.
+for ((i = 0; i < ${#hit_dirs[@]}; i++)); do
+  check_denies "${hit_dirs[i]}" "${hit_check[i]}" "${hit_norm[i]}"
+done
+
+check_hit_notes() {
+  local i
+  for ((i = 0; i < ${#hit_dirs[@]}; i++)); do
+    check_notes "${hit_dirs[i]}" "$cmd" "${hit_norm[i]}"
+  done
+}
 
 if [ "$action" = "parsed" ]; then
-  while IFS= read -r entry; do
-    n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
-    while IFS= read -r d; do
-      check_notes "$d" "$cmd" "$n_cmd"
-    done < <(printf '%s' "$entry" | jq -r '.dirs[]')
-  done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
+  check_hit_notes
   exit 0
 fi
 
 norm_fallback="$(printf '%s' "$cmd" | sed -E 's/git +(-C +[^ ]+ +|-c +[^ ]+ +)+/git /g')"
 tdir="$(target_dir "$cmd" "$start_dir")"
 fb_dirs=()
-while IFS= read -r d; do
-  [ -n "$d" ] && fb_dirs+=("$d")
-done < <(printf '%s' "$plan" | jq -r '.fallback_dirs[]? // empty' 2>/dev/null || true)
+for ((i = 0; i < ${#fallback_dirs[@]}; i++)); do
+  [ -n "${fallback_dirs[i]}" ] && fb_dirs+=("${fallback_dirs[i]}")
+done
 
 if [ "${#fb_dirs[@]}" -eq 0 ]; then
   fb_dirs=("$tdir")
@@ -203,12 +209,7 @@ for d in "${fb_dirs[@]}"; do
   check_denies "$d" "$cmd" "$norm_fallback"
 done
 
-while IFS= read -r entry; do
-  n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
-  while IFS= read -r d; do
-    check_notes "$d" "$cmd" "$n_cmd"
-  done < <(printf '%s' "$entry" | jq -r '.dirs[]')
-done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
+check_hit_notes
 
 for d in "${fb_dirs[@]}"; do
   check_notes "$d" "$cmd" "$norm_fallback"
