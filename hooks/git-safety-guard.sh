@@ -15,9 +15,12 @@
 set -uo pipefail
 
 input="$(cat)"
-cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
-sid="$(printf '%s' "$input" | jq -r '.session_id // "nosession"')"
-event_cwd="$(printf '%s' "$input" | jq -r '.cwd // empty')"
+# One jq call. @sh quotes each value, so newlines, tabs and quotes survive eval.
+cmd="" sid="nosession" event_cwd=""
+eval "$(printf '%s' "$input" | jq -r '
+  @sh "cmd=\(.tool_input.command // "" | tostring)",
+  @sh "sid=\(.session_id // "nosession" | tostring)",
+  @sh "event_cwd=\(.cwd // "" | tostring)"')"
 [ -z "$cmd" ] && exit 0
 case "$cmd" in *git*) ;; *) exit 0 ;; esac
 
@@ -43,7 +46,7 @@ target_dir() {
 # Expand known aliases into the string the rules actually match against, so
 # `git cm` is judged as what it really runs, not as a name.
 expand_aliases() {
-  local dir="$1" text="$2" name value key
+  local aliases="$1" text="$2" name value key
   local expanded="$text"
   while read -r name value; do
     [ -z "$name" ] && continue
@@ -51,7 +54,7 @@ expand_aliases() {
     if printf '%s' "$expanded" | grep -Eq "(^|[^A-Za-z0-9_-])git +$key(\$|[^A-Za-z0-9_-])"; then
       expanded="$expanded ## alias:$key expands to: git $value"
     fi
-  done < <(git -C "$dir" config --get-regexp '^alias\.' 2>/dev/null)
+  done <<< "$aliases"
   printf '%s' "$expanded"
 }
 
@@ -67,10 +70,16 @@ note() {
 }
 
 check_denies() {
-  local dir="$1" c_raw="$2" n_raw="$3" branch c_cmd n_cmd
+  local dir="$1" c_raw="$2" n_raw="$3" branch c_cmd n_cmd aliases
   branch="$(git -C "$dir" branch --show-current 2>/dev/null || true)"
-  c_cmd="$(expand_aliases "$dir" "$c_raw")"
-  n_cmd="$(expand_aliases "$dir" "$n_raw" | sed -E 's/git +(-C +[^ ]+ +|-c +[^ ]+ +)+/git /g')"
+  aliases="$(git -C "$dir" config --get-regexp '^alias\.' 2>/dev/null || true)"
+  # Both forms get expanded: c_raw keeps global flags such as -c, n_raw drops them.
+  c_cmd="$c_raw" n_cmd="$n_raw"
+  if [ -n "$aliases" ]; then
+    c_cmd="$(expand_aliases "$aliases" "$c_raw")"
+    if [ "$c_raw" = "$n_raw" ]; then n_cmd="$c_cmd"; else n_cmd="$(expand_aliases "$aliases" "$n_raw")"; fi
+  fi
+  n_cmd="$(printf '%s' "$n_cmd" | sed -E 's/git +(-C +[^ ]+ +|-c +[^ ]+ +)+/git /g')"
 
   # 1. Never skip hooks/signing on commit or push.
   if printf '%s' "$n_cmd" | grep -Eq 'git +(commit|push)[^;&|]*--no-verify\b'; then
@@ -146,39 +155,45 @@ check_notes() {
 }
 
 plan="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/git_safety_path.py" 2>/dev/null || true)"
-action="$(printf '%s' "$plan" | jq -r '.action // empty' 2>/dev/null || true)"
+# One jq call for the whole plan. hit_* hold one row per (command, directory).
+action="" reason=""
+fallback_dirs=() hit_dirs=() hit_check=() hit_norm=()
+eval "$(printf '%s' "$plan" | jq -r '
+  [.commands[]? | . as $c | .dirs[] | {d: ., c: $c.check_cmd, n: $c.norm_cmd}] as $hits
+  | @sh "action=\(.action // "")",
+    @sh "reason=\(.reason // "")",
+    "fallback_dirs=(\(.fallback_dirs // [] | @sh))",
+    "hit_dirs=(\($hits | map(.d) | @sh))",
+    "hit_check=(\($hits | map(.c) | @sh))",
+    "hit_norm=(\($hits | map(.n) | @sh))"' 2>/dev/null)"
 
 if [ "$action" = "deny" ]; then
-  reason="$(printf '%s' "$plan" | jq -r '.reason')"
   deny "$reason"
 fi
 
-if [ "$action" = "parsed" ] || [ "$action" = "fallback" ]; then
-  while IFS= read -r entry; do
-    c_cmd="$(printf '%s' "$entry" | jq -r '.check_cmd')"
-    n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
-    while IFS= read -r d; do
-      check_denies "$d" "$c_cmd" "$n_cmd"
-    done < <(printf '%s' "$entry" | jq -r '.dirs[]')
-  done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
-fi
+# Index loops: Bash 3.2 rejects "${empty[@]}" under set -u.
+for ((i = 0; i < ${#hit_dirs[@]}; i++)); do
+  check_denies "${hit_dirs[i]}" "${hit_check[i]}" "${hit_norm[i]}"
+done
+
+check_hit_notes() {
+  local i
+  for ((i = 0; i < ${#hit_dirs[@]}; i++)); do
+    check_notes "${hit_dirs[i]}" "$cmd" "${hit_norm[i]}"
+  done
+}
 
 if [ "$action" = "parsed" ]; then
-  while IFS= read -r entry; do
-    n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
-    while IFS= read -r d; do
-      check_notes "$d" "$cmd" "$n_cmd"
-    done < <(printf '%s' "$entry" | jq -r '.dirs[]')
-  done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
+  check_hit_notes
   exit 0
 fi
 
 norm_fallback="$(printf '%s' "$cmd" | sed -E 's/git +(-C +[^ ]+ +|-c +[^ ]+ +)+/git /g')"
 tdir="$(target_dir "$cmd" "$start_dir")"
 fb_dirs=()
-while IFS= read -r d; do
-  [ -n "$d" ] && fb_dirs+=("$d")
-done < <(printf '%s' "$plan" | jq -r '.fallback_dirs[]? // empty' 2>/dev/null || true)
+for ((i = 0; i < ${#fallback_dirs[@]}; i++)); do
+  [ -n "${fallback_dirs[i]}" ] && fb_dirs+=("${fallback_dirs[i]}")
+done
 
 if [ "${#fb_dirs[@]}" -eq 0 ]; then
   fb_dirs=("$tdir")
@@ -194,12 +209,7 @@ for d in "${fb_dirs[@]}"; do
   check_denies "$d" "$cmd" "$norm_fallback"
 done
 
-while IFS= read -r entry; do
-  n_cmd="$(printf '%s' "$entry" | jq -r '.norm_cmd')"
-  while IFS= read -r d; do
-    check_notes "$d" "$cmd" "$n_cmd"
-  done < <(printf '%s' "$entry" | jq -r '.dirs[]')
-done < <(printf '%s' "$plan" | jq -c '.commands[]? // empty')
+check_hit_notes
 
 for d in "${fb_dirs[@]}"; do
   check_notes "$d" "$cmd" "$norm_fallback"
