@@ -17,7 +17,7 @@ for a in "$@"; do
 done
 echo "$env_name" >> "$T/envs_called"
 printf '%s\n' "$*" >> "$T/orca_calls"
-if [ -f "$T/sleep-$env_name" ]; then sleep "$(cat "$T/sleep-$env_name")"; fi
+if [ -f "$T/sleep-$env_name" ]; then exec sleep "$(cat "$T/sleep-$env_name")"; fi
 if [ -f "$T/fail-$env_name" ]; then echo "unreachable $env_name" >&2; exit 1; fi
 if [ -f "$T/ps-$env_name.json" ]; then cat "$T/ps-$env_name.json"
 else echo '{"ok":true,"result":{"worktrees":[],"hostScope":{"hostIds":["'"$env_name"'"],"omittedHostIds":[]},"truncated":false}}'; fi
