@@ -21,28 +21,33 @@ cat > "$T/bin/gh" <<'GH'
 #!/bin/bash
 echo "$*" >> "$T/log"
 case "$*" in *"-R ${FAKE_REPO:-o/alpha}"*|*"repos/${FAKE_REPO:-o/alpha}/"*) ;; *) echo "fake gh: wrong repo: $*" >&2; exit 1 ;; esac
-c() { local f="$T/$1"; local n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo $n > "$f"; echo $n; }
-tick=$(c clock)
+# Counters use builtins only (no subshell, no cat): each call is one bash process. n holds the result.
+r() { n=0; [ -f "$T/$1" ] && read -r n < "$T/$1"; }
+c() { r "$1"; n=$((n + 1)); echo $n > "$T/$1"; }
+c clock; tick=$n
 [ "$tick" -gt "$FAKE_HEAD_AFTER" ] || [ -e "$T/moved" ] && head=new || head=old
-checks() { [ "$head" = old ] || [ "$(cat "$T/rollup" 2>/dev/null || echo 0)" -gt "$FAKE_CHECKS_AFTER" ]; }
+checks() { [ "$head" = old ] && return; r rollup; [ "$n" -gt "$FAKE_CHECKS_AFTER" ]; }
 case "$1 $2" in
-  "pr update-branch") echo "$FAKE_UPDATE_OUT" >&2; exit 0 ;;
+  # After a merge was tried, a retry gets "already up-to-date": this head never moves again,
+  # so the merge would only poll it 30 times.
+  "pr update-branch") [ -e "$T/merges" ] && FAKE_UPDATE_OUT="! PR branch already up-to-date"
+    echo "$FAKE_UPDATE_OUT" >&2; exit 0 ;;
   "pr view")
     case "$*" in
-      *headRefOid*) c head >/dev/null; [ "${FAKE_EMPTY_HEAD:-0}" = 1 ] && echo "" || echo $head ;;
-      *statusCheckRollup*) [ $head = new ] && c rollup >/dev/null; checks && echo 1 || echo 0 ;;
+      *headRefOid*) c head; [ "${FAKE_EMPTY_HEAD:-0}" = 1 ] && echo "" || echo $head ;;
+      *statusCheckRollup*) [ $head = new ] && c rollup; checks && echo 1 || echo 0 ;;
     esac ;;
   "pr checks") checks || { echo "no checks reported" >&2; exit 1; }
     # For the detach case: stdin the merge reads, and a caffeinate in the merge's process group.
     [ "${FAKE_CHECK_STDIN:-0}" = 1 ] && read -t 1 x && echo "stdin: $x" >> "$T/log"
     command -v caffeinate >/dev/null && pgrep -g "$(ps -o pgid= -p $$ | tr -d ' ')" caffeinate >/dev/null &&
       echo "caffeinate in the merge group" >> "$T/log"
-    touch "$T/checks-ran"
-    sleep "${FAKE_CHECKS_SECS:-0}"
+    : > "$T/checks-ran"
+    [ -n "${FAKE_CHECKS_SECS:-}" ] && sleep "$FAKE_CHECKS_SECS"
     [ "${FAKE_CI_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
   "pr merge") # FAKE_STALE=<n>: the first n merges fail as out of date. FAKE_MERGE_ERR: every merge fails so.
     [ -n "${FAKE_MERGE_ERR:-}" ] && { echo "$FAKE_MERGE_ERR" >&2; exit 1; }
-    [ "$(c merges)" -le "${FAKE_STALE:-0}" ] &&
+    c merges; [ "$n" -le "${FAKE_STALE:-0}" ] &&
       { echo "${FAKE_STALE_MSG:-X Pull request o/alpha#622 is not mergeable: the head branch is not up to date with the base branch}" >&2; exit 1; }
     # GitHub refuses a merge whose --match-head-commit is not the head.
     [ "${FAKE_MERGE_FAIL:-0}" = 1 ] && exit 1
