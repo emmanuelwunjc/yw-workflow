@@ -72,6 +72,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: "pip"
       - run: pip install -e ".[dev]"
       - run: <the repo's real test command>
       - run: <the repo's real lint command, made conditional if it
@@ -125,6 +126,72 @@ Pin a release tag in place of `@main` when the repo wants immutable check
 behavior. Keep `edited` in both `types` lists so an edited PR body or review is
 checked again. Add `"guards"` to `required_status_checks.contexts` in Step 5 so
 the `guards` check blocks merges on GitHub.
+
+### PR CI speed standard
+
+Every PR workflow you write or edit meets these rules. Multi-minute PR CI is
+unacceptable.
+
+1. **Finish in `<= 30s`** of wall-clock time, from the first job start to the
+   last required check. Time it on a real run in Step 4.
+2. **Run tests in parallel on all available CPU cores**, e.g.
+   `pytest -n auto` with `pytest-xdist` in the `dev` extras.
+3. **Zero uncached dependency installs on PR runs.** Turn on the setup
+   action's cache (`cache: "pip"`, `cache: "npm"`).
+4. **Delete dead, duplicate, and retired checks** instead of accumulating
+   them. When a deleted job is a required check, remove its name from branch
+   protection in the same change.
+5. **Flag and fix each test that takes `> 1s`.** Have the runner report the
+   slowest 5 on every run, e.g. `pytest --durations=5`.
+6. **Path-scope heavy checks without breaking branch protection.** Never put a
+   `paths:` or `if:` skip directly on a required status check job. GitHub
+   counts a job skipped by `if:` as passing, and a workflow skipped by `paths:`
+   leaves its required check pending forever. A tiny path-filter job decides
+   what runs, and an always-run aggregator job is the required check:
+
+```yaml
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          files="$(git diff --name-only --no-renames "$BASE" HEAD)"
+          # List only paths that no test or lint command reads.
+          if grep -qvE '^docs/' <<<"$files"; then code=true; else code=false; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: <checkout, cached install and tests, as above>
+
+  ci:
+    needs: [changes, test]
+    if: always()   # must report on every run
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          FILTER: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          [ "$FILTER" = success ] || exit 1
+          if [ "$CODE" = true ]; then [ "$TEST" = success ]; else [ "$TEST" = skipped ]; fi
+```
+
+Require `ci` and `guards` in Step 5. Keep `guards` in its own
+`.github/workflows/guards.yml` with no path filter and no `if:`, and keep
+branch protection on.
 
 ## Step 3: Write pre-commit config
 
