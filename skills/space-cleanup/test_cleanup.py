@@ -67,11 +67,24 @@ elif name == "vm_stat":
 
 
 def sh(cwd, *args):
-    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                   check=True, capture_output=True)
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True).stdout
 
 
 class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.template = Path(tmp.name).resolve()
+        origin, main = cls.template / "origin.git", cls.template / "main"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        subprocess.run(["git", "clone", "-q", str(origin), str(main)], check=True, capture_output=True)
+        sh(main, "checkout", "-q", "-b", "main")
+        (main / ".gitignore").write_text("*.env\nnode_modules/\n")
+        for step in (("add", "."), ("commit", "-qm", "base"), ("push", "-q", "-u", "origin", "main")):
+            sh(main, *step)
+        cls.template_refs = sh(origin, "for-each-ref")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -83,21 +96,13 @@ class Base(unittest.TestCase):
             (bin_ / tool).write_text(FAKE)
             (bin_ / tool).chmod(0o755)
         self.cfg = json.loads((HERE / "config.json").read_text())
-        self.cfg.update(state_dir=str(self.root / "state"), bots_dir=str(self.root / "bots"),
-                        orca_data_dir=str(self.root / "data"), kill_grace_seconds=1)
+        self.cfg.update(state_dir=str(self.root / "state"), bots_dir=str(self.root / "bots"), orca_data_dir=str(self.root / "data"), kill_grace_seconds=0.1)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("ORCA_")}
-        self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix),
-                        SPACE_CLEANUP_CONFIG=str(self.root / "config.json"))
+        self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix), SPACE_CLEANUP_CONFIG=str(self.root / "config.json"))
         self.leases({})
-        self.origin = self.root / "origin.git"
-        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
-        self.main = self.root / "main"
-        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.main)], check=True, capture_output=True)
-        sh(self.main, "checkout", "-q", "-b", "main")
-        (self.main / ".gitignore").write_text("*.env\nnode_modules/\n")
-        sh(self.main, "add", ".")
-        sh(self.main, "commit", "-qm", "base")
-        sh(self.main, "push", "-q", "-u", "origin", "main")
+        shutil.copytree(self.template, self.root, dirs_exist_ok=True)  # the bare origin and its clone
+        self.origin, self.main = self.root / "origin.git", self.root / "main"
+        sh(self.main, "remote", "set-url", "origin", str(self.origin))  # never push to the template
 
     def put(self, name, value):
         (self.fix / name).write_text(json.dumps(value))
@@ -122,12 +127,12 @@ class Base(unittest.TestCase):
             sh(path, "commit", "-qm", f"c{i}")
         if push:
             sh(path, "push", "-q", "-u", "origin", name)
+            self.assertEqual(sh(self.template / "origin.git", "for-each-ref"), self.template_refs, "a push reached the template")
         return path
 
     def ws(self, path, live=1, state="done", kind="git", **extra):
         path = Path(path)
-        row = {"worktreeId": f"r::{path}", "path": str(path), "hostId": "local", "workspaceKind": kind,
-               "liveTerminalCount": live, "lastActivityAt": OLD, "createdAt": OLD,
+        row = {"worktreeId": f"r::{path}", "path": str(path), "hostId": "local", "workspaceKind": kind, "liveTerminalCount": live, "lastActivityAt": OLD, "createdAt": OLD,
                "agents": [{"state": state, "address": f"term_{path.name}", "updatedAt": OLD,
                            "stateStartedAt": OLD}] if state else []}
         row.update(extra)
@@ -136,8 +141,7 @@ class Base(unittest.TestCase):
     def run_it(self, *args):
         (self.root / "config.json").write_text(json.dumps(self.cfg))
         (self.fix / "calls").unlink(missing_ok=True)
-        out = subprocess.run([sys.executable, str(HERE / "cleanup.py"), *args], env=self.env,
-                             capture_output=True, text=True, timeout=120)
+        out = subprocess.run([sys.executable, str(HERE / "cleanup.py"), *args], env=self.env, capture_output=True, text=True, timeout=120)
         return out.returncode, out.stdout + out.stderr
 
     def calls(self, prefix):
@@ -256,11 +260,9 @@ class Orphans(Base):
     def spawn(self, ignore_term=False):
         """A real process that init reaps, so it leaves no zombie."""
         trap = "trap '' TERM; " if ignore_term else ""
-        out = subprocess.run(["sh", "-c", f"({trap}exec sleep 60) >/dev/null 2>&1 & echo $!"],
-                             capture_output=True, text=True, check=True)
+        out = subprocess.run(["sh", "-c", f"({trap}exec sleep 60) >/dev/null 2>&1 & echo $!"], capture_output=True, text=True, check=True)
         pid = int(out.stdout)
         self.addCleanup(lambda: subprocess.run(["kill", "-9", str(pid)], capture_output=True))
-        time.sleep(0.2)
         return pid
 
     def alive(self, pid):
@@ -273,6 +275,7 @@ class Orphans(Base):
     def setup_procs(self):
         names = ["released", "stubborn", "chat", "chatparent", "tty", "liveterm", "gone", "outside", "managed", "young"]
         pid = {n: self.spawn(ignore_term=n == "stubborn") for n in names}
+        time.sleep(0.2)  # one wait for all, so stubborn has set its trap
         procs = {pid["released"]: self.proc("s-released"), pid["stubborn"]: self.proc("s-stubborn"),
                  pid["chat"]: self.proc("s-chat"), pid["chatparent"]: self.proc("s-old"),
                  pid["tty"]: self.proc("s-tty", tty="ttys001"), pid["liveterm"]: self.proc(term="term_live"),
@@ -281,8 +284,7 @@ class Orphans(Base):
         # A live chat lives under a parent whose own session is released.
         procs[999998] = self.proc("s-chat2", ppid=pid["chatparent"])
         self.put("procs.json", {str(k): v for k, v in procs.items()})
-        released = {s: ("released", None) for s in
-                    ("s-released", "s-stubborn", "s-old", "s-tty", "s-outside", "s-managed", "s-young")}
+        released = {s: ("released", None) for s in ("s-released", "s-stubborn", "s-old", "s-tty", "s-outside", "s-managed", "s-young")}
         self.leases({**released, "s-chat": ("live", pid["chat"]), "s-chat2": ("live", 999998)})
         self.put("ws.json", [self.ws(self.root / "ws" / "o", live=0, state=None, kind="folder-workspace")])
         self.put("terms.json", [{"worktreeId": "other", "handle": "term_live"}])
@@ -336,8 +338,7 @@ class Remove(Base):
         extra = {"recent": {"lastActivityAt": NOW}, "livews": {"live": 1, "state": "working"},
                  "busy": {"state": "working"}, "mainwt": {"isMainWorktree": True}, "home": {"botHome": True}}
         self.put("ws.json", [self.ws(p, **{"live": 0, **extra.get(n, {})}) for n, p in paths.items()])
-        self.put("prs.json", [{"number": i, "state": s, "headRefName": n, "headRefOid": "x"}
-                              for i, (n, s) in enumerate([("merged", "MERGED"), ("open", "OPEN"), ("closed", "CLOSED")])])
+        self.put("prs.json", [{"number": i, "state": s, "headRefName": n, "headRefOid": "x"} for i, (n, s) in enumerate([("merged", "MERGED"), ("open", "OPEN"), ("closed", "CLOSED")])])
         code, out = self.run_it()
         self.assertEqual(self.planned(out, "REMOVE"), ["cache", "merged", "nopr"], out)
         code, out = self.run_it("--apply")
@@ -483,16 +484,15 @@ class Start(Placement):
         self.assertEqual(self.start(terminals=40)[:2], (0, ["eg377"]))
 
     def test_any_eg377_failure_starts_on_the_mac(self):
-        self.cfg["eg377_start_timeout_seconds"] = 2
-        for eg377 in (self.command("eg377", "sys.exit(1)"), self.command("eg377", "import time; time.sleep(30)"),
-                      [str(self.root / "no-such-command"), "--on", "EG377"]):
+        self.cfg["eg377_start_timeout_seconds"] = 0.5
+        for eg377 in (self.command("eg377", "sys.exit(1)"), self.command("eg377", "import time; time.sleep(30)"), [str(self.root / "no-such-command"), "--on", "EG377"]):
             code, started, out = self.start(eg377, terminals=40)
             self.assertEqual((code, started[-1:]), (0, ["mac"]), out)
             self.assertIn("EG377 start failed", out)
         self.assertEqual(self.ledger().count("\tstart\tEG377\tfailed\t"), 3)
 
     def test_slow_eg377_start_gets_term_on_its_group(self):
-        self.cfg["eg377_start_timeout_seconds"] = 2
+        self.cfg.update(eg377_start_timeout_seconds=0.5, kill_grace_seconds=1)  # grace: the trap needs room under load
         marker = Path(tempfile.mkdtemp()) / "term"
         self.addCleanup(shutil.rmtree, marker.parent)
         # A shell waits for its child before the trap, so the child must get TERM too.
