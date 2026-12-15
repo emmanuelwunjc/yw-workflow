@@ -81,7 +81,7 @@ DEFAULTS = {
     "model_rule": True,
     "no_email_send": True, "issue_first_guard": True, "ste_guard": True,
     "english_only": True, "module_size": True, "light_mode_only": True, "loop1_plan_guard": True,
-    "bot_needs_you_guard": True, "bot_relay_sync_guard": True,
+    "bot_needs_you_guard": True, "bot_relay_sync_guard": True, "memory_write_guard": True,
 }
 
 # What the CI action enforces no matter what a repo's config says. Eight rules are
