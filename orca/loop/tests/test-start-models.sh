@@ -1,17 +1,12 @@
 #!/bin/bash
 # Cases of start.sh: projects, the pinned worker CLI terminal, model presets, trial and failover.
-here=$(cd "$(dirname "$0")" && pwd)
+set -u
+TESTS=$(cd "$(dirname "$0")" && pwd); HERE=$(cd "$TESTS/.." && pwd)
 # shellcheck source=start_test_lib.sh
-. "$here/start_test_lib.sh"
+. "$TESTS/start_test_lib.sh"
 
 # Projects (#243): the worker starts in the named project's Orca repo, with the loop rules and the project's own rules in its brief. Two projects and no --project starts nothing.
-wbin orca <<'ORCA'
-#!/bin/bash
-case "$1 $2" in
-  "worktree create") printf '%s\n' "$@" > "$T/create-args"; echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
-  "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; echo "dispatchId=d workspace=id::/w/y" ;;
-esac
-ORCA
+use_recording_orca
 rm -f "$T/start-args"; bash "$HERE/start.sh" - "$T/spec" >/dev/null 2>>"$T/err"
 check "alpha: the Orca repo of alpha" "$(grep -A1 -x -- --repo "$T/create-args" | tail -1)" "id:rid-alpha"
 check "alpha: the brief starts with the spec" "$(grep -c -x 'fix #652' "$T/start-args")" 1
@@ -24,7 +19,6 @@ check "--project beta: no alpha rules" "$(grep -c 'Alpha rule' "$T/start-args")"
 rm -f "$T/start-args"; bash "$HERE/start.sh" - "$T/spec" >/dev/null 2>&1
 check "two projects and no --project: exit 2, no start" "$?:$([ -f "$T/start-args" ] && echo started || echo none)" "2:none"
 # Owner rule 2026-11-30: each worker runs as a claude CLI terminal. The start makes the workspace with the CLI in a terminal, then starts the worker in that terminal. worker-start --agent opens a chat.
-use_recording_orca
 rm -f "$T/start-args"; bash "$HERE/start.sh" --project alpha 7 "$T/spec" > "$T/out" 2>>"$T/err"
 check "terminal: create asks for the pinned CLI in a terminal" "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model sonnet --effort medium --surface terminal')" 1
 check "terminal: create makes a top-level workspace" "$(grep -c -x -- --no-parent "$T/create-args")" 1

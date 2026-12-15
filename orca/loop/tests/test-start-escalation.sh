@@ -1,8 +1,9 @@
 #!/bin/bash
 # Cases of start.sh: stepped escalation, round lookup failures and --over.
-here=$(cd "$(dirname "$0")" && pwd)
+set -u
+TESTS=$(cd "$(dirname "$0")" && pwd); HERE=$(cd "$TESTS/.." && pwd)
 # shellcheck source=start_test_lib.sh
-. "$here/start_test_lib.sh"
+. "$TESTS/start_test_lib.sh"
 
 use_recording_orca
 export PROJECTS_JSON=$T/projects.json

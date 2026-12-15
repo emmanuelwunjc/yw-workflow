@@ -1,8 +1,9 @@
 #!/bin/bash
 # Cases of start.sh: --on, --name and TERM or INT during a start.
-here=$(cd "$(dirname "$0")" && pwd)
+set -u
+TESTS=$(cd "$(dirname "$0")" && pwd); HERE=$(cd "$TESTS/.." && pwd)
 # shellcheck source=start_test_lib.sh
-. "$here/start_test_lib.sh"
+. "$TESTS/start_test_lib.sh"
 
 # --on <env> and --name (for skill space-cleanup's start_worker.py). The fake orca records every call. No server is reached.
 wbin orca <<'ORCA'

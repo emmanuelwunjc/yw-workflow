@@ -1,8 +1,9 @@
 #!/bin/bash
 # Cases of start.sh: the unsent brief is submitted with Enter, at most 3 times.
-here=$(cd "$(dirname "$0")" && pwd)
+set -u
+TESTS=$(cd "$(dirname "$0")" && pwd); HERE=$(cd "$TESTS/.." && pwd)
 # shellcheck source=start_test_lib.sh
-. "$here/start_test_lib.sh"
+. "$TESTS/start_test_lib.sh"
 
 # The brief sits unsent in the worker's input box. start.sh sends Enter again, at most 3 times. Fake orca: the screen lines come from $T/screen, the read source from $T/source. Each Enter
 # is counted. After $T/clear_after Enters the input box is empty (the brief was sent), and the sent brief shows as "❯ fix #652" in the history above it.

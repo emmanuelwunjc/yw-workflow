@@ -1,9 +1,7 @@
 #!/bin/bash
-# Shared setup for start_cases_*.sh (the cases of start.sh, run side by side by test-start.sh).
-# Each section sources this file, so each gets its own temp folder T, fake gh and orca, fake HOME and
+# Shared setup for test-start-*.sh (the cases of start.sh). Each test file sets TESTS and HERE, then sources
+# this file, so each gets its own temp folder T, fake gh and orca, fake HOME and
 # fake bot home. No network. Unknown to the sections: another section's files.
-set -u
-HERE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir "$T/bin"
 # Write every $T/bin stub by rename: a close watcher runs the old one, and Linux fails on an in-place write (ETXTBSY).
@@ -39,7 +37,7 @@ esac
 ORCA
 echo "fix #652" > "$T/spec"
 cp "$T/spec" "$T/adversarial.txt"  # the reviewer-start cases of several sections read it
-export T PATH="$T/bin:$PATH" HOME="$T/user-home" SUBMIT_WAIT_SECS=0 SUBMIT_TRIES=0 CLOSE_POLL_SECS=1  # no brief retries outside submit(); a watcher that start.sh leaves ends with $T
+export T PATH="$T/bin:$PATH" HOME="$T/user-home" USERPROFILE="$T/user-home" SUBMIT_WAIT_SECS=0 SUBMIT_TRIES=0 CLOSE_POLL_SECS=1  # no brief retries outside submit(); a watcher that start.sh leaves ends with $T
 mkdir -p "$HOME"
 # A fake bot home and two fake projects. alpha has its own worker rules (a path under BOT_HOME).
 export BOT_HOME=$T/home; mkdir -p "$BOT_HOME"; echo "Alpha rule: read ALPHA.md first." > "$BOT_HOME/rules-alpha.txt"

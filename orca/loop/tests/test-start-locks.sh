@@ -1,8 +1,9 @@
 #!/bin/bash
 # Cases of start.sh: start locks, reviewer and conflict starts, stale locks, working-agent and python3 checks.
-here=$(cd "$(dirname "$0")" && pwd)
+set -u
+TESTS=$(cd "$(dirname "$0")" && pwd); HERE=$(cd "$TESTS/.." && pwd)
 # shellcheck source=start_test_lib.sh
-. "$here/start_test_lib.sh"
+. "$TESTS/start_test_lib.sh"
 
 race() { # $1 = script. Prints how many workers started.
   rm -rf "$T/locks" "$T/starts"
