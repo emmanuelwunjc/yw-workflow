@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""Self-test of rules 1 to 6. Fake orca, gh, lsof, sysctl and vm_stat, real git repos, real processes.
-
-Run: python3 skills/space-cleanup/test_cleanup.py
-"""
+"""Self-test of rules 1 to 6. Fake orca, gh, lsof, sysctl and vm_stat, real git repos, real processes. Run: python3 skills/space-cleanup/test_cleanup.py (one subprocess per class, 4 at a time), or give a class name to run only it."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import sqlite3
@@ -71,8 +69,11 @@ def sh(cwd, *args):
 
 
 class Base(unittest.TestCase):
+    needs_git = True  # False skips the template repo for classes that never use self.tree(), self.origin or self.main
+
     @classmethod
     def setUpClass(cls):
+        if not cls.needs_git: return
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.template = Path(tmp.name).resolve()
@@ -100,6 +101,7 @@ class Base(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("ORCA_")}
         self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix), SPACE_CLEANUP_CONFIG=str(self.root / "config.json"))
         self.leases({})
+        if not self.needs_git: return
         shutil.copytree(self.template, self.root, dirs_exist_ok=True)  # the bare origin and its clone
         self.origin, self.main = self.root / "origin.git", self.root / "main"
         sh(self.main, "remote", "set-url", "origin", str(self.origin))  # never push to the template
@@ -115,8 +117,7 @@ class Base(unittest.TestCase):
         for sid, (claim, pid) in records.items():
             record = {"updatedAt": OLD, "lease": {"claimStatus": claim, "ownerProcess": {"pid": pid}}}
             db.execute("insert into agent_session_records values (?, ?)", (sid, json.dumps(record)))
-        db.commit()
-        db.close()
+        db.commit(), db.close()
 
     def tree(self, name, commits=0, push=False):
         path = self.root / "ws" / name
@@ -158,6 +159,12 @@ class Base(unittest.TestCase):
 
 class Close(Base):
     """Rules 1 and 2."""
+    def aged(self, name, minutes, *stamps, **extra):
+        """A done agent quiet for this many minutes. The named fields get the same time."""
+        at = int((time.time() - minutes * 60) * 1000)
+        row = self.ws(self.tree(name), **extra, **dict.fromkeys(stamps, at))
+        row["agents"][0].update(updatedAt=at, stateStartedAt=at)
+        return row
 
     def test_close_and_keep(self):
         rows = [self.ws(self.tree("quiet", 1, push=True)), self.ws(self.tree("working"), state="working"),
@@ -172,11 +179,9 @@ class Close(Base):
         child = self.ws(self.tree("child"))
         child["agents"][0]["children"] = [{"state": "working"}]
         term = self.ws(self.tree("termoutput"))
-        (self.root / "ws" / "dirty" / "untracked").write_text("x")
-        (self.root / "ws" / "dirty" / "a.env").write_text("x")
-        (self.root / "ws" / "dirty" / ".gitignore").write_text("changed")
-        ahead = self.root / "ws" / "ahead"
-        sh(ahead, "commit", "-qm", "local", "--allow-empty")
+        for name, text in (("untracked", "x"), ("a.env", "x"), (".gitignore", "changed")):
+            (self.root / "ws" / "dirty" / name).write_text(text)
+        sh(self.root / "ws" / "ahead", "commit", "-qm", "local", "--allow-empty")
         self.put("ws.json", rows + [child, term])
         self.put("terms.json", [{"worktreeId": term["worktreeId"], "handle": "term_x", "lastOutputAt": NOW}])
         code, out = self.run_it()
@@ -191,12 +196,7 @@ class Close(Base):
 
     def test_done_agent_ignores_terminal_output(self):
         """A finished TUI keeps redrawing, so only the other times count for a done agent."""
-        rows = []
-        for name, minutes in (("done45m", 45), ("done15m", 15)):
-            at = int((time.time() - minutes * 60) * 1000)
-            row = self.ws(self.tree(name), lastOutputAt=NOW)
-            row["agents"][0].update(updatedAt=at, stateStartedAt=at)
-            rows.append(row)
+        rows = [self.aged(name, minutes, lastOutputAt=NOW) for name, minutes in (("done45m", 45), ("done15m", 15))]
         self.put("ws.json", rows)
         self.put("terms.json", [{"worktreeId": r["worktreeId"], "handle": r["agents"][0]["address"],
                                  "lastOutputAt": NOW} for r in rows])
@@ -205,12 +205,7 @@ class Close(Base):
 
     def test_done_agent_30_minute_boundary(self):
         """A done agent quiet for 31 minutes closes and one quiet for 29 minutes stays."""
-        rows = []
-        for name, minutes in (("quiet31m", 31), ("quiet29m", 29)):
-            at = int((time.time() - minutes * 60) * 1000)
-            row = self.ws(self.tree(name), lastActivityAt=at, createdAt=at)
-            row["agents"][0].update(updatedAt=at, stateStartedAt=at)
-            rows.append(row)
+        rows = [self.aged(name, minutes, "lastActivityAt", "createdAt") for name, minutes in (("quiet31m", 31), ("quiet29m", 29))]
         self.put("ws.json", rows)
         out = self.run_it()[1]
         self.assertEqual(self.planned(out, "CLOSE"), ["quiet31m"], out)
@@ -236,14 +231,10 @@ class Close(Base):
 
 class Nudge(Base):
     """Rule 3."""
-
     def test_one_nudge_never_a_close(self):
-        self.put("ws.json", [self.ws(self.tree("stuck"), state="working"),
-                             self.ws(self.tree("waits"), state="waiting"),
-                             self.ws(self.tree("young"), state="working", lastActivityAt=NOW)])
-        young = json.loads((self.fix / "ws.json").read_text())
-        young[2]["agents"][0]["updatedAt"] = NOW
-        self.put("ws.json", young)
+        young = self.ws(self.tree("young"), state="working", lastActivityAt=NOW)
+        young["agents"][0]["updatedAt"] = NOW
+        self.put("ws.json", [self.ws(self.tree("stuck"), state="working"), self.ws(self.tree("waits"), state="waiting"), young])
         self.run_it("--apply")
         sent = self.calls("orchestration send")
         self.assertEqual(len(sent), 1, sent)
@@ -256,7 +247,6 @@ class Nudge(Base):
 
 class Orphans(Base):
     """Rule 4."""
-
     def spawn(self, ignore_term=False):
         """A real process that init reaps, so it leaves no zombie."""
         trap = "trap '' TERM; " if ignore_term else ""
@@ -322,15 +312,13 @@ class Orphans(Base):
 
 class Remove(Base):
     """Rule 5."""
-
     def test_remove_and_keep(self):
         names = ["merged", "nopr", "untracked", "changed", "ignored", "cache", "unpushed", "open", "closed",
                  "recent", "livews", "busy", "mainwt", "home", "nested"]
         paths = {n: self.tree(n, 1 if n in ("merged", "open", "closed") else 0,
                               push=n in ("merged", "open", "closed")) for n in names}
-        (paths["untracked"] / "notes").write_text("x")
-        (paths["changed"] / ".gitignore").write_text("x")
-        (paths["ignored"] / "secret.env").write_text("x")
+        for name, file in (("untracked", "notes"), ("changed", ".gitignore"), ("ignored", "secret.env")):
+            (paths[name] / file).write_text("x")
         (paths["nested"] / ".claude" / "worktrees" / "agent").mkdir(parents=True)
         (paths["cache"] / "node_modules").mkdir()
         (paths["cache"] / "node_modules" / "x").write_text("x")
@@ -353,11 +341,9 @@ class Remove(Base):
 
 class FailedRemove(Base):
     """A removal that fails waits, and the next targets get their turn."""
-
     def test_failed_target_is_skipped_for_a_time(self):
         self.cfg["max_removes_per_apply"] = 1
-        rows = [self.ws(self.tree(n), live=0) for n in ("a", "b")]
-        self.put("ws.json", rows)
+        self.put("ws.json", [self.ws(self.tree(n), live=0) for n in ("a", "b")])
         self.put("fail.json", ["worktree rm"])
         tried = []
         for _ in range(2):
@@ -375,7 +361,6 @@ class FailedRemove(Base):
 
 class ReportAndPrecheck(Base):
     """Rule 6, the trigger and the ledger."""
-
     def test_report(self):
         base = {"enabled": True, "rrule": "* * * * *", "precheck": None, "bot": {"runsIn": "new"}}
         self.put("auto.json", [dict(base, name="noisy"), dict(base, name="checked", precheck="x"),
@@ -413,11 +398,11 @@ class ReportAndPrecheck(Base):
 
 class Placement(Base):
     """Where the next worker starts."""
+    needs_git = False
 
     def place(self, terminals=39, ports=39, swap=1, load_hosts=(), run=None):
-        rows = [self.ws(self.root / "a", live=terminals - 1), self.ws(self.root / "b", live=1)]
-        rows += [self.ws(self.root / h, live=100, hostId=h) for h in load_hosts]
-        self.put("ws.json", rows)
+        self.put("ws.json", [self.ws(self.root / "a", live=terminals - 1), self.ws(self.root / "b", live=1),
+                             *[self.ws(self.root / h, live=100, hostId=h) for h in load_hosts]])
         self.put("swap.json", f"total = 100.00M  used = {swap}.00M")
         self.put("procs.json", {"11": {"ppid": 1, "name": "claude"}, "12": {"ppid": 1, "name": "agy"},
                                 "13": {"ppid": 1, "name": "Google Drive"}})
@@ -445,8 +430,7 @@ class Placement(Base):
 
     def test_failed_count_is_not_room(self):
         (self.fix / "lsof_fail").write_text("")
-        code, out = self.place()
-        self.assertEqual(code, 2, out)
+        self.assertEqual(self.place()[0], 2)
         (self.fix / "lsof_fail").unlink()
         self.put("fail.json", ["worktree ps"])
         self.assertEqual(self.place()[0], 2)
@@ -455,9 +439,8 @@ class Placement(Base):
         self.assertEqual(self.place()[0], 2)
 
 
-class Start(Placement):
-    """start_worker.py: EG377 when the Mac is full, and the Mac when EG377 does not work."""
-
+class _StartBase(Placement):
+    """Shared by Start and StartLiveClash. It has no tests of its own."""
     test_room = test_each_trigger_alone = test_limits_come_from_config = test_failed_count_is_not_room = None
 
     def command(self, where, then=""):
@@ -476,6 +459,9 @@ class Start(Placement):
         started = self.root / "started"
         return code, started.read_text().split() if started.exists() else [], out
 
+
+class Start(_StartBase):
+    """start_worker.py: EG377 when the Mac is full, and the Mac when EG377 does not work."""
     def test_room_starts_on_the_mac(self):
         self.assertEqual(self.start()[:2], (0, ["mac"]))
         self.assertEqual(self.ledger(), "")
@@ -513,8 +499,22 @@ class Start(Placement):
 
     def test_eg377_command_must_name_a_server(self): self.assertEqual(self.start(["true"])[:2], (2, []))
 
+
+class StartLiveClash(_StartBase):
     def test_live_clash(self): import test_start_worker; test_start_worker.run_live_clash_suite(self)
 
 
+def run_all():
+    """Slowest class first, so no long class starts late. Every TestCase with tests must be listed."""
+    order = ["Start", "Close", "StartLiveClash", "Placement", "Remove", "ReportAndPrecheck", "FailedRemove", "Orphans", "Nudge"]
+    found = {n for n, c in globals().items() if isinstance(c, type) and issubclass(c, unittest.TestCase) and unittest.defaultTestLoader.getTestCaseNames(c)}
+    assert found == set(order), f"order and test classes differ: {sorted(found ^ set(order))}"
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 4)) as pool:
+        runs = list(pool.map(lambda n: subprocess.run([sys.executable, __file__, n], capture_output=True, text=True), order))
+    for name, r in zip(order, runs):
+        print(f"{name}: {'FAILED' if r.returncode else 'ok'}", r.stdout + r.stderr if r.returncode else "")
+    sys.exit(any(r.returncode for r in runs))
+
+
 if __name__ == "__main__":
-    unittest.main()
+    run_all() if len(sys.argv) == 1 else unittest.main()
