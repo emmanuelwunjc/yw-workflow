@@ -4,19 +4,24 @@
 A fake `orca` on PATH answers `automations list` and `bot list`, and HOME is a
 temp folder, so the defaults apply unless a case writes ~/.yw-models.json or
 ~/.handrail.toml. Nothing real starts.
+
+Table cases call main() in this process. `real=True` and `spawn` start the hook.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = str(ROOT / "hooks" / "model-rule.py")
-YW_MODELS = str(ROOT / "tools" / "yw_models.py")
 BLOCK, ALLOW = 2, 0
 BOTS = {"result": {"bots": [
     {"id": "bot-boss-id", "name": "Boss Bot", "agent": "claude"},
@@ -429,6 +434,37 @@ REPOS = {"result": {"repos": [
 ]}}
 
 
+SPEC = importlib.util.spec_from_file_location("model_rule_mod", HOOK)
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)  # loaded once; it puts tools/ on sys.path
+CLI = importlib.import_module("yw_models_cli")
+
+
+def in_process(entry, argv, env, cwd, text=""):
+    """Run a CLI entry point here as a child process with this env, cwd and stdin would."""
+    out, err, code = io.StringIO(), io.StringIO(), 1
+    with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "stdin", io.StringIO(text)), \
+            contextlib.chdir(cwd), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = entry(argv) or 0
+        except SystemExit as exc:
+            code = exc.code or 0
+            if isinstance(code, str):
+                print(code, file=sys.stderr)
+                code = 1
+        except Exception:
+            traceback.print_exc()
+    return subprocess.CompletedProcess(argv, code, out.getvalue(), err.getvalue())
+
+
+def copy_hook(dest):
+    """A second copy of the hook, so a case can give it its own tools/models.json."""
+    for part in ("hooks/model-rule.py", "hooks/handrail_config.py", "tools/yw_models.py",
+                 "tools/yw_models_pool.py", "tools/yw_models_escalate.py"):
+        (dest / part).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / part, dest / part)
+
+
 def main():
     failures = []
     extra_cases = 0
@@ -444,30 +480,41 @@ def main():
             "esac\n" % (json.dumps(BOTS), json.dumps(LIST), json.dumps(REPOS))
         )
         orca.chmod(0o755)
-        env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ.get("PATH", ""))
+        env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PATH=tmp + os.pathsep + os.environ.get("PATH", ""))
 
-        def run(tool, data, cwd=tmp, extra_env=None):
-            call_env = dict(env, **extra_env) if extra_env else env
-            return subprocess.run([sys.executable, HOOK], env=call_env, capture_output=True, text=True, cwd=cwd,
-                                  input=json.dumps({"tool_name": tool, "tool_input": data, "cwd": cwd}))
+        def spawn(text, args=(), extra_env=None, cwd=tmp, hook=HOOK):
+            return subprocess.run([sys.executable, hook, *args], env=dict(env, **(extra_env or {})),
+                                  capture_output=True, text=True, cwd=cwd, input=text)
+
+        def run_raw(payload, extra_args=(), cwd=tmp, extra_env=None, real=False):
+            text = json.dumps(payload)
+            if real:
+                return spawn(text, extra_args, extra_env, cwd)
+            return in_process(MOD.main, list(extra_args), dict(env, **(extra_env or {})), cwd, text)
+
+        def run(tool, data, cwd=tmp, extra_env=None, real=False):
+            return run_raw({"tool_name": tool, "tool_input": data, "cwd": cwd}, (), cwd, extra_env, real)
 
         def ywm(*args):
-            r = subprocess.run([sys.executable, YW_MODELS, *args], env=env, capture_output=True, text=True)
+            r = in_process(CLI.main, list(args), env, os.getcwd())
             if r.returncode != 0:
                 failures.append("yw-models %s failed: %s" % (" ".join(args), r.stderr or r.stdout))
 
-        for name, want, command in BASH:
-            got = run("Bash", {"command": command})
+        def check(label, got, want):
+            """Fail on a wrong exit code, a traceback, or a block that is not exactly one stderr line."""
             if got.returncode != want or "Traceback" in got.stderr or (
                     want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
-                failures.append("%s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+                failures.append("%s: want %d got %d %s" % (label, want, got.returncode, got.stderr.strip()))
+
+        for name, want, command in BASH:
+            check(name, run("Bash", {"command": command}), want)
         extra_cases += 1
-        got_send = run("Bash", {"command": "orca orchestration send --to bot:example --chat new"})
+        got_send = run("Bash", {"command": "orca orchestration send --to bot:example --chat new"}, real=True)
         if (got_send.returncode != BLOCK or "worker-start --terminal" not in got_send.stderr
                 or "Home Chat" not in got_send.stderr or len(got_send.stderr.strip().splitlines()) != 1):
             failures.append("send --chat new deny message: got %r" % got_send.stderr)
         extra_cases += 1
-        got_remote_claude = run("Bash", {"command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"})
+        got_remote_claude = run("Bash", {"command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"}, real=True)
         if got_remote_claude.returncode != BLOCK or "`--agent claude --model sonnet --effort medium`" not in got_remote_claude.stderr:
             failures.append("claude remote worker-start deny message: got %r" % got_remote_claude.stderr)
 
@@ -481,7 +528,7 @@ def main():
                 failures.append("launch from a grill folder, %s: want %d got %d" % (flg, want, got.returncode))
 
         for name, data, want, model in AGENT:
-            got = run("Agent", data)
+            got = run("Agent", data, real=True)
             out = json.loads(got.stdout)["hookSpecificOutput"] if got.stdout.strip() else None
             ok = got.returncode == want
             if model:
@@ -495,22 +542,14 @@ def main():
         # agy-week preset via ~/.yw-models.json
         ywm("use", "agy-week", "--no-automations")
         for name, want, command in AGY_BASH:
-            got = run("Bash", {"command": command})
-            if got.returncode != want or "Traceback" in got.stderr or (
-                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
-                failures.append("agy-week, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+            check("agy-week, %s" % name, run("Bash", {"command": command}), want)
         extra_cases += 1
         got_remote_agy = run("Bash", {"command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"})
         if got_remote_agy.returncode != BLOCK or "`--agent claude --model sonnet --effort medium`" not in got_remote_agy.stderr:
             failures.append("agy-week remote worker-start deny message: got %r" % got_remote_agy.stderr)
         # Synthetic catalog fixture keeps per-bot exception handling covered
         iso_bots = Path(tmp, "bot_exception_repo")
-        (iso_bots / "hooks").mkdir(parents=True)
-        (iso_bots / "tools").mkdir(parents=True)
-        shutil.copy2(HOOK, iso_bots / "hooks" / "model-rule.py")
-        shutil.copy2(ROOT / "hooks" / "handrail_config.py", iso_bots / "hooks" / "handrail_config.py")
-        for part in ("yw_models.py", "yw_models_pool.py", "yw_models_escalate.py"):
-            shutil.copy2(ROOT / "tools" / part, iso_bots / "tools" / part)
+        copy_hook(iso_bots)
         syn_cat = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))
         syn_cat.pop("pinned_automations", None)
         syn_cat["presets"]["alt"] = json.loads(json.dumps(syn_cat["presets"]["agy-week"]))
@@ -525,21 +564,13 @@ def main():
         Path(tmp, ".yw-models.json").write_text(json.dumps({"preset": "alt"}), encoding="utf-8")
         syn_hook = str(iso_bots / "hooks" / "model-rule.py")
         for name, want, command in SYNTHETIC_BOT_EXCEPTION_BASH:
-            got = subprocess.run([sys.executable, syn_hook], env=env, capture_output=True, text=True, cwd=tmp,
-                                 input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": tmp}))
-            if got.returncode != want or "Traceback" in got.stderr or (
-                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
-                failures.append("bot-exception, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+            check("bot-exception, %s" % name, spawn(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": tmp}), hook=syn_hook), want)
         for name, want, command in (
             ("failed lookup blocks model edit", BLOCK, "orca automations edit --agent antigravity --model gemini-4-neon --effort high boss-1"),
             ("failed lookup allows --agent bot", ALLOW, "orca automations edit --agent bot boss-1"),
         ):
-            got = subprocess.run([sys.executable, syn_hook], env=dict(env, FAKE_ORCA_FAIL="1"),
-                                 capture_output=True, text=True, cwd=tmp,
-                                 input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": tmp}))
-            if got.returncode != want or "Traceback" in got.stderr or (
-                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
-                failures.append("bot-exception, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+            check("bot-exception, %s" % name, spawn(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": tmp}),
+                        extra_env={"FAKE_ORCA_FAIL": "1"}, hook=syn_hook), want)
         # Failed lookup and unknown id must fail closed for all edit model/agent flags under claude preset
         ywm("use", "claude", "--no-automations")
         for fail_label, fail_cmd, fail_extra in (
@@ -550,7 +581,7 @@ def main():
             ("unknown id blocks --agent bot edit", "orca automations edit nope --agent bot", None),
         ):
             extra_cases += 1
-            got_fail = run("Bash", {"command": fail_cmd}, extra_env=fail_extra)
+            got_fail = run("Bash", {"command": fail_cmd}, extra_env=fail_extra, real=True)
             if got_fail.returncode != BLOCK or "Traceback" in got_fail.stderr or len(got_fail.stderr.strip().splitlines()) != 1:
                 failures.append("%s: want %d got %d %s" % (fail_label, BLOCK, got_fail.returncode, got_fail.stderr))
         ywm("use", "agy-week", "--no-automations")
@@ -567,10 +598,7 @@ def main():
         # agy-claude preset via ~/.yw-models.json (Route A, cross-route rejection, Agent family, invoke_subagent)
         ywm("use", "agy-claude", "--no-automations")
         for name, want, command in AGY_CLAUDE_BASH:
-            got = run("Bash", {"command": command})
-            if got.returncode != want or "Traceback" in got.stderr or (
-                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
-                failures.append("agy-claude, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+            check("agy-claude, %s" % name, run("Bash", {"command": command}), want)
         for kind, model in (("Plan", "opus"), ("general-purpose", "sonnet")):
             extra_cases += 1
             got = run("Agent", {"prompt": "p", "subagent_type": kind})
@@ -593,8 +621,7 @@ def main():
             ("fork blocked", BLOCK, {"TypeName": "fork", "Role": "F", "Prompt": "p"}),
         ):
             extra_cases += 1
-            got_sub = subprocess.run([sys.executable, HOOK], env=env, capture_output=True, text=True, cwd=tmp,
-                                     input=json.dumps({"toolCall": {"name": "invoke_subagent", "args": sub_args}}))
+            got_sub = run_raw({"toolCall": {"name": "invoke_subagent", "args": sub_args}})
             if got_sub.returncode != sub_want or "Traceback" in got_sub.stderr:
                 failures.append("agy-claude invoke_subagent %s: want %d got %d %s" % (
                     sub_name, sub_want, got_sub.returncode, got_sub.stderr.strip()))
@@ -603,10 +630,7 @@ def main():
         ywm("use", "hybrid", "--no-automations")
         for name, want, command in HYBRID_BASH:
             extra_cases += 1
-            got = run("Bash", {"command": command})
-            if got.returncode != want or "Traceback" in got.stderr or (
-                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
-                failures.append("hybrid, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+            check("hybrid, %s" % name, run("Bash", {"command": command}), want)
         for msg_label, msg_cmd in (
             ("worker create deny names claude sonnet medium", CREATE % ("w-1", PLAN)),
             ("worker-start deny names claude sonnet medium", "orca orchestration worker-start --spec x"),
@@ -628,10 +652,7 @@ def main():
             ("trial blocks claude sonnet reviewer", BLOCK, CREATE % ("review-1", OK)),
         ):
             extra_cases += 1
-            got = run("Bash", {"command": tr_cmd})
-            if got.returncode != tr_want or "Traceback" in got.stderr or (
-                    tr_want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
-                failures.append("trial, %s: want %d got %d %s" % (tr_name, tr_want, got.returncode, got.stderr.strip()))
+            check("trial, %s" % tr_name, run("Bash", {"command": tr_cmd}), tr_want)
         ywm("trial", "stop")
 
         # 4-round escalation exemption via YW_ESCALATE=<owner/repo>#<pr-number> (Claude Code + --agy)
@@ -707,10 +728,8 @@ def main():
             call_env = dict(esc_env, **(extra or {}))
             call_cwd = cwd or str(esc_repo)
             if agy:
-                got = subprocess.run(
-                    [sys.executable, HOOK, "--agy"], env=dict(env, **call_env), capture_output=True, text=True, cwd=call_cwd,
-                    input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd, "Cwd": call_cwd}}}),
-                )
+                got = run_raw({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd, "Cwd": call_cwd}}},
+                              ("--agy",), call_cwd, call_env)
                 parsed = json.loads(got.stdout) if got.stdout.strip() else {}
                 got_code = BLOCK if parsed.get("decision") == "deny" else ALLOW
                 reason = parsed.get("reason", "")
@@ -777,10 +796,7 @@ def main():
         # Non-worker role on chat surface via worker-start (--name and --worktree)
         ywm("set", "reviewer", "antigravity", "gemini-4-neon", "high", "chat")
         for name, want, command in CHAT_ROLE_BASH:
-            got = run("Bash", {"command": command})
-            if got.returncode != want or "Traceback" in got.stderr or (
-                    want == BLOCK and len(got.stderr.strip().splitlines()) != 1):
-                failures.append("chat-role, %s: want %d got %d %s" % (name, want, got.returncode, got.stderr.strip()))
+            check("chat-role, %s" % name, run("Bash", {"command": command}), want)
         # A repo config cannot change the roles or disable model_rule
         state_file.unlink()
         repo = Path(tmp, "repo")
@@ -809,10 +825,6 @@ def main():
         state_file.unlink()
         ywm("use", "agy-week", "--no-automations")
         ywm("tier", "orchestrator", "low")
-
-        def run_raw(payload, extra_args=(), cwd=tmp):
-            return subprocess.run([sys.executable, HOOK, *extra_args], env=env, capture_output=True, text=True,
-                                  cwd=cwd, input=json.dumps(payload))
 
         agy_payload_cases = [
             ("agy run_command bad claude worker", BLOCK,
@@ -852,14 +864,14 @@ def main():
         # --agy mode prints JSON {"decision": "deny", "reason": ...} and exits 0
         for deny_label, deny_payload in (("bad worker", agy_payload_cases[0][2]), ("send --chat new", agy_payload_cases[-2][2])):
             extra_cases += 1
-            got_agy_mode = run_raw(deny_payload, extra_args=("--agy",))
+            got_agy_mode = run_raw(deny_payload, extra_args=("--agy",), real=True)
             try:
                 parsed_agy = json.loads(got_agy_mode.stdout)
             except ValueError:
                 parsed_agy = {}
             if got_agy_mode.returncode != 0 or parsed_agy.get("decision") != "deny" or not parsed_agy.get("reason") or "\n" in parsed_agy.get("reason", ""):
                 failures.append("--agy deny (%s) malformed: rc=%d out=%r err=%r" % (deny_label, got_agy_mode.returncode, got_agy_mode.stdout, got_agy_mode.stderr))
-        got_agy_ok = run_raw(agy_payload_cases[1][2], extra_args=("--agy",))
+        got_agy_ok = run_raw(agy_payload_cases[1][2], extra_args=("--agy",), real=True)
         if got_agy_ok.returncode != 0 or got_agy_ok.stdout.strip():
             failures.append("--agy allow output not empty: rc=%d out=%r" % (got_agy_ok.returncode, got_agy_ok.stdout))
 
@@ -893,22 +905,15 @@ def main():
                         sub_name, sub_want, got_sub.returncode, got_sub.stderr.strip()))
 
         # Callable check_agy() entry point for agy/hook.py
-        spec = importlib.util.spec_from_file_location("model_rule_mod", HOOK)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
         extra_cases += 2
-        deny_res = mod.check_agy(agy_payload_cases[0][2], home=tmp)
-        allow_res = mod.check_agy(agy_payload_cases[1][2], home=tmp)
+        deny_res = MOD.check_agy(agy_payload_cases[0][2], home=tmp)
+        allow_res = MOD.check_agy(agy_payload_cases[1][2], home=tmp)
         if not (isinstance(deny_res, dict) and deny_res.get("decision") == "deny"):
             failures.append("check_agy deny failed: %r" % (deny_res,))
         if allow_res is not None:
             failures.append("check_agy allow failed: %r" % (allow_res,))
 
         # --agy and check_agy() fail closed on invalid JSON, non-object JSON, and malformed toolCall/args
-        def run_text(raw_text, extra_args=("--agy",), hook_path=HOOK):
-            return subprocess.run([sys.executable, hook_path, *extra_args], env=env,
-                                  capture_output=True, text=True, cwd=tmp, input=raw_text)
-
         def check_agy_deny(label, proc):
             nonlocal extra_cases
             extra_cases += 1
@@ -921,7 +926,7 @@ def main():
                 failures.append("--agy fail-closed %s: rc=%d out=%r err=%r" % (
                     label, proc.returncode, proc.stdout, proc.stderr))
 
-        check_agy_deny("invalid JSON", run_text("{not valid json"))
+        check_agy_deny("invalid JSON", spawn("{not valid json", ("--agy",)))
         malformed_payloads = [
             ("null JSON", None),
             ("list JSON", []),
@@ -935,35 +940,30 @@ def main():
             ("non-dict toolCall.args list", {"toolCall": {"name": "run_command", "args": []}}),
         ]
         for label, bad_payload in malformed_payloads:
-            check_agy_deny(label, run_text(json.dumps(bad_payload)))
+            check_agy_deny(label, spawn(json.dumps(bad_payload), ("--agy",)))
             extra_cases += 1
-            res = mod.check_agy(bad_payload, home=tmp)
+            res = MOD.check_agy(bad_payload, home=tmp)
             if not (isinstance(res, dict) and res.get("decision") == "deny" and res.get("reason")):
                 failures.append("check_agy fail-closed %s: got %r" % (label, res))
 
         # Corrupt and missing tools/models.json fail closed with deny JSON and no traceback
         iso = Path(tmp, "corrupt_repo")
-        (iso / "hooks").mkdir(parents=True)
-        (iso / "tools").mkdir(parents=True)
-        shutil.copy2(HOOK, iso / "hooks" / "model-rule.py")
-        shutil.copy2(ROOT / "hooks" / "handrail_config.py", iso / "hooks" / "handrail_config.py")
-        for part in ("yw_models.py", "yw_models_pool.py", "yw_models_escalate.py"):
-            shutil.copy2(ROOT / "tools" / part, iso / "tools" / part)
+        copy_hook(iso)
         (iso / "tools" / "models.json").write_text("{corrupt catalog", encoding="utf-8")
-        check_agy_deny("corrupt models.json", run_text(json.dumps(agy_payload_cases[1][2]), hook_path=str(iso / "hooks" / "model-rule.py")))
-        orig_data_file = mod.yw_models.DATA_FILE
+        check_agy_deny("corrupt models.json", spawn(json.dumps(agy_payload_cases[1][2]), ("--agy",), hook=str(iso / "hooks" / "model-rule.py")))
+        orig_data_file = MOD.yw_models.DATA_FILE
         try:
             for label, bad_file in (
                 ("corrupt models.json", iso / "tools" / "models.json"),
                 ("missing models.json", iso / "tools" / "missing-models.json"),
             ):
                 extra_cases += 1
-                mod.yw_models.DATA_FILE = bad_file
-                res = mod.check_agy(agy_payload_cases[1][2], home=tmp)
+                MOD.yw_models.DATA_FILE = bad_file
+                res = MOD.check_agy(agy_payload_cases[1][2], home=tmp)
                 if not (isinstance(res, dict) and res.get("decision") == "deny" and res.get("reason")):
                     failures.append("check_agy %s: got %r" % (label, res))
         finally:
-            mod.yw_models.DATA_FILE = orig_data_file
+            MOD.yw_models.DATA_FILE = orig_data_file
 
         # Every preset in tools/models.json enforces medium worker effort and blocks high effort
         all_presets = json.loads((ROOT / "tools" / "models.json").read_text(encoding="utf-8"))["presets"]
