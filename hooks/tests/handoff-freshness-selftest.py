@@ -7,6 +7,10 @@ shape rule in skills/handoff/SKILL.md says should happen.
 
 Run: ./hooks/handoff-freshness-selftest.py
 """
+import atexit
+import concurrent.futures
+import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -16,6 +20,7 @@ import sys
 import shutil
 import tempfile
 import time
+import traceback
 
 HOOKS = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HOOKS))
@@ -402,9 +407,29 @@ CASES = [
 ]
 
 
-def git(cwd, *args):
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                   cwd=cwd, check=True, capture_output=True)
+def git(cwd, *args, env=None):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.fsync=none", *args],
+                   cwd=cwd, check=True, capture_output=True, env=env)
+
+
+# One empty repo and one empty bare repo, made once. Every case copies them
+# (never writes to them), so a case pays a file copy, not a `git init`. A bare
+# origin and a shallow clone are still made per case in build(), never shared.
+SCRATCH = tempfile.mkdtemp(prefix="hf-selftest-")
+atexit.register(shutil.rmtree, SCRATCH, True)
+HOME_DIR, REPO_TEMPLATE, BARE_TEMPLATE = (os.path.join(SCRATCH, n) for n in ("home", "repo", "bare"))
+for folder in (HOME_DIR, REPO_TEMPLATE, BARE_TEMPLATE):
+    os.mkdir(folder)
+git(REPO_TEMPLATE, "init", "-q", "--template=")
+git(BARE_TEMPLATE, "init", "-q", "--bare", "--template=")
+
+
+def copy_template(template, dest, branch=None):
+    """Copy a template repo into dest; HEAD names branch when one is given."""
+    shutil.copytree(template, dest, dirs_exist_ok=True)
+    if branch:
+        head = "HEAD" if template == BARE_TEMPLATE else ".git/HEAD"
+        pathlib.Path(dest, head).write_text(f"ref: refs/heads/{branch}\n")
 
 
 def stop_text(got):
@@ -420,17 +445,46 @@ def stop_text(got):
     return out.get("additionalContext", "")
 
 
-def run_hook(cwd, env_extra=None, event=None, extra=None):
+def run_inline(cwd, env, stdin):
+    """Call the hook's main() in this process, as a subprocess would see it.
+    main() ends in sys.exit() and git runs in the cwd, so SystemExit is caught
+    and the cwd, environment and stdio always come back in `finally:`."""
+    spec = importlib.util.spec_from_file_location("handoff_freshness_hook", HOOK)
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    saved = (os.getcwd(), dict(os.environ), sys.stdin, sys.stdout, sys.stderr)
+    out, err, code = io.StringIO(), io.StringIO(), 0
+    try:
+        os.chdir(cwd)
+        os.environ.clear()
+        os.environ.update(env)
+        sys.stdin, sys.stdout, sys.stderr = io.StringIO(stdin), out, err
+        try:
+            hook.main()
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+        except Exception:
+            err.write(traceback.format_exc())
+            code = 1
+    finally:
+        cwd_back, env_back, sys.stdin, sys.stdout, sys.stderr = saved
+        os.chdir(cwd_back)
+        os.environ.clear()
+        os.environ.update(env_back)
+    return subprocess.CompletedProcess([HOOK], code, out.getvalue(), err.getvalue())
+
+
+def run_hook(cwd, env_extra=None, event=None, extra=None, inline=True):
+    """Run the hook in cwd on one event. inline=False spawns a real python, the
+    way Claude Code does, and is for the end-to-end checks of stdin, stdout and
+    the exit code. The rest call main() in this process (run_inline)."""
     env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
-    env.update(env_extra or {})
-    data = dict({"hook_event_name": event} if event else {}, **(extra or {}))
-    if "HOME" not in (env_extra or {}):
-        with tempfile.TemporaryDirectory() as home:
-            env["HOME"] = home
-            got = subprocess.run([sys.executable, HOOK], input=json.dumps(data), cwd=cwd,
-                                 env=env, capture_output=True, text=True)
+    env.update({"HOME": HOME_DIR, **(env_extra or {})})
+    data = json.dumps(dict({"hook_event_name": event} if event else {}, **(extra or {})))
+    if inline:
+        got = run_inline(cwd, env, data)
     else:
-        got = subprocess.run([sys.executable, HOOK], input=json.dumps(data), cwd=cwd,
+        got = subprocess.run([sys.executable, HOOK], input=data, cwd=cwd,
                              env=env, capture_output=True, text=True)
     got.warn = stop_text(got)
     return got
@@ -451,8 +505,8 @@ def session_start_failures():
             ("lane block", {"docs/HANDOFF.md": OLD_LANE}, 1, DRIFT)):
         with tempfile.TemporaryDirectory() as tmp:
             make_repo(tmp, extra, list(extra))
-            stop = run_hook(tmp, event="Stop")
-            got = run_hook(tmp, event="SessionStart")
+            stop = run_hook(tmp, event="Stop", inline=False)
+            got = run_hook(tmp, event="SessionStart", inline=False)
         try:
             out = json.loads(got.stdout)["hookSpecificOutput"]
         except Exception:
@@ -533,7 +587,7 @@ def session_start_failures():
             for name in tracked or ["a.py", "b.py"]:
                 git(tmp, "add", name)
                 git(tmp, "commit", "-q", "-m", name)
-            got = run_hook(tmp, event="SessionStart")
+            got = run_hook(tmp, event="SessionStart", inline=False)
         if got.stdout or got.stderr or got.returncode != 0:
             failures += 1
             print(f"FAIL SessionStart, {label}, printed (exit {got.returncode}):"
@@ -550,12 +604,10 @@ def run_plugin_copy_hook(repo_files, tracked, setup_plugin, event="SessionStart"
         for name in ("handoff-freshness.py", "handoff_shape.py", "handoff_touch.py",
                      "handoff_merge.py", "handoff_sent.py"):
             shutil.copy(pathlib.Path(HOOK).with_name(name), hooks / name)
-        skill_dir = pathlib.Path(tmp, "plugin", "skills", "handoff")
-        skill_dir.mkdir(parents=True)
-        skill_path = skill_dir / "SKILL.md"
+        skill_path = pathlib.Path(tmp, "plugin", "skills", "handoff", "SKILL.md")
+        skill_path.parent.mkdir(parents=True)
         skill_path.write_text(SKILL.read_text())
         repo = pathlib.Path(tmp, "repo")
-        repo.mkdir()
         make_repo(repo, repo_files, tracked)
         env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
         env["HOME"] = tmp
@@ -645,19 +697,24 @@ def session_start_did_not_run_failures():
     return failures
 
 
-def stale_repo(tmp):
-    """Trunk with two commits of real work, the handoff commit before the
-    8-hour window: a Stop here prints HANDOFF STALE."""
-    make_repo(tmp, {"docs/HANDOFF.md": GOOD}, ["docs/HANDOFF.md"])
-    stamp = "@%d +0000" % (int(time.time()) - 2 * 24 * 3600)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
-                    "commit", "-q", "-m", "handoff"], cwd=tmp, check=True,
-                   capture_output=True, env=dict(os.environ, GIT_AUTHOR_DATE=stamp,
-                                                 GIT_COMMITTER_DATE=stamp))
-    for name in ("a.py", "b.py"):
-        pathlib.Path(tmp, name).write_text("1\n")
-        git(tmp, "add", name)
-        git(tmp, "commit", "-q", "-m", name)
+def commit(tmp, rel, text="1\n"):
+    """Write one file, add it, commit it."""
+    pathlib.Path(tmp, rel).parent.mkdir(parents=True, exist_ok=True)
+    pathlib.Path(tmp, rel).write_text(text)
+    git(tmp, "add", rel)
+    git(tmp, "commit", "-q", "-m", rel)
+
+
+def stale_repo(tmp, files=None, age=2 * 24 * 3600):
+    """Two commits of real work after a first commit (the files, the handoff
+    among them) `age` seconds old: a Stop prints HANDOFF STALE past 8 hours."""
+    files = files or {"docs/HANDOFF.md": GOOD}
+    make_repo(tmp, files, list(files))
+    stamp = "@%d +0000" % (int(time.time()) - age)
+    git(tmp, "commit", "-q", "-m", "handoff",
+        env=dict(os.environ, GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp))
+    commit(tmp, "a.py")
+    commit(tmp, "b.py")
 
 
 def stop_channel_failures():
@@ -671,23 +728,17 @@ def stop_channel_failures():
         make_repo(tmp, {"docs/HANDOFF.md": GOOD}, ["docs/HANDOFF.md"])
         git(tmp, "commit", "-q", "-m", "base")
         git(tmp, "checkout", "-q", "-b", "feat/x")
-        pathlib.Path(tmp, "a.py").write_text("1\n")
-        git(tmp, "add", "a.py")
-        git(tmp, "commit", "-q", "-m", "a")
+        commit(tmp, "a.py")
 
     failures = 0
     for tag, setup in (("HANDOFF SHAPE", shape), ("HANDOFF NOTES", notes),
                        ("HANDOFF STALE", stale_repo)):
         with tempfile.TemporaryDirectory() as tmp:
             setup(tmp)
-            first = run_hook(tmp, event="Stop",
-                             extra={"session_id": "s1", "stop_hook_active": False})
-            looping = run_hook(tmp, event="Stop",
-                               extra={"session_id": "s0", "stop_hook_active": True})
-            again = run_hook(tmp, event="Stop",
-                             extra={"session_id": "s1", "stop_hook_active": False})
-            other = run_hook(tmp, event="Stop",
-                             extra={"session_id": "s2", "stop_hook_active": False})
+            stop = lambda sid, active: run_hook(
+                tmp, event="Stop", extra={"session_id": sid, "stop_hook_active": active})
+            first, looping = stop("s1", False), stop("s0", True)
+            again, other = stop("s1", False), stop("s2", False)
         for label, got, want in (("first Stop", first, True),
                                  ("stop_hook_active", looping, False),
                                  ("same session again", again, False),
@@ -706,9 +757,6 @@ def stop_once_failures():
     each warning's variant, so a different message under the same tag still
     arrives, and a record that cannot be read or written never hides one."""
     stop = lambda cwd: run_hook(cwd, event="Stop", extra={"session_id": "s1"})
-    commit = lambda tmp, rel, text: (pathlib.Path(tmp, rel).write_text(text),
-                                     git(tmp, "add", rel),
-                                     git(tmp, "commit", "-q", "-m", rel))
     edited = EDITED
     failures = 0
 
@@ -790,7 +838,6 @@ def stop_once_failures():
     # two worktrees, one session id: each worktree has its own record
     with tempfile.TemporaryDirectory() as tmp:
         main_tree = pathlib.Path(tmp, "main")
-        main_tree.mkdir()
         make_repo(main_tree, {"docs/HANDOFF.md": NO_BLOCK}, ["docs/HANDOFF.md"])
         git(main_tree, "commit", "-q", "-m", "base")
         git(main_tree, "worktree", "add", "-q", "../wt", "-b", "wt")
@@ -1062,16 +1109,7 @@ def config_failures():
     with tempfile.TemporaryDirectory() as tmp:
         files = {"notes/HANDOFF.md": GOOD,
                  ".handrail.toml": '[handoff]\npath = "notes/HANDOFF.md"\n'}
-        make_repo(tmp, files, list(files))
-        stamp = "@%d +0000" % (int(time.time()) - 2 * 24 * 3600)
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
-                        "commit", "-q", "-m", "init"], cwd=tmp, check=True,
-                       capture_output=True, env=dict(os.environ, GIT_AUTHOR_DATE=stamp,
-                                                     GIT_COMMITTER_DATE=stamp))
-        for name in ("a.py", "b.py"):
-            pathlib.Path(tmp, name).write_text("1\n")
-            git(tmp, "add", name)
-            git(tmp, "commit", "-q", "-m", name)
+        stale_repo(tmp, files)
         check("custom path untouched triggers HANDOFF STALE",
               run_hook(tmp), want=["HANDOFF STALE", "nothing touched notes/HANDOFF.md"])
         pathlib.Path(tmp, "notes/HANDOFF.md").write_text(GOOD + "\nupdated\n")
@@ -1136,7 +1174,6 @@ def config_failures():
         home = pathlib.Path(tmp_root, "home")
         repo = pathlib.Path(tmp_root, "repo")
         home.mkdir()
-        repo.mkdir()
         stale_repo(repo)
         pathlib.Path(repo, "AGENT_HANDOFF.md").write_text("x\n")
         git(repo, "add", "AGENT_HANDOFF.md")
@@ -1208,8 +1245,8 @@ def config_failures():
 
 
 def make_repo(tmp, files, tracked):
-    """Write files (None skips one) and `git add` the tracked ones."""
-    git(tmp, "init", "-q")
+    """Copy the template repo, write files (None skips one), `git add` the tracked."""
+    copy_template(REPO_TEMPLATE, tmp)
     for rel, text in files.items():
         if text is None:
             continue
@@ -1382,8 +1419,7 @@ def build(tmp, first, steps):
     """Replay steps in tmp/w; return the directory the hook should run in."""
     cwd = os.path.join(tmp, "w")
     origin = os.path.join(tmp, "origin.git")
-    os.mkdir(cwd)
-    git(cwd, "init", "-q", "-b", first)
+    copy_template(REPO_TEMPLATE, cwd, first)
     for step in steps:
         if step[0] == "commit":
             for rel, text in step[1].items():
@@ -1401,7 +1437,7 @@ def build(tmp, first, steps):
             git(cwd, "symbolic-ref", "refs/remotes/origin/HEAD",
                 f"refs/remotes/origin/{step[1]}")
         elif step[0] == "remote":
-            git(tmp, "init", "-q", "--bare", "-b", first, origin)
+            copy_template(BARE_TEMPLATE, origin, first)
             git(cwd, "remote", "add", "origin", origin)
         elif step[0] == "git":
             git(cwd, *step[1:])
@@ -1432,7 +1468,6 @@ def merge_handoff_failures():
     def run_tr(events, event="Stop", env_extra=None, extra=None, home_cfg=None):
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp, "repo")
-            repo.mkdir()
             make_repo(repo, {"docs/HANDOFF.md": GOOD}, ["docs/HANDOFF.md"])
             git(repo, "commit", "-q", "-m", "init")
             if home_cfg:
@@ -1640,9 +1675,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         make_repo(tmp, {"a.py": "1\n"}, ["a.py"])
         git(tmp, "commit", "-q", "-m", "one")
-        pathlib.Path(tmp, "b.py").write_text("2\n")
-        git(tmp, "add", "b.py")
-        git(tmp, "commit", "-q", "-m", "two")
+        commit(tmp, "b.py", "2\n")
         got = run_hook(tmp)
     if "HANDOFF STALE" not in got.warn or got.returncode != 0:
         failures += 1
@@ -1657,17 +1690,7 @@ def main():
             ("handoff edited, not committed", 2 * day, True, False),
             ("handoff last committed two days ago", 2 * day, False, True)):
         with tempfile.TemporaryDirectory() as tmp:
-            make_repo(tmp, {"docs/HANDOFF.md": GOOD}, ["docs/HANDOFF.md"])
-            stamp = "@%d +0000" % (int(time.time()) - handoff_age)
-            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
-                            "commit", "-q", "-m", "handoff"], cwd=tmp, check=True,
-                           capture_output=True,
-                           env=dict(os.environ, GIT_AUTHOR_DATE=stamp,
-                                    GIT_COMMITTER_DATE=stamp))
-            for name in ("a.py", "b.py"):
-                pathlib.Path(tmp, name).write_text("1\n")
-                git(tmp, "add", name)
-                git(tmp, "commit", "-q", "-m", name)
+            stale_repo(tmp, age=handoff_age)
             if edit:
                 pathlib.Path(tmp, "docs/HANDOFF.md").write_text(GOOD + "\nmore\n")
             got = run_hook(tmp)
@@ -1678,16 +1701,11 @@ def main():
     # A handoff commit on an unmerged branch is no handoff on trunk. Trunk is
     # judged by its own history only, so this still warns.
     with tempfile.TemporaryDirectory() as tmp:
-        make_repo(tmp, {"a.py": "1\n"}, ["a.py"])
-        git(tmp, "commit", "-q", "-m", "one")
-        pathlib.Path(tmp, "b.py").write_text("2\n")
-        git(tmp, "add", "b.py")
-        git(tmp, "commit", "-q", "-m", "two")
+        make_repo(tmp, {}, [])
+        commit(tmp, "a.py")
+        commit(tmp, "b.py", "2\n")
         git(tmp, "checkout", "-q", "-b", "docs/handoff-open")
-        pathlib.Path(tmp, "docs").mkdir()
-        pathlib.Path(tmp, "docs/HANDOFF.md").write_text(GOOD)
-        git(tmp, "add", "docs/HANDOFF.md")
-        git(tmp, "commit", "-q", "-m", "unmerged pass")
+        commit(tmp, "docs/HANDOFF.md", GOOD)
         git(tmp, "checkout", "-q", "-")
         got = run_hook(tmp)
     if "HANDOFF STALE" not in got.warn or got.returncode != 0:
@@ -1697,65 +1715,34 @@ def main():
 
     # A missing or broken handoff_touch.py must never crash the Stop hook.
     for label, helper in (("missing", None), ("raises", "raise RuntimeError('x')\n")):
-        with tempfile.TemporaryDirectory() as tmp:
-            copy = pathlib.Path(tmp, "plugin")
-            copy.mkdir()
-            shutil.copy(HOOK, copy / "handoff-freshness.py")
-            if helper:
-                (copy / "handoff_touch.py").write_text(helper)
-            repo = pathlib.Path(tmp, "repo")
-            repo.mkdir()
-            make_repo(repo, {"a.py": "1\n"}, ["a.py"])
-            git(repo, "commit", "-q", "-m", "one")
-            env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
-            env["HOME"] = tmp
-            got = subprocess.run([sys.executable, str(copy / "handoff-freshness.py")],
-                                 input="{}", cwd=repo, env=env,
-                                 capture_output=True, text=True)
+        def break_touch(p, helper=helper):
+            touch = p.parents[2] / "hooks" / "handoff_touch.py"
+            touch.unlink() if helper is None else touch.write_text(helper)
+        got, _ = run_plugin_copy_hook({"a.py": "1\n"}, ["a.py"], break_touch, "Stop")
         if got.returncode != 0 or got.stderr or got.stdout:
             failures += 1
-            print(f"FAIL helper {label}: exit={got.returncode}\n{got.warn}")
+            print(f"FAIL helper {label}: exit={got.returncode}\n{got.stdout}{got.stderr}")
 
-    # Round 1 of the #118 review: when the plugin's skill cannot be read,
-    # the hook says so in one warning and does not crash.
+    # #118 review: an unreadable plugin skill (no file, no fence, no Start here
+    # line, an empty block, or not UTF-8) gets one warning and no crash. Each runs
+    # against a stale repo block, so the forbid list catches a hook that both
+    # warns and compares. The bad byte sits in a well-formed block.
     no_block = "cannot read the plugin's `## Start here` block at "
-    # Round 2: a fence with no Start here line, an empty block, or a skill
-    # that is not UTF-8 is a failed read too. Each runs against a stale
-    # repo block. So the forbid list catches a hook that both warns and
-    # compares. The bad byte sits inside a well-formed Start here block, so
-    # a lenient decode would read a block and give no warning.
     fence = "# Handoff skill\n\n```\n# Handoff\n\n%s```\n"
     for label, skill_text, want, forbid in (
             ("no skill file", None, [no_block], []),
             ("a skill with no fenced block", "# Handoff skill\n", [no_block], []),
-            ("a fence with no Start here line", fence % "Some text.\n",
-             [no_block], [DRIFT]),
-            ("a fence with an empty block", fence % "## Start here\n\n",
-             [no_block], [DRIFT]),
+            ("a fence with no Start here line", fence % "Some text.\n", [no_block], [DRIFT]),
+            ("a fence with an empty block", fence % "## Start here\n\n", [no_block], [DRIFT]),
             ("a skill that is not UTF-8", b"```\n# Handoff\n\n## Start here\n\nYou are \xff here.\n```\n",
              [no_block], [DRIFT, "Traceback"])):
-        with tempfile.TemporaryDirectory() as tmp:
-            hooks = pathlib.Path(tmp, "plugin", "hooks")
-            hooks.mkdir(parents=True)
-            for name in ("handoff-freshness.py", "handoff_shape.py", "handoff_touch.py",
-                         "handoff_merge.py", "handoff_sent.py"):
-                shutil.copy(pathlib.Path(HOOK).with_name(name), hooks / name)
-            skill_dir = pathlib.Path(tmp, "plugin", "skills", "handoff")
-            if skill_text is not None:
-                skill_dir.mkdir(parents=True)
-                (skill_dir / "SKILL.md").write_bytes(
-                    skill_text if isinstance(skill_text, bytes) else skill_text.encode())
-            repo = pathlib.Path(tmp, "repo")
-            repo.mkdir()
-            make_repo(repo, {"docs/HANDOFF.md": OLD_STEP6}, ["docs/HANDOFF.md"])
-            env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
-            env["HOME"] = tmp
-            got = subprocess.run([sys.executable, str(hooks / "handoff-freshness.py")],
-                                 input="{}", cwd=repo, env=env,
-                                 capture_output=True, text=True)
-            got.warn = stop_text(got)
-        want = want + [str(skill_dir / "SKILL.md")]
-        missing = [w for w in want if w not in got.warn]
+        def set_skill(p, text=skill_text):
+            if text is None:  # no skills folder at all
+                return shutil.rmtree(p.parent.parent)
+            p.write_bytes(text if isinstance(text, bytes) else text.encode())
+        got, skill = run_plugin_copy_hook({"docs/HANDOFF.md": OLD_STEP6}, ["docs/HANDOFF.md"], set_skill, "Stop")
+        got.warn = stop_text(got)
+        missing = [w for w in want + [skill] if w not in got.warn]
         present = [f for f in forbid if f in got.warn]
         if missing or present or got.returncode != 0 or "Traceback" in got.stderr:
             failures += 1
@@ -1764,16 +1751,17 @@ def main():
 
     # Branch-aware freshness. Owner rule, 2026-09-21: branches write notes in the
     # PR body's "## Handoff notes" section and never edit the handoff; a
-    # docs/handoff-* branch (or trunk) is where the log gets written.
-    for name, first, steps, want, forbid in BRANCH_CASES:
-        with tempfile.TemporaryDirectory() as tmp:
-            got = run_hook(build(tmp, first, steps))
-        missing = [w for w in want if w not in got.warn]
-        present = [f for f in forbid if f in got.warn]
-        if missing or present or got.returncode != 0:
-            failures += 1
-            print(f"FAIL {name}: exit={got.returncode} missing={missing} "
-                  f"unwanted={present}\n--- told the model ---\n{got.warn}")
+    # docs/handoff-* branch (or trunk) is where the log gets written. A case is a
+    # real subprocess in its own temp dir, so the cases share the cores.
+    run_branch = lambda c: run_hook(build(tempfile.mkdtemp(dir=SCRATCH), c[1], c[2]), inline=False)
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        for (name, first, steps, want, forbid), got in zip(BRANCH_CASES, pool.map(run_branch, BRANCH_CASES)):
+            missing = [w for w in want if w not in got.warn]
+            present = [f for f in forbid if f in got.warn]
+            if missing or present or got.returncode != 0:
+                failures += 1
+                print(f"FAIL {name}: exit={got.returncode} missing={missing} "
+                      f"unwanted={present}\n--- told the model ---\n{got.warn}")
 
     failures += session_start_failures()
     failures += stop_channel_failures()
