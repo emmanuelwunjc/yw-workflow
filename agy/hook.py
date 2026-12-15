@@ -358,7 +358,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
         if p.get("english_only") and _rule_enabled(hc, policy, "english_only", True):
             guards.append(p["english_only"])
         if hooks_dir:
-            for opt, key in (("pii-env-guard.py", "pii_env_guard"), ("module-size.py", "module_size"), ("light-mode-only.py", "light_mode_only")):
+            for opt, key in (("pii-env-guard.py", "pii_env_guard"), ("module-size.py", "module_size"), ("light-mode-only.py", "light_mode_only"), ("memory-write-guard.py", "memory_write_guard")):
                 if _rule_enabled(hc, policy, key, True):
                     add_optional(hooks_dir / opt)
     elif tool == "Bash":
@@ -387,7 +387,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
                     ("issue-template-guard.py", "issue_template_guard", True),
                     ("pr-template-guard.py", "pr_template_guard", True),
                     ("pii-env-guard.py", "pii_env_guard", True), ("bot-handover.py", "bot_handover", True),
-                    ("loop1-plan-guard.py", "loop1_plan_guard", True),
+                    ("loop1-plan-guard.py", "loop1_plan_guard", True), ("bot-relay-sync-guard.py", "bot_relay_sync_guard", True),
                 ):
                     if _rule_enabled(hc, policy, rule_key, default_on):
                         add_optional(hooks_dir / opt)
@@ -836,7 +836,6 @@ def stop(data):
     stop_hook_active = bool(data.get("continuationActive", False))
     if stop_hook_active:
         return None
-
     p = load_config()
     cwd = data.get("cwd") or ""
     session_id = data.get("conversationId", "unknown")
@@ -849,7 +848,6 @@ def stop(data):
     last_message = "\n\n".join(
         b["text"] for e in entries if e.get("type") == "assistant"
         for b in e["message"]["content"] if b.get("type") == "text")
-
     old_cwd = os.getcwd()
     try:
         if cwd and os.path.isdir(cwd):
@@ -861,7 +859,6 @@ def stop(data):
             result = _run_claude_md_guard(p, fh.name, session_id, stop_hook_active)
             if result.get("decision") == "block":
                 return {"decision": "continue", "reason": result["reason"]}
-
             stop_payload = {
                 "hook_event_name": "Stop",
                 "transcript_path": fh.name,
@@ -875,9 +872,7 @@ def stop(data):
                 ofl = claude_dir / "orca-final-language.py"
                 if ofl.is_file():
                     env_extra = {}
-                    if any(os.environ.get(v) for v in (
-                        "ORCA_SESSION_ID", "ORCA_TERMINAL_ID", "ORCA_BOT_ID"
-                    )):
+                    if any(os.environ.get(v) for v in ("ORCA_SESSION_ID", "ORCA_TERMINAL_ID", "ORCA_BOT_ID")):
                         env_extra["CLAUDE_CODE_ENTRYPOINT"] = "orca"
                     try:
                         blk, advisory = _run_stop_script(ofl, [], stop_payload, cwd, env_extra)
@@ -887,7 +882,6 @@ def stop(data):
                             return {"decision": "continue", "reason": blk}
                     except Exception as err:
                         print(f"agy stop orca-final-language failed: {err}", file=sys.stderr)
-
                 ifg = claude_dir / "issue-first-guard.py"
                 if ifg.is_file() and _rule_enabled(hc, policy, "issue_first_guard", True):
                     try:
@@ -898,15 +892,9 @@ def stop(data):
                             return {"decision": "continue", "reason": blk}
                     except Exception as err:
                         print(f"agy stop issue-first-guard failed: {err}", file=sys.stderr)
-
                 ste = claude_dir / "ste-guard.py"
                 ste_off = (Path.home() / ".claude" / ".ste-off").exists() or os.environ.get("STE_OFF") == "1"
-                if (
-                    ste.is_file()
-                    and p.get("enable_ste_guard", True)
-                    and _rule_enabled(hc, policy, "ste_guard", True)
-                    and not ste_off
-                ):
+                if ste.is_file() and p.get("enable_ste_guard", True) and _rule_enabled(hc, policy, "ste_guard", True) and not ste_off:
                     try:
                         blk, advisory = _run_stop_script(ste, ["check"], stop_payload, cwd)
                         if advisory:
@@ -915,7 +903,6 @@ def stop(data):
                             return {"decision": "continue", "reason": blk}
                     except Exception as err:
                         print(f"agy stop ste-guard failed: {err}", file=sys.stderr)
-
             hooks_dir = p.get("hooks")
             if hooks_dir:
                 has_transcript = isinstance(transcript_path, str) and bool(transcript_path) and os.path.isfile(transcript_path)
@@ -930,7 +917,18 @@ def stop(data):
                             return {"decision": "continue", "reason": blk}
                     except Exception as err:
                         print(f"agy stop handoff-freshness failed: {err}", file=sys.stderr)
-
+                ny = hooks_dir / "bot-needs-you-guard.py"
+                if ny.is_file() and _rule_enabled(hc, policy, "bot_needs_you_guard", True):
+                    ids = {k: data[k] for k in ("agent_id", "parentConversationId", "parent_conversation_id", "rootConversationId") if data.get(k)}
+                    if data.get("agentId"):
+                        ids.setdefault("agent_id", data["agentId"])
+                    ny_payload = dict(stop_payload, **ids, **({"transcript_path": transcript_path} if has_transcript else {}))
+                    try:
+                        blk, _ = _run_stop_script(ny, [], ny_payload, cwd, env_extra=_context_env(p))
+                        if blk:
+                            return {"decision": "continue", "reason": blk}
+                    except Exception as err:
+                        print(f"agy stop bot-needs-you-guard failed: {err}", file=sys.stderr)
                 ch = hooks_dir / "context-handoff.py"
                 if ch.is_file() and _rule_enabled(hc, policy, "context_handoff", True) and has_transcript:
                     ch_payload = dict(stop_payload, transcript_path=transcript_path)
@@ -947,7 +945,6 @@ def stop(data):
                             return {"decision": "continue", "reason": blk}
                     except Exception as err:
                         print(f"agy stop context-handoff failed: {err}", file=sys.stderr)
-
             root = workspace_root(cwd)
             for group in _repo_settings_hooks(root, "Stop"):
                 for handler in group.get("hooks") or []:
