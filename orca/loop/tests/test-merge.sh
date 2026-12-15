@@ -83,6 +83,10 @@ export FAKE_UPDATE_OUT="✓ PR branch updated"
 # By default the head is new and has checks at once, so a case costs few fake gh calls.
 # The late head, late checks case sets higher counts.
 export FAKE_HEAD_AFTER=1 FAKE_CHECKS_AFTER=0
+# To keep the wall time short, the foreground cases run at the same time as the rest of this file,
+# in a subshell with their own folder. Its exit status is read at the end.
+mkdir "$T/fg"; cp -R "$T/bin" "$T"/*.json "$T/fg"
+( T=$T/fg PROJECTS_JSON=$T/alpha.json  # left to right: the second $T is the new folder
 # The bug on PRs 622 and 632: the head moves late and checks appear late.
 FAKE_HEAD_AFTER=6 FAKE_CHECKS_AFTER=3 run "late head, late checks: merges" 0 "merged #622"
 [ "$(cat "$T/merged" 2>/dev/null)" = new ] || { echo "FAIL merged before the new head had checks"; fail=1; }
@@ -165,6 +169,7 @@ for bad in abc 0 2.5; do
   MERGE_TRIES=$bad run "MERGE_TRIES=$bad: exit 2" 2 "whole number of 1 or more"
   [ -e "$T/log" ] && { echo "FAIL MERGE_TRIES=$bad called gh"; fail=1; }
 done
+exit $fail ) & fg=$!
 
 # Background mode: returns at once, the log ends with a FINAL: line.
 bg() { # name expected-final-substring [--project <name>]
@@ -297,4 +302,5 @@ PROJECTS_JSON=$T/sync-base.json FAKE_REPO=o/alpha \
 if [ "$(g -C "$T/clone" log -1 --format=%H)" != "$t2" ]; then
   echo "FAIL configured base branch trunk did not fast-forward"; fail=1
 fi
+wait "$fg" || fail=1
 exit $fail
