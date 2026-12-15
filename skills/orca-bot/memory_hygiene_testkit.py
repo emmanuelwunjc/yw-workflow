@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Shared temp-home and stub-orca helpers for test_memory_hygiene.py."""
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+import io
 import json
 import os
 import stat
@@ -8,6 +10,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import memory_hygiene
+import memory_hygiene_apply
 
 HERE = Path(__file__).resolve().parent
 CLI = HERE / "memory_hygiene.py"
@@ -123,6 +128,48 @@ def run_cli(args, env_extra=None, cwd=None):
     )
 
 
+def _cli_env(env_extra):
+    """Return the minimal environment a CLI run sees, plus env_extra."""
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", "/tmp"),
+    }
+    env.update(env_extra or {})
+    return env
+
+
+def run_cli_inproc(args, env_extra=None, cwd=None, forget_runner=None):
+    """Run memory_hygiene.run_cli(args) here; return a CompletedProcess.
+
+    Faster than run_cli because no interpreter starts. forget_runner, when
+    given, stands in for the subprocess.run that calls `orca`. Environment,
+    working directory and that hook are restored on every exit.
+    """
+    saved_env = dict(os.environ)
+    saved_cwd = os.getcwd()
+    saved_run = memory_hygiene_apply.subprocess.run
+    env = _cli_env(env_extra)
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        os.environ.clear()
+        os.environ.update(env)
+        if cwd is not None:
+            os.chdir(cwd)
+        if forget_runner is not None:
+            memory_hygiene_apply.subprocess.run = forget_runner
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                code = memory_hygiene.run_cli(list(args))
+            except SystemExit as exc:  # argparse rejects bad flags this way
+                code = exc.code
+    finally:
+        memory_hygiene_apply.subprocess.run = saved_run
+        os.chdir(saved_cwd)
+        os.environ.clear()
+        os.environ.update(saved_env)
+    return subprocess.CompletedProcess(args, code, out.getvalue(), err.getvalue())
+
+
 def read_stub_calls(log):
     """Return list of argv lists recorded by the stub orca CLI."""
     if not log.exists():
@@ -153,8 +200,12 @@ def prepare_symlink_case(kind, bots, outside):
         (home / "memory" / "handoff-2026-12-01.md").symlink_to(outside / "missing.md")
 
 
-def run_apply_with_payload(payload):
-    """Run --apply against a stub returning payload; return result tuple."""
+def run_apply_with_payload(payload, real=False):
+    """Run --apply against an orca stub returning payload; return result tuple.
+
+    By default the CLI runs in-process and the `orca` call is faked. real=True
+    starts both the CLI and stub-orca.py as subprocesses.
+    """
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         bots = tmp / "bots"
@@ -168,15 +219,25 @@ def run_apply_with_payload(payload):
         )
         old_file = home / "memory" / "handoff-1.md"
         write_dated_file(old_file, "# old\n", 1700000000)
-        res = run_cli(
-            ["--apply", "--bot", "alpha-bot", "--bots-root", str(bots),
-             "--orca-cmd", str(stub), "--json"],
-            env_extra={
+        argv = ["--apply", "--bot", "alpha-bot", "--bots-root", str(bots),
+                "--orca-cmd", str(stub), "--json"]
+        if real:
+            res = run_cli(argv, env_extra={
                 "ORCA_STUB_LOG": str(log),
                 "ORCA_STUB_RESPONSE_JSON": json.dumps(payload),
-            },
-        )
-        return res, json.loads(res.stdout), read_stub_calls(log), old_file.exists()
+            })
+            calls = read_stub_calls(log)
+        else:
+            calls = []
+
+            def fake_orca(cmd, **_kwargs):
+                if cmd[0] != str(stub):
+                    raise AssertionError("unexpected orca command: %r" % cmd)
+                calls.append(cmd[1:])
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(payload) + "\n", "")
+
+            res = run_cli_inproc(argv, forget_runner=fake_orca)
+        return res, json.loads(res.stdout), calls, old_file.exists()
 
 
 FAIL_FORGET_PAYLOADS = [
