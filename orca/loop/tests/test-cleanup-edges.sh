@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-t0=$(date +%s.%N)
 # Regression tests for cleanup.sh: workspace names and --root paths with spaces,
 # nested --root discovery, symlinked --root, and local-only repo REMOVE guard.
 set -u
@@ -225,4 +224,4 @@ return $fail
 
 par_dir=$work
 par_start spa sp_a_suite; par_start spb sp_b_suite; par_start ns ns_suite; par_start lg lg_suite
-par_wait; rc=$?; echo "TIMING test-cleanup-edges $(echo "$(date +%s.%N) - $t0" | bc)s rc=$rc"; exit 1
+par_wait; exit $?

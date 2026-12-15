@@ -49,17 +49,6 @@ def main():
     parser.add_argument("--glob", action="append", default=[])
     parser.add_argument("--extra", action="append", default=[])
     args = parser.parse_args()
-    if any("orca/loop/tests" in g for g in args.glob):  # TEMP PROBE
-        import tempfile
-        old = os.path.join(tempfile.mkdtemp(), "old")
-        subprocess.run(["git", "fetch", "-q", "--depth", "1", "origin", "2a0135426caadd000edfcb20c184e74e2ef04461"], check=True)
-        subprocess.run(["git", "worktree", "add", "-q", "--detach", old, "FETCH_HEAD"], check=True)
-        for label, root in (("old", old), ("new", ".")):
-            for t in ("test-free.sh", "test-cleanup-edges.sh"):
-                for i in range(3):
-                    t0 = time.monotonic()
-                    rc = subprocess.run(["bash", os.path.join(root, "orca/loop/tests", t)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-                    print("PROBE %s %s run%d %.2fs rc=%d" % (label, t, i + 1, time.monotonic() - t0, rc), flush=True)
 
     tasks, failed = [], []
     for pattern in args.glob:
