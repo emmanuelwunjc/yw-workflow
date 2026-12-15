@@ -240,22 +240,22 @@ tag=${TK:-${PRN:+pr$PRN}}; wpath= how= held=; [ -z "$tag" ] && [ -n "$PR_FIX" ] 
 ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
 mkdir -p "$LOCKS"
 # One process: pool sequence number (else ticket or pid), then flags. Line 1: the pick. Then a flag per line.
-FLAGS_ARGS=(--project "$PROJECT")
-[ "$ROLE" != worker ] || [ -z "$PR_FIX${TK:-}" ] || FLAGS_ARGS+=(${PR_FIX:+--pr "$PR_FIX"} ${TK:+--ticket "$TK"} --repo "$R")
+FLAGS_ARGS=(--project "$PROJECT"); [ "$ROLE" != worker ] || [ -z "$PR_FIX${TK:-}" ] || FLAGS_ARGS+=(${PR_FIX:+--pr "$PR_FIX"} ${TK:+--ticket "$TK"} --repo "$R")
 flags_out=$(python3 -I -c '
-import contextlib, io, json, os, sys
-tools, locks, role, seed = sys.argv[1:5]
+import contextlib, io, json, os, runpy, sys
+tools, locks, role, seed = sys.argv[1:5]; sys.stdout.reconfigure(newline="\n")
 try:
     import fcntl
     with open(os.path.join(locks, "pool-seq-" + role), "a+", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX); f.seek(0)
         raw = f.read().strip(); n = int(raw) if raw.isdigit() else 0
-        f.seek(0); f.truncate(); f.write(str(n + 1) + "\n"); f.flush()
-    seed = str(n)
+        f.seek(0); f.truncate(); f.write(str(n + 1) + "\n"); f.flush(); seed = str(n)
 except Exception: pass
-sys.path.insert(0, tools); import yw_models_cli; sys.stdout.reconfigure(newline="\n")
-with contextlib.redirect_stdout(io.StringIO()) as out: rc = yw_models_cli.main(["flags", role, "--seed", seed, "--json", *sys.argv[5:]])
-if rc: sys.exit(rc)
+sys.argv = [tools + "/yw_models.py", "flags", role, "--seed", seed, "--json", *sys.argv[5:]]
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    try: runpy.run_path(sys.argv[0], run_name="__main__")
+    except SystemExit as e:
+        if e.code: raise
 d = json.loads(out.getvalue()); s = d["spec"]
 print(s["agent"], s["model"], s["effort"] or "-", "1" if d.get("escalated") else "0", "1" if d.get("failover_won") else "0", d.get("rounds") or 0, d.get("pr") or "-", d.get("label") or "")
 print("\n".join(d["flags"]))
