@@ -63,6 +63,11 @@ t_scoped() {
     got=$(awk -v n="$name" '$2 == n && $1 ~ /^(CLOSE|KEEP)$/ {print $1}' <<<"$sout")
     [ "$got" = "$want" ] || { echo "FAIL run-scoped $name: $got, want $want"; fail=1; }
   done < "$work/expect"
+  return $fail
+}
+
+t_scopedapply() {
+  local fail=0 name want got l
   WL_SCOPE=bound cl --apply --run-scoped > /dev/null 2>&1
   want=$(awk '$3 == "CLOSE" {print "path:'"$work/ws/"'" $1}' "$work/expect" | sort)
   got=$(sort "$CLOSE_LOG" 2>/dev/null)
@@ -134,6 +139,11 @@ t_closefail() {
   CLOSE_FAIL=1 cl --apply --remove > /dev/null 2>&1
   [ -e "$RM_LOG" ] && { echo "FAIL --remove ran after a failed close:"; cat "$RM_LOG"; fail=1; }
   rm -f "$RM_LOG" "$SET_LOG"
+  return $fail
+}
+
+t_stops() {
+  local fail=0 name want got l
   if out=$(PS=ps-truncated.json cl --apply 2>&1) || [ -e "$CLOSE_LOG" ] || grep -q '^CLOSE' <<<"$out"; then
     echo "FAIL truncated ps output did not stop the run"; fail=1
   fi
@@ -269,6 +279,26 @@ t_closed() {
   return $fail
 }
 
+t_rmsha() {
+  local fail=0 sha
+  # A remove line in the ledger has the HEAD sha of the workspace, read before
+  # the rm (the fake rm moves the folder away, as the real one deletes it).
+  sha=$(g -C "$rmsha/ws/prhead" rev-parse --short HEAD)
+  cp "$work/ledger-seed" "$CLEANUP_LEDGER"
+  PROJECTS_JSON=$work/rmsha.json PS=ps-rmsha.json RM_MOVE=1 bash "$dir/cleanup.sh" --apply --remove > /dev/null 2>&1
+  grep -q $'\tprhead\tremove\tdetached, held 8d\t'"$sha"$'\tok\talpha\tretired\tremoved$' "$CLEANUP_LEDGER" \
+    && echo "ok ledger remove line has the HEAD sha" || { echo "FAIL ledger remove line sha:"; grep $'\tremove\t' "$CLEANUP_LEDGER" | head -3; fail=1; }
+  return $fail
+}
+
+# The fake rm moves the folder it removes, so that check gets a root of its own
+# that holds one worktree at the prhead commit.
+rmsha="$work/rmsha"
+g -C "$work/clone" worktree add -q --detach "$rmsha/ws/prhead" prhead
+jq --arg r "$rmsha/ws" '.projects.alpha.ws_root = $r' "$work/alpha.json" > "$work/rmsha.json"
+jq --arg f "$work/ws/prhead" --arg t "$rmsha/ws/prhead" '.result.worktrees |= [.[] | select(.path == $f) | .path = $t]' \
+  "$FIX/ps.json" > "$FIX/ps-rmsha.json"
+
 # A lean alpha for checks that do not read the whole matrix: six of its
 # workspaces, with the same fake git fixtures (keyed by folder name), ps rows
 # and expected verdicts.
@@ -285,7 +315,7 @@ jq --arg f "$work/ws/" --arg t "$lean/ws/" --rawfile e "$lean/expect" '($e | spl
 lean_run() { PROJECTS_JSON=$work/lean-alpha.json PS=${PS:-ps-lean.json} bash "$dir/cleanup.sh" "$@"; }
 
 fail=0 pids=()
-groups="dry scoped apply busy remove hold closefail projects items ledger background load closed"
+groups="dry scoped scopedapply apply busy remove hold closefail stops projects items ledger background load closed rmsha"
 for n in $groups; do
   mkdir -p "$work/g"; ( iso "$n"; "t_$n" ) > "$work/g/$n.out" 2>&1 &
   pids+=($!)
@@ -296,11 +326,4 @@ for n in $groups; do
   cat "$work/g/$n.out"; i=$((i + 1))
 done
 [ "$fail" = 0 ] && echo "ok cases pass"
-# A remove line in the ledger has the HEAD sha of the workspace, read before
-# the rm (the fake rm moves the folder away, as the real one deletes it).
-cp "$work/ledger-seed" "$CLEANUP_LEDGER"; RM_MOVE=1 bash "$dir/cleanup.sh" --apply --remove > /dev/null 2>&1
-for d in "$work/ws/"*.rm; do mv "$d" "${d%.rm}"; done; rm -f "$RM_LOG" "$CLOSE_LOG" "$SET_LOG"
-grep -q $'\tprhead\tremove\tdetached, held 8d\t'"$(g -C "$work/ws/prhead" rev-parse --short HEAD)"$'\tok\talpha\tretired\tremoved$' "$CLEANUP_LEDGER" \
-  && echo "ok ledger remove line has the HEAD sha" || { echo "FAIL ledger remove line sha:"; grep $'\tremove\t' "$CLEANUP_LEDGER" | head -3; fail=1; }
-rm -f "$CLEANUP_LEDGER"
 exit $fail
