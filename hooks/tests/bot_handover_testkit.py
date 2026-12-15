@@ -5,18 +5,24 @@ Each Env() makes a temp HOME with one bot home at ~/.orca/bots/twenty/, a
 fake transcript, and a stub `orca` (through ORCA_CLI_COMMAND) that answers
 `orca bot chats --all --json` the way Orca does from inside a bot's chat.
 run() calls the hook's main(stdin_text, now) the way Claude Code calls it.
+For speed, run() loads the hook once, answers the stub's routine calls in
+process and skips handrail_config's git lookup. The stub still runs as a real
+subprocess for the first call, a "fail" chat and a hang.
 The name has no `-selftest.` in it, so the CI loop over
 ./hooks/*-selftest.* never runs this file on its own.
 """
 import atexit
+import functools
 import importlib.util
 import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
+import types
 
 HOOK = pathlib.Path(__file__).resolve().parent.parent / "bot-handover.py"
 LIMIT = 300000   # the wind-down line: 30% of the 1M window of MODEL
@@ -29,6 +35,8 @@ FILE = "HANDOFF.md"
 
 failures = []
 cases = 0
+_stub_smoked = False  # has one call gone through the real stub yet?
+_MISSING = object()   # a hook attribute that did not exist before a patch
 
 # What `orca bot chats --all --json` says about the chat it runs from.
 SELF_ROWS = {
@@ -40,7 +48,9 @@ SELF_ROWS = {
 }
 
 
+@functools.lru_cache(maxsize=None)
 def load_hook():
+    """The hook module, one per process. Env.run_raw() undoes its patches."""
     spec = importlib.util.spec_from_file_location("bot_handover", HOOK)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -95,8 +105,10 @@ class Env:
                     *extra_rows]
             body = json.dumps({"ok": True, "result": {"bot": "DemoBot",
                                                       "chats": rows}})
+        # What run_raw() answers in process. None: the real stub must run.
+        self.answer = None if chat == "fail" or hang else body + "\n"
         self.orca.write_text("#!/bin/sh\necho \"$*\" >> '%s'\n%scat <<'END'\n"
-                             "%s\nEND\n" % (self.calls, "sleep 5\n" * hang, body))
+                             "%s\nEND\n" % (self.calls, "exec sleep 5\n" * hang, body))
         self.orca.chmod(0o755)
 
     def config(self, text):
@@ -115,6 +127,19 @@ class Env:
     def orca_calls(self):
         return self.calls.read_text().count("\n") if self.calls.exists() else 0
 
+    def _run_hook_command(self, argv, **kwargs):
+        """The hook's subprocess.run. A routine stub call is answered here and
+        recorded in the calls file as the stub would record it."""
+        global _stub_smoked
+        real = (not _stub_smoked or self.answer is None
+                or argv[0] != str(self.orca))
+        _stub_smoked = True
+        if real:
+            return subprocess.run(argv, **kwargs)
+        with open(self.calls, "a") as fh:
+            fh.write(" ".join(argv[1:]) + "\n")
+        return subprocess.CompletedProcess(argv, 0, stdout=self.answer)
+
     def run_raw(self, cwd=None, event="UserPromptSubmit", hook_attrs=None,
                 **extra):
         data = {"session_id": "s1", "transcript_path": str(self.transcript),
@@ -123,12 +148,25 @@ class Env:
         saved = {k: os.environ.get(k) for k in ("HOME", "ORCA_CLI_COMMAND")}
         os.environ["HOME"] = str(self.home)
         os.environ["ORCA_CLI_COMMAND"] = str(self.orca)
+        hook = load_hook()
+        fake = types.SimpleNamespace(run=self._run_hook_command,
+                                     SubprocessError=subprocess.SubprocessError)
+        patches = dict({"subprocess": fake}, **(hook_attrs or {}))
+        attrs = {k: getattr(hook, k, _MISSING) for k in patches}
+        config = hook.handrail_config  # shared with context_handoff_windows
+        git_root = config._git_root
         try:
-            hook = load_hook()
-            for key, val in (hook_attrs or {}).items():
+            config._git_root = lambda start: None  # no git spawn per load()
+            for key, val in patches.items():
                 setattr(hook, key, val)
             out = hook.main(json.dumps(data), T0)
         finally:
+            config._git_root = git_root
+            for key, val in attrs.items():
+                if val is _MISSING:
+                    delattr(hook, key)
+                else:
+                    setattr(hook, key, val)
             for key, val in saved.items():
                 if val is None:
                     os.environ.pop(key, None)

@@ -148,9 +148,9 @@ e.set_chat("home", extra_rows=[{"id": "x2", "home": False, "self": True, "closed
 check("two chats marked self give the notice, marked unsure", asks_file(e.run()))
 e.set_chat("home", hang=True)
 began = time.time()
-text = e.run(hook_attrs={"CHATS_TIMEOUT": 1})
+text = e.run(hook_attrs={"CHATS_TIMEOUT": 0.2})
 check("a hung orca is cut off at CHATS_TIMEOUT, marked unsure",
-      time.time() - began < 4 and text is not None and "could not ask" in text, repr(text))
+      time.time() - began < 1.5 and text is not None and "could not ask" in text, repr(text))
 e = Env(LIMIT + 50000, chat_age_hours=5)
 text = e.run()
 check("a working orca bot chats gives no unsure line",
