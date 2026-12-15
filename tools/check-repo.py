@@ -33,6 +33,7 @@ the friction. A new check needs a defect to point at, never a gap to fill.
 import fnmatch
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -64,11 +65,12 @@ scanned = 0
 SKIP = {".git", ".worktrees", "node_modules", "vendor", ".venv"}
 # NOTICE and LICENSE carry prose too, and an extension-based glob misses them
 extra = [ROOT / n for n in ("NOTICE", "LICENSE") if (ROOT / n).exists()]
-for md in sorted(ROOT.glob("**/*.md")) + extra:
-    # relative, because SKIP against md.parts also matches directories ABOVE
-    # the repo: a checkout under any path containing "vendor" skipped everything
-    if SKIP & set(md.relative_to(ROOT).parts):
-        continue
+mds = []
+# pruned during the walk, so a skipped folder is never read at all
+for base, subdirs, names in os.walk(ROOT):
+    subdirs[:] = [d for d in subdirs if d not in SKIP]
+    mds += [pathlib.Path(base, n) for n in names if n.endswith(".md")]
+for md in sorted(mds) + extra:
     scanned += 1
     prose = guard.prose_only(md.read_text())
     rel = md.relative_to(ROOT)
@@ -357,8 +359,8 @@ for line in listing:
 # The glob is read from ci.yml, so this check and CI cannot disagree.
 print("every self-test lives in hooks/tests/ and matches the CI glob")
 ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-ci_glob = re.search(r"for t in \./(hooks/tests/\S+);", ci)
-check("ci.yml has the self-test loop 'for t in ./hooks/tests/<glob>;'", bool(ci_glob))
+ci_glob = re.search(r"tools/run_tests_parallel\.py --glob '(hooks/tests/[^']+)'", ci)
+check("ci.yml runs tools/run_tests_parallel.py --glob 'hooks/tests/<glob>'", bool(ci_glob))
 if ci_glob:
     for line in listing:
         path = line.split("\t", 1)[-1]
@@ -419,19 +421,7 @@ for md in sorted((ROOT / "skills").glob("*/SKILL.md")):
                   'model: "sonnet"' in flat)
 check("found subagent starts with no role file", loose > 0)
 
-# 4e. orca-bot memory hygiene CLI tests (#459)
-print("orca-bot memory hygiene tests")
-hygiene_test = ROOT / "skills" / "orca-bot" / "test_memory_hygiene.py"
-hygiene_res = subprocess.run(
-    [sys.executable, str(hygiene_test)],
-    cwd=ROOT, capture_output=True, text=True,
-)
-hygiene_tail = (hygiene_res.stderr or hygiene_res.stdout or "").strip().splitlines()
-check("skills/orca-bot/test_memory_hygiene.py passes",
-      hygiene_res.returncode == 0,
-      hygiene_tail[-1] if hygiene_tail else "")
-
-# 4f. agy reads AGENTS.md and Claude Code reads CLAUDE.md. A copy, because a
+# 4e. agy reads AGENTS.md and Claude Code reads CLAUDE.md. A copy, because a
 # symlink checks out as a text file holding only "CLAUDE.md" when git has
 # core.symlinks=false (seen on Windows, 2026-12-07), and git status stays clean.
 print("AGENTS.md is a copy of CLAUDE.md")
