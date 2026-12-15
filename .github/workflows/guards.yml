@@ -1,0 +1,28 @@
+name: guards
+
+# Its own workflow (#708): a review event must re-run `guards` and nothing else.
+# With pull_request_review on ci.yml, the required `check` job would need an
+# `if:` skip, and branch protection counts a skipped job as a pass.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: guards-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Dogfood: the same action other repos consume, run against this repo's own
+  # PRs. A gate nobody runs against themselves is a gate nobody has tested.
+  guards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/guards

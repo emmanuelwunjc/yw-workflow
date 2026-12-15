@@ -3,7 +3,7 @@ name: harden
 description: Set up CI, pre-commit hooks, a PR template, and GitHub branch protection for a repo, so its review gate holds where the work runs rather than only on one laptop. Use when the user asks to "set up CI", "add branch protection", "bootstrap this repo", "add git hygiene", "harden this repo's git workflow", or when starting real work in a repo that has none of this yet.
 origin: authored
 tags: [git, ci, github-actions, pre-commit, branch-protection, bootstrap]
-version: 1.0.2
+version: 1.0.3
 ---
 
 # Harden
@@ -85,33 +85,46 @@ scripts for Node, etc.). Put it at `.github/workflows/ci.yml`.
 ### Guards job (`emmanuelwunjc/yw-workflow/.github/actions/guards`)
 
 Ask the owner before adding a new workflow file to a repo, because a new
-workflow spends GitHub Actions minutes. Once approved (or when adding the job
-into an existing pull request workflow), wire the shared guards composite action
-so `claude-md`, `no-ai-attribution`, `no-close-needs-owner`, and `review-gate`
-run server-side on every PR:
+workflow spends GitHub Actions minutes. Once approved, wire the shared guards
+composite action into its own file, `.github/workflows/guards.yml`, so
+`claude-md`, `no-ai-attribution`, `no-close-needs-owner`, `loop1-gate` and
+`review-gate` run server-side on every PR and again on every review:
 
 ```yaml
+name: guards
+
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: guards-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   guards:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: read
     steps:
       - uses: actions/checkout@v7
       - uses: emmanuelwunjc/yw-workflow/.github/actions/guards@main
 ```
 
+**Do not add `pull_request_review` to a workflow that skips a required test job
+on review events.** GitHub counts a skipped job as a passing check, so a review
+can replace a failed test run with a skipped one and open the merge. Keep the
+test workflow on `push` and `pull_request` only.
+
 Pin a release tag in place of `@main` when the repo wants immutable check
-behavior, and keep `edited` in `types` so PR body edits re-run the body
-checks. Add `"guards"` to `required_status_checks.contexts` in Step 5 so the
-`guards` check blocks merges on GitHub.
+behavior. Keep `edited` in both `types` lists so an edited PR body or review is
+checked again. Add `"guards"` to `required_status_checks.contexts` in Step 5 so
+the `guards` check blocks merges on GitHub.
 
 ## Step 3: Write pre-commit config
 

@@ -149,7 +149,7 @@ plugin path only.
 Two companion guard scripts live in `hooks/` for non-plugin callers rather than `hooks/hooks.json`:
 
 - **no-email-send.py** (`agy` PreToolUse via `agy/hook.py` and `agy/sync_global.py`): blocks MCP mail send tools, Gmail SMTP hosts, and Gmail send commands in Bash (`gws gmail +reply`, `messages/send`) while allowing drafts, searches, and reads. Honors `[rules] no_email_send` in `.handrail.toml` (only `~/.handrail.toml` can switch it off).
-- **no-close-needs-owner.py** (`.github/actions/guards/`): blocks PR bodies that use GitHub auto-closing keywords (`close`, `fix`, `resolve`) against tickets carrying `needs-owner` or `wayfinder:grilling`.
+- **no-close-needs-owner.py** (`.github/actions/guards/`): blocks PR bodies that use GitHub auto-closing keywords (`close`, `fix`, `resolve`) against tickets carrying `needs-owner`, `wayfinder:grilling` or `needs-plan-review`.
 
 ## Self-tests
 
@@ -187,10 +187,18 @@ them as a required status check:
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
 permissions:
   contents: read
   pull-requests: read
   issues: read
+
+concurrency:
+  group: guards-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   guards:
     runs-on: ubuntu-latest
@@ -198,6 +206,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: emmanuelwunjc/yw-workflow/.github/actions/guards@main
 ```
+
+Keep this in its own file. Do not add `pull_request_review` to a workflow that
+skips a required test job on review events: GitHub counts a skipped job as a
+passing check. The action accepts `pull_request` and `pull_request_review`, and
+fails on every other event, `pull_request_target` included.
 
 Pin a release tag in place of `@main` so a change here cannot alter what a
 consumer's required check enforces.
@@ -227,12 +240,14 @@ not overwrite each other's file lists.
 |---|---|---|
 | `claude-md` | changed `.md` and `.txt` files | an em-dash or a negation-then-correction in prose, with code fences exempt |
 | `no-ai-attribution` | the PR body, changed prose files, and the messages git wrote on the PR's commits (from the API, at most 250) | a generation footer, a session URL (which includes a `Claude-Session:` trailer), the triage skill's AI disclaimer, or a co-author trailer at an anthropic.com address |
-| `no-close-needs-owner` | the PR body (outside fenced code blocks and inline code) and each closed ticket's labels via the GitHub API | a GitHub auto-closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) targeting `#n`, `owner/repo#n`, or an issue URL whose ticket carries `needs-owner` or `wayfinder:grilling` (write `Refs #n` instead), or a failed issue lookup |
+| `no-close-needs-owner` | the PR body (outside fenced code blocks and inline code) and each closed ticket's labels via the GitHub API | a GitHub auto-closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) targeting `#n`, `owner/repo#n`, or an issue URL whose ticket carries `needs-owner`, `wayfinder:grilling` or `needs-plan-review` (write `Refs #n` instead), or a failed issue lookup |
+| `loop1-gate` | the PR body, the PR's changed files, and each closed ticket's labels and comments, via `hooks/loop1-plan-guard.py check-pr` | a PR with 25+ changed code lines that closes no ticket, or closes a ticket that carries `needs-plan-review` or whose newest plan verdict is not `PASS` from `yiming-reviewer[bot]`, or an unreadable answer |
 | `review-gate` | the PR's changed files (paginated `gh api`, matched on lowercased suffixes) and `tools/review_verdict.py` | a 25+ line code diff with no `COMMENTED` review whose first line is `PASS` from `yiming-reviewer[bot]` on the current PR head diff. An approval, `CHANGES_REQUESTED`, `BLOCK`, `REVIEW`, a PASS from the author or a stale head diff fails. So does an unreadable answer (`unknown`), which the local hook only warns about |
 | `module-size` | changed code files compared against the PR base commit via `tools/check_module_size.py` (with NUL-delimited rename detection and shallow-clone base fetch) | a new code file above `hard_ceiling`, a non-exempt edit pushing above or staying neutral/growing above `hard_ceiling`, a `legacy_exempt` file growing above `hard_ceiling`, conflicting doc limits, or a missing base commit |
 
-When it runs: on each PR event in the `types` list above. A push to the PR
-runs it, and so does an edit to the PR body or title. The `edited` type is
+When it runs: on each PR and review event in the `types` lists above. A push to
+the PR runs it, and so does an edit to the PR body or title, or a submitted,
+edited or dismissed review. The `edited` type is
 what makes CI read a body changed after the last push. Without it, the
 default types leave that body unscanned.
 

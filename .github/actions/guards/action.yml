@@ -37,10 +37,13 @@ runs:
     - name: Require a pull_request event
       shell: bash
       run: |
-        if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
-          echo "yw-workflow guards run on pull_request events only (got: $GITHUB_EVENT_NAME)." >&2
-          exit 1
-        fi
+        case "$GITHUB_EVENT_NAME" in
+          pull_request | pull_request_review) ;;
+          *)
+            echo "yw-workflow guards run on pull_request and pull_request_review events only (got: $GITHUB_EVENT_NAME)." >&2
+            exit 1
+            ;;
+        esac
 
     - name: Collect changed files
       shell: bash
@@ -124,7 +127,8 @@ runs:
       shell: bash
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        BASE_REF: ${{ github.base_ref }}
+        # github.base_ref is empty on pull_request_review.
+        BASE_REF: ${{ github.base_ref || github.event.pull_request.base.ref }}
       run: |
         set -euo pipefail
         if [ ! -s "$YW_TMP/yw-changed.txt" ]; then
@@ -139,6 +143,16 @@ runs:
           git fetch --no-tags --depth=1 origin "$BASE_SHA" || git fetch --no-tags --depth=20 origin "$BASE_REF"
         fi
         python3 "$YW_TOOLS/check_module_size.py" --base "$BASE_SHA" --files-from "$YW_TMP/yw-changed.txt"
+
+    # Loop 1: a PR with 25+ changed code lines closes a ticket whose plan passed.
+    - name: loop1-gate
+      shell: bash
+      env:
+        PR: ${{ github.event.pull_request.number }}
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        "$YW_HOOKS/loop1-plan-guard.py" check-pr "$PR"
 
     - name: review-gate
       shell: bash
