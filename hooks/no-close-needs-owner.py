@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Block PR bodies that use GitHub auto-closing keywords on blocked tickets.
 
-A merge must not auto-close a ticket carrying `needs-owner` or
-`wayfinder:grilling`. Contributors should reference those tickets with
-`Refs #n` instead. This check runs in CI on PR bodies (outside fenced code
+A merge must not auto-close a ticket carrying `needs-owner`,
+`wayfinder:grilling` or `needs-plan-review`. Contributors should reference those
+tickets with `Refs #n` instead. This check runs in CI on PR bodies (outside fenced code
 blocks and inline code) and fails closed if an issue lookup fails.
 """
 
@@ -15,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-BLOCKING_LABELS = ("needs-owner", "wayfinder:grilling")
+BLOCKING_LABELS = ("needs-owner", "wayfinder:grilling", "needs-plan-review")
 
 # GitHub auto-closing keywords: close/closes/closed, fix/fixes/fixed,
 # resolve/resolves/resolved, case-insensitive, optional colon.

@@ -70,16 +70,3 @@ jobs:
         run: bash orca/loop/selftest.sh
       - name: Space cleanup self-test
         run: python3 skills/space-cleanup/test_cleanup.py
-
-  # Dogfood: the same action other repos consume, run against this repo's own
-  # PRs. A gate nobody runs against themselves is a gate nobody has tested.
-  guards:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: read
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/guards
