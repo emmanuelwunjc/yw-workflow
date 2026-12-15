@@ -222,7 +222,7 @@ def check(data):
     # URL spanning the boundary keeps its scheme and does not false-block.
     grill_flag = state_file(session_id, "grill")
     if (_on(policy, "ask_user_question") and grill_flag.exists()
-            and "AskUserQuestion" not in tools):
+            and tools.isdisjoint(("AskUserQuestion", "ask_question"))):
         tail = strip_url_query_marks(prose_only(texts[-1])).strip()[-400:]
         if "?" not in tail:
             try:
