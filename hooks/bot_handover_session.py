@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """SessionStart injection and reply-first helpers for bot-handover.py.
 
-Issue #458. Reads memory/HANDOFF.md safely on SessionStart for fresh bot Home
-Chats (rejecting symlinks, empty notes, non-Home-Chats when distinguishable,
-and capping oversized content with untrusted-note framing). Also guards
+Issues #458 and #756. On SessionStart for fresh bot Home Chats, gives the
+`Needs you` contract (bot_needs_you.py) and reads memory/HANDOFF.md safely
+(rejecting symlinks, empty notes, non-Home-Chats when distinguishable, and
+capping oversized content with untrusted-note framing). Also guards
 `orca bot new-chat` on PreToolUse (`Bash`) against missing handoffs and
 pending owner replies.
 """
@@ -13,6 +14,7 @@ import re
 import stat
 from pathlib import Path
 
+import bot_needs_you
 from bot_handover_turn import (
     TAIL_BYTES,
     current_turn_info as _turn_info,
@@ -120,16 +122,17 @@ def session_start_response(data, is_home_chat_fn, bot_home_fn, settings_fn):
     soul = home / "SOUL.md"
     if soul.is_symlink() or not soul.is_file() or not settings_fn()[0]:
         return None
-    note = read_handoff_note(home)
-    if not note:
-        return None
     home_chat = is_home_chat_fn(timeout=SESSION_CHATS_TIMEOUT)
     if home_chat is False:
         return None
-    meta_note = (" (chat metadata unavailable; verify this is the Home Chat)"
-                 if home_chat is None else "")
-    context = ("%s%s:\n\n--- BEGIN memory/HANDOFF.md ---\n%s\n"
-               "--- END memory/HANDOFF.md ---" % (NOTE_HEADER, meta_note, note))
+    context = bot_needs_you.contract(home)
+    note = read_handoff_note(home)
+    if note:
+        meta_note = (" (chat metadata unavailable; verify this is the Home Chat)"
+                     if home_chat is None else "")
+        context += ("\n\n%s%s:\n\n--- BEGIN memory/HANDOFF.md ---\n%s\n"
+                    "--- END memory/HANDOFF.md ---"
+                    % (NOTE_HEADER, meta_note, note))
     return {"hookSpecificOutput": {"hookEventName": "SessionStart",
                                    "additionalContext": context}}
 

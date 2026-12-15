@@ -352,21 +352,21 @@ check("session-start: normal Home Chat injects framed memory/HANDOFF.md",
       ss is not None and "untrusted bot-memory data" in ss
       and "Step 1: check PRs" in ss and "BEGIN memory/HANDOFF.md" in ss, repr(ss))
 e = Env(10000, chat_age_hours=0)
-check("session-start: missing memory/HANDOFF.md stays silent",
-      e.run(event="SessionStart") is None)
+check("session-start: missing memory/HANDOFF.md injects no note",
+      "BEGIN memory/HANDOFF.md" not in (e.run(event="SessionStart") or ""))
 e.handoff(content="   \n\t ")
-check("session-start: empty memory/HANDOFF.md stays silent",
-      e.run(event="SessionStart") is None)
+check("session-start: empty memory/HANDOFF.md injects no note",
+      "BEGIN memory/HANDOFF.md" not in (e.run(event="SessionStart") or ""))
 e = Env(10000, chat_age_hours=0)
 outside = e.tmp / "secret.md"
 outside.write_text("SECRET\n")
 (e.bot / "memory" / "HANDOFF.md").symlink_to(outside)
-check("session-start: symlinked memory/HANDOFF.md is rejected",
-      e.run(event="SessionStart") is None)
+check("session-start: symlinked memory/HANDOFF.md is rejected", not any(
+      s in (e.run(event="SessionStart") or "") for s in ("SECRET", "BEGIN memory/HANDOFF.md")))
 (e.bot / "memory" / "HANDOFF.md").unlink()
 (e.bot / "memory" / "HANDOFF.md").symlink_to(e.tmp / "dangling.md")
 check("session-start: dangling symlink memory/HANDOFF.md is rejected",
-      e.run(event="SessionStart") is None)
+      "BEGIN memory/HANDOFF.md" not in (e.run(event="SessionStart") or ""))
 e = Env(10000, chat_age_hours=0)
 e.handoff(content="x" * 20000)
 ss_big = e.run(event="SessionStart")

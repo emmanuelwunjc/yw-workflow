@@ -3,7 +3,7 @@ name: orca-bot
 description: The general rules every Orca bot follows (which language goes where, how to hand work to workers, when an item is Needs you or Waiting, the boss-bot convention, how a bot home is laid out), plus a setup step that points a bot's home at them. Use when a bot loads it at the start of a session, when the owner says "set up the bot", "orca-bot setup <name>", or "add the bot rules", or right after `orca bot create`.
 origin: authored
 tags: [orca, bots, setup, language, workers]
-version: 1.3.0
+version: 1.4.0
 ---
 
 # Orca bot
@@ -50,13 +50,15 @@ The two memory files are not listed in `MEMORY.md`, because only
 
 ### 1. Language: an allow-list
 
-The owner's own language goes in one place only: the bot's reply to the owner
-in the Orca Home Chat. Everything else is English: Slack, GitHub and Linear
-threads (also ones the owner started), mail to agents and bots, worker specs,
-item text, code, commits, PRs, issues, handoffs and every file.
+The owner's own language goes in two places only: the bot's reply to the owner
+in the Orca Home Chat, and the text of a `Needs you` card the owner answers
+(its comment, question and options). Everything else is English: Slack, GitHub
+and Linear threads (also ones the owner started), mail to agents and bots,
+worker specs, item titles and other item text, code, commits, PRs, issues,
+handoffs and every file.
 
-Before you write, ask: "is this my Home Chat reply to the owner?" Yes: the
-owner's language. Anything else: English.
+Before you write, ask: "is the owner the reader, in my Home Chat or on a
+`Needs you` card?" Yes: the owner's language. Anything else: English.
 
 The owner's language is a setting: the `disallowed` scripts of the hook. An
 owner who writes English everywhere has nothing to do. For Slack, the plugin hook
@@ -66,7 +68,8 @@ off by default. Turn it on, and set the scripts, in `~/.handrail.toml`
 `docs/HOOKS.md` in this plugin for its known misses.
 
 Source: owner decision 2026-11-24, after a bot replied in a Slack thread in
-the wrong language on 2026-11-23.
+the wrong language on 2026-11-23. The card was added on 2026-12-14
+(issue #756).
 
 ### 2. Workers
 
@@ -134,6 +137,32 @@ the wrong language on 2026-11-23.
 ### 3. Boss bot (an option)
 
 Use this when an owner has more than one bot and names one of them the boss.
+Name it in the owner's own `~/.handrail.toml` (or `.handrail.json`):
+
+```toml
+[orca_bot]
+boss_bot = "<bot name>"          # folder name or bot.json name, any letter case
+boss_bot_names = []              # other names the same boss goes by
+```
+
+The env `YW_BOSS_BOT` overrides both. The session-start contract reads no
+config inside a bot folder or a repo. With the setting in place, every bot gets
+the matching short contract from `bot-handover.py` at session start, with no
+edit to its `SOUL.md`. Source: issue #756, 2026-12-14.
+
+- **One sidebar for the owner.** The boss bot holds every owner decision on its
+  own right-sidebar `Needs you` list, as cards (Rule 5). A child or PM bot
+  sends the decision to the boss by agent mail
+  (`orca orchestration send --to bot:<boss> --type question --subject <text>`,
+  with the context, the choices and its pick) and keeps its own item in
+  `Waiting`. Source: issue #756, 2026-12-14.
+- **The boss relays the answer in the same turn.** It sends the decision to the
+  owning bot (add `--item <id>` when that bot has an item), then updates or
+  closes its own card. Source: issue #756, 2026-12-14.
+- **A relayed answer clears the child's card.** A child or PM bot that still
+  holds an open `Needs you` card (an older one, or one it asked directly) moves
+  that item to `in-progress` or `done` with a comment, in the same turn it gets
+  the decision. Source: issue #756, 2026-12-14.
 
 - A child bot names its boss in its purpose (`orca bot create --purpose`).
 - The boss gives a child work with
@@ -204,7 +233,8 @@ setup is a separate step.
   owner-step keywords, and follow
   [skills/needs-you/SKILL.md](../needs-you/SKILL.md), which holds the live
   spend-limit procedure. Waiting is only for waits outside the bot, workers,
-  and owner, e.g. CI or another team. A reminder adds a comment to the item
+  and owner, e.g. CI or another team. Under a boss bot (Rule 3), a child's wait
+  on the boss is such a wait (added 2026-12-14). A reminder adds a comment to the item
   and never changes its status. Source: owner, 2026-11-24: a daily reminder
   moved 5 owner-blocked items from Needs you to Waiting, and the owner had to
   ask where they were.
@@ -229,10 +259,13 @@ setup is a separate step.
 - **Mark a finished item done in the same turn.** A PR merged or a ticket
   closed makes its item done at once. Never set it to Waiting to stop the
   "nothing is running" line. Source: owner, 2026-11-24.
-- **Ask the owner once.** In a live chat, use the chat question. If the owner
-  leaves without an answer, move the item to Needs you so it stays on a list.
-  Put Needs you on an item right away only when the owner is away. Source:
-  owner, 2026-11-24.
+- **Ask the owner once, on a card.** Every owner decision is a `Needs you` card
+  in the right sidebar: `--status needs-you` with `--comment` (context that
+  reads on its own), `--ask`, `--option` and `--recommended`, in the owner's
+  language. A question written only in chat leaves nothing on a list. With a
+  boss bot set, only the boss holds the card (Rule 3). When the owner answers
+  in chat instead, update or close the card in the same turn. Source: owner,
+  2026-11-24, changed 2026-12-14 (issue #756).
 - **Match a short reply when two asks are open.** When two or more asks to the
   owner are open (a chat question, a Needs you item, a card), act on a short
   reply (one word, a number, `"yes"`, `"ignore"`) only when it quotes or clearly
@@ -244,12 +277,16 @@ setup is a separate step.
   item only on its owning PM bot. When a boss or status bot hands off
   single-project work to a PM bot, it creates no duplicate shadow `Waiting`
   item on itself. The boss bot's item list holds only cross-project or global
-  work, owner-only to-dos, and external-channel actions that the boss bot owns
-  directly. Source: owner, 2026-12-03.
+  work, owner-only to-dos, external-channel actions that the boss bot owns
+  directly, and the owner decision cards of Rule 3. Such a card is the ask; the
+  PM bot's item stays the one record of the work. Source: owner, 2026-12-03,
+  changed 2026-12-14 (issue #756).
 - **One owner-question item per `needs-owner` ticket.** An Orca bot that asks
   the owner questions keeps one bot item per open ticket carrying
   `needs-owner`. The item names the ticket in plain words and asks its one
-  question, e.g. `"#12 (retry backoff cap): cap retries at 5 or 10?"`. No
+  question, e.g. `"#12 (retry backoff cap): cap retries at 5 or 10?"`. Under a
+  boss bot (Rule 3), that item waits in `Waiting` while the boss holds the card
+  (added 2026-12-14). No
   owner-question item exists for a ticket without `needs-owner`. Any open
   question on an old grouped item (for example, one item per lane) moves to
   its ticket's own item, preserving any owner answer, and the old grouped item
