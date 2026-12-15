@@ -2,8 +2,10 @@
 """Safe --apply actions for Orca bot memory hygiene.
 
 All MEMORY.md deletions run strictly via `orca bot memory forget --bot <name>
---fact "<exact normalized text>" --json`. Archiving and --promote-latest
-refuse symlinks, never overwrite existing files, and preserve timestamps.
+--fact "<exact normalized text>" --json`. memory_diff_gate checks them first
+(plan_removals), MEMORY.md is snapshotted, and each forget that succeeds goes
+into the hygiene ledger. Archiving and --promote-latest refuse symlinks, never
+overwrite existing files, and preserve timestamps.
 """
 import json
 import math
@@ -12,7 +14,13 @@ import stat
 import subprocess
 from pathlib import Path
 
-from memory_hygiene_lib import HygieneError, normalize_fact, verify_bot_paths
+from memory_diff_gate import append_ledger, snapshot_memory, validate_removals
+from memory_hygiene_lib import (
+    HygieneError,
+    _read_regular_text,
+    normalize_fact,
+    verify_bot_paths,
+)
 
 FORGET_TIMEOUT = 30
 _STATUS_BOOL_KEYS = ("ok", "success", "forgotten", "found", "changed")
@@ -166,11 +174,8 @@ def archive_file(src, archive_dir):
         return dst
 
 
-def apply_bot(audit, orca_cmd, extra_facts, promote_latest):
-    """Apply safe cleanup for one pre-audited bot home."""
-    bot_home = Path(audit["bot_home"])
-    verify_bot_paths(bot_home)
-
+def collect_removals(audit, extra_facts):
+    """Return the MEMORY.md facts --apply would forget, in order, no repeats."""
     facts = []
     seen = set()
     for item in audit["dated_handover_pointers"]:
@@ -187,8 +192,49 @@ def apply_bot(audit, orca_cmd, extra_facts, promote_latest):
         if fact not in seen:
             seen.add(fact)
             facts.append(fact)
+    return facts
 
-    forgotten = [run_forget(orca_cmd, audit["bot_name"], f) for f in facts]
+
+def plan_removals(audit, extra_facts, receipts=None):
+    """Check one bot's removals with the gate and write nothing.
+
+    Returns the validate_removals() result, or None when there is nothing to
+    forget. receipts holds its keyword arguments. Raises GateError on refusal.
+    """
+    bot_home = Path(audit["bot_home"])
+    verify_bot_paths(bot_home)
+    facts = collect_removals(audit, extra_facts)
+    if not facts:
+        return None
+    memory_md = bot_home / "MEMORY.md"
+    text = _read_regular_text(memory_md) if os.path.lexists(memory_md) else ""
+    return validate_removals(
+        text.lstrip("\ufeff").splitlines(), facts, **(receipts or {}))
+
+
+def _forget_and_record(bot_home, bot_name, orca_cmd, plan):
+    """Snapshot once, then forget and record one fact at a time."""
+    path = snapshot_memory(bot_home)
+    snapshot = str(path) if path else None
+    append_ledger(bot_home, [])  # refuse a bad ledger before any forget
+    forgotten = []
+    for entry in plan["entries"]:
+        forgotten.append(run_forget(orca_cmd, bot_name, entry["fact"]))
+        # Written now, so a later failure cannot lose this record.
+        append_ledger(bot_home, [dict(
+            entry, action="forget", receipt_type=plan["receipt_type"],
+            receipt_value=plan["receipt_value"], snapshot=snapshot,
+        )])
+    return forgotten
+
+
+def apply_bot(audit, orca_cmd, plan, promote_latest):
+    """Apply safe cleanup for one bot, using the plan_removals() result."""
+    bot_home = Path(audit["bot_home"])
+    verify_bot_paths(bot_home)
+    forgotten = []
+    if plan:
+        forgotten = _forget_and_record(bot_home, audit["bot_name"], orca_cmd, plan)
 
     mem_dir = bot_home / "memory"
     handoff_files = [Path(item["path"]) for item in audit["unarchived_handoff_files"]]
