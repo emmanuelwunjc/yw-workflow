@@ -19,6 +19,8 @@ CATALOG = ROOT / "tools" / "models.json"
 
 sys.path.insert(0, str(ROOT / "tools"))
 import yw_models
+import yw_models_cli
+import yw_models_testkit as testkit
 
 BOTS = {"ok": True, "result": {"bots": [
     {"id": "b-alpha", "name": "Bot A", "agent": "claude"},
@@ -64,33 +66,31 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         log = Path(tmp, "orca.log")
-        orca = Path(tmp, "orca")
-        orca.write_text(
-            "#!/bin/sh\n"
-            "if [ \"$FAIL_ORCA\" = \"$1 $2\" ]; then\n"
-            "  echo \"simulated failure on $1 $2\" >&2\n"
-            "  exit 1\n"
-            "fi\n"
-            "case \"$1 $2\" in\n"
-            "  'bot list') echo '%s' ;;\n"
-            "  'automations list') echo '%s' ;;\n"
-            "  'automations edit')\n"
-            "    if [ \"$3\" = \"a-alpha-new\" ] && echo \"$*\" | grep -q -- '--agent bot'; then\n"
-            "      echo 'The bot this automation runs as is gone.' >&2\n"
-            "      exit 1\n"
-            "    fi\n"
-            "    echo \"$*\" >> '%s' ;;\n"
-            "  *) echo \"unexpected: $*\" >&2; exit 1 ;;\n"
-            "esac\n" % (json.dumps(BOTS), json.dumps(AUTOMATIONS), log)
-        )
-        orca.chmod(0o755)
-        env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ.get("PATH", ""))
+
+        def orca(args):
+            key = " ".join(args[:2])
+            if os.environ.get("FAIL_ORCA") == key:
+                return 1, "", "simulated failure on %s\n" % key
+            if key in ("bot list", "automations list"):
+                return 0, json.dumps(BOTS if key == "bot list" else AUTOMATIONS) + "\n", ""
+            if key != "automations edit":
+                return 1, "", "unexpected: %s\n" % " ".join(args)
+            if args[2:3] == ["a-alpha-new"] and "--agent bot" in " ".join(args):
+                return 1, "", "The bot this automation runs as is gone.\n"
+            with log.open("a") as fh:
+                fh.write(" ".join(args) + "\n")
+            return 0, "", ""
+
+        env = dict(os.environ, HOME=tmp, USERPROFILE=tmp)  # Windows reads USERPROFILE, so set both
 
         def run(*args, custom_env=None):
-            return subprocess.run([CLI, *args], env=custom_env or env, capture_output=True, text=True)
+            return testkit.call(yw_models_cli.main, args, custom_env or env, handlers={"orca": orca})
+
+        def smoke(*args):  # one real `yw-models` process, so the executable itself stays covered
+            return subprocess.run([CLI, *args], env=env, capture_output=True, text=True)
 
         # 1. Default show and show --json
-        r = run("show")
+        r = smoke("show")
         check("show default exits 0", r.returncode == 0, r.stderr)
         check("show default lists claude", "Active preset: claude" in r.stdout, r.stdout)
         show_hdr = next((ln for ln in r.stdout.splitlines() if ln.startswith("ROLE ")), "")
@@ -106,7 +106,7 @@ def main():
                 check("show aligns QUOTA for " + role,
                       m_role.group(0)[quota_col:].strip() == want_q, m_role.group(0))
 
-        rj = run("show", "--json")
+        rj = smoke("show", "--json")
         data = json.loads(rj.stdout) if rj.returncode == 0 else {}
         check("show --json default is claude", data.get("preset") == "claude", rj.stdout)
         check("show --json default roles carry expected quotas",
@@ -922,7 +922,7 @@ def main():
               yw_models.bot_spec(eff_ex_override, "Boss Bot"))
 
         # 8. Missing orca on PATH does not prevent saving preset
-        no_orca_env = dict(os.environ, HOME=tmp, PATH="/usr/bin:/bin")
+        no_orca_env = dict(env, PATH="/usr/bin:/bin")
         r_no = subprocess.run([sys.executable, str(ROOT / "tools" / "yw_models.py"), "use", "agy-week"],
                               env=no_orca_env, capture_output=True, text=True)
         check("use without orca saves state and exits 0",
