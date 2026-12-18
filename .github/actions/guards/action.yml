@@ -14,8 +14,8 @@ inputs:
   human-bypass-owner:
     description: >-
       Login of the one account whose `human_bypass` PR label skips the Loop 1
-      rule. Feed it from a repo or org variable, e.g.
-      ${{ vars.HUMAN_BYPASS_OWNER }}. Empty means no bypass for anyone.
+      rule. Feed it from the repo or org variable HUMAN_BYPASS_OWNER. Empty means
+      no bypass for anyone.
     required: false
     default: ""
 
