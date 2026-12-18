@@ -268,6 +268,8 @@ def test_human_bypass():
          pages=[[labeled(1, "labeled", "boss")], [labeled(2, "unlabeled", "eve")]])
     case("labeled on page 2 passes", None, 0, pages=[[labeled(1, "labeled", "boss")], [labeled(2, "unlabeled", "boss"),
                                                                                        labeled(3, "labeled", "boss")]])
+    case("events out of array order: the latest created_at decides",
+         [labeled(3, "unlabeled", "boss"), labeled(1, "labeled", "boss")], 1)
     case("bot actor fails", [labeled(1, "labeled", "github-actions[bot]")], 1, "applied by github-actions[bot]")
     case("empty actor fails", [{"id": 1, "event": "labeled", "label": {"name": "human_bypass"}, "actor": None,
                                 "created_at": "2026-12-17T10:01:00Z"}], 1, "applied by unknown")
