@@ -5,7 +5,7 @@ name: guards
 # `if:` skip, and branch protection counts a skipped job as a pass.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   pull_request_review:
     types: [submitted, edited, dismissed]
 
@@ -26,3 +26,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/guards
+        with:
+          human-bypass-owner: ${{ vars.HUMAN_BYPASS_OWNER }}

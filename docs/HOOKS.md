@@ -248,6 +248,10 @@ not overwrite each other's file lists.
 | `review-gate` | the PR's changed files (paginated `gh api`, matched on lowercased suffixes) and `tools/review_verdict.py` | a 25+ line code diff with no `COMMENTED` review whose first line is `PASS` from `yiming-reviewer[bot]` on the current PR head diff. An approval, `CHANGES_REQUESTED`, `BLOCK`, `REVIEW`, a PASS from the author or a stale head diff fails. So does an unreadable answer (`unknown`), which the local hook only warns about |
 | `module-size` | changed code files compared against the PR base commit via `tools/check_module_size.py` (with NUL-delimited rename detection and shallow-clone base fetch) | a new code file above `hard_ceiling`, a non-exempt edit pushing above or staying neutral/growing above `hard_ceiling`, a `legacy_exempt` file growing above `hard_ceiling`, conflicting doc limits, or a missing base commit |
 
+#### Owner bypass of Loop 1
+
+The PR label `human_bypass` (exact name) skips the `loop1-gate` rule on that PR. It never skips `review-gate`: Loop 2 still needs a `PASS` on the exact head commit. The label counts only when the account named by the action input `human-bypass-owner` applied it. `guards.yml` feeds that input from the repo or org variable `HUMAN_BYPASS_OWNER`, so a consumer repo sets that variable (Settings, Secrets and variables, Actions, Variables) and passes `with: human-bypass-owner: ${{ vars.HUMAN_BYPASS_OWNER }}` to the action. `loop1-plan-guard.py check-pr` reads the PR's label events, takes the newest `human_bypass` event, and ignores it when that event is `unlabeled` or when its actor is another account. The check prints which of the two happened, and who applied the label. An empty owner means no bypass for anyone, and an unreadable events answer means no bypass. The workflow also runs on `labeled` and `unlabeled`, so adding the label re-runs the check.
+
 When it runs: on each PR and review event in the `types` lists above. A push to
 the PR runs it, and so does an edit to the PR body or title, or a submitted,
 edited or dismissed review. The `edited` type is
