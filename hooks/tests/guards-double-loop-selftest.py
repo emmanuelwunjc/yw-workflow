@@ -33,7 +33,7 @@ def step(name):
 def test_workflows():
     code = "".join(l + "\n" for l in GUARDS.splitlines() if not l.lstrip().startswith("#"))
     for text in (
-        "  pull_request:\n    types: [opened, synchronize, reopened, edited]\n",
+        "  pull_request:\n    types: [opened, synchronize, reopened, edited, labeled, unlabeled]\n",
         "  pull_request_review:\n    types: [submitted, edited, dismissed]\n",
         "\npermissions:\n  contents: read\n  pull-requests: read\n  issues: read\n",
         "\nconcurrency:\n  group: guards-${{ github.event.pull_request.number }}\n  cancel-in-progress: true\n",
@@ -62,6 +62,10 @@ def test_action():
         if "check-pr" not in text:
             check("review-gate holds " + text, text in step("review-gate"))
     check("review-gate runs check-pr", '"$YW_HOOKS/require-code-review.py" check-pr "$PR"' in step("review-gate"))
+    check("loop1-gate gets the bypass owner", "HUMAN_BYPASS_OWNER: ${{ inputs.human-bypass-owner }}" in gate)
+    check("review-gate never sees the bypass owner", "HUMAN_BYPASS" not in step("review-gate"))
+    check("bypass owner input defaults to empty", re.search(r"human-bypass-owner:[\s\S]*?default: \"\"", ACTION) is not None)
+    check("guards.yml feeds the owner variable", "human-bypass-owner: ${{ vars.HUMAN_BYPASS_OWNER }}" in GUARDS)
     check("BASE_REF falls back to the event's base",
           "BASE_REF: ${{ github.base_ref || github.event.pull_request.base.ref }}" in step("module-size"))
     for label in ("loop1-gate", "review-gate"):
