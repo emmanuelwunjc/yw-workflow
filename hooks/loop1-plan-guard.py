@@ -9,6 +9,8 @@ verdict is not a PASS from the Reviewer app, as tools/loop1_verdict.py decides:
   - gh pr create with >= 25 changed code lines, which must close a passing ticket
 Docs and review branches (docs/handoff-*, chore/*-plan*, plan-*, grill-* ...) are exempt.
 `check-pr <pr> [-R owner/repo]` runs the pull request rule in CI, and fails closed.
+The PR label `human_bypass` skips this rule (never Loop 2) when HUMAN_BYPASS_OWNER names
+the account that applied it, as the PR's label events say. No owner set means no bypass.
 Switch: `[rules] loop1_plan_guard`. Escape: SKIP_LOOP1_GATE=1, never in CI mode.
 Test: python3 hooks/tests/loop1-plan-guard-selftest.py
 """
@@ -235,12 +237,42 @@ def hook():
     return 0
 
 
+BYPASS_LABEL = "human_bypass"
+
+
+def bypass(pr, repo, owner):
+    """(True, note) when the owner's human_bypass label is live on the PR, else (False, why it is ignored)."""
+    try:
+        events = [e for page in lv.api("repos/%s/issues/%s/events" % (repo, pr), paginate=True) for e in page]
+    except (lv.Refuse, TypeError, ValueError) as e:
+        return False, "cannot read label events of PR %s: %s" % (pr, e)
+    marks = [e for e in events if isinstance(e, dict) and e.get("event") in ("labeled", "unlabeled")
+             and (e.get("label") or {}).get("name") == BYPASS_LABEL]
+    if not marks:
+        return False, ""
+    last = max(marks, key=lambda e: (e.get("created_at") or "", e.get("id") or 0))
+    if last["event"] != "labeled":
+        return False, ""
+    actor = (last.get("actor") or {}).get("login") or "unknown"
+    if not owner:
+        return False, "label %s ignored: applied by %s, and no owner is configured (HUMAN_BYPASS_OWNER)" % (BYPASS_LABEL, actor)
+    if actor.casefold() != owner.casefold():
+        return False, "label %s ignored: applied by %s at %s, who is not the configured owner" % (
+            BYPASS_LABEL, actor, last.get("created_at"))
+    return True, "Loop 1 bypass used by %s through the %s label applied at %s" % (actor, BYPASS_LABEL, last.get("created_at"))
+
+
 def ci(argv):
     if len(argv) not in (1, 3) or not argv[0].isdigit() or argv[1:2] not in ([], ["-R"]):
         print("usage: loop1-plan-guard.py check-pr <pr> [-R <owner/repo>]", file=sys.stderr)
         return 2
     repo = normalize_repo(argv[2] if len(argv) == 3 else os.environ.get("GH_REPO")) or origin_repo(os.getcwd())
     why = ci_check(argv[0], repo) if repo else "cannot tell which repository to check (pass -R or set GH_REPO)"
+    if why and repo:
+        ok, note = bypass(argv[0], repo, os.environ.get("HUMAN_BYPASS_OWNER", "").strip())
+        if note:
+            print(note)
+        why = None if ok else why
     if why:
         print("Blocked: %s" % why)
     return 1 if why else 0
