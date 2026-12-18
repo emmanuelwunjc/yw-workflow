@@ -257,8 +257,9 @@ def bypass(pr, repo, owner):
     if not owner:
         return False, "label %s ignored: applied by %s, and no owner is configured (HUMAN_BYPASS_OWNER)" % (BYPASS_LABEL, actor)
     if actor.casefold() != owner.casefold():
-        return False, "label %s ignored: applied by %s, who is not the configured owner" % (BYPASS_LABEL, actor)
-    return True, "Loop 1 bypass used by %s through the %s label" % (actor, BYPASS_LABEL)
+        return False, "label %s ignored: applied by %s at %s, who is not the configured owner" % (
+            BYPASS_LABEL, actor, last.get("created_at"))
+    return True, "Loop 1 bypass used by %s through the %s label applied at %s" % (actor, BYPASS_LABEL, last.get("created_at"))
 
 
 def ci(argv):
