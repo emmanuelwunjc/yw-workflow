@@ -253,12 +253,29 @@ def test_human_bypass():
     big = pull("none", [{"filename": "a.py", "changes": 40}])
     key = "repos/%s/issues/9/events" % REPO
 
-    def case(name, events, want, must="", owner="boss"):
+    def case(name, events, want, must="", owner="boss", pages=None):
         d = dict(big, **({key: events} if events is not None else {}))
+        if pages:
+            d.setdefault(key, [])
+            d[key + "#pages"] = pages
         p = run(lambda: guard.ci(["9"]), d, **({"HUMAN_BYPASS_OWNER": owner} if owner else {}))
         expect("bypass: " + name, p.returncode, want, p.stdout + p.stderr, must)
 
     case("owner label passes", [labeled(1, "labeled", "boss")], 0, "Loop 1 bypass used by boss")
+    case("owner label output holds the time", [labeled(1, "labeled", "boss")], 0, "2026-12-17T10:01:00Z")
+    case("non-owner output holds the time", [labeled(1, "labeled", "eve")], 1, "2026-12-17T10:01:00Z")
+    case("labeled on page 1, unlabeled on page 2 fails", None, 1,
+         pages=[[labeled(1, "labeled", "boss")], [labeled(2, "unlabeled", "eve")]])
+    case("labeled on page 2 passes", None, 0, pages=[[labeled(1, "labeled", "boss")], [labeled(2, "unlabeled", "boss"),
+                                                                                       labeled(3, "labeled", "boss")]])
+    case("bot actor fails", [labeled(1, "labeled", "github-actions[bot]")], 1, "applied by github-actions[bot]")
+    case("empty actor fails", [{"id": 1, "event": "labeled", "label": {"name": "human_bypass"}, "actor": None,
+                                "created_at": "2026-12-17T10:01:00Z"}], 1, "applied by unknown")
+    case("empty actor and empty owner fails", [{"id": 1, "event": "labeled", "label": {"name": "human_bypass"},
+                                                "actor": {"login": ""}, "created_at": "2026-12-17T10:01:00Z"}], 1, owner="")
+    case("label name is case exact", [labeled(1, "labeled", "boss", label="Human_Bypass")], 1)
+    case("label name with a dash fails", [labeled(1, "labeled", "boss", label="human-bypass")], 1)
+    case("label name with a space fails", [labeled(1, "labeled", "boss", label="human bypass")], 1)
     case("owner login case is ignored", [labeled(1, "labeled", "Boss")], 0, "Loop 1 bypass used")
     case("non-owner label fails", [labeled(1, "labeled", "eve")], 1, "applied by eve")
     case("removed label fails", [labeled(1, "labeled", "boss"), labeled(2, "unlabeled", "boss")], 1)
