@@ -60,13 +60,15 @@ git log --oneline origin/main..HEAD
 ```
 
 - **Short handoff layout (`#193`):** This file keeps only `## Start here`, `## Now`, `## Next`, and `## Read next`. Durable trade-offs go to `docs/adr/`. `docs/DECISIONS.md` is frozen history.
+- **Owner bypass of Loop 1 (`#803`):** The PR label `human_bypass` skips only the `loop1-gate` guard rule when the account named by the `human-bypass-owner` action input (variable `HUMAN_BYPASS_OWNER`) applied it. `review-gate` (Loop 2) is untouched. The bypass check runs only when Loop 1 would fail. The docs are in `docs/HOOKS.md`, "Owner bypass of Loop 1". Not done: a test on a real PR with a real label. The tests use a fake GitHub API.
 - **Every PR raises the plugin version:** Check `git show origin/main:.claude-plugin/plugin.json` before raising `.claude-plugin/plugin.json`.
 - **This repo is public:** Check every commit on a branch for private-repo detail before pushing (`docs/adr/0004-public-repo-holds-no-private-detail.md`). Never push local `feat/132*` branches (`#278`).
 
 ## Next
 
 1. `after #496`: Execute Stage 3 (`#497`) to overhaul `README.md` as the standalone platform front page and align companion docs (`docs/HOOKS.md`, `agy/README.md`, `skills/*/SKILL.md`, and `.claude-plugin/marketplace.json`).
-2. `parallel`: Take any open ticket on GitHub with no linked branch, no open blocker, and no `needs-owner` or `wayfinder:grilling` label:
+2. `parallel`: Each consumer repo that pins the guards action by SHA needs its own change before the owner bypass works there: add `labeled` and `unlabeled` to its guards workflow types, pass `human-bypass-owner: ${{ vars.HUMAN_BYPASS_OWNER }}`, bump the pin, and set the variable. No ticket exists yet in `georgetown-mdi-gates4/gates-partner-tracking`. Follow-up nits for the bypass are `#805`.
+3. `parallel`: Take any open ticket on GitHub with no linked branch, no open blocker, and no `needs-owner` or `wayfinder:grilling` label:
    `gh issue list --state open --json number,title,labels`
 
 Waits on the owner:
