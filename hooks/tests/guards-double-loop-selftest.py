@@ -135,6 +135,17 @@ def test_cross_repo():
                 check("%s check-pr %s outside a repo" % (name, label), p.returncode == want,
                       "exit %s %s%s" % (p.returncode, p.stdout, p.stderr))
 
+        # The owner label skips Loop 1 only: with no reviewer PASS on the head, Loop 2 still fails.
+        owned = dict(failing, **{"repos/o/r/issues/7/events": [
+            {"id": 1, "event": "labeled", "label": {"name": "human_bypass"}, "actor": {"login": "boss"},
+             "created_at": "2026-12-17T10:00:00Z"}]})
+        for name, want in (("loop1-plan-guard.py", 0), ("require-code-review.py", 1)):
+            p = run([str(ROOT / "hooks" / name), "check-pr", "7"], owned, {"HUMAN_BYPASS_OWNER": "boss"})
+            check("%s check-pr with the owner label exits %d" % (name, want), p.returncode == want,
+                  "exit %s %s%s" % (p.returncode, p.stdout, p.stderr))
+        p = run([str(ROOT / "hooks" / "loop1-plan-guard.py"), "check-pr", "7"], owned)
+        check("no owner configured: the label bypasses nothing", p.returncode == 1, p.stdout + p.stderr)
+
         body = {"PR_BODY": "Closes #5"}
         for labels, want in ((["needs-plan-review"], 1), ([], 0)):
             p = run([str(ROOT / "hooks" / "no-close-needs-owner.py")],
