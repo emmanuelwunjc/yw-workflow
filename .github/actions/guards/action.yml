@@ -10,6 +10,15 @@ description: >-
 # close that was itself glob-expanding its input, which reopened it. A consumer
 # who wants one rule calls that guard's own entry point in a step of their own.
 
+inputs:
+  human-bypass-owner:
+    description: >-
+      Login of the one account whose `human_bypass` PR label skips the Loop 1
+      rule. Feed it from the repo or org variable HUMAN_BYPASS_OWNER. Empty means
+      no bypass for anyone.
+    required: false
+    default: ""
+
 runs:
   using: composite
   steps:
@@ -151,6 +160,7 @@ runs:
         PR: ${{ github.event.pull_request.number }}
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
+        HUMAN_BYPASS_OWNER: ${{ inputs.human-bypass-owner }}
       run: |
         "$YW_HOOKS/loop1-plan-guard.py" check-pr "$PR"
 

@@ -243,6 +243,55 @@ def test_check_pr():
     ci("no pr number", BASE, 2, argv=())
 
 
+def labeled(n, event, login, label="human_bypass"):
+    return {"id": n, "event": event, "label": {"name": label}, "actor": {"login": login},
+            "created_at": "2026-12-17T10:%02d:00Z" % n}
+
+
+def test_human_bypass():
+    """The owner-only human_bypass label skips the Loop 1 rule and nothing else."""
+    big = pull("none", [{"filename": "a.py", "changes": 40}])
+    key = "repos/%s/issues/9/events" % REPO
+
+    def case(name, events, want, must="", owner="boss", pages=None):
+        d = dict(big, **({key: events} if events is not None else {}))
+        if pages:
+            d.setdefault(key, [])
+            d[key + "#pages"] = pages
+        p = run(lambda: guard.ci(["9"]), d, **({"HUMAN_BYPASS_OWNER": owner} if owner else {}))
+        expect("bypass: " + name, p.returncode, want, p.stdout + p.stderr, must)
+
+    case("owner label passes", [labeled(1, "labeled", "boss")], 0, "Loop 1 bypass used by boss")
+    case("owner label output holds the time", [labeled(1, "labeled", "boss")], 0, "2026-12-17T10:01:00Z")
+    case("non-owner output holds the time", [labeled(1, "labeled", "eve")], 1, "2026-12-17T10:01:00Z")
+    case("labeled on page 1, unlabeled on page 2 fails", None, 1,
+         pages=[[labeled(1, "labeled", "boss")], [labeled(2, "unlabeled", "eve")]])
+    case("labeled on page 2 passes", None, 0, pages=[[labeled(1, "labeled", "boss")], [labeled(2, "unlabeled", "boss"),
+                                                                                       labeled(3, "labeled", "boss")]])
+    case("events out of array order: the latest created_at decides",
+         [labeled(3, "unlabeled", "boss"), labeled(1, "labeled", "boss")], 1)
+    case("bot actor fails", [labeled(1, "labeled", "github-actions[bot]")], 1, "applied by github-actions[bot]")
+    case("empty actor fails", [{"id": 1, "event": "labeled", "label": {"name": "human_bypass"}, "actor": None,
+                                "created_at": "2026-12-17T10:01:00Z"}], 1, "applied by unknown")
+    case("empty actor and empty owner fails", [{"id": 1, "event": "labeled", "label": {"name": "human_bypass"},
+                                                "actor": {"login": ""}, "created_at": "2026-12-17T10:01:00Z"}], 1, owner="")
+    case("label name is case exact", [labeled(1, "labeled", "boss", label="Human_Bypass")], 1)
+    case("label name with a dash fails", [labeled(1, "labeled", "boss", label="human-bypass")], 1)
+    case("label name with a space fails", [labeled(1, "labeled", "boss", label="human bypass")], 1)
+    case("owner login case is ignored", [labeled(1, "labeled", "Boss")], 0, "Loop 1 bypass used")
+    case("non-owner label fails", [labeled(1, "labeled", "eve")], 1, "applied by eve")
+    case("removed label fails", [labeled(1, "labeled", "boss"), labeled(2, "unlabeled", "boss")], 1)
+    case("re-added label passes", [labeled(1, "labeled", "boss"), labeled(2, "unlabeled", "boss"),
+                                   labeled(3, "labeled", "boss")], 0)
+    case("other actor re-labels after removal fails", [labeled(1, "labeled", "boss"),
+                                                       labeled(2, "unlabeled", "boss"),
+                                                       labeled(3, "labeled", "eve")], 1, "applied by eve")
+    case("other label name fails", [labeled(1, "labeled", "boss", label="human_bypass2")], 1)
+    case("no owner configured fails", [labeled(1, "labeled", "boss")], 1, "no owner is configured", owner="")
+    case("events unreadable fails", None, 1)
+    case("no label events fails", [], 1)
+
+
 def test_real_processes():
     """Real command lines: allow and block exit codes, stdin and stderr for all three entry points."""
     p = real(VERDICT, ["5", "-R", REPO], BASE)
@@ -261,7 +310,7 @@ def test_real_processes():
 
 
 if __name__ == "__main__":
-    for suite in (test_verdict, test_branches, test_pr_create, test_check_pr, test_real_processes):
+    for suite in (test_verdict, test_branches, test_pr_create, test_check_pr, test_human_bypass, test_real_processes):
         suite()
     print("\n".join(FAILS) if FAILS else "loop1-plan-guard-selftest: all cases passed")
     sys.exit(1 if FAILS else 0)

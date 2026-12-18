@@ -33,7 +33,7 @@ def step(name):
 def test_workflows():
     code = "".join(l + "\n" for l in GUARDS.splitlines() if not l.lstrip().startswith("#"))
     for text in (
-        "  pull_request:\n    types: [opened, synchronize, reopened, edited]\n",
+        "  pull_request:\n    types: [opened, synchronize, reopened, edited, labeled, unlabeled]\n",
         "  pull_request_review:\n    types: [submitted, edited, dismissed]\n",
         "\npermissions:\n  contents: read\n  pull-requests: read\n  issues: read\n",
         "\nconcurrency:\n  group: guards-${{ github.event.pull_request.number }}\n  cancel-in-progress: true\n",
@@ -62,6 +62,11 @@ def test_action():
         if "check-pr" not in text:
             check("review-gate holds " + text, text in step("review-gate"))
     check("review-gate runs check-pr", '"$YW_HOOKS/require-code-review.py" check-pr "$PR"' in step("review-gate"))
+    check("loop1-gate gets the bypass owner", "HUMAN_BYPASS_OWNER: ${{ inputs.human-bypass-owner }}" in gate)
+    check("review-gate never sees the bypass owner", "HUMAN_BYPASS" not in step("review-gate"))
+    check("bypass owner input defaults to empty", re.search(r"human-bypass-owner:[\s\S]*?default: \"\"", ACTION) is not None)
+    check("action.yml has no vars context (a description is evaluated)", "vars." not in ACTION)
+    check("guards.yml feeds the owner variable", "human-bypass-owner: ${{ vars.HUMAN_BYPASS_OWNER }}" in GUARDS)
     check("BASE_REF falls back to the event's base",
           "BASE_REF: ${{ github.base_ref || github.event.pull_request.base.ref }}" in step("module-size"))
     for label in ("loop1-gate", "review-gate"):
@@ -130,6 +135,17 @@ def test_cross_repo():
                 p = run(argv, data)
                 check("%s check-pr %s outside a repo" % (name, label), p.returncode == want,
                       "exit %s %s%s" % (p.returncode, p.stdout, p.stderr))
+
+        # The owner label skips Loop 1 only: with no reviewer PASS on the head, Loop 2 still fails.
+        owned = dict(failing, **{"repos/o/r/issues/7/events": [
+            {"id": 1, "event": "labeled", "label": {"name": "human_bypass"}, "actor": {"login": "boss"},
+             "created_at": "2026-12-17T10:00:00Z"}]})
+        for name, want in (("loop1-plan-guard.py", 0), ("require-code-review.py", 1)):
+            p = run([str(ROOT / "hooks" / name), "check-pr", "7"], owned, {"HUMAN_BYPASS_OWNER": "boss"})
+            check("%s check-pr with the owner label exits %d" % (name, want), p.returncode == want,
+                  "exit %s %s%s" % (p.returncode, p.stdout, p.stderr))
+        p = run([str(ROOT / "hooks" / "loop1-plan-guard.py"), "check-pr", "7"], owned)
+        check("no owner configured: the label bypasses nothing", p.returncode == 1, p.stdout + p.stderr)
 
         body = {"PR_BODY": "Closes #5"}
         for labels, want in ((["needs-plan-review"], 1), ([], 0)):
