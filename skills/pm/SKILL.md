@@ -121,9 +121,8 @@ builder workers:
    planning review runs.
 2. Dispatch the full multi-ticket root-cause plan to an independent reviewer
    (`bot:Yiming's Reviewer` or `fresh-eye`) and loop until `PASS` before
-   launching Loop 2 builders (stop at 4 rounds, change direction if blocking
-   count fails to fall over 3 rounds, escalate via `/yw-workflow:need-me` if
-   blocked). Map the 5-point checklist (`ship-loop` `## 0.`) into the 5 fatal
+   launching Loop 2 builders (tiered cap: `2` for `loop1:routine`, `4` by
+   default for `complex`; see round-cap check below). Map the 5-point checklist (`ship-loop` `## 0.`) into the 5 fatal
    defect classes below (root-cause soundness and architecture compliance under
    `(b)`; modularity and non-conflicting parallel file boundaries under `(c)`;
    traceability and verification under `(e)`). Loop 1 may `BLOCK` **only** on
@@ -156,6 +155,20 @@ builder workers:
    launchers `orca/loop/start.sh` and `skills/space-cleanup/start_worker.py`. A
    ticket start without a Reviewer `PASS` exits non-zero, so check the ticket
    before dispatch. `SKIP_LOOP1_GATE=1` is the owner's escape only.
+   Before dispatching each Loop 1 review round, run
+   `python3 ${CLAUDE_PLUGIN_ROOT}/tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>`
+   (or `python3 tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>`
+   inside this repo). Exit `0` permits dispatch; exit `2` forbids dispatch
+   (including GitHub API errors, which fail closed). Caps are `2` rounds for
+   `loop1:routine` and `4` rounds by default for `complex` (`complex` is the
+   default; apply `loop1:routine` only to routine UI, copy, and small fixes with
+   no hook, guard, data, or spend effect, and omit it when in doubt). Change
+   direction if the blocking count fails to fall across 3 consecutive rounds,
+   and post `LOOP1_PIVOT` as the whole first line of an issue comment after a
+   change of direction (resets only the 3-round streak, never the cap). At the
+   cap, split the plan or ask the owner through `/yw-workflow:need-me`, and post
+   `LOOP1_OWNER_RESOLVED` as the whole first line of an issue comment ONLY to
+   record an owner answer (permitting one verification round).
 3. Obtain owner sign-off whenever scope, budget, or policy trade-offs exist.
 4. Remove `needs-plan-review` and dispatch in **waves**: look up the project
    `worker_cap` and `pr_cap` from `projects.json` (via
