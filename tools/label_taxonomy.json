@@ -55,6 +55,10 @@
     "blocked": {
       "color": "5319E7",
       "description": "Blocked on external dependency or prerequisite: skipped by automatic patrol"
+    },
+    "loop1:routine": {
+      "color": "C5DEF5",
+      "description": "Routine ticket capped at 2 Loop 1 plan review rounds"
     }
   },
   "retired": [
