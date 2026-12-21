@@ -8,6 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import yw_models_pairing
 import yw_models_pool
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -312,11 +313,19 @@ def scoped_role_specs(effective, role, scope_ctx):
     return None
 
 def allowed_role_specs_for_scope(effective, role, scope_ctx=None):
-    """Precedence: failover > first matching scoped_overrides rule for role > global specs."""
+    """Precedence: failover > first matching scoped_overrides rule for role > paired scoped worker > global specs."""
     if not _is_failover(effective, role):
         scoped = scoped_role_specs(effective, role, scope_ctx)
         if scoped is not None:
             return scoped
+        if (role == "reviewer" and "reviewer" not in (effective.get("overrides") or ())
+                and "reviewer" not in (effective.get("role_pools") or {})
+                and not _is_failover(effective, "worker")):
+            w_scoped = scoped_role_specs(effective, "worker", scope_ctx)
+            if w_scoped is not None:
+                paired = yw_models_pairing.paired_worker_specs(w_scoped, effective)
+                if paired:
+                    return paired
     return yw_models_pool.allowed_role_specs(effective, role)
 
 def _pick_spec(specs, seed):
@@ -333,8 +342,18 @@ def pick_scoped_flags_spec(effective, role, project=None, repo=None, cwd=None, s
     if not effective.get("scoped_overrides") or role not in SUPPORTED_ROLES or _is_failover(effective, role):
         return None
     resolved_repo = resolve_target_repo({"--repo": repo}, cwd) if repo is not None else _project_repo_for_key(project)
-    specs = scoped_role_specs(effective, role, {"repo": resolved_repo, "cwd": cwd, "worktree": None, "project": project or None})
+    scope_ctx = {"repo": resolved_repo, "cwd": cwd, "worktree": None, "project": project or None}
+    specs = scoped_role_specs(effective, role, scope_ctx)
     if not specs:
+        if (role == "reviewer" and "reviewer" not in (effective.get("overrides") or ())
+                and "reviewer" not in (effective.get("role_pools") or {})
+                and not _is_failover(effective, "worker")
+                and effective.get("reviewer_pairing")):
+            w_specs = scoped_role_specs(effective, "worker", scope_ctx)
+            if w_specs:
+                chosen = yw_models_pairing.pick_paired_reviewer(w_specs, effective, seed=seed, agent=agent, pick_fn=_pick_spec)
+                return {"spec": chosen, "source": "scoped_override", "label": "", "slot": None, "count": None,
+                        "escalated": False, "failover_won": False}
         return None
     if agent:
         specs = [s for s in specs if s["agent"] == agent]

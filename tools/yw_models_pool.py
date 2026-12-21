@@ -266,10 +266,20 @@ def failover_spec(catalog, effective, role, validate_role_fn, quota=None):
 
 def apply_failover(catalog, state, role, resolve_fn, validate_role_fn, quota=None):
     """Set overrides[role] to the failover spec. Returns it, or None when nothing applies."""
-    spec = failover_spec(catalog, resolve_fn(catalog, state), role, validate_role_fn, quota=quota)
+    effective_before = resolve_fn(catalog, state)
+    spec = failover_spec(catalog, effective_before, role, validate_role_fn, quota=quota)
     if spec is not None:
         state["overrides"] = dict(state.get("overrides") or {}, **{role: spec})
         clear_pool_override(state, role)
+        if role == "worker" and "reviewer" not in state["overrides"]:
+            import yw_models_pairing
+            exhausted_quota = quota or role_quota(effective_before["roles"]["worker"], catalog)
+            paired_rev = yw_models_pairing.pair_reviewer(spec, catalog)
+            if paired_rev is not None and role_quota(paired_rev, catalog) == exhausted_quota:
+                rev_spec = failover_spec(catalog, resolve_fn(catalog, state), "reviewer", validate_role_fn, quota=exhausted_quota)
+                if rev_spec is not None:
+                    state["overrides"] = dict(state["overrides"], reviewer=rev_spec)
+                    clear_pool_override(state, "reviewer")
     return spec
 
 

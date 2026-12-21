@@ -27,10 +27,17 @@ Each preset maps nine roles (`cli`, `orchestrator`, `bot`, `plan`, `grill`,
 and `surface`, and `yw-models show` prints a `QUOTA` column (`agy` or
 `anthropic`) from `agent_quotas` in `tools/models.json`.
 
-`pinned_roles` in that file overrides every preset for two roles: `worker` is
-`claude/sonnet/medium/terminal` and `reviewer` is
-`antigravity/gemini-4-hydrogen/medium/terminal`. The `worker` and `reviewer`
-entries of a preset are the specs that a failover moves to. The presets:
+`pinned_roles` in that file overrides every preset for `worker`
+(`claude/sonnet/medium/terminal`). `reviewer` auto-pairs to the opposite model
+family from `worker` via `reviewer_pairing`: Claude-family workers (including
+third-party Claude on Antigravity) pair to
+`antigravity/gemini-4-hydrogen/medium/terminal`, and non-Claude workers pair to
+`claude/sonnet/medium/terminal`. An explicit `reviewer` override, a scoped
+`reviewer` override, or `role_pools.reviewer` wins over automatic pairing. When
+a `worker` failover would auto-pair `reviewer` onto the exhausted quota,
+`apply_failover` also writes a non-exhausted `reviewer` override that stays
+until `yw-models reset reviewer` (or `yw-models reset`). The `worker` and
+`reviewer` entries of a preset are the specs that a failover moves to. The presets:
 
 - `claude`: real Claude Code using the Anthropic subscription. Bots run on Opus
   chat, `cli`, `orchestrator`, `plan` and `grill` run on Opus terminal,
