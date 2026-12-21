@@ -27,7 +27,8 @@ if "--project" in rest:
     sys.exit(2)
 p = projects.project(name)
 values = {"PROJECT": name, "R": p.get("repo", ""), "CHECK": p.get("review_check", False),
-          "PR_CAP": p.get("pr_cap", ""), "CLONE_DIR": p.get("git_dir", ""), "BASE": p.get("base", "")}
+          "PR_CAP": p.get("pr_cap", ""), "CLONE_DIR": p.get("git_dir", ""), "BASE": p.get("base", ""),
+          "POST_MERGE_AGY_SYNC": p.get("post_merge_agy_sync", False)}
 out = [k + "=" + shlex.quote(projects.show(v)) for k, v in values.items()]
 print("; ".join(out + [" ".join(["set", "--"] + [shlex.quote(a) for a in rest])]))' "$LOOP" "$@") || exit 2
 eval "$CFG"
@@ -44,7 +45,7 @@ if [ "$1" = --bg ]; then
   python3 -I -c 'import os, sys
 if os.fork(): os._exit(0)
 os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' ${CAF[@]+"${CAF[@]}"} bash -c 'bash "$0" --project "$3" "$1" "$2"; rc=$?
-    if [ $rc = 0 ]; then echo "FINAL: merged #$1"; else echo "FINAL: not merged #$1 (exit $rc), see the line above"; fi' \
+    if [ $rc = 0 ]; then echo "FINAL: merged #$1"; elif [ $rc = 10 ]; then echo "FINAL: merged #$1, AGY_SYNC_FAILED (exit 10)"; else echo "FINAL: not merged #$1 (exit $rc), see the line above"; fi' \
     "$0" "$1" "$2" "$PROJECT" > "$LOG" 2>&1 < /dev/null
   echo "merge of #$1 runs in the background. Log: $LOG. Done when its last line starts with FINAL:"
   exit 0
@@ -54,6 +55,7 @@ PR=$1; ITEM=$2
 [ -n "$PR" ] && [ -n "$ITEM" ] || { echo "usage: merge.sh [--project <name>] <pr> <item-number>"; exit 2; }
 [ -n "$R" ] || { echo "projects: no key 'repo' in project $PROJECT" >&2; exit 2; }
 case "$CHECK" in true|false) ;; *) echo "review_check must be true or false, not '$CHECK': not merged"; exit 2 ;; esac
+case "$POST_MERGE_AGY_SYNC" in true|false) ;; *) echo "post_merge_agy_sync must be true or false, not '$POST_MERGE_AGY_SYNC': not merged"; exit 2 ;; esac
 POLL=${MERGE_POLL_SECS:-10}
 
 head_sha() { gh pr view "$PR" -R $R --json headRefOid --jq .headRefOid; }
@@ -121,6 +123,7 @@ while :; do
 done
 sync_clone() {
   local dir=$CLONE_DIR base=${BASE:-main} gd gcd gd_abs gcd_abs branch status err
+  CLONE_SYNCED=0
   [ -n "$dir" ] || return 0
   if [ ! -d "$dir" ] || [ "$(git -C "$dir" rev-parse --is-inside-work-tree 2>/dev/null || true)" != true ]; then
     echo "clone sync skipped: $dir is not a git checkout"
@@ -157,7 +160,37 @@ sync_clone() {
     echo "clone sync skipped: $dir could not fast-forward to origin/$base: $(echo "$err" | tail -1)"
     return 0
   fi
+  CLONE_SYNCED=1
   echo "clone synced: $dir ($base at $(git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo unknown))"
+}
+run_agy_sync_step() {
+  local scope=$1 step=$2 rc=0
+  (cd "$CLONE_DIR" && python3 "$CLONE_DIR/agy/sync.py" "--$step" --scope "$scope") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "AGY_SYNC_FAILED: $scope $step failed (exit $rc); fix and rerun agy/sync.py --apply --scope $scope"
+    exit 10
+  fi
+}
+post_merge_agy_sync() {
+  local merge_sha=""
+  [ "$POST_MERGE_AGY_SYNC" = true ] || return 0
+  if [ -z "$CLONE_DIR" ] || [ "${CLONE_SYNCED:-0}" != 1 ]; then
+    echo "AGY_SYNC_FAILED: clone not at merged commit"
+    exit 10
+  fi
+  merge_sha=$(gh pr view "$PR" -R $R --json mergeCommit --jq '.mergeCommit.oid // ""' 2>/dev/null || true)
+  if [ -z "$merge_sha" ]; then
+    echo "AGY_SYNC_FAILED: could not read merge commit for #$PR"
+    exit 10
+  fi
+  if ! git -C "$CLONE_DIR" merge-base --is-ancestor "$merge_sha" HEAD 2>/dev/null; then
+    echo "AGY_SYNC_FAILED: clone not at merged commit"
+    exit 10
+  fi
+  run_agy_sync_step global apply
+  run_agy_sync_step global check
+  run_agy_sync_step bots apply
+  run_agy_sync_step bots check
 }
 if [ "$CHECK" = true ]; then
   TEXT="PR $PR merged (squash) after a Reviewer bot PASS of commit $REVIEWED and a passing CI."
@@ -167,4 +200,5 @@ fi
 orca bot item comment "$ITEM" --text "$TEXT" >/dev/null ||
   echo "WARNING: merged, but the item comment failed (item $ITEM). Copy this line to the item by hand: $TEXT"
 sync_clone
+post_merge_agy_sync
 echo "merged #$PR"
