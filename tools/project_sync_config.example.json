@@ -1,0 +1,18 @@
+{
+  "org": "example-org",
+  "project_number": 1,
+  "repo": "example-org/example-repo",
+  "status_field": "Status",
+  "status_names": {
+    "done": "Done",
+    "in_review": "In Review",
+    "blocked": "Blocked",
+    "in_progress": "In Progress",
+    "todo": "Todo"
+  },
+  "blocking_labels": [
+    "blocked",
+    "needs-owner",
+    "on-hold"
+  ]
+}
