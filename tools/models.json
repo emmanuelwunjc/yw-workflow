@@ -42,10 +42,18 @@
       "model": "sonnet",
       "effort": "medium",
       "surface": "terminal"
-    },
-    "reviewer": {
+    }
+  },
+  "reviewer_pairing": {
+    "claude_family": {
       "agent": "antigravity",
       "model": "gemini-4-hydrogen",
+      "effort": "medium",
+      "surface": "terminal"
+    },
+    "non_claude_family": {
+      "agent": "claude",
+      "model": "sonnet",
       "effort": "medium",
       "surface": "terminal"
     }

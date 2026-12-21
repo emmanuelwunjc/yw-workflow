@@ -468,7 +468,7 @@ def in_process(entry, argv, env, cwd, text=""):
 def copy_hook(dest):
     """A second copy of the hook, so a case can give it its own tools/models.json."""
     for part in ("hooks/model-rule.py", "hooks/handrail_config.py", "tools/yw_models.py",
-                 "tools/yw_models_pool.py", "tools/yw_models_escalate.py"):
+                 "tools/yw_models_pool.py", "tools/yw_models_pairing.py", "tools/yw_models_escalate.py"):
         (dest / part).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / part, dest / part)
 

@@ -103,8 +103,10 @@ def main():
         eff = yw_models.resolve(catalog, st)
         check("failover_spec returns agy spec for pinned worker with quota='anthropic'",
               yw_models.failover_spec(catalog, eff, "worker", quota="anthropic") == want)
+        want_rev = catalog["presets"][target]["roles"]["reviewer"]
         got = yw_models.apply_failover(catalog, st, "worker", quota="anthropic")
-        check("apply_failover sets worker override", got == want and st["overrides"] == {"worker": want})
+        check("apply_failover sets worker and non-exhausted reviewer overrides",
+              got == want and st["overrides"] == {"worker": want, "reviewer": want_rev})
         check("apply_failover second call returns None", yw_models.apply_failover(catalog, st, "worker", quota="anthropic") is None)
 
         # hybrid preset + stale user-state role_pools: pinned worker ignores role_pools, clears on failover --quota anthropic
@@ -185,13 +187,14 @@ def main():
             for role in catalog["roles"]
             if yw_models.resolve(catalog, {"preset": "hybrid"})["roles"][role]["agent"] == "claude"
         }
+        want_hyb_overrides = dict(want_hyb_fo, reviewer=catalog["presets"][target]["roles"]["reviewer"])
         auto_spec = want_all["automation"]
         edits = [ln for ln in (orca_log.read_text().splitlines() if orca_log.exists() else [])
                  if ln.startswith("automations edit ")]
         check("failover all exits 0 and sets overrides for claude roles while keeping preset hybrid",
               r_all.returncode == 0
               and st_all.get("preset") == "hybrid"
-              and st_all.get("overrides") == want_hyb_fo,
+              and st_all.get("overrides") == want_hyb_overrides,
               str(st_all) + "\n" + r_all.stdout + r_all.stderr)
         check("failover all syncs CLI settings to agy-week cli display model",
               json.loads(agy_cfg.read_text()).get("model") == "Gemini 4 Neon (High)",
@@ -251,7 +254,7 @@ def main():
         check("apply_failover_all returns claude roles and preserves preset",
               set(changed) == set(want_hyb_fo)
               and st_direct["preset"] == "hybrid"
-              and st_direct["overrides"] == want_hyb_fo,
+              and st_direct["overrides"] == want_hyb_overrides,
               str(changed))
         check("apply_failover_all second call returns empty dict",
               yw_models.apply_failover_all(catalog, st_direct) == {})

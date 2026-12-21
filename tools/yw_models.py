@@ -16,6 +16,7 @@ _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 import yw_models_escalate
+import yw_models_pairing
 import yw_models_pool
 from yw_models_pool import allowed_role_specs, clear_pool_override, pick_role_spec, pinned_automation_spec, role_specs
 try:
@@ -145,6 +146,7 @@ def resolve(catalog=None, state=None, today=None):
     pinned_automations = yw_models_pool.resolve_pinned_automations(catalog.get("pinned_automations"), validate_role, allowed_efforts)
     escalations = yw_models_escalate.resolve_escalations(catalog.get("escalations"), validate_effort, allowed_efforts, SURFACES)
     role_pools = yw_models_pool.resolve_role_pools(preset, state, roles, validate_role, allowed_efforts, expired=expired, pinned_roles=pinned_roles)
+    reviewer_pairing = yw_models_pairing.apply_base_pairing(catalog, roles, overrides, role_pools, validate_role, allowed_efforts)
     trials = yw_models_pool.resolve_trials(catalog.get("trials"), roles, validate_role, allowed_efforts)
     trial = yw_models_pool.validate_trial(state.get("trial"), roles, validate_role, allowed_efforts)
     if yw_models_scopes is not None:
@@ -163,7 +165,7 @@ def resolve(catalog=None, state=None, today=None):
         "failover_presets": dict(catalog.get("failover_presets") or {}),
         "agy_subagent_models": catalog.get("agy_subagent_models") or {}, "overrides": sorted(overrides),
         "scoped_overrides": scoped_overrides, "subagent_types": subagent_types, "bots": bots,
-        "pinned_roles": pinned_roles, "pinned_automations": pinned_automations, "escalations": escalations,
+        "pinned_roles": pinned_roles, "pinned_automations": pinned_automations, "escalations": escalations, "reviewer_pairing": reviewer_pairing,
         "presets": {k: v.get("description", "") for k, v in presets.items()},
     }
 
@@ -282,7 +284,7 @@ def _pick_normal_spec(role, project, seed, agent, home, today):
     effective = load_effective(home=home, today=today)
     if role not in effective["roles"]:
         raise ValueError("unknown role: %s (expected one of: %s)" % (role, ", ".join(effective["role_order"])))
-    if project and not agent and role not in (effective.get("pinned_roles") or {}) and yw_models_pool.trial_active(effective.get("trial"), project=project, role=role):
+    if project and not agent and role != "reviewer" and role not in (effective.get("pinned_roles") or {}) and yw_models_pool.trial_active(effective.get("trial"), project=project, role=role):
         with state_lock(home):
             state = load_state(home)
             effective = resolve(catalog, state, today=today)
@@ -307,7 +309,6 @@ def _pick_normal_spec(role, project, seed, agent, home, today):
     source = "override" if role in effective["overrides"] else "preset"
     return {"spec": spec, "source": source, "label": "", "slot": None, "count": None}
 
-
 def role_flags(role_cfg):
     out = ["--agent", role_cfg["agent"], "--model", role_cfg["model"]]
     if role_cfg["effort"]:
@@ -318,7 +319,6 @@ def role_flags(role_cfg):
 
 def format_flags(role_cfg):
     return " ".join(role_flags(role_cfg))
-
 
 def format_short(spec):
     parts = [spec["agent"], spec["model"]]

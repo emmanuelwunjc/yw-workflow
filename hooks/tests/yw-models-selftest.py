@@ -782,7 +782,7 @@ def main():
         got = [p["spec"]["model"] + " " + p["spec"]["effort"] for p in (pick(1), pick(2), yw_models.pick_flags_spec("worker", home=tmp, rounds=3, non_falling=True))]
         check("ladder at 1, 2 and non-falling rounds", got == ["sonnet medium", "sonnet high", "opus high"], got)
         rv = pick(4, role="reviewer")
-        check("a reviewer is never escalated", rv["spec"] == raw_cat["pinned_roles"]["reviewer"] and not rv["escalated"], rv)
+        check("a reviewer is never escalated", rv["spec"] == raw_cat["reviewer_pairing"]["claude_family"] and not rv["escalated"], rv)
         run("failover", "worker", "--quota", "anthropic", "--no-automations")
         pf = pick(4)
         check("failover --quota anthropic stays on antigravity at 4 rounds",
