@@ -107,10 +107,25 @@ def run_negative_cases():
     return errs
 
 
+def check_loop1_round_wiring(name, text):
+    sec = extract_loop1_section(name, text)
+    if sec is None:
+        return [f"{name}: missing Loop 1 section ({TARGETS[name][1]})"]
+    required = ("check-dispatch", "loop1:routine", "LOOP1_PIVOT", "LOOP1_OWNER_RESOLVED")
+    return [
+        f"{name}: missing {token!r} in Loop 1 section"
+        for token in required
+        if token not in sec
+    ]
+
+
 def main():
     errs = run_negative_cases()
     for name, (path, _) in TARGETS.items():
-        errs.extend(check_skill_gate(name, path.read_text(encoding="utf-8")))
+        text = path.read_text(encoding="utf-8")
+        errs.extend(check_skill_gate(name, text))
+        if name in ("ship-loop", "pm"):
+            errs.extend(check_loop1_round_wiring(name, text))
     spec = importlib.util.spec_from_file_location("ticket_parts", ROOT / "tools" / "ticket_parts.py")
     tp = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tp)
