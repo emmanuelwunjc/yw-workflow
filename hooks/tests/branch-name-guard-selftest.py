@@ -364,6 +364,27 @@ with tempfile.TemporaryDirectory() as tmp_str:
         if res.returncode != want or text not in res.stderr:
             failures.append(f"FAIL real process {cmd!r}: exit {res.returncode}, stderr {res.stderr!r}")
 
+    # 10. Shell redirects: attached fd redirects do not become branch names, and trailing args stay in segment.
+    for cmd in (
+        "git push origin fix/730-read-shell-redirects 2>&1",
+        "git push origin fix/730-read-shell-redirects 1>&2",
+        "git push origin fix/730-read-shell-redirects 2>/dev/null",
+        "git push origin fix/730-read-shell-redirects >/dev/null 2>&1",
+    ):
+        check(f"redirect allowed: {cmd}", cmd, False, repo, home)
+    for cmd, bad in (
+        ("git push origin 2>&1 eel", "'eel'"),
+        ("git push origin 2>/dev/null eel", "'eel'"),
+        ("git push origin >/dev/null eel", "'eel'"),
+        ("git push origin >|/tmp/x eel", "'eel'"),
+        ("git checkout -b 2>/dev/null eel", "'eel'"),
+        ('git commit -m "a >" && git checkout -b eel', "'eel'"),
+        ("cat <(git checkout -b eel)", "'eel'"),
+        ("git push origin 2", "'2'"),
+        ("git push origin 2 >/dev/null", "'2'"),
+    ):
+        check(f"redirect blocked: {cmd}", cmd, True, repo, home, want_text=bad)
+
 print(
     f"branch-name-guard: all {cases} checks pass"
     if not failures
