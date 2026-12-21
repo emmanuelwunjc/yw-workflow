@@ -133,11 +133,11 @@ out_rerun=$(python3 -I "$HERE/failover.py" --worktree "$W" --item 10 2>&1); rc_r
 check "rerun after failed launch succeeds and preserves original task" \
   "$rc_rerun:$(grep -c 'Original spec for ticket #10' "$T/home/failover/w1.txt")" "0:1"
 
-# 7. --scope role --quota anthropic flips only the target role
+# 7. --scope role --quota anthropic flips worker and writes non-exhausted reviewer override
 setup_failover_env
 out_scope=$(python3 -I "$HERE/failover.py" --worktree "$W" --item 10 --scope role --quota anthropic 2>&1); rc_scope=$?
-check "--scope role --quota anthropic flips worker only and leaves reviewer unset" \
-  "$rc_scope:$(jq -r '.overrides | [has("worker"), has("reviewer")] | join(",")' "$T/models-at-launch.json")" "0:true,false"
+check "--scope role --quota anthropic flips worker and sets antigravity reviewer override" \
+  "$rc_scope:$(jq -r '.overrides | [.worker.agent, .reviewer.agent] | join(",")' "$T/models-at-launch.json")" "0:antigravity,antigravity"
 
 # 8. Reviewer workspace (--role auto) uses reviewer flags, omits worker-rules.txt, prepends reviewer header
 setup_failover_env
@@ -160,7 +160,7 @@ rev_spec=$(cat "$T/home/failover/review-10.txt")
 check "reviewer failover exits 0, uses reviewer header, omits worker-rules.txt" \
   "$rc_rev:$(grep -c 'RESUME REVIEWER' <<<"$rev_spec"):$(grep -c 'GitHub PR reviews' <<<"$rev_spec"):$(grep -c 'Standing rules for every loop worker' <<<"$rev_spec")" "0:1:1:0"
 
-# 9. Antigravity pinned reviewer under hybrid fails over to Claude on agy quota, logs role/from/to/reason, and prints FAILOVER_REPORT
+# 9. Antigravity reviewer under hybrid fails over to Claude on agy quota, logs role/from/to/reason, and prints FAILOVER_REPORT
 setup_failover_env
 echo '{"preset": "hybrid"}' > "$HOME/.yw-models.json"
 cat > "$T/ps.json" <<JSON

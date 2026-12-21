@@ -175,7 +175,7 @@ Wire these hooks in one place only. Wiring a hook here and in `~/.claude/setting
 
 ## Model Presets & Role Agents
 
-[`tools/models.json`](tools/models.json) maps nine roles (`cli`, `orchestrator`, `bot`, `plan`, `grill`, `worker`, `reviewer`, `subagent`, `automation`) to `agent`, `model`, `effort`, and `surface` (with a `QUOTA` column in `yw-models show`) under named presets (`claude`, `agy-claude`, `agy-week`, `agy-3tier`). Every preset sets `worker` to `medium` effort. `pinned_roles` overrides all presets: `worker` is `claude/sonnet/medium/terminal` and `reviewer` is `antigravity/gemini-4-hydrogen/medium/terminal`. User state lives in `~/.yw-models.json`. [`orca/loop/cap_presets.json`](orca/loop/cap_presets.json) defines loop cap presets (`quiet`, `normal`, `sprint`) and safe ceilings tuned via `tools/yw-caps`.
+[`tools/models.json`](tools/models.json) maps nine roles (`cli`, `orchestrator`, `bot`, `plan`, `grill`, `worker`, `reviewer`, `subagent`, `automation`) to `agent`, `model`, `effort`, and `surface` (with a `QUOTA` column in `yw-models show`) under named presets (`claude`, `agy-claude`, `agy-week`, `agy-3tier`). Every preset sets `worker` to `medium` effort. `pinned_roles` overrides all presets for `worker` (`claude/sonnet/medium/terminal`), while `reviewer` auto-pairs to the opposite model family from `worker` via `reviewer_pairing` unless an explicit override, `role_pools.reviewer`, or a `worker` failover override is active (which stays until `yw-models reset reviewer`). User state lives in `~/.yw-models.json`. [`orca/loop/cap_presets.json`](orca/loop/cap_presets.json) defines loop cap presets (`quiet`, `normal`, `sprint`) and safe ceilings tuned via `tools/yw-caps`.
 
 ```bash
 ./tools/yw-models show
