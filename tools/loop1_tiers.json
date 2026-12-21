@@ -1,0 +1,10 @@
+{
+  "default_tier": "complex",
+  "caps": {
+    "routine": 2,
+    "complex": 4
+  },
+  "routine_label": "loop1:routine",
+  "pivot_marker": "LOOP1_PIVOT",
+  "owner_resolved_marker": "LOOP1_OWNER_RESOLVED"
+}
