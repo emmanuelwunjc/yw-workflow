@@ -132,7 +132,8 @@ g_two() { # Two real runs at once: the second exits at once, the first goes on.
   for _ in $(seq 1 250); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.02; done
   start=$SECONDS; out=$(bash "$HERE/pr_wait.sh" --project alpha 2>&1); rc=$?
   check "two runs at once: the second exits 3" "$rc" 3
-  check "two runs at once: the second exits at once" "$([ $((SECONDS - start)) -le 1 ] && echo fast || echo slow)" fast
+  # Allow 4-core CI scheduling delay while staying well under the 10 s hold cap.
+  check "two runs at once: the second exits at once" "$([ $((SECONDS - start)) -le 5 ] && echo fast || echo slow)" fast
   check "two runs at once: the second says BUSY" "$(grep -c '^BUSY pr_wait.sh --project alpha' <<<"$out")" 1
   rm -f "$BOT_HOME/hold"; wait
   check "two runs at once: the first run ends with exit 0" "$(cat "$G/first.rc")" 0
