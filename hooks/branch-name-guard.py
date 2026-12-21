@@ -147,10 +147,8 @@ def _scan_substitutions(text):
             out.append("$_")
             i = end + 1
             continue
-        if quote:
-            quote = None if ch == quote else quote
-        elif ch in "'\"":
-            quote = ch
+        if quote or ch in "'\"":
+            quote = None if ch == quote else (quote or ch)
         elif ch == "#" and (not i or text[i - 1] in " \t\n;&|()"):
             end = text.find("\n", i)
             i = len(text) if end < 0 else end
@@ -158,6 +156,46 @@ def _scan_substitutions(text):
         out.append(ch)
         i += 1
     return "".join(out), bodies
+
+
+def _strip_redirects(text):
+    out, quote, i, n = [], None, 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            out.append(text[i:i + 2])
+            i += 2
+        elif quote or ch in "'\"":
+            quote = None if ch == quote else (quote or ch)
+            out.append(ch)
+            i += 1
+        else:
+            j = i
+            if ch.isdigit() and (not i or text[i - 1] in " \t\n;&|()"):
+                while j < n and text[j].isdigit():
+                    j += 1
+            op = next((o for o in ("&>>", "&>", ">>", ">|", ">&", "<&", ">", "<")
+                       if text.startswith(o, j) and not text.startswith(("<<", "<(", ">("), j)), None)
+            if op and (j > i or ch in "&<>"):
+                i, tq = j + len(op), None
+                while i < n and text[i] in " \t":
+                    i += 1
+                while i < n:
+                    c = text[i]
+                    if c == "\\" and tq != "'":
+                        i += 2
+                    elif tq or c in "'\"":
+                        tq = None if c == tq else (tq or c)
+                        i += 1
+                    elif c in " \t\n;&|()<>":
+                        break
+                    else:
+                        i += 1
+                out.append(" ")
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
 
 
 def _reads_shell(head):
@@ -257,41 +295,21 @@ def _short_bundle_value(args, i, targets):
     return None, i
 
 
-def _check_checkout(args, spec):
+def _scan_create_flag(args, long_flags, short_flags, skip_flags):
     i = 0
     while i < len(args):
         a = args[i]
         if a == "--":
             break
-        if a == "--orphan" and i + 1 < len(args):
-            return args[i + 1]
-        if a.startswith("--orphan="):
-            return a.split("=", 1)[1]
-        if a in ("--conflict", "--pathspec-from-file"):
-            i += 2
-            continue
-        val, nxt = _short_bundle_value(args, i, ("b", "B"))
-        if val is not None:
-            return val
-        i += 1
-    return None
-
-
-def _check_switch(args, spec):
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            break
-        for flag in ("--create", "--force-create", "--orphan"):
+        for flag in long_flags:
             if a == flag and i + 1 < len(args):
                 return args[i + 1]
             if a.startswith(flag + "="):
                 return a.split("=", 1)[1]
-        if a == "--conflict":
+        if a in skip_flags:
             i += 2
             continue
-        val, nxt = _short_bundle_value(args, i, ("c", "C"))
+        val, _ = _short_bundle_value(args, i, short_flags)
         if val is not None:
             return val
         i += 1
@@ -327,26 +345,6 @@ def _check_branch(args):
     if not pos:
         return None
     return pos[-1] if is_move else pos[0]
-
-
-def _check_worktree_add(args):
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            break
-        if a == "--orphan" and i + 1 < len(args):
-            return args[i + 1]
-        if a.startswith("--orphan="):
-            return a.split("=", 1)[1]
-        if a == "--reason":
-            i += 2
-            continue
-        val, nxt = _short_bundle_value(args, i, ("b", "B"))
-        if val is not None:
-            return val
-        i += 1
-    return None
 
 
 def _git_out(cwd, *args, timeout=3):
@@ -488,13 +486,13 @@ def _check_git(args, cwd, env_vars, spec):
     sub, rest = args[i], args[i + 1:]
     target = None
     if sub == "checkout":
-        target = _check_checkout(rest, spec)
+        target = _scan_create_flag(rest, ("--orphan",), ("b", "B"), ("--conflict", "--pathspec-from-file"))
     elif sub == "switch":
-        target = _check_switch(rest, spec)
+        target = _scan_create_flag(rest, ("--create", "--force-create", "--orphan"), ("c", "C"), ("--conflict",))
     elif sub == "branch":
         target = _check_branch(rest)
     elif sub == "worktree" and rest and rest[0] == "add":
-        target = _check_worktree_add(rest[1:])
+        target = _scan_create_flag(rest[1:], ("--orphan",), ("b", "B"), ("--reason",))
     elif sub == "push":
         return _check_push(rest, cmd_cwd, env_vars, spec)
     if target is not None:
@@ -595,6 +593,7 @@ def check_command(command, cwd, spec, depth=0, env_vars=None):
     text = command.replace("\\\n", " ")
     text = HEREDOC.sub(lambda m: m.group(0) if _reads_shell(m["head"]) else m["head"] + m["tail"], text)
     text, inner = _scan_substitutions(text)
+    text = _strip_redirects(text)
     try:
         toks = _tokenize(text)
     except ValueError:
