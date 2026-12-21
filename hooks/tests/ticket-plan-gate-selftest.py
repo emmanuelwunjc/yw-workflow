@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline self-test for the Loop 1 3-check AUTOMATIC BLOCK gate in skill docs."""
+"""Offline self-test for the Loop 1 fatal-only 5-class gate and AUTOMATIC BLOCKs in skill docs."""
 import importlib.util
 import pathlib
 import re
@@ -23,12 +23,36 @@ def extract_loop1_section(name, text):
     return m.group(1)[:stop.start()] if stop else m.group(1)
 
 
+def _check_fatal_classes(name, low):
+    errs = []
+    if not ("only" in low and "fatal" in low and all(f"({c})" in low for c in "abcde")):
+        errs.append(f"{name}: missing 5-class fatal-only blocking rule (classes (a)-(e))")
+    if not ("(a)" in low and "goal" in low and "owner requirement" in low):
+        errs.append(f"{name}: missing class (a) (misunderstood goal or owner requirement)")
+    if not ("(b)" in low and "architecture" in low and "hard-rule" in low
+            and "eli5" in low and "issue_template" in low and "automatic block" in low):
+        errs.append(f"{name}: missing class (b) (architecture/hard-rule and ELI5/ISSUE_TEMPLATE AUTOMATIC BLOCK)")
+    if not ("(c)" in low and "hooks/module_size_lib.py" in low
+            and "scope creep" in low and "active prs" in low):
+        errs.append(f"{name}: missing class (c) (scope/split/size and hooks/module_size_lib.py)")
+    if not ("(d)" in low and "data-integrity" in low and "security" in low
+            and ("privacy/pii" in low or "pii" in low)
+            and "irreversible-write" in low and ">= $5" in low):
+        errs.append(f"{name}: missing class (d) (data-integrity/security/PII/irreversible-write/>= $5 spend)")
+    if not ("(e)" in low and "verifiable acceptance criteria" in low):
+        errs.append(f"{name}: missing class (e) (missing verifiable acceptance criteria)")
+    if not ("non-blocking nit" in low and "loop 2" in low
+            and "never blocks loop 1" in low):
+        errs.append(f"{name}: missing non-fatal nit routing to Loop 2")
+    return errs
+
+
 def check_skill_gate(name, text):
     sec = extract_loop1_section(name, text)
     if sec is None:
         return [f"{name}: missing Loop 1 section ({TARGETS[name][1]})"]
     low = re.sub(r"\s+", " ", sec).lower()
-    errs = []
+    errs = _check_fatal_classes(name, low)
     if "automatic block" not in low:
         errs.append(f"{name}: missing AUTOMATIC BLOCK gate")
     if not (("single-concern" in low or "single concern" in low)
@@ -49,16 +73,29 @@ def check_skill_gate(name, text):
 
 
 def run_negative_cases():
+    fatal_hdr = "Loop 1 may BLOCK ONLY on these 5 fatal defect classes:\n"
+    ca = "- (a) Misunderstood goal or owner requirement.\n"
+    cb = "- (b) Architecture or hard-rule violation, including missing ## ELI5 / skipped .github/ISSUE_TEMPLATE/ section AUTOMATIC BLOCK.\n"
+    cc = "- (c) Scope, split, or size violation: scope creep, active PRs, hooks/module_size_lib.py, and the 3-check AUTOMATIC BLOCK:\n"
     c1 = "1. Single-concern atomicity: <= 4 non-test source files unless split-exemption or mechanical deletion/rename.\n"
     c2 = "2. Isolated TDD attribution: failing-then-passing verification test proving that specific concern broke.\n"
     c3 = "3. Parallelism: split independent concerns into separate tickets with minimal shared-file overlap.\n"
-    base = "## 0. Ticket-Plan Review Loop\nAUTOMATIC BLOCK gate:\n"
+    cd = "- (d) Data-integrity, security, privacy/PII, irreversible-write, or unapproved spend (>= $5, per owner decision).\n"
+    ce = "- (e) Missing verifiable acceptance criteria.\n"
+    nits = "Every other finding is a non-blocking nit for Loop 2 and never blocks Loop 1.\n"
+    valid = "## 0. Ticket-Plan Review Loop\n" + fatal_hdr + ca + cb + cc + c1 + c2 + c3 + cd + ce + nits
     cases = [
-        ("valid", base + c1 + c2 + c3, None),
-        ("drop check 1", base + c2 + c3, "check 1"),
-        ("drop check 2", base + c1 + c3, "check 2"),
-        ("drop check 3", base + c1 + c2, "check 3"),
-        ("out-of-section", "## 0. Ticket-Plan Review Loop\nEmpty.\n## 1. Ticket\nAUTOMATIC BLOCK\n" + c1 + c2 + c3, "AUTOMATIC BLOCK"),
+        ("valid", valid, None),
+        ("drop check 1", valid.replace(c1, ""), "check 1"),
+        ("drop check 2", valid.replace(c2, ""), "check 2"),
+        ("drop check 3", valid.replace(c3, ""), "check 3"),
+        ("drop class a", valid.replace(ca, ""), "class (a)"),
+        ("drop class b", valid.replace(cb, ""), "class (b)"),
+        ("drop class c", valid.replace(cc, ""), "class (c)"),
+        ("drop class d", valid.replace(cd, ""), "class (d)"),
+        ("drop class e", valid.replace(ce, ""), "class (e)"),
+        ("drop nit routing", valid.replace(nits, ""), "non-fatal nit"),
+        ("out-of-section", "## 0. Ticket-Plan Review Loop\nEmpty.\n## 1. Ticket\n" + valid.split("\n", 1)[1], "5-class fatal-only"),
     ]
     errs = []
     for label, sample, want in cases:
