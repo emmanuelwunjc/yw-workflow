@@ -280,6 +280,8 @@ def test_human_bypass():
     case("label name with a space fails", [labeled(1, "labeled", "boss", label="human bypass")], 1)
     case("owner login case is ignored", [labeled(1, "labeled", "Boss")], 0, "Loop 1 bypass used")
     case("non-owner label fails", [labeled(1, "labeled", "eve")], 1, "applied by eve")
+    case("longer prefix actor fails", [labeled(1, "labeled", "boss2")], 1, "applied by boss2")
+    case("shorter prefix actor fails", [labeled(1, "labeled", "bos")], 1, "applied by bos")
     case("removed label fails", [labeled(1, "labeled", "boss"), labeled(2, "unlabeled", "boss")], 1)
     case("re-added label passes", [labeled(1, "labeled", "boss"), labeled(2, "unlabeled", "boss"),
                                    labeled(3, "labeled", "boss")], 0)
