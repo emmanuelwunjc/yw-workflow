@@ -1,11 +1,15 @@
 {
   "rules": {
     "sources": ["~/CLAUDE.md", "~/.claude/CLAUDE.md"],
+    "optional_sources": ["~/CLAUDE.md", "~/.claude/CLAUDE.md"],
     "preamble": "preamble.md",
     "rules_dir": "~/.gemini/config/rules",
     "claude_rules_dir": "~/.claude/rules",
     "max_bytes": 24000,
     "drop": ["- Memory: when I ask about my own notes"],
+    "drop_sources": {
+      "- Memory: when I ask about my own notes": "~/CLAUDE.md"
+    },
     "replace": {
       "AskUserQuestion tool's checkbox format": "ask_question tool's multiple choice format"
     }
@@ -14,7 +18,10 @@
   "paths": {
     "hooks": "${REPO_ROOT}/hooks",
     "claude_hooks_dir": "~/.claude/hooks",
-    "english_only": "~/.claude/hooks/english-only.py",
+    "english_only": {
+      "path": "~/.claude/hooks/english-only.py",
+      "optional_when_uninstalled": true
+    },
     "state": "~/.gemini/yw-harness-state",
     "sync_script": "${REPO_ROOT}/agy/sync.py"
   },
