@@ -93,9 +93,21 @@ changes run Stage 0 first before creating branches or launching builder workers.
      `skills/space-cleanup/start_worker.py` (`--ticket` with `--repo`) run the
      verdict before any lock or placement. Reviewer, PR-fix and grill starts are
      exempt. `SKIP_LOOP1_GATE=1` is the owner's escape and prints a notice.
-   Loop bounds match PR review (step 6): stop at 4 rounds, change direction if
-   the blocking count fails to fall across 3 consecutive rounds, and escalate
-   via `/yw-workflow:need-me` if blocked on policy or an unsplittable plan.
+   - **Round cap:** Before dispatching each Loop 1 review round, run
+     `python3 ${CLAUDE_PLUGIN_ROOT}/tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>`
+     (or `python3 tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>`
+     inside this repo). Exit `0` permits dispatch; exit `2` forbids dispatch
+     (including any GitHub API error, which fails closed). Caps are tiered:
+     `2` rounds for `loop1:routine`, and `4` rounds by default for `complex`.
+     `complex` is the default; apply `loop1:routine` only to routine UI, copy,
+     and small fixes with no hook, guard, data, or spend effect (when in doubt,
+     omit the label). Change direction if the blocking count fails to fall across
+     3 consecutive rounds, and post `LOOP1_PIVOT` as the whole first line of an
+     issue comment after a change of direction (this resets only the 3-round
+     streak, never the cap). At the cap, split the plan or ask the owner through
+     `/yw-workflow:need-me`, and post `LOOP1_OWNER_RESOLVED` as the whole first
+     line of an issue comment ONLY to record an owner answer (which permits one
+     verification round).
 3. **Owner sign-off.** Pause for owner approval via `/yw-workflow:need-me`
    whenever scope, budget, or policy trade-offs exist.
 4. **Worker Build and PR Review Loop (Loop 2).** Remove `needs-plan-review`,
