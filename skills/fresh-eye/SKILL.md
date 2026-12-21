@@ -176,18 +176,35 @@ tell a check that was written to fail first from one written after the code.
 ### Loop 1 Ticket-Plan Review
 
 On every Loop 1 plan review (before code edits or Loop 2 builders start),
-evaluate the plan against the 5-point plan checklist (`ship-loop` step 0:
-root-cause soundness, modularity, non-conflicting file boundaries, architecture
-compliance, traceability and verification) and apply this mandatory 3-check
-**AUTOMATIC BLOCK** gate automatically (any failure returns `BLOCK`):
+evaluate the plan against the 5-point plan checklist (`ship-loop` step 0),
+mapped into the 5 fatal defect classes below (root-cause soundness and
+architecture compliance under `(b)`; modularity and non-conflicting file
+boundaries under `(c)`; traceability and verification under `(e)`). Loop 1 may
+`BLOCK` **only** on these 5 fatal defect classes:
 
-1. **Single-concern atomicity:** Each ticket covers one clear concern and
-   touches `<= 4` non-test source files unless the plan states an explicit
-   split-exemption or pure mechanical deletion/rename rationale.
-2. **Isolated TDD attribution:** Each concern has a failing-then-passing
-   verification test whose failure proves that specific concern broke.
-3. **Parallelism:** Independent concerns split into separate tickets/PRs with
-   minimal shared-file overlap so workers can run in parallel.
+- **(a) Misunderstood goal or owner requirement.**
+- **(b) Architecture or hard-rule violation:** Project invariants, hardcoding,
+  contract breakage, dark mode, piecemeal patches / root-cause soundness, and a
+  missing `## ELI5` or skipped `.github/ISSUE_TEMPLATE/` section (**AUTOMATIC
+  BLOCK**).
+- **(c) Scope, split, or size violation:** Scope creep, file conflicts with
+  active PRs, unsplit modules exceeding the repo limit from
+  `hooks/module_size_lib.py` (never hardcode a line count), and the mandatory
+  3-check **AUTOMATIC BLOCK** gate below (any failure returns `BLOCK`):
+  1. **Single-concern atomicity:** Each ticket covers one clear concern and
+     touches `<= 4` non-test source files unless the plan states an explicit
+     split-exemption or pure mechanical deletion/rename rationale.
+  2. **Isolated TDD attribution:** Each concern has a failing-then-passing
+     verification test whose failure proves that specific concern broke.
+  3. **Parallelism:** Independent concerns split into separate tickets/PRs with
+     minimal shared-file overlap so workers can run in parallel.
+- **(d) Data-integrity, security, privacy/PII, irreversible-write, or unapproved
+  spend (`>= $5`, per owner decision) risk.**
+- **(e) Missing verifiable acceptance criteria.**
+
+Every other finding (issue prose wording, test variable names, doc line
+numbers, minor formatting) MUST be recorded as a non-blocking nit for Loop 2
+and never blocks Loop 1.
 
 Your verdict is the first line of an issue comment: `PASS`, `BLOCK <n>` or
 `REVIEW <n>`. Launchers read it mechanically through `tools/loop1_verdict.py`

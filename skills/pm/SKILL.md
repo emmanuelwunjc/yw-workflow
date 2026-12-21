@@ -121,19 +121,36 @@ builder workers:
    planning review runs.
 2. Dispatch the full multi-ticket root-cause plan to an independent reviewer
    (`bot:Yiming's Reviewer` or `fresh-eye`) and loop until `PASS` before
-   launching Loop 2 builders (checking root-cause soundness, modularity,
-   non-conflicting parallel file boundaries, architecture compliance, and
-   traceability/verification; stop at 4 rounds, change direction if blocking
+   launching Loop 2 builders (stop at 4 rounds, change direction if blocking
    count fails to fall over 3 rounds, escalate via `/yw-workflow:need-me` if
-   blocked). Every Loop 1 round applies the mandatory 3-check
-   **AUTOMATIC BLOCK** gate from `ship-loop` (`## 0.`) and `fresh-eye`:
-   - **1. Single-concern atomicity:** One clear concern per ticket and `<= 4`
-     non-test source files, unless the plan states an explicit split-exemption
-     or pure mechanical deletion/rename rationale.
-   - **2. Isolated TDD attribution:** Each concern has a failing-then-passing
-     verification test whose failure proves that specific concern broke.
-   - **3. Parallelism:** Independent concerns split into separate tickets/PRs
-     with minimal shared-file overlap so workers can run in parallel.
+   blocked). Map the 5-point checklist (`ship-loop` `## 0.`) into the 5 fatal
+   defect classes below (root-cause soundness and architecture compliance under
+   `(b)`; modularity and non-conflicting parallel file boundaries under `(c)`;
+   traceability and verification under `(e)`). Loop 1 may `BLOCK` **only** on
+   these 5 fatal defect classes:
+   - **(a) Misunderstood goal or owner requirement.**
+   - **(b) Architecture or hard-rule violation:** Project invariants,
+     hardcoding, contract breakage, dark mode, piecemeal patches / root-cause
+     soundness, and a missing `## ELI5` or skipped `.github/ISSUE_TEMPLATE/`
+     section (**AUTOMATIC BLOCK**).
+   - **(c) Scope, split, or size violation:** Scope creep, file conflicts with
+     active PRs, unsplit modules exceeding the repo limit from
+     `hooks/module_size_lib.py` (never hardcode a line count), and the
+     mandatory 3-check **AUTOMATIC BLOCK** gate from `ship-loop` (`## 0.`) and
+     `fresh-eye`:
+     - **1. Single-concern atomicity:** One clear concern per ticket and `<= 4`
+       non-test source files, unless the plan states an explicit split-exemption
+       or pure mechanical deletion/rename rationale.
+     - **2. Isolated TDD attribution:** Each concern has a failing-then-passing
+       verification test whose failure proves that specific concern broke.
+     - **3. Parallelism:** Independent concerns split into separate tickets/PRs
+       with minimal shared-file overlap so workers can run in parallel.
+   - **(d) Data-integrity, security, privacy/PII, irreversible-write, or
+     unapproved spend (`>= $5`, per owner decision) risk.**
+   - **(e) Missing verifiable acceptance criteria.**
+   Every other finding (issue prose wording, test variable names, doc line
+   numbers, minor formatting) MUST be recorded as a non-blocking nit for Loop 2
+   and never blocks Loop 1.
    The 3 mechanical layers (`ship-loop` `## 0.`) back this: the verdict tool
    `tools/loop1_verdict.py`, the shell hook `hooks/loop1-plan-guard.py`, and the
    launchers `orca/loop/start.sh` and `skills/space-cleanup/start_worker.py`. A
