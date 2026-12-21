@@ -42,27 +42,46 @@ changes run Stage 0 first before creating branches or launching builder workers.
 2. **Iterative independent Ticket-Plan Review Loop (Loop 1).** Dispatch the
    full plan to an independent reviewer (`bot:Yiming's Reviewer` or `fresh-eye`)
    before any code edits or builder worker starts, and loop until `PASS`. Every
-   round checks this mandatory 5-point checklist:
-   - **Root-cause soundness:** Fixes the underlying cause with zero piecemeal
-     patching.
-   - **Modularity:** Clear single-responsibility boundaries per ticket.
-   - **Non-conflicting file boundaries:** Disjoint file boundaries across
-     tickets slated for parallel waves, with shared files explicitly sequenced.
-   - **Architecture compliance:** Follows the repo's documented architecture
-     rules and coding standards.
-   - **Traceability and verification:** Concrete acceptance criteria and
-     runnable verification commands on every ticket.
-   Apply this mandatory 3-check **AUTOMATIC BLOCK** gate on every Loop 1
-   review round (any failure returns `BLOCK` before builders launch):
-   - **1. Single-concern atomicity:** Each ticket targets one clear concern and
-     touches `<= 4` non-test source files, unless the plan records an explicit
-     split-exemption rationale or a pure mechanical deletion/rename rationale.
-   - **2. Isolated TDD attribution:** Each concern specifies a
-     failing-then-passing verification test whose failure proves that specific
-     concern broke.
-   - **3. Parallelism:** Independent concerns are split into separate
-     tickets/PRs with minimal shared-file overlap so workers can run in
-     parallel.
+   round checks this mandatory 5-point checklist, mapped into the 5 fatal
+   defect classes below:
+   - **Root-cause soundness (class b):** Fixes the underlying cause with zero
+     piecemeal patching.
+   - **Modularity (class c):** Clear single-responsibility boundaries per
+     ticket.
+   - **Non-conflicting file boundaries (class c):** Disjoint file boundaries
+     across tickets slated for parallel waves, with shared files explicitly
+     sequenced.
+   - **Architecture compliance (class b):** Follows the repo's documented
+     architecture rules and coding standards.
+   - **Traceability and verification (class e):** Concrete acceptance criteria
+     and runnable verification commands on every ticket.
+   Loop 1 may `BLOCK` **only** on these 5 fatal defect classes:
+   - **(a) Misunderstood goal or owner requirement.**
+   - **(b) Architecture or hard-rule violation:** Project invariants,
+     hardcoding, contract breakage, dark mode, piecemeal patches / root-cause
+     soundness, and a missing `## ELI5` or skipped `.github/ISSUE_TEMPLATE/`
+     section (**AUTOMATIC BLOCK**).
+   - **(c) Scope, split, or size violation:** Scope creep, file conflicts with
+     active PRs, unsplit modules exceeding the repo limit from
+     `hooks/module_size_lib.py` (never hardcode a line count), and the
+     mandatory 3-check **AUTOMATIC BLOCK** gate below (any failure returns
+     `BLOCK` before builders launch):
+     - **1. Single-concern atomicity:** Each ticket targets one clear concern
+       and touches `<= 4` non-test source files, unless the plan records an
+       explicit split-exemption rationale or a pure mechanical deletion/rename
+       rationale.
+     - **2. Isolated TDD attribution:** Each concern specifies a
+       failing-then-passing verification test whose failure proves that
+       specific concern broke.
+     - **3. Parallelism:** Independent concerns are split into separate
+       tickets/PRs with minimal shared-file overlap so workers can run in
+       parallel.
+   - **(d) Data-integrity, security, privacy/PII, irreversible-write, or
+     unapproved spend (`>= $5`, per owner decision) risk.**
+   - **(e) Missing verifiable acceptance criteria.**
+   Every other finding (issue prose wording, test variable names, doc line
+   numbers, minor formatting) MUST be recorded as a non-blocking nit for Loop 2
+   and never blocks Loop 1.
    The Double Loop is enforced in 3 layers, so a builder cannot start by habit:
    - **Verdict:** `tools/loop1_verdict.py <issue> -R <owner/repo>` exits 0 only
      when the ticket lacks `needs-plan-review` and its newest plan verdict is a
