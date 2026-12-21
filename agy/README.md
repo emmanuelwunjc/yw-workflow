@@ -78,6 +78,7 @@ from their `.bak-<date>` copies.
 | `sync.py` | Unified bidirectional CLI entrypoint |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
+| `sync_optional.py` | Optional user-local file handling (`english_only`, optional rule sources, drop ownership, marker protection) |
 | `sync_scopes.py` | Scopes 2, 3, and 4 (`bots`, `agents`, `repos`) |
 | `install.py` | Thin compatibility wrapper calling `sync.py --apply --scope global` |
 
@@ -86,7 +87,29 @@ Self-tests:
 ```bash
 ./hooks/tests/agy-harness-selftest.py
 ./hooks/tests/agy-sync-selftest.py
+./hooks/tests/agy-sync-optional-selftest.py
 ```
+
+## Optional user-local files on secondary hosts
+
+In `dev-loop`, `agy/harness.json` marks `~/.claude/hooks/english-only.py`
+(`paths.english_only.optional_when_uninstalled`) and user-local rule sources
+(`~/CLAUDE.md`, `~/.claude/CLAUDE.md` in `rules.optional_sources`) as optional
+on fresh secondary hosts:
+
+- If installed `paths.json` does not yet record a non-null `english_only` path
+  and `~/.claude/hooks/english-only.py` is absent, global sync skips it with a
+  visible warning (`WARNING: optional english_only guard absent, skipped`) in
+  both `--check` and `--apply`. Once `paths.json` points to `english_only`, a
+  missing file fails with exit `3`.
+- Missing required repository hooks under `hooks/` always fail with exit `3`.
+- Drops in `rules.drop` are mapped to their source in `rules.drop_sources`.
+  An unmatched drop is skipped only when its own optional source is absent;
+  stale drops for present sources or unowned drops still fail with exit `3`.
+- Before skipping an absent optional rule source, sync checks existing
+  `yw-owner-*.md` files for a `yw-sync:source` marker for that source. If
+  found, sync exits `3` so rule text and `agy`-side edits are never silently
+  discarded.
 
 ## Profiles
 

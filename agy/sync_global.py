@@ -13,6 +13,11 @@ except ImportError:  # Python < 3.11
     tomllib = None
 
 import rules as rules_mod
+from sync_optional import (
+    filter_rules_conf_optional,
+    parse_english_only_spec,
+    resolve_english_only,
+)
 from sync_state import (
     HERE,
     REPO_ROOT,
@@ -163,8 +168,8 @@ def valid_skill_frontmatter(skill_md):
 
 def _resolve_conf_paths(conf, config_path=None, profile="dev-loop"):
     raw = conf.get("paths") or {}
-    eng_raw = raw.get("english_only")
-    english_only = None if profile == "core-bot" else (expand_path(eng_raw) if eng_raw else None)
+    eng_path, _ = parse_english_only_spec(raw.get("english_only"))
+    english_only = None if profile == "core-bot" else eng_path
     resolved = {
         "hooks": expand_path(raw.get("hooks") or "${REPO_ROOT}/hooks"),
         "claude_hooks_dir": expand_path(raw.get("claude_hooks_dir") or "~/.claude/hooks"),
@@ -640,21 +645,6 @@ def _merge_handrail_toml(existing_text, desired_rules):
     return "".join(out)
 
 
-def _filter_rules_conf(conf):
-    """Filter conf['rules'] to existing Claude rule sources and matching drop entries."""
-    rules_cfg = conf.get("rules") or {}
-    sources = list(rules_cfg.get("sources") or [])
-    existing = [s for s in sources if expand_path(s).is_file()]
-    if not existing:
-        return None
-    texts = [expand_path(s).read_text(encoding="utf-8") for s in existing]
-    drops = [
-        d for d in (rules_cfg.get("drop") or [])
-        if any(any(line.startswith(d) for line in txt.splitlines()) for txt in texts)
-    ]
-    return dict(conf, rules=dict(rules_cfg, sources=existing, drop=drops))
-
-
 def plan_global(
     conf,
     state,
@@ -670,13 +660,16 @@ def plan_global(
     p = _resolve_conf_paths(conf, config_path=config_path, profile=profile)
 
     # Pre-validate required paths BEFORE any write.
+    plugin_dir = expand_path(conf["plugin_dir"])
+    cur_plugin_paths = load_json_strict(plugin_dir / "paths.json", allow_empty=True)
     if not p["hooks"].is_dir():
         raise ValidationError(f"configured hooks directory does not exist: {p['hooks']}")
     for req in ("no-ai-attribution.py", "git-safety-guard.sh", "claude-md-guard.py"):
         if not (p["hooks"] / req).is_file():
             raise ValidationError(f"required hook missing under {p['hooks']}: {req}")
-    if p["english_only"] is not None and not p["english_only"].is_file():
-        raise ValidationError(f"configured english_only guard does not exist: {p['english_only']}")
+    p["english_only"], eng_warning = resolve_english_only(
+        conf, p["english_only"], cur_plugin_paths, profile=profile
+    )
 
     # Pre-validate model catalog & preset when requested (or core-bot default).
     yw_models, yw_models_sync, yw_models_cli = _load_tools_models()
@@ -704,7 +697,6 @@ def plan_global(
     # Pre-validate all target & source JSON/TOML files BEFORE any write.
     skills_file = expand_path(conf["skills_file"])
     settings_file = expand_path(conf["settings_file"])
-    plugin_dir = expand_path(conf["plugin_dir"])
     mcp_cfg = conf.get("mcp") or {}
     cc_mcp_file = expand_path(mcp_cfg.get("claude_file") or "~/.claude.json")
     agy_mcp_file = expand_path(mcp_cfg.get("agy_file") or "~/.gemini/config/mcp_config.json")
@@ -718,7 +710,6 @@ def plan_global(
     cur_skills = load_json_strict(skills_file, allow_empty=True)
     cur_settings = load_json_strict(settings_file, allow_empty=False)
     cur_plugin_hooks = load_json_strict(plugin_dir / "hooks.json", allow_empty=True)
-    cur_plugin_paths = load_json_strict(plugin_dir / "paths.json", allow_empty=True)
     cur_plugin_meta = load_json_strict(plugin_dir / "plugin.json", allow_empty=True)
     cur_cc_json = None if profile == "core-bot" else load_json_strict(cc_mcp_file, allow_empty=True)
     cur_agy_mcp = load_json_strict(agy_mcp_file, allow_empty=True)
@@ -736,7 +727,7 @@ def plan_global(
         cur_handrail_rules = _parse_handrail_rules(cur_handrail_text, handrail_file)
 
     # Validate rules generation (sources exist, drop entries match, byte cap fits).
-    rules_conf = _filter_rules_conf(conf) if profile == "core-bot" else conf
+    rules_conf = filter_rules_conf_optional(conf, profile=profile)
     gen_chunks = None
     if rules_conf is not None:
         try:
@@ -759,6 +750,9 @@ def plan_global(
         "conflicting_watched": set(),
         "bot_steps": [],
     }
+    if eng_warning:
+        print(eng_warning, file=sys.stderr)
+        plan["units"].append(make_unit("global", "english_only", "warning", eng_warning))
 
     # --- Unit 1: global:rules ---
     rules_dir = expand_path(conf["rules"]["rules_dir"])
