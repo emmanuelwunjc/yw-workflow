@@ -35,6 +35,10 @@ what actually went wrong that time so it doesn't get rediscovered.
 **What's inherently per-repo** (CI/pre-commit/branch-protection can only
 live inside each repo, so there is no global equivalent):
 
+## Kickoff layout (`yw-workflow:split-first`)
+
+Before writing the first source files in a new repo, load `yw-workflow:split-first` and create a File-Ownership Map. Splitting independent sections, shared contracts, and a thin entry layer from Day 1 prevents parallel worker collisions and oversized single-file bottlenecks.
+
 ## Step 1: Detect the stack
 
 Look for the dependency manifest to decide what CI should install/run:

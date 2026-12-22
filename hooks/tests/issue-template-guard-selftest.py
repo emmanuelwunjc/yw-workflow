@@ -360,6 +360,37 @@ class IssueTemplateGuardTests(unittest.TestCase):
                                     "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
                 self.assertEqual(got is None, allowed, cmd)
 
+    def test_real_ticket_template_with_split_first_comment(self):
+        tdir = self.repo / ".github" / "ISSUE_TEMPLATE"
+        tdir.mkdir(parents=True)
+        real_ticket = (REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "ticket.md").read_text(encoding="utf-8")
+        self.assertIn("yw-workflow:split-first", real_ticket)
+        (tdir / "ticket.md").write_text(real_ticket, encoding="utf-8")
+
+        unfilled_body = (
+            "## ELI5\nFix the parser bug.\n\n"
+            "## Problem\nParser fails on empty input.\n\n"
+            "## Reproduction\npython3 -c 'parse(\"\")'\n\n"
+            "## Acceptance criteria\n"
+            "- [ ] A criterion that is objectively true or false, e.g. \"exit code 0 on 12 rows\".\n\n"
+            "## Verification\npython3 -m unittest\n"
+        )
+        (self.repo / "unfilled.md").write_text(unfilled_body, encoding="utf-8")
+        r_unfilled = run_hook('gh issue create -t "Fix" -F unfilled.md', self.repo, self.env)
+        self.assertEqual(r_unfilled.returncode, 2, r_unfilled.stderr)
+
+        routine_body = (
+            "## ELI5\nFix the parser bug.\n\n"
+            "## Problem\nParser fails on empty input.\n\n"
+            "## Reproduction\npython3 -c 'parse(\"\")'\n\n"
+            "## Acceptance criteria\n"
+            "- [ ] Empty input returns an empty list with exit code 0.\n\n"
+            "## Verification\npython3 -m unittest\n"
+        )
+        (self.repo / "routine.md").write_text(routine_body, encoding="utf-8")
+        r_routine = run_hook('gh issue create -t "Fix" -F routine.md', self.repo, self.env)
+        self.assertEqual(r_routine.returncode, 0, r_routine.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
