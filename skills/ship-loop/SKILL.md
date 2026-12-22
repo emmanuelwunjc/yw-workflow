@@ -39,7 +39,8 @@ changes run Stage 0 first before creating branches or launching builder workers.
    with the repo's documented architecture rules, with zero piecemeal patching.
    For new project skeletons or new multi-section features, run
    `yw-workflow:split-first` to map independent sections to separate files and
-   a thin entry layer before writing code (everyday/routine single-point edits
+   a thin entry layer before writing code (one-off scripts, small
+   non-expanding single-concern tools, and everyday/routine single-point edits
    are exempt). Label waiting multi-ticket backlog issues `needs-plan-review`
    so automatic patrol holds them until Loop 1 returns `PASS`.
 2. **Iterative independent Ticket-Plan Review Loop (Loop 1).** Dispatch the
@@ -82,7 +83,8 @@ changes run Stage 0 first before creating branches or launching builder workers.
      - **File layout (`yw-workflow:split-first`):** ONLY for new project
        skeletons or new multi-section features, packing multiple independent
        sections into one shared file is a Loop 1 blocker per
-       `yw-workflow:split-first`. Everyday/routine single-point edits are
+       `yw-workflow:split-first`. One-off scripts, small non-expanding
+       single-concern tools, and everyday/routine single-point edits are
        explicitly exempt.
    - **(d) Data-integrity, security, privacy/PII, irreversible-write, or
      unapproved spend (`>= $5`, per owner decision) risk.**

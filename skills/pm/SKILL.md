@@ -118,10 +118,11 @@ builder workers:
 
 1. For new project skeletons or new multi-section features, complete the
    `yw-workflow:split-first` File-Ownership Map before creating branches or
-   launching builder workers (everyday/routine single-point edits are
-   exempt). Keep waiting multi-ticket backlog issues labeled
-   `needs-plan-review` so `free_tickets.py` emits `PLAN-WAIT:` and automatic
-   patrol skips them while planning review runs.
+   launching builder workers (one-off scripts, small non-expanding
+   single-concern tools, and everyday/routine single-point edits are exempt).
+   Keep waiting multi-ticket backlog issues labeled `needs-plan-review` so
+   `free_tickets.py` emits `PLAN-WAIT:` and automatic patrol skips them while
+   planning review runs.
 2. Dispatch the full multi-ticket root-cause plan to an independent reviewer
    (`bot:Yiming's Reviewer` or `fresh-eye`) and loop until `PASS` before
    launching Loop 2 builders (tiered cap: `2` for `loop1:routine`, `4` by
@@ -150,7 +151,8 @@ builder workers:
      - **File layout (`yw-workflow:split-first`):** ONLY for new project
        skeletons or new multi-section features, packing multiple independent
        sections into one shared file is a Loop 1 blocker per
-       `yw-workflow:split-first`. Everyday/routine single-point edits are
+       `yw-workflow:split-first`. One-off scripts, small non-expanding
+       single-concern tools, and everyday/routine single-point edits are
        explicitly exempt.
    - **(d) Data-integrity, security, privacy/PII, irreversible-write, or
      unapproved spend (`>= $5`, per owner decision) risk.**

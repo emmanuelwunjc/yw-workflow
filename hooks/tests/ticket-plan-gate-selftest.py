@@ -69,15 +69,29 @@ def check_skill_gate(name, text):
             and re.search(r"\bsplit\b|separate ticket", low)
             and any(k in low for k in ("overlap", "disjoint", "shared-file", "shared file"))):
         errs.append(f"{name}: missing check 3 (parallelism and minimal shared-file overlap)")
-    if not ("yw-workflow:split-first" in low
-            and "new project skeleton" in low
-            and "multi-section" in low
-            and ("shared file" in low or "shared-file" in low)):
-        errs.append(f"{name}: missing scoped yw-workflow:split-first multi-section shared-file blocker")
-    if not (("everyday" in low or "routine" in low)
-            and "single-point" in low
-            and "exempt" in low):
-        errs.append(f"{name}: missing everyday/routine single-point edit exemption for split-first")
+    m_c = re.search(r"\(c\).*?(?=\(d\))", sec, re.S | re.I)
+    m_fl = (
+        re.search(r"(?:^|\n)[ \t]*-[ \t]*\*{0,2}file layout\b.*", m_c.group(0), re.S | re.I)
+        if m_c
+        else None
+    )
+    if m_fl is None:
+        errs.append(f"{name}: missing scoped yw-workflow:split-first multi-section shared-file blocker inside class (c)")
+    else:
+        fl_low = re.sub(r"\s+", " ", m_fl.group(0)).lower()
+        if not ("yw-workflow:split-first" in fl_low
+                and "new project skeleton" in fl_low
+                and "multi-section" in fl_low
+                and ("shared file" in fl_low or "shared-file" in fl_low)):
+            errs.append(f"{name}: missing scoped yw-workflow:split-first multi-section shared-file blocker")
+        if not ("one-off script" in fl_low
+                and "small" in fl_low
+                and "non-expanding" in fl_low
+                and "single-concern tool" in fl_low
+                and ("everyday" in fl_low or "routine" in fl_low)
+                and "single-point" in fl_low
+                and "exempt" in fl_low):
+            errs.append(f"{name}: missing split-first exemptions (one-off scripts, small non-expanding single-concern tools, routine single-point edits)")
     return errs
 
 
@@ -90,7 +104,7 @@ def run_negative_cases():
     c2 = "2. Isolated TDD attribution: failing-then-passing verification test proving that specific concern broke.\n"
     c3 = "3. Parallelism: split independent concerns into separate tickets with minimal shared-file overlap.\n"
     csf_rule = "File layout (yw-workflow:split-first): ONLY for new project skeletons or new multi-section features, packing multiple independent sections into one shared file is a Loop 1 blocker per yw-workflow:split-first."
-    csf_exempt = "Everyday/routine single-point edits are explicitly exempt."
+    csf_exempt = "One-off scripts, small non-expanding single-concern tools, and everyday/routine single-point edits are explicitly exempt."
     csf = f"- {csf_rule} {csf_exempt}\n"
     cd = "- (d) Data-integrity, security, privacy/PII, irreversible-write, or unapproved spend (>= $5, per owner decision).\n"
     ce = "- (e) Missing verifiable acceptance criteria.\n"
@@ -101,8 +115,14 @@ def run_negative_cases():
         ("drop check 1", valid.replace(c1, ""), "check 1"),
         ("drop check 2", valid.replace(c2, ""), "check 2"),
         ("drop check 3", valid.replace(c3, ""), "check 3"),
-        ("drop split-first", valid.replace(csf, ""), "split-first"),
+        ("drop split-first", valid.replace(csf, ""), "multi-section shared-file blocker"),
+        ("drop split-first keeping planning step",
+         "## 0. Ticket-Plan Review Loop\n1. Run yw-workflow:split-first for new project skeletons or multi-section features (one-off scripts, small non-expanding single-concern tools, and everyday/routine single-point edits are exempt).\n"
+         + fatal_hdr + ca + cb + cc + c1 + c2 + c3 + cd + ce + nits,
+         "multi-section shared-file blocker"),
         ("drop split-first exemption", valid.replace(csf_exempt, ""), "exempt"),
+        ("drop one-off script exemption", valid.replace("One-off scripts, ", ""), "exempt"),
+        ("drop small tool exemption", valid.replace("small non-expanding single-concern tools, and ", ""), "exempt"),
         ("drop class a", valid.replace(ca, ""), "class (a)"),
         ("drop class b", valid.replace(cb, ""), "class (b)"),
         ("drop class c", valid.replace(cc, ""), "class (c)"),
