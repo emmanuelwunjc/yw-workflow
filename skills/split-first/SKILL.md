@@ -16,8 +16,6 @@ Say that line back when you start, so whoever invoked this knows what they got.
 
 On a new project skeleton or a new multi-section feature, packing independent sections into one shared file is a Loop 1 architectural blocker. Routine single-point edits are exempt.
 
-Do not add an extra test asking whether the shared file blocks parallel agents right now. Packing multiple independent sections into one shared file on a new skeleton or multi-section feature is itself the blocker.
-
 `split-first` governs file layout inside one feature or project. For disjoint file ownership across concurrent tickets, see `ship-loop` (step 0), `pm`, and `fresh-eye`.
 
 ## Exemptions (aligned with `ponytail`)
@@ -43,9 +41,11 @@ Complete this **File-Ownership Map** before writing code so parallel lanes never
 |---|---|---|---|
 | Section A | `sections/a.*` | Independent section or domain logic | Imported once |
 | Section B | `sections/b.*` | Independent section or domain logic | Imported once |
-| Adapter / I/O | `adapters/*` or `io/*` | External APIs, storage, or file I/O | Imported once |
+| Adapter / I/O | `adapters/*` | External APIs, storage, or file I/O | Imported once |
 | Shared contracts | `config.*` / `schema.*` | Settings, types, and constants | Imported by units |
 | Entry / Assembly | `main.*` / `cli.py` / `app.py` | Wiring, routing, and startup only | Thin glue only |
+
+One lane owns and writes the thin entry and shared contract files before parallel section lanes start.
 
 ## Minimal skeleton templates
 
@@ -56,7 +56,9 @@ app/
 ├── index.html          # Thin shell: layout slots and module entry
 ├── styles/
 │   ├── tokens.css      # Shared light-mode CSS variables and spacing
-│   └── sections.css    # Shared section layout primitives
+│   ├── overview.css    # Styles for overview section
+│   ├── metrics.css     # Styles for metrics section
+│   └── filters.css     # Styles for filters section
 └── src/
     ├── main.js         # Thin assembly: mounts sections and wires state
     ├── state.js        # Shared store and data shapes
@@ -73,7 +75,7 @@ pipeline/
 ├── __init__.py
 ├── cli.py              # Thin entry: argument parsing and stage wiring
 ├── config.py           # Shared settings, paths, and data schemas
-├── io/
+├── adapters/
 │   ├── loaders.py      # Input adapters (CSV, JSON, API)
 │   └── writers.py      # Output writers (deliverables/, stdout)
 └── stages/
@@ -92,7 +94,7 @@ service/
 │   ├── store.py        # Persistence or database adapter
 │   └── client.py       # External API or messaging adapter
 └── handlers/
-    ├── commands.py     # Command handlers
-    ├── webhooks.py     # Webhook or event handlers
-    └── jobs.py         # Scheduled or background tasks
+    ├── intake.py       # Intake feature handlers
+    ├── sync.py         # Sync feature handlers
+    └── alerts.py       # Alerts feature handlers
 ```
