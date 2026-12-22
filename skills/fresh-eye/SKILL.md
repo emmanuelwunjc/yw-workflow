@@ -198,6 +198,10 @@ boundaries under `(c)`; traceability and verification under `(e)`). Loop 1 may
      verification test whose failure proves that specific concern broke.
   3. **Parallelism:** Independent concerns split into separate tickets/PRs with
      minimal shared-file overlap so workers can run in parallel.
+  - **File layout (`yw-workflow:split-first`):** ONLY for new project skeletons
+    or new multi-section features, packing multiple independent sections into
+    one shared file is a Loop 1 blocker per `yw-workflow:split-first`.
+    Everyday/routine single-point edits are explicitly exempt.
 - **(d) Data-integrity, security, privacy/PII, irreversible-write, or unapproved
   spend (`>= $5`, per owner decision) risk.**
 - **(e) Missing verifiable acceptance criteria.**

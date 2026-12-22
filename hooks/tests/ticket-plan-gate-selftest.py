@@ -69,6 +69,15 @@ def check_skill_gate(name, text):
             and re.search(r"\bsplit\b|separate ticket", low)
             and any(k in low for k in ("overlap", "disjoint", "shared-file", "shared file"))):
         errs.append(f"{name}: missing check 3 (parallelism and minimal shared-file overlap)")
+    if not ("yw-workflow:split-first" in low
+            and "new project skeleton" in low
+            and "multi-section" in low
+            and ("shared file" in low or "shared-file" in low)):
+        errs.append(f"{name}: missing scoped yw-workflow:split-first multi-section shared-file blocker")
+    if not (("everyday" in low or "routine" in low)
+            and "single-point" in low
+            and "exempt" in low):
+        errs.append(f"{name}: missing everyday/routine single-point edit exemption for split-first")
     return errs
 
 
@@ -80,15 +89,20 @@ def run_negative_cases():
     c1 = "1. Single-concern atomicity: <= 4 non-test source files unless split-exemption or mechanical deletion/rename.\n"
     c2 = "2. Isolated TDD attribution: failing-then-passing verification test proving that specific concern broke.\n"
     c3 = "3. Parallelism: split independent concerns into separate tickets with minimal shared-file overlap.\n"
+    csf_rule = "File layout (yw-workflow:split-first): ONLY for new project skeletons or new multi-section features, packing multiple independent sections into one shared file is a Loop 1 blocker per yw-workflow:split-first."
+    csf_exempt = "Everyday/routine single-point edits are explicitly exempt."
+    csf = f"- {csf_rule} {csf_exempt}\n"
     cd = "- (d) Data-integrity, security, privacy/PII, irreversible-write, or unapproved spend (>= $5, per owner decision).\n"
     ce = "- (e) Missing verifiable acceptance criteria.\n"
     nits = "Every other finding is a non-blocking nit for Loop 2 and never blocks Loop 1.\n"
-    valid = "## 0. Ticket-Plan Review Loop\n" + fatal_hdr + ca + cb + cc + c1 + c2 + c3 + cd + ce + nits
+    valid = "## 0. Ticket-Plan Review Loop\n" + fatal_hdr + ca + cb + cc + c1 + c2 + c3 + csf + cd + ce + nits
     cases = [
         ("valid", valid, None),
         ("drop check 1", valid.replace(c1, ""), "check 1"),
         ("drop check 2", valid.replace(c2, ""), "check 2"),
         ("drop check 3", valid.replace(c3, ""), "check 3"),
+        ("drop split-first", valid.replace(csf, ""), "split-first"),
+        ("drop split-first exemption", valid.replace(csf_exempt, ""), "exempt"),
         ("drop class a", valid.replace(ca, ""), "class (a)"),
         ("drop class b", valid.replace(cb, ""), "class (b)"),
         ("drop class c", valid.replace(cc, ""), "class (c)"),
