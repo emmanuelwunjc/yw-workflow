@@ -116,7 +116,11 @@ ticket` directly. For multi-ticket batches or non-trivial architectural and
 cross-module work, complete Loop 1 before creating branches or launching
 builder workers:
 
-1. Keep waiting multi-ticket backlog issues labeled `needs-plan-review` so
+1. For new project skeletons or new multi-section features, complete the
+   `yw-workflow:split-first` File-Ownership Map before creating branches or
+   launching builder workers (one-off scripts, small non-expanding
+   single-concern tools, and everyday/routine single-point edits are exempt).
+   Keep waiting multi-ticket backlog issues labeled `needs-plan-review` so
    `free_tickets.py` emits `PLAN-WAIT:` and automatic patrol skips them while
    planning review runs.
 2. Dispatch the full multi-ticket root-cause plan to an independent reviewer
@@ -144,6 +148,12 @@ builder workers:
        verification test whose failure proves that specific concern broke.
      - **3. Parallelism:** Independent concerns split into separate tickets/PRs
        with minimal shared-file overlap so workers can run in parallel.
+     - **File layout (`yw-workflow:split-first`):** ONLY for new project
+       skeletons or new multi-section features, packing multiple independent
+       sections into one shared file is a Loop 1 blocker per
+       `yw-workflow:split-first`. One-off scripts, small non-expanding
+       single-concern tools, and everyday/routine single-point edits are
+       explicitly exempt.
    - **(d) Data-integrity, security, privacy/PII, irreversible-write, or
      unapproved spend (`>= $5`, per owner decision) risk.**
    - **(e) Missing verifiable acceptance criteria.**

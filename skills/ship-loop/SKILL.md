@@ -37,8 +37,12 @@ changes run Stage 0 first before creating branches or launching builder workers.
    (and `/yw-workflow:wayfinder` when multi-session decisions remain) to
    produce a modular, file-separated, multi-ticket root-cause plan complying
    with the repo's documented architecture rules, with zero piecemeal patching.
-   Label waiting multi-ticket backlog issues `needs-plan-review` so automatic
-   patrol holds them until Loop 1 returns `PASS`.
+   For new project skeletons or new multi-section features, run
+   `yw-workflow:split-first` to map independent sections to separate files and
+   a thin entry layer before writing code (one-off scripts, small
+   non-expanding single-concern tools, and everyday/routine single-point edits
+   are exempt). Label waiting multi-ticket backlog issues `needs-plan-review`
+   so automatic patrol holds them until Loop 1 returns `PASS`.
 2. **Iterative independent Ticket-Plan Review Loop (Loop 1).** Dispatch the
    full plan to an independent reviewer (`bot:Yiming's Reviewer` or `fresh-eye`)
    before any code edits or builder worker starts, and loop until `PASS`. Every
@@ -76,6 +80,12 @@ changes run Stage 0 first before creating branches or launching builder workers.
      - **3. Parallelism:** Independent concerns are split into separate
        tickets/PRs with minimal shared-file overlap so workers can run in
        parallel.
+     - **File layout (`yw-workflow:split-first`):** ONLY for new project
+       skeletons or new multi-section features, packing multiple independent
+       sections into one shared file is a Loop 1 blocker per
+       `yw-workflow:split-first`. One-off scripts, small non-expanding
+       single-concern tools, and everyday/routine single-point edits are
+       explicitly exempt.
    - **(d) Data-integrity, security, privacy/PII, irreversible-write, or
      unapproved spend (`>= $5`, per owner decision) risk.**
    - **(e) Missing verifiable acceptance criteria.**
