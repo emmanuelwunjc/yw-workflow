@@ -164,7 +164,7 @@ Two companion guard scripts live in `hooks/` for non-plugin callers rather than 
 ## Windows
 
 This section covers `git-safety-guard.sh` under Git Bash and the four blocking
-Python guards. It does not cover the PowerShell tool (#840).
+Python guards. The next section covers the PowerShell tool.
 
 The Python guards are `require-code-review.py`, `no-ai-attribution.py`,
 `model-rule.py` and `pii-env-guard.py`:
@@ -192,6 +192,26 @@ The shell guard:
   same reading on for tests. It cannot turn it off.
 - `.gitattributes` keeps LF line ends where `core.autocrlf` is true. In an older
   clone, a file that did not change keeps CRLF. Clone again to fix it.
+
+## PowerShell
+
+The same five guards also run for the `PowerShell` tool. `hook_io.py` reads the
+call as a Bash command before a guard sees it. The agent still runs the
+original command.
+
+It reads these forms: `Set-Location`, `sl`, `chdir`, `Push-Location` and
+`Pop-Location`, `-Path` and `-LiteralPath` after them, backslash paths, the call
+operator `&`, the braces of `if ($?) { ... }`, a backtick at the end of a line,
+`` `n ``, `` `t `` and `` `r ``, here-strings and comments.
+
+Limits:
+
+- It does not parse PowerShell. A brace ends a command, but it does not follow
+  variables, script blocks or your own aliases.
+- `SKIP_REVIEW_GATE=1` in the command text does nothing from PowerShell. Set the
+  variable in the environment that starts Claude Code.
+- The git guard starts for `git` and `git.exe` commands only.
+- The other blocking hooks do not run for PowerShell (#843).
 
 ## Self-tests
 

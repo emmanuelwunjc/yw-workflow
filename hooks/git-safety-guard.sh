@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# PreToolUse(Bash) hook: mechanically enforces the git-safety rules stated in
+# PreToolUse(Bash, PowerShell) hook: mechanically enforces the git-safety rules stated in
 # your CLAUDE.md's "Git Workflow and Concurrent Work" and "Executing actions
 # with care" sections, instead of relying on the model to remember them.
-# Wired by this plugin's hooks/hooks.json under PreToolUse (matcher: Bash).
+# Wired by this plugin's hooks/hooks.json under PreToolUse (matchers: Bash, PowerShell).
 #
 # Known structural limit, not fixable from inside this script: it only ever
 # runs when a git command reaches the local Bash tool. An agent given
@@ -30,11 +30,11 @@ refuse_unread() {
   exit 0
 }
 
-# Windows (Git Bash) and `.exe` names: hook_io.py rewrites the command first.
+# Windows (Git Bash), `.exe` names and PowerShell: hook_io.py rewrites the command first.
 win="${YW_HOOK_WINDOWS:-}"
 case "${OSTYPE:-}" in msys*|cygwin*) win=1 ;; esac
 export YW_HOOK_WINDOWS="$win"
-if [ "$win" = 1 ] || [[ "$input" == *.exe* ]]; then
+if [ "$win" = 1 ] || [[ "$input" == *.exe* || "$input" == *'"PowerShell"'* ]]; then
   readable="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/hook_io.py")" && [ -n "$readable" ] || refuse_unread hook_io.py
   input="$readable"
 fi
