@@ -87,8 +87,11 @@ def code_lines(rows):
 
 
 def diff_rows(cwd, base):
-    """(path, changed lines) per file of `git diff <base>...HEAD`, or None when git cannot say."""
-    for ref in (base, "origin/" + base):
+    """(path, changed lines) per file of `git diff <base>...HEAD`, or None when git cannot say.
+    Counts against origin/<base> first, then the local <base>. The hook does not fetch, so
+    origin/<base> can be older than GitHub's base: a branch made from the newer commits counts
+    too many lines, and one that deletes or rewrites them can count too few."""
+    for ref in ("refs/remotes/origin/" + base, base):
         p = subprocess.run(["git", "-C", cwd, "diff", "--numstat", ref + "...HEAD"], capture_output=True, text=True)
         if p.returncode == 0:
             rows = (ln.split("\t", 2) for ln in p.stdout.splitlines())
@@ -120,7 +123,8 @@ def pr_create_gate(call):
         return "cannot read `git diff --numstat` for the PR in %s, so its size is unknown" % cwd
     if code_lines(rows) < MIN_LINES:
         return None
-    return pr_gate(normalize_repo(call.target_repo) or origin_repo(cwd), call.body, call.error)
+    why = pr_gate(normalize_repo(call.target_repo) or origin_repo(cwd), call.body, call.error)
+    return why and why + " (if the count looks too high, run git fetch origin and try again)"
 
 
 def ci_check(pr, repo):
