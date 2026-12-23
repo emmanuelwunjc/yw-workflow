@@ -157,6 +157,10 @@ def current_turn_info(transcript_path, reply_kind_fn):
                 ]
             else:
                 blocks = []
+            # A skill body or a compaction summary: the harness wrote it, so
+            # it is a note even when its text says new-chat or handover.
+            if blocks and (entry.get("isMeta") or entry.get("isCompactSummary")):
+                blocks = [_HARNESS_PREFIXES[0]]
             if blocks:
                 joined = "\n".join(blocks)
                 digest = hashlib.sha256(joined.encode("utf-8", "replace")).hexdigest()[:12]

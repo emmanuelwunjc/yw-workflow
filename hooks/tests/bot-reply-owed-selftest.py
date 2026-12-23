@@ -67,6 +67,14 @@ for label, note in (("task notification", NOTICE), ("Stop-hook feedback", FEEDBA
          reply="orca bot reply hi", later=(note,))
 case("an escalation turn with no reply is blocked", True, prompt=mail("escalation"))
 
+# A skill body (isMeta) and a compaction summary are written by the harness.
+for flag in ("isMeta", "isCompactSummary"):
+    env = Env(1000, 0, prompt=QUESTION)
+    env.append_entries({"type": "user", flag: True, "message": {
+        "role": "user", "content": "Run orca bot new-chat at the handover."}})
+    turn(env, NOTICE)
+    check("question, no reply, then an %s entry is blocked" % flag, blocked(env))
+
 # The hook reads the last 2 MB only. A cut read with no real prompt blocks once.
 env = Env(1000, 0, prompt=QUESTION)
 env.append_entries(*({"type": "progress", "pad": "x" * 2048} for _ in range(1100)))
