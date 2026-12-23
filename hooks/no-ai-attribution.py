@@ -147,7 +147,7 @@ def _review_hook():
 
 def _read(name, cwd):
     """Text of the file `name`, or "" when it is stdin, unknown or absent."""
-    path = Path(name)
+    path = Path(__import__("hook_io").native_path(name))
     if not path.is_absolute():
         if cwd is None:
             return ""
@@ -327,4 +327,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import hook_io; hook_io.run(main)

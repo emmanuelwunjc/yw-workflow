@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-test for git-safety-guard.sh under Git Bash on Windows (#591).
+"""Self-test for the blocking hooks under Git Bash on Windows (#591, #839).
 
 A `jq` stand-in gives the CRLF and failure cases on any OS. The CR check
 clones HEAD, so commit a change to .gitattributes before you run it.
@@ -9,6 +9,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -50,6 +51,56 @@ def denied(command, cwd, path_dir=None, extra=None, indent=None, **env):
     run = subprocess.run(["bash", str(GUARD)], input=json.dumps(event, ensure_ascii=False, indent=indent), env=base,
                          capture_output=True, encoding="utf-8", timeout=30)
     return run.returncode == 2 or '"deny"' in run.stdout
+
+
+def hook(name, command, cwd, tool="Bash", hooks=ROOT / "hooks", argv=(), event=None, path_dir=None, **env):
+    """"blocks", "passes" or "exit N" for one call of a Python guard. HOME is `cwd`."""
+    base = {k: v for k, v in os.environ.items() if k not in ("YW_HOOK_WINDOWS", "OSTYPE", "TEMP")}
+    base.update({"HOME": str(cwd), **env})
+    if path_dir:
+        base["PATH"] = f"{path_dir}{os.pathsep}{base['PATH']}"
+    tool_input = command if isinstance(command, dict) else {"command": command}
+    event = event or {"tool_name": tool, "session_id": "t", "cwd": str(cwd), "tool_input": tool_input}
+    run = subprocess.run([sys.executable, str(hooks / f"{name}.py"), *argv], env=base, cwd=cwd, timeout=60,
+                         input=json.dumps(event, ensure_ascii=False).encode(), capture_output=True)
+    if run.returncode == 2 or b'"deny"' in run.stdout:
+        return "blocks"
+    return "passes" if run.returncode == 0 else f"exit {run.returncode}"
+
+
+def expect(want, label, *args, **kw):
+    got = hook(*args, **kw)
+    check(got == want, f"{label}: {want} (got {got})")
+
+
+# Built from parts, so that the repo scans do not match this file.
+FOOTER = "Generated with " + "Claude" + " Code"
+PRIVATE = "someone@" + "private-domain.org"
+CJK = "\u4fee"
+ORCH = "--agent claude --model opus --surface terminal"
+WORKER = "--agent claude --model sonnet --effort medium --surface terminal"
+MERGE = "gh pr me" + "rge 24"
+
+# A `gh` for one PR, #24 of o/r. MERGE_DIR names the folder where its checks pass.
+GH = """#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+def out(text):
+    sys.stdout.buffer.write(text.encode("utf-8"))
+if a[:2] == ["pr", "checks"]:
+    if os.environ.get("MERGE_DIR") not in (None, os.getcwd()):
+        out("FAILURE ci")
+elif a[:2] == ["pr", "view"]:
+    out("https://github.com/o/r/pull/24")
+elif "files" in a[1]:
+    out(json.dumps([[{"filename": "a.py", "additions": 100, "deletions": 0}]]))
+elif "reviews" in a[1]:
+    out(json.dumps([[{"id": 1, "state": "COMMENTED", "commit_id": "h", "submitted_at": "1",
+                      "user": {"login": "yiming-reviewer[bot]"}, "body": os.environ["VERDICT"]}]],
+                   ensure_ascii=False))
+else:
+    out(json.dumps({"head": {"sha": "h"}, "base": {"ref": "main"}}))
+"""
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -126,6 +177,108 @@ with tempfile.TemporaryDirectory() as tmp:
     scripts = list((top / "clone").rglob("*.sh"))
     with_cr = [str(p.relative_to(top / "clone")) for p in scripts if b"\r" in p.read_bytes()]
     check(scripts and not with_cr, f"core.autocrlf=true clone: no CR in {len(scripts)} .sh files {with_cr[:3]}")
+
+    # The Python guards (#839).
+    py = top / "py"
+    repo(py, "feat/x")
+    for guard, command in (("require-code-review", f'cd "$D" && {MERGE}'),
+                           ("require-code-review", f'cd "$D" && gh.exe{MERGE[2:]}'),
+                           ("no-ai-attribution", f"gh pr create --body '{FOOTER}'"),
+                           ("model-rule", "orca orchestration worker-start --spec x"),
+                           ("model-rule", "orca.exe orchestration worker-start --spec x"),
+                           ("model-rule", "orca.cmd orchestration worker-start --spec x"),
+                           ("pii-env-guard", "git add .env"),
+                           ("pii-env-guard", "git.exe add .env")):
+        expect("blocks", f"{guard}: {command}", guard, command, py)
+        expect("blocks", f"{guard}, PYTHONSAFEPATH: {command}", guard, command, py, PYTHONSAFEPATH="1")
+    expect("blocks", "gbk console: footer after a CJK letter", "no-ai-attribution",
+           f"gh pr create --body '{CJK}{FOOTER}'", py, PYTHONIOENCODING="gbk")
+    for tool, key in (("run_command", "CommandLine"), ("send_command_input", "Input")):
+        agy = {"toolCall": {"name": tool, "args": {key: "orca.exe orchestration worker-start --spec x"}}}
+        expect("blocks", f"agy {key}: orca.exe", "model-rule", "", py, event=agy, argv=("--agy",))
+
+    # A crash on a call that the guard checks blocks. A crash on another call does not.
+    crash = top / "crash"
+    shutil.copytree(ROOT / "hooks", crash / "hooks", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    shutil.copytree(ROOT / "tools", crash / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+    calls = {"require-code-review": [("Bash", "gh pr \\\nme" + "rge 24")],
+             "no-ai-attribution": [("Bash", "git status"), ("Bash", "gh.exe pr list")],
+             "model-rule": [("Bash", "orca agent launch"), ("Agent", {"subagent_type": "fork"})],
+             "pii-env-guard": [("Write", {}), ("Edit", {}), ("NotebookEdit", {}), ("Bash", "echo x > f"),
+                               ("Bash", "echo x | tee f"), ("Bash", "git status")]}
+    for guard, rows in calls.items():
+        path = crash / "hooks" / f"{guard}.py"
+        path.write_text(path.read_text().replace(
+            "    import hook_io; hook_io.run(main)",
+            "    def main(): raise RuntimeError('crash')\n    import hook_io; hook_io.run(main)")
+            if "hook_io.run(main)" in path.read_text() else
+            path.read_text().replace("    main()\n", "    def main(): raise RuntimeError('crash')\n    main()\n"))
+        for tool, command in rows:
+            expect("blocks", f"crash {guard} {tool} {command}", guard, command, py, tool=tool, hooks=crash / "hooks")
+        expect("exit 1", f"crash {guard}, another call", guard, "ls", py, hooks=crash / "hooks")
+
+    gh = stand_in(top / "gh", "gh", "")
+    (gh / "gh").write_text(GH)
+    locale = {"LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
+    for body, want in ((f"PASS\n{CJK}", "passes"), (f"BLOCK {CJK}", "blocks")):
+        expect(want, f"non-ASCII review body {ascii(body)}", "require-code-review", MERGE, py,
+               path_dir=gh, VERDICT=body, **locale)
+
+    for label, selector in (("slash", "path:C:/w/orch-1"), ("backslash", r"path:C:\w\orch-1")):
+        for flags, want in ((ORCH, "passes"), (WORKER, "blocks")):
+            expect(want, f"{label} folder selector, {flags}", "model-rule",
+                   f"orca agent launch --worktree '{selector}' {flags}", py)
+
+    # `/c/repo` is `c:/repo` under the event cwd, as above.
+    if os.name != "nt":
+        win = {"YW_HOOK_WINDOWS": "1"}
+        here = top / "win"
+        repo(here / "c:" / "repo", "feat/x")
+        for name, text in (("bad.md", FOOTER), ("ok.md", "text"), ("m.txt", PRIVATE)):
+            (here / "c:" / "repo" / name).write_text(text)
+        expect("blocks", "footer in a /c/ body file", "no-ai-attribution",
+               "gh pr create --body-file /c/repo/bad.md", here, **win)
+        # Stays true: passes without the change too.
+        expect("passes", "clean /c/ body file", "no-ai-attribution",
+               "gh pr create --body-file /c/repo/ok.md", here, **win)
+        for command in ("git commit -F /c/repo/m.txt", "cd /c/repo && git commit -F m.txt",
+                        "git -C /c/repo commit -F m.txt"):
+            expect("blocks", f"private data: {command}", "pii-env-guard", command, here, **win)
+        expect("passes", "cd /c/repo merge is judged there", "require-code-review",
+               f"cd /c/repo && {MERGE}", here, path_dir=gh, VERDICT="PASS",
+               MERGE_DIR=os.path.realpath(here / "c:" / "repo"), **win)
+
+        (here / "c:" / "orch-1" / ".git").mkdir(parents=True)
+        (here / "c:" / "orch-1" / "sub").mkdir()
+        for flags, want in ((ORCH, "passes"), (WORKER, "blocks")):
+            expect(want, f"cd /c/orch-1/sub, {flags}", "model-rule",
+                   f"cd /c/orch-1/sub && orca agent launch {flags}", here, **win)
+
+    # /tmp stays scratch. On Linux `top` is under /tmp too, so each path here is absolute.
+    (top / "temp2").mkdir()
+    (top / "temp2" / "m.txt").write_text(PRIVATE)
+    win = {"YW_HOOK_WINDOWS": "1", "TMPDIR": str(top / "temp2")}
+    for command in (f"echo {PRIVATE} > /tmp/x.md", f"cat > /tmp/x.md <<EOF\n{PRIVATE}\nEOF"):
+        # Stays true: passes without the change too.
+        expect("passes", f"scratch: {command!r}", "pii-env-guard", command, py, **win)
+    expect("passes", "Write into the temp folder", "pii-env-guard",
+           {"file_path": str(top / "temp2" / "x.md"), "content": PRIVATE}, py, tool="Write", **win)
+    expect("blocks", "private data in a /tmp message file", "pii-env-guard",
+           "git commit -F /tmp/m.txt", py, **win)
+    # Stays true: passes without the change too.
+    expect("blocks", "private data to a file outside the temp folder", "pii-env-guard",
+           f"echo {PRIVATE} > /srv/out.md", py, **win)
+
+    # A tracked file, with TEMP in a folder that does not hold the repo. The repo
+    # must be outside /tmp, which is always scratch.
+    if os.name != "nt" and not ROOT.is_relative_to(Path("/tmp").resolve()):
+        with tempfile.TemporaryDirectory(dir=ROOT.parent, prefix=".t839-") as out:
+            here = Path(out)
+            repo(here / "c:" / "repo", "feat/x")
+            (here / "c:" / "repo" / ".env").write_text("A=1\n")
+            git("-C", str(here / "c:" / "repo"), "add", "-f", ".env")
+            expect("blocks", "private data to a tracked /c/ file", "pii-env-guard",
+                   f"echo {PRIVATE} > /c/repo/.env", here, YW_HOOK_WINDOWS="1", TEMP=str(top / "temp2"))
 
 handlers = [h for group in json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
             for h in group["hooks"] if "git-safety-guard.sh" in h["command"]]

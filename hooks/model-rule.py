@@ -304,7 +304,7 @@ def _update_cwd(segment, current):
         return os.path.normpath(os.path.expanduser(target))
     if target.startswith("~"):
         return None
-    if os.path.isabs(target):
+    if os.path.isabs(target := __import__("hook_io").native_path(target)):
         return os.path.normpath(target)
     return os.path.normpath(os.path.join(current, target)) if current is not None else None
 
@@ -410,7 +410,7 @@ def workspace_name(pair, found, cwd):
         while path != os.path.dirname(path) and not os.path.exists(os.path.join(path, ".git")):
             path = os.path.dirname(path)
         selector = path if os.path.dirname(path) != path else cwd
-    return re.split(r"[/:]", selector.rstrip("/"))[-1]
+    return re.split(r"[/:\\]", selector.rstrip("/\\"))[-1]
 
 
 def workspace_roles(name):
@@ -567,7 +567,7 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
     if pair == ("orchestration", "worker-start"):
         if found.get("--terminal"):
             return None
-        target = found.get("--name") or re.split(r"[/:]", found.get("--worktree", "").rstrip("/"))[-1]
+        target = found.get("--name") or re.split(r"[/:\\]", found.get("--worktree", "").rstrip("/\\"))[-1]
         keys = workspace_roles(target)
         scope_ctx = yw_models_scopes.build_scope_ctx(pair, found, cwd) if (yw_models_scopes and effective.get("scoped_overrides")) else None
         allowed = _allowed_specs(effective, keys, scope_ctx)
@@ -816,4 +816,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    import hook_io; hook_io.run(main)

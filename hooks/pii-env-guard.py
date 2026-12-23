@@ -63,7 +63,7 @@ except Exception:  # a missing or broken config must not disarm the guard
 
 RULE = "pii_env_guard"
 READ_LIMIT = 1_000_000
-SCRATCH_DIRS = (Path("/tmp"), Path("/private/tmp"))
+SCRATCH_DIRS = (Path("/tmp"), Path("/private/tmp"), *__import__("hook_io").scratch_dirs())
 
 CATEGORY_LABELS = {
     "email_address": "real email address",
@@ -246,7 +246,7 @@ def is_local_env_path(path):
 
 
 def _resolve_path(path, cwd):
-    p = Path(path).expanduser()
+    p = Path(__import__("hook_io").native_path(path)).expanduser()
     if not p.is_absolute():
         p = Path(cwd or os.getcwd()) / p
     return p
@@ -1203,7 +1203,7 @@ def _check_bash(command, cwd, allow_regexes=()):
     for d in _cd_targets(shell_text):
         if d in ("-", ""):
             continue
-        p = Path.home() if d is None else Path(d).expanduser()
+        p = Path.home() if d is None else Path(__import__("hook_io").native_path(d)).expanduser()
         cur = cur / p
         if cur not in bases:
             bases.append(cur)
@@ -1226,7 +1226,7 @@ def _check_bash(command, cwd, allow_regexes=()):
                 hits.append(("env_file_commit", ".env"))
             if subcmd in GIT_WRITES:
                 has_git_or_gh_write = True
-                roots = bases + [base / Path(d).expanduser() for d in git_dirs]
+                roots = bases + [base / Path(__import__("hook_io").native_path(d)).expanduser() for d in git_dirs]
                 for name in _message_files(seg, words):
                     msg_file_candidates.append((name, roots))
             continue
@@ -1239,7 +1239,7 @@ def _check_bash(command, cwd, allow_regexes=()):
         hits.extend(find_matches(command, allow_regexes))
         seen_files = set()
         for name, roots in msg_file_candidates:
-            p = Path(name).expanduser()
+            p = Path(__import__("hook_io").native_path(name)).expanduser()
             candidates = [p] if p.is_absolute() else [r / p for r in roots]
             for full in candidates:
                 key = str(full)
@@ -1391,4 +1391,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import hook_io; hook_io.run(main)
