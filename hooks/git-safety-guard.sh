@@ -21,7 +21,9 @@ PY="${GIT_SAFETY_PYTHON:-python3}"
 # The event cannot be read, so no rule can judge it: refuse a commit or push.
 # Exit code 2 blocks without jq.
 refuse_unread() {
-  if printf '%s' "${input#*\"command\"}" | grep -Eq 'git.*(commit|push)'; then
+  # Only the command field counts. `grep -q` would stop early and break the pipe.
+  if printf '%s' "$input" | LC_ALL=C grep -oE '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' |
+    grep -E 'git.*(commit|push)' >/dev/null; then
     echo "git-safety-guard: cannot read this call ($1 failed), so commit and push are blocked. Check that jq and python3 run in this shell." >&2
     exit 2
   fi
@@ -31,8 +33,9 @@ refuse_unread() {
 # Windows (Git Bash) and `.exe` names: hook_io.py rewrites the command first.
 win="${YW_HOOK_WINDOWS:-}"
 case "${OSTYPE:-}" in msys*|cygwin*) win=1 ;; esac
+export YW_HOOK_WINDOWS="$win"
 if [ "$win" = 1 ] || [[ "$input" == *.exe* ]]; then
-  readable="$(printf '%s' "$input" | YW_HOOK_WINDOWS="$win" "$PY" "$SCRIPT_DIR/hook_io.py")" || refuse_unread hook_io.py
+  readable="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/hook_io.py")" && [ -n "$readable" ] || refuse_unread hook_io.py
   input="$readable"
 fi
 
@@ -43,7 +46,8 @@ fields="$(printf '%s' "$input" | jq -r '
   @sh "cmd=\(.tool_input.command // "" | tostring)",
   @sh "sid=\(.session_id // "nosession" | tostring)",
   @sh "event_cwd=\(.cwd // "" | tostring)"' | tr -d '\r')" || refuse_unread jq
-eval "$fields"
+# A jq that exits 0 with nothing or broken text has not read the call either.
+[[ "$fields" == cmd=*event_cwd=* ]] && eval "$fields" || refuse_unread jq
 [ -z "$cmd" ] && exit 0
 case "$cmd" in *git*) ;; *) exit 0 ;; esac
 

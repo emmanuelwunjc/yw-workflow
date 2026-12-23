@@ -168,7 +168,9 @@ Python guards (#839) or the PowerShell tool (#840).
 
 - The guard needs Git for Windows, `jq` and `python3` on `PATH`. Check in Git
   Bash with `jq --version && python3 --version`.
-- Without a `jq` or a `python3` that runs, it blocks every commit and push.
+- When `jq` cannot read the call, or on Windows `python3` cannot, it blocks a
+  command that says `git ... commit` or `git ... push`. A git alias such as
+  `git cm` passes then.
 - On every OS, `git.exe` counts as `git`.
 - On Windows, a Git Bash path such as `/c/code/x` or `/tmp/x` is read as the
   Windows folder it names. The agent still runs the original command.
