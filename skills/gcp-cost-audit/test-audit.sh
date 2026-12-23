@@ -98,7 +98,7 @@ check "fixes on storage objects list error: exit 2, prints nothing" '[ "$(cat $T
 W='(create|update|delete|add-iam|set-iam|deploy)'
 W_STORAGE='storage[[:space:]]+(cp|mv|rm|rsync)'
 check "no write call reached gcloud" '! grep -qE "$W|(^|[[:space:]])(cp|mv|rm|rsync)([[:space:]]|$)" $T/calls'
-check "no write verb outside print text" '! grep -nE "(^|[^[:alnum:]_])$W([^[:alnum:]_]|$)|$W_STORAGE" "$HERE"/audit.sh "$HERE"/fixes.sh "$HERE"/cost.sh "$HERE"/scan.py | grep -vE ":[0-9]+:[[:space:]]*(#|print\(|echo )"'
+check "no write verb outside print text" '! grep -nE "(^|[^[:alnum:]_])$W([^[:alnum:]_]|$)|$W_STORAGE" "$HERE"/audit.sh "$HERE"/fixes.sh "$HERE"/cost.sh "$HERE"/resolve_project.sh "$HERE"/scan.py | grep -vE ":[0-9]+:[[:space:]]*(#|print\(|echo )"'
 check "scripts are ASCII" 'python3 -c "import sys; [open(f, \"rb\").read().decode(\"ascii\") for f in sys.argv[1:]]" "$HERE"/*.sh "$HERE"/scan.py "$HERE"/SKILL.md 2>/dev/null'
 
 # 5. No default project, region or app: each is required and non-empty. A short call stops
@@ -110,7 +110,7 @@ bad() {  # bad <script> <args, "-" for empty>: run it and check the stop
 }
 for s in audit.sh fixes.sh; do bad $s p us-east1; bad $s p us-east1 -; bad $s p - twenty-bot; bad $s - us-east1 twenty-bot; done
 bad cost.sh p; bad cost.sh p -; bad cost.sh - twenty-bot
-check "no default project, region or app in the code lines of the scripts" '! grep -nE "mdi-|twenty|us-east1|AUDIT_REGION" "$HERE"/audit.sh "$HERE"/fixes.sh "$HERE"/cost.sh "$HERE"/scan.py | grep -vE ":[0-9]+:\s*#"'
+check "no default project, region or app in the code lines of the scripts" '! grep -nE "mdi-|twenty|us-east1|AUDIT_REGION" "$HERE"/audit.sh "$HERE"/fixes.sh "$HERE"/cost.sh "$HERE"/resolve_project.sh "$HERE"/scan.py | grep -vE ":[0-9]+:\s*#"'
 : >"$T/calls"; run audit.sh none p us-east1 twenty-bot
 check "no legacy values: a resource with the old value is out of scope" '[ "$(cat $T/rc)" = 0 ] && grep -q "Legacy values: none" $T/out && ! grep -q p-app-eval $T/out && ! grep -q "storage objects list" $T/calls'
 
@@ -187,5 +187,23 @@ check "combined label+doc gaps counted once per resource: 2 gaps" '[ "$(cat $T/r
 run fixes.sh none
 check "combined bucket fix prints update and storage cp" 'grep -q "buckets update gs://p-app-weekly --update-labels=owner=yw1084,team=mdi,purpose=eval,app=twenty-bot --project p" $T/out && grep -q "gcloud storage cp <local-doc> gs://p-app-weekly/README.md --project p" $T/out'
 check "combined scheduler fix fills team, preserves owner/purpose/app, adds doc" 'grep -qE "scheduler jobs update http app-weekly-run .*--description=.*docs/twenty-bot\.md.*owner=yw1084,team=mdi,purpose=friday-dump-run,app=twenty-bot" $T/out'
+
+# The placeholder project: resolved from ./.env or the env var, else stop with no cloud call.
+unset GCP_AUDIT_PROJECT; reset_fx; mkdir -p "$T/cwd"; cd "$T/cwd"
+for s in audit.sh cost.sh fixes.sh; do
+  a=(YOUR_PROJECT_ID us-east1 twenty-bot); [ $s = cost.sh ] && a=(YOUR_PROJECT_ID twenty-bot)
+  rm -f .env; : >"$T/calls"; run $s none "${a[@]}"
+  check "$s placeholder with no value: exit 2, clear message, no call" '[ "$(cat $T/rc)" = 2 ] && grep -q "set GCP_AUDIT_PROJECT" $T/err && [ ! -s $T/calls ]'
+  echo "GCP_AUDIT_PROJECT=p" >.env; : >"$T/calls"; run $s none "${a[@]}"
+  check "$s placeholder reads ./.env" 'grep -Eq -- "--project[= ]p( |$)|--project_id=p( |$)|billing projects describe p( |$)" $T/calls && ! grep -q YOUR_PROJECT_ID $T/calls'
+  echo "GCP_AUDIT_PROJECT=p # note" >.env; : >"$T/calls"; run $s none "${a[@]}"
+  check "$s drops a trailing comment and prints the source" '! grep -q "p#note" $T/calls && grep -q "audit project p (from ./.env)" $T/err'
+  echo "GCP_AUDIT_PROJECT=file-p" >.env; : >"$T/calls"; GCP_AUDIT_PROJECT=p run $s none "${a[@]}"
+  check "$s env var wins over ./.env" 'grep -q "audit project p (from env GCP_AUDIT_PROJECT)" $T/err && ! grep -q file-p $T/calls'
+  b=("${a[@]}"); b[0]=p; : >"$T/calls"; GCP_AUDIT_PROJECT=env-p run $s none "${b[@]}"
+  check "$s a real argument wins over env and file" '[ -s $T/calls ] && ! grep -qE "env-p|file-p" $T/calls'
+done
+cd - >/dev/null
+check ".gitignore ignores .env" 'grep -qx "\.env" "$HERE/../../.gitignore"'
 
 [ $fail = 0 ] && echo "all checks pass" || { echo "some checks failed"; exit 1; }

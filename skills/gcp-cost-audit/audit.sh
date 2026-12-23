@@ -15,6 +15,7 @@ REGION=$2
 APP=$3
 LEGACY=${4:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/resolve_project.sh"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 
 fetch() {  # fetch <kind> <gcloud args...>: JSON to $T/<kind>.json, or stop with exit 2
