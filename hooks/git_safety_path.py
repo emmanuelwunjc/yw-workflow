@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json, os, re, sys
 
+import hook_io
+
 _REDIR = ("&>>", "&>", "<<-", "<<<", "<<", ">>", "<>", ">&", "<&", ">", "<")
 _PROC_SUB = ("<(", ">(")
 _OPS = _PROC_SUB + _REDIR + ("&&", "||", ";", "&", "|", "(", ")", "\n")
@@ -121,6 +123,7 @@ def _resolve_path(parts: list, base_dirs: list[str]) -> tuple[list[str], str | N
         if not home:
             return [], "HOME is unset or tilde-user unsupported"
         raw = home + raw[1:]
+    raw = hook_io.native_path(raw)
     out = []
     for base in base_dirs:
         cand = os.path.normpath(raw if os.path.isabs(raw) else os.path.join(base, raw))
@@ -287,7 +290,7 @@ def analyze_command(cmd: str, cwd: str | None = None) -> dict:
 
 def main() -> None:
     try:
-        p = json.load(sys.stdin)
+        p = json.load(sys.stdin.buffer)
         print(json.dumps(analyze_command((p.get("tool_input") or {}).get("command") or "", p.get("cwd") or os.getcwd())))
     except Exception: print(json.dumps({"action": "fallback", "commands": [], "fallback_dirs": []}))
 

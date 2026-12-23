@@ -57,6 +57,11 @@
           },
           {
             "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
+            "if": "Bash(git.exe *)"
+          },
+          {
+            "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/branch-name-guard.py"
           },
           {
