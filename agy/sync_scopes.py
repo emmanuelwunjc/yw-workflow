@@ -334,8 +334,7 @@ def plan_bots(
                 dst_link = agy_sdir / sname
                 target = src_skill.resolve()
                 try:
-                    # samefile also follows a Windows junction, which is_symlink() does not report.
-                    if dst_link.exists() and os.path.samefile(dst_link, target):
+                    if dst_link.exists() and os.path.samefile(dst_link, target):  # also follows a junction
                         linked_ok += 1
                         continue
                 except OSError:

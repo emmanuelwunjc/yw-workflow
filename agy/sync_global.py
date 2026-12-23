@@ -975,8 +975,7 @@ def plan_global(
                 continue
             target_link = claude_skills_dir / child.name
             try:
-                # samefile also follows a Windows junction, which is_symlink() does not report.
-                if target_link.exists() and os.path.samefile(target_link, child):
+                if target_link.exists() and os.path.samefile(target_link, child):  # also follows a junction
                     continue
             except OSError:
                 pass
