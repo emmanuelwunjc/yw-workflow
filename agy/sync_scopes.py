@@ -333,13 +333,13 @@ def plan_bots(
                 managed_starter.add(sname)
                 dst_link = agy_sdir / sname
                 target = src_skill.resolve()
+                try:
+                    if dst_link.exists() and os.path.samefile(dst_link, target):  # also follows a junction
+                        linked_ok += 1
+                        continue
+                except OSError:
+                    pass
                 if dst_link.is_symlink():
-                    try:
-                        if dst_link.exists() and dst_link.resolve() == target:
-                            linked_ok += 1
-                            continue
-                    except OSError:
-                        pass
                     plan["units"].append(make_unit(
                         "bots", f"{bid}:skill:{sname}", "drift",
                         f"link .agents/skills/{sname} -> {target}",
