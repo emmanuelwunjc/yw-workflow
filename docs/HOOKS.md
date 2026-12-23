@@ -388,7 +388,8 @@ the logic. For a listed repo:
 - The reviewer writes its report with `tools/local_review.py write`, and posts
   nothing. See skill `fresh-eye`.
 
-A damaged setting never causes a post. A table that cannot be read refuses each
+A damaged setting never causes a post. A caller of `named` or `listed` goes on
+only on the answer `not listed` with exit 1. A table that cannot be read refuses each
 merge in each repo. The hook reads only the command that an agent types, so it
 does not stop a script, `gh api`, an alias or the button on GitHub.
 

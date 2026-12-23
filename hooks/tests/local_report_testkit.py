@@ -172,7 +172,7 @@ class World:
         assert done.returncode == 0, done.stderr
         return json.loads(done.stdout)
 
-    def loop(self, name: str, *args, repo=REPO, check=True):
+    def loop(self, name: str, *args, repo=REPO, check=True, root=ROOT, path=None):
         """Run one orca/loop script for project alpha, whose repo is `repo`."""
         bot = self.tmp / "bot"
         bot.mkdir(exist_ok=True)
@@ -181,7 +181,8 @@ class World:
             "git_dir": "~/code/alpha", "review_rules": "Block on a lost record."}}}), encoding="utf-8")
         (bot / "spec").write_text("fix #24\n", encoding="utf-8")
         args = [str(bot / "spec") if a == "SPEC" else a for a in args]
-        return self.run([find_bash(), (ROOT / "orca" / "loop" / name).as_posix(), *args], env={
+        extra = {"PATH": str(path) + os.pathsep + self.env["PATH"]} if path else {}
+        return self.run([find_bash(), (root / "orca" / "loop" / name).as_posix(), *args], env={**extra,
             "BOT_HOME": bot.as_posix(), "PROJECTS_JSON": (bot / "projects.json").as_posix(),
             "STARTS": (bot / "starts").as_posix(), "SUBMIT_WAIT_SECS": "0", "CLOSE_POLL_SECS": "1",
             "MERGE_POLL_SECS": "0", "MERGE_HEAD_SECS": "0", "SKIP_LOOP1_GATE": "1", "DRY": ""})

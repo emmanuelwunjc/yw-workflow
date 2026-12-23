@@ -8,12 +8,14 @@ damaged setting, the handoff and loop stops, and the skill text.
 Run: python3 hooks/tests/local-report-selftest.py
 """
 
+import json
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
 
-from local_report_testkit import HOOKS, OTHER, REPO, ROOT, SHA, TOOL, World, find_bash
+from local_report_testkit import HOOKS, OTHER, REPO, ROOT, SHA, TOOL, World, find_bash, script
 
 REFUSAL = "BLOCKED: %s is merged only with its own tool." % REPO
 UNREADABLE = "BLOCKED: the local_review setting in"
@@ -42,6 +44,9 @@ def merge_cases(w):
     refused(w, "-R from another folder", "gh pr merge 24 -R %s" % REPO, cwd=w.other_dir, view="")
     refused(w, "URL", "gh pr merge https://github.com/%s/pull/24" % REPO, view="")
     refused(w, "GH_REPO", "GH_REPO=%s gh pr merge 24" % REPO, view="")
+    for command in ("gh pr -R %s merge 24" % REPO, "gh pr --repo=%s merge --squash" % REPO,
+                    'gh pr --repo "%s" merge my-branch' % REPO):
+        refused(w, "another word order: " + command, command, cwd=w.other_dir, view="")
     refused(w, "letter case", "gh pr merge 24 -R Acme-Org/Lantern-Kiln", view="")
     refused(w, "fork head", "gh pr merge 24", cwd=w.clone("fork", "octo/lantern-kiln"), view=REPO)
     refused(w, "old name in -R, new name from gh", "gh pr merge 24 -R acme-org/old-name", view=REPO)
@@ -97,7 +102,8 @@ def report_cases(w):
     check("one above the highest number", (w.reports / (SHA + "-4.txt")).is_file())
     bad = [("short ID", {"sha": SHA[:12]}), ("first line", {"verdict": "OK"}),
            ("two-line verdict", {"verdict": "PASS\nnow"}), ("lower case", {"verdict": "pass"}),
-           ("empty ticket", {"ticket": " "}), ("empty line", {"body": b"\ntext\n"}),
+           ("empty ticket", {"ticket": " "}), ("verdict with a line end", {"verdict": "BLOCK 1\n"}),
+           ("ticket that is not text", {"ticket": "#\udcff"}), ("empty line", {"body": b"\ntext\n"}),
            ("heading", {"body": b"# Report\ntext\n"}), ("underline heading", {"body": b"Report\n===\n"}),
            ("empty body", {"body": b""}), ("not UTF-8", {"body": b"\xff\xfe\x00x"}),
            ("repo not listed", {"repo": OTHER})]
@@ -293,11 +299,46 @@ def import_cases(w):
     w.setting("[rules]\nrequire_review = false\n")
     hook = [sys.executable, broken / "hooks" / "require-code-review.py"]
     for command, want in (("gh pr merge 24", 2), ("gh pr merge --squash", 2), ("git merge main", 0)):
-        done = w.run(hook, stdin='{"tool_name":"Bash","tool_input":{"command":"%s"}}' % command)
+        done = w.run(hook, stdin=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}))
         check("broken import, hook: " + command, done.returncode == want, (done.returncode, done.stderr))
+    done = w.run(hook, stdin=json.dumps({"tool_name": "Bash", "tool_input": {
+        "command": "gh pr -R %s merge 24" % REPO}}))
+    check("broken import, hook: another word order", done.returncode == 2, done.stderr)
     on, refusal = w.agy(broken / "hooks", "gh pr merge 24")
     check("broken import, agy keeps the default rules", on and "local_review.py cannot be loaded" in (refusal or ""),
           (on, refusal))
+
+
+def reader_cases(w):
+    """The three loop scripts go on only when the reader says `not listed`."""
+    if not BASH:
+        return
+    w.setting(w.table())
+    cases = []
+    for name, rel in (("local_review cannot load", "tools/local_review.py"),
+                      ("handrail_config cannot load", "hooks/handrail_config.py")):
+        root = w.tmp / name.split()[0]
+        for part in ("hooks", "tools", "orca"):
+            shutil.copytree(ROOT / part, root / part, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        (root / rel).write_text("raise ImportError('broken')\n", encoding="utf-8")
+        cases.append((name, {"root": root}))
+    absent = w.tmp / "absent"
+    absent.mkdir()
+    script(absent / "python3", '#!/bin/bash\ncase "$*" in *local_review.py*) exit 127 ;; esac\n'
+           'exec "%s" "$@"\n' % pathlib.Path(sys.executable).as_posix())
+    cases.append(("no python3 for the reader", {"path": absent}))
+    starts, out = w.tmp / "bot" / "starts", w.tmp / "spec-broken"
+    for name, how in cases:
+        starts.unlink(missing_ok=True)
+        shutil.rmtree(out, ignore_errors=True)
+        done = w.loop("merge.sh", "24", "1", check=False, **how)
+        check("merge.sh refuses: " + name, done.returncode != 0 and not w.logged(), (done.returncode, w.logged()))
+        done = w.loop("review-spec.sh", "24", "24", out.as_posix(), **how)
+        check("review-spec.sh writes no spec: " + name, done.returncode != 0 and not out.exists()
+              and not w.logged(), (done.returncode, done.stdout))
+        done = w.loop("start.sh", "7", "SPEC", "24", "24", **how)
+        check("start.sh starts no worker: " + name, done.returncode != 0 and not starts.exists()
+              and not w.logged(), (done.returncode, done.stdout, w.logged()))
 
 
 def text_cases(w):
@@ -305,16 +346,18 @@ def text_cases(w):
         text = (ROOT / path).read_text(encoding="utf-8")
         check(path + " says where the report goes", "local_review.py" in text and "local_review.py write" in text
               and "nothing about the review goes to GitHub" in text)
+        check(path + " goes on only on the answer", "`not listed` with exit 1" in text)
     for path in ("skills/pm/SKILL.md", "agents/fixer.md"):
         text = (ROOT / path).read_text(encoding="utf-8")
         check(path + " posts nothing", "local_review" in text and "nothing about a review goes to GitHub" in text)
+        check(path + " goes on only on the answer", "`not listed` with exit 1" in text)
 
 
 def main():
     world = World()
     try:
         for cases in (merge_cases, known_limit, report_cases, setting_cases, damaged_cases, command_cases,
-                      handoff_cases, loop_cases, agy_cases, import_cases, text_cases):
+                      handoff_cases, loop_cases, agy_cases, import_cases, reader_cases, text_cases):
             try:
                 cases(world)
             except Exception as exc:

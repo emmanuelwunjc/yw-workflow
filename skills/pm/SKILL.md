@@ -28,8 +28,9 @@ Before you post a review, a verdict or a finding, run `local_review.py listed`,
 as `fresh-eye` "A repo that keeps its review reports local" says. When the repo
 is in `[local_review]`, nothing about a review goes to GitHub: post no plan or
 PR verdict, file no finding ticket, write no `Rounds:` line and put no finding
-in a PR body. The reviewer writes the report. On exit 2, stop, post nothing and
-tell the owner. This section wins over every other part of this skill.
+in a PR body. The reviewer writes the report. Post as usual only on
+`not listed` with exit 1. On every result but that and exit 0, stop, post
+nothing and tell the owner. This section wins over every other part of this skill.
 
 ## Status mode
 

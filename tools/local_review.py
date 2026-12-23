@@ -10,9 +10,12 @@ For a listed repo, nothing about a review goes to GitHub, and the usual merge
 commands refuse. An entry can only make a check stricter.
 
     named <owner/repo>      merge side. 0 listed, 2 the setting cannot be read,
-                            1 every other case. A caller goes on only on 1.
+                            1 every other case.
     listed <owner/repo>...  post side. 0 and prints the folder, 2 the setting is
                             damaged or cannot be read, 1 none is listed.
+
+With exit 1, `named` and `listed` also print `not listed`. A caller goes on only
+with both, because Python exits 1 too when this file cannot load.
     write <owner/repo> --sha <full id> --ticket <ticket>
           --verdict <PASS or "BLOCK ..."> --file <body>
                             one report. It never replaces an earlier one.
@@ -223,6 +226,9 @@ def merge_refusal(cmd: str, start: str, walk):
     """The message that refuses this command, or None. `walk` is the hook's
     walk_targets, which follows a literal `cd`, -R and GH_REPO."""
     text = cmd.replace("\\\n", " ")
+    # -R or --repo between `pr` and `merge` is read as if it stood before `pr`.
+    text = re.sub(r"""\bpr\s+((?:(?:-R|--repo)(?:=|\s*)["']?[\w./:-]+["']?\s+)+)merge\b""",
+                  lambda m: re.sub("[\"']", "", m[1]) + "pr merge", text)
     merges = len(ANY_MERGE.findall(text))
     if not merges:
         return None
@@ -233,7 +239,7 @@ def merge_refusal(cmd: str, start: str, walk):
         return None
     try:
         try:
-            targets = walk(cmd, start, detect=ANY_MERGE)
+            targets = walk(text, start, detect=ANY_MERGE)
         except ValueError:  # unbalanced quotes
             targets = []
         if len(targets) < merges:  # a merge the words do not show: ask the session folder
@@ -256,7 +262,7 @@ def write(repo: str, sha: str, ticket: str, verdict: str, body_file: str) -> Pat
         raise Refused("%s has no readable local_review entry" % repo)
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
         raise Refused("--sha needs the full commit ID")
-    if not (verdict == "PASS" or verdict.startswith("BLOCK")) or len(verdict.splitlines()) != 1:
+    if not (verdict == "PASS" or verdict.startswith("BLOCK")) or verdict.splitlines() != [verdict]:
         raise Refused('--verdict is PASS or starts with BLOCK, on one line')
     if not ticket.strip() or len(ticket.splitlines()) != 1:
         raise Refused("--ticket needs one line of text")
@@ -270,6 +276,10 @@ def write(repo: str, sha: str, ticket: str, verdict: str, body_file: str) -> Pat
     if re.match(r" {0,3}#{1,6}(\s|$)", lines[0]) or re.match(r" {0,3}(=+|-+)\s*$", "".join(lines[1:2])):
         raise Refused("the body starts with a heading")
     report = "\n".join([verdict, sha, ticket.strip(), *lines]).rstrip("\n") + "\n"
+    try:  # before the file is made, so that a refusal leaves no empty report
+        report.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refused("--ticket or --verdict is not UTF-8") from None
     folder.mkdir(parents=True, exist_ok=True)
     own = re.compile(r"%s(?:-(\d+))?\.txt" % sha)
     while True:
@@ -297,6 +307,8 @@ def main(argv=None) -> int:
         code, message = named(args.repo)
         if message:
             print(message, file=sys.stderr)
+        if code == 1:
+            print("not listed")
         return code
     if args.command == "listed":
         code, folder = listed(args.repos)
@@ -304,6 +316,8 @@ def main(argv=None) -> int:
             print(folder)
         elif code == 2:
             print("the local_review setting is damaged or cannot be read", file=sys.stderr)
+        else:
+            print("not listed")
         return code
     try:
         print(write(args.repo, args.sha, args.ticket, args.verdict, args.file))

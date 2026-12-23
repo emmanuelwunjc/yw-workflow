@@ -42,10 +42,11 @@ Before you post anything, run this with the base repo of the pull request, the
 
     python3 ${CLAUDE_PLUGIN_ROOT}/tools/local_review.py listed <base owner/repo> "$(git remote get-url origin)" "$(gh repo view --json parent --jq '.parent | select(.) | .owner.login + "/" + .name')"
 
-- **Exit 1:** the repo is not listed. Go on with the rest of this skill.
-- **Exit 2:** the setting is damaged or cannot be read. Stop, post nothing and
-  tell the owner.
+- **`not listed` with exit 1:** go on with the rest of this skill. Go on only
+  with both, because a command that cannot load also exits 1.
 - **Exit 0:** the repo is listed, and the command prints the report folder.
+- **Every other result** (e.g. exit 2 for a damaged setting): stop, post nothing
+  and tell the owner.
 
 A plan review has no pull request. Run `listed` with the ticket repo and
 `origin`, and give the verdict in your reply to your caller.

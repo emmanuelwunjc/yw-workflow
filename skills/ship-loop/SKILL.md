@@ -33,7 +33,8 @@ Before step 0 posts anything, and before each later post, run:
 
     python3 ${CLAUDE_PLUGIN_ROOT}/tools/local_review.py listed <base owner/repo> "$(git remote get-url origin)" "$(gh repo view --json parent --jq '.parent | select(.) | .owner.login + "/" + .name')"
 
-Exit 1: go on as this skill says. Exit 2: stop, post nothing and tell the owner.
+Go on as this skill says only on `not listed` with exit 1. Every result but that
+and exit 0: stop, post nothing and tell the owner.
 Exit 0: the repo is in `[local_review]`, and nothing about the review goes to GitHub.
 So skip these posts:
 

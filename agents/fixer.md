@@ -24,5 +24,6 @@ Nits become tickets, not code, unless the lead says otherwise.
 A repo can keep its review reports local (`[local_review]` in the user setting
 file). Before you make or edit a ticket, run `local_review.py listed` as
 `fresh-eye` says. For a listed repo, nothing about a review goes to GitHub: make
-no ticket for a finding or a nit, and name them in your reply. On exit 2, post
-nothing and tell the owner.
+no ticket for a finding or a nit, and name them in your reply. Make a ticket as
+usual only on `not listed` with exit 1. On every result but that and exit 0,
+post nothing and tell the owner.

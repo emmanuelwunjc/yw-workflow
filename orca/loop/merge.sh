@@ -32,9 +32,10 @@ values = {"PROJECT": name, "R": p.get("repo", ""), "CHECK": p.get("review_check"
 out = [k + "=" + shlex.quote(projects.show(v)) for k, v in values.items()]
 print("; ".join(out + [" ".join(["set", "--"] + [shlex.quote(a) for a in rest])]))' "$LOOP" "$@") || exit 2
 eval "$CFG"
-# A repo in the local_review table is merged only with its own tool. Only exit 1 goes on (#886).
-rc=0; python3 -I "$LOOP/../../tools/local_review.py" named "$R" || rc=$?
-[ "$rc" = 1 ] || { echo "not merged" >&2; exit 1; }
+# A repo in the local_review table is merged only with its own tool (#886). Only the answer
+# `not listed` with exit 1 goes on: Python exits 1 too when the reader cannot load.
+rc=0; ans=$(python3 -I "$LOOP/../../tools/local_review.py" named "$R") || rc=$?
+[ "$rc $ans" = "1 not listed" ] || { echo "not merged" >&2; exit 1; }
 if [ "$1" = --bg ]; then
   shift
   [ -n "$1" ] && [ -n "$2" ] || { echo "usage: merge.sh [--project <name>] --bg <pr> <item-number>"; exit 2; }

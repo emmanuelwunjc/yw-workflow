@@ -636,7 +636,7 @@ def main() -> None:
     if local_review:
         refused = local_review.merge_refusal(cmd, start, walk_targets)
     else:
-        refused = re.search(r"\bgh\b[^;&|\n]*\bpr\s+merge\b", _join_lines(cmd)) and (
+        refused = re.search(r"\bgh\b[^;&|\n]*\bpr\b[^;&|\n]*\bmerge\b", _join_lines(cmd)) and (
             "BLOCKED: tools/local_review.py cannot be loaded, so no merge is allowed. Repair the install.")
     if refused:
         deny(refused)
