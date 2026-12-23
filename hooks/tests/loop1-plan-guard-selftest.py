@@ -213,6 +213,45 @@ def test_pr_create():
     hook("skip", "SKIP_LOOP1_GATE=1 " + pr % "none", 0, cwd=big)
 
 
+def base_repo(local, origin=None, base="main"):
+    """A docs branch on top of 40 merged code lines. `local` and `origin` name where
+    <base> and origin/<base> point: before those lines ("seed") or after them ("tip")."""
+    path = TMP / ("repo%d" % len(list(TMP.glob("repo*"))))
+    path.mkdir()
+
+    def git(*args):
+        p = subprocess.run(["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+                           check=True, capture_output=True, text=True)
+        return p.stdout.strip()
+
+    def commit(name, n):
+        (path / name).write_text("x\n" * n, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", name)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "work")
+    at = {"seed": commit("seed.md", 1), "tip": commit("lib.py", 40)}
+    commit("note.md", 3)
+    git("branch", "-f", base, at[local])
+    if origin:
+        git("update-ref", "refs/remotes/origin/" + base, at[origin])
+        git("tag", "origin/" + base, at[local])  # a short name must not win over the remote ref
+    return path
+
+
+def test_base_ref():
+    """The count is against origin/<base>, which GitHub compares with (#879)."""
+    pr = "gh pr create --title t --body none"
+    hint = "if the count looks too high, run git fetch origin and try again"
+    hook("stale local main, docs only", pr, 0, cwd=base_repo("seed", "tip"))
+    hook("local main ahead of origin", pr, 2, cwd=base_repo("tip", "seed"), must=hint)
+    hook("no remote, docs only", pr, 0, cwd=base_repo("tip"))
+    hook("no remote, code", pr, 2, cwd=base_repo("seed"), must=hint)
+    hook("stale local release, --base", pr + " --base release", 0, cwd=base_repo("seed", "tip", "release"))
+    hook("stacked branch, stale local parent", pr + " --base feat/low", 0, cwd=base_repo("seed", "tip", "feat/low"))
+
+
 def ci(name, data, want, argv=("9",), **env_extra):
     p = run(lambda: guard.ci(list(argv)), data, **env_extra)
     expect("check-pr: " + name, p.returncode, want, p.stdout + p.stderr)
@@ -312,7 +351,7 @@ def test_real_processes():
 
 
 if __name__ == "__main__":
-    for suite in (test_verdict, test_branches, test_pr_create, test_check_pr, test_human_bypass, test_real_processes):
+    for suite in (test_verdict, test_branches, test_pr_create, test_base_ref, test_check_pr, test_human_bypass, test_real_processes):
         suite()
     print("\n".join(FAILS) if FAILS else "loop1-plan-guard-selftest: all cases passed")
     sys.exit(1 if FAILS else 0)
