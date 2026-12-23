@@ -153,10 +153,13 @@ def run(argv=None):
         conf = load_json_strict(config_path)
         copy_kind = disposable_copy(REPO_ROOT) if mode == "apply" else None
         if copy_kind:
-            command = clone_command(expand_path(conf["plugin_dir"]),
-                                    shlex.join(sys.argv[1:] if argv is None else argv))
+            given = list(sys.argv[1:] if argv is None else argv)
+            if config_path.resolve().is_relative_to(REPO_ROOT):  # never hand the clone this copy's config
+                given = [a for i, a in enumerate(given)
+                         if not (a.startswith("--c") or (i and given[i - 1].startswith("--c") and "=" not in given[i - 1]))]
+            command = clone_command(expand_path(conf["plugin_dir"]), shlex.join(given))
             raise ValidationError(
-                f"--apply refused: {REPO_ROOT} is {copy_kind}. "
+                f"--apply refused: this folder is {copy_kind}. "
                 + (f"Run {command}." if command else "Instead, run it from your primary clone.")
             )
         if args.preset is not None:

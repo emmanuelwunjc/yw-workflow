@@ -14,12 +14,20 @@ CACHE_PARTS = (".claude", "plugins", "cache")  # where Claude Code unpacks plugi
 def disposable_copy(root):
     """Why `root` must not be applied, or None for a primary clone."""
     root = Path(root).resolve()
-    if CACHE_PARTS in zip(root.parts, root.parts[1:], root.parts[2:]):
+    parts = [part.lower() for part in root.parts]  # this disk may ignore case
+    # The second test covers a ~/.claude that is a link: the resolved path then has no `.claude`.
+    cache = [part.lower() for part in Path.home().joinpath(*CACHE_PARTS).resolve().parts]
+    if CACHE_PARTS in zip(parts, parts[1:], parts[2:]) or parts[:len(cache)] == cache:
         return "a plugin cache copy"
-    try:
-        link = (root / ".git").read_text(encoding="utf-8").strip()
-    except OSError:  # a directory (primary clone) or absent
+    git = root / ".git"
+    if git.is_dir():  # a primary clone
         return None
+    try:
+        link = git.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError):
+        return "a folder whose .git file cannot be read"
     if link.startswith("gitdir:") and Path(link[len("gitdir:"):].strip()).parent.name == "worktrees":
         return "a linked git worktree"
     return None

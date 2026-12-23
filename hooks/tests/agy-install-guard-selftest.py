@@ -34,6 +34,48 @@ def notice(root, env):
     return json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
 
 
+def refused_install(copy, env):
+    """agy/install.py of `copy` refuses, and its text holds no path of that copy."""
+    done = subprocess.run([sys.executable, str(copy / "agy" / "install.py")], capture_output=True, text=True, env=env)
+    assert done.returncode == 3, f"{copy}: install.py exit {done.returncode}: {done.stderr}"
+    assert str(copy) not in done.stderr, done.stderr
+    return done.stderr
+
+
+def check_git_and_case(tmp):
+    """Folder names in any case, and a .git file that cannot be read."""
+    sys.path.insert(0, str(ROOT / "agy"))
+    from installed import disposable_copy
+
+    assert disposable_copy(tmp / "x" / ".claude" / "Plugins" / "Cache" / "p"), "cache names in another case"
+    for name, content, mode in (("badbytes", b"\xff", 0o644), ("locked", b"x", 0o000)):
+        git = tmp / name / ".git"
+        git.parent.mkdir()
+        git.write_bytes(content)
+        git.chmod(mode)
+        if mode or not os.access(git, os.R_OK):  # root reads any file
+            assert disposable_copy(git.parent), f"{name}: an unreadable .git file must refuse"
+
+
+def check_linked_claude(tmp, clone):
+    """~/.claude is a link, so the resolved cache path holds no `.claude` part."""
+    home = tmp / "linked"
+    (tmp / "dotfiles" / "claude").mkdir(parents=True)
+    home.mkdir()
+    (home / ".claude").symlink_to(tmp / "dotfiles" / "claude")
+    env = make_home(home)
+    cache = copy_repo(home / ".claude" / "plugins" / "cache" / "yw")
+    done = sync(cache, env, "--apply")
+    assert done.returncode == 3, f"linked .claude: exit {done.returncode}: {done.stdout}{done.stderr}"
+    assert not (home / ".gemini").exists(), "a refused apply wrote files"
+    assert sync(clone, env, "--apply").returncode == 0
+    paths_json = home / ".gemini" / "config" / "plugins" / "yw-harness" / "paths.json"
+    paths_json.write_text(json.dumps({"sync_script": str(cache / "agy" / "sync.py")}), encoding="utf-8")
+    (home / "CLAUDE.md").write_text(RULES + "- Drift.\n", encoding="utf-8")
+    text = notice(cache, env)
+    assert FALLBACK in text and "sync.py" not in text, text
+
+
 def make_home(home):
     hooks = home / ".claude" / "hooks"
     hooks.mkdir(parents=True)
@@ -72,6 +114,8 @@ def main():
             subprocess.run(git + args, check=True, capture_output=True)
         cache = copy_repo(home / ".claude" / "plugins" / "cache" / "yw-workflow" / "yw-workflow" / "9.9.9")
 
+        check_git_and_case(tmp)
+
         # No install yet: refuse, write nothing, name no script.
         done = sync(cache, env, "--apply")
         assert done.returncode == 3 and FALLBACK in done.stderr, f"{done.returncode}: {done.stderr}"
@@ -88,7 +132,11 @@ def main():
             assert done.returncode == 3, f"{copy}: exit {done.returncode}\n{done.stdout}{done.stderr}"
             assert f"{clone_cmd} --apply --scope global" in done.stderr, done.stderr
             assert snapshot(gemini) == before, f"{copy}: a refused apply wrote files"
-            for mode in ("--check", "--dry-run"):
+            assert clone_cmd in refused_install(copy, env)
+            done = sync(copy, env, "--apply", "--config", str(copy / "agy" / "harness.json"))
+            assert done.returncode == 3 and str(copy) not in done.stderr, done.stderr
+            assert snapshot(gemini) == before, f"{copy}: a refused apply wrote files"
+            for mode in ("--check", "--dry-run"):  # keep-pass: passes on main
                 assert sync(copy, env, mode).returncode != 3, f"{copy}: {mode} must still run"
 
         # The drift notice names the clone script, never the running copy.
@@ -111,7 +159,9 @@ def main():
                 assert "sync.py" not in done.stderr, done.stderr
         paths_json.write_text(good, encoding="utf-8")
 
-        # Only Claude's own cache is refused: a clone may sit under any plugins/cache.
+        check_linked_claude(tmp, clone)
+
+        # Keep-pass (passes on main). A clone may sit under a plugins/cache without .claude.
         nested = copy_repo(tmp / "code" / "plugins" / "cache" / "yw-workflow")
         done = sync(nested, make_home(tmp / "nested"), "--apply")
         assert done.returncode == 0, done.stdout + done.stderr
