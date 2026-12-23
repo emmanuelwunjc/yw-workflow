@@ -1,14 +1,42 @@
 #!/usr/bin/env python3
-"""Which copy of the repo may be applied to agy, shared by sync.py and hooks/agy-repo-bridge.py.
+"""Facts about the installed agy plugin, shared by sync.py and hooks/agy-repo-bridge.py.
 
 agy runs the guards from the folder that installed it, so that folder must last.
 Stdlib only and no side effects on import: a SessionStart hook loads it.
 """
 import json
 import shlex
+import subprocess
 from pathlib import Path
 
 CACHE_PARTS = (".claude", "plugins", "cache")  # where Claude Code unpacks plugins
+HOOK_KEY = "yw-guards"
+
+
+def hook_spec(python):
+    """The yw-guards block of the plugin hooks.json, run by interpreter `python`."""
+    def command(mode, timeout):
+        return {"type": "command", "command": f"{shlex.quote(python)} ./hook.py {mode}", "timeout": timeout}
+
+    return {
+        "SessionStart": [command("session-start", 15)],
+        "PreInvocation": [command("pre-invocation", 30)],
+        "PostInvocation": [command("post-invocation", 30)],
+        "PreToolUse": [{"matcher": "*", "hooks": [command("pre", 60)]}],
+        "PostToolUse": [{"matcher": "*", "hooks": [command("post", 30)]}],
+        "Stop": [command("stop", 30)],
+    }
+
+
+def kept_python(spec):
+    """The interpreter `spec` names, when it still starts and is a Python 3. Else None."""
+    try:
+        python = shlex.split(spec["Stop"][0]["command"])[0]
+        done = subprocess.run([python, "-c", "import sys; print(sys.version_info[0])"],
+                              capture_output=True, text=True, timeout=5)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OSError, subprocess.SubprocessError):
+        return None
+    return python if done.returncode == 0 and done.stdout.strip() == "3" else None
 
 
 def disposable_copy(root):
