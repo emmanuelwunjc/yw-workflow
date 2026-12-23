@@ -159,6 +159,13 @@ def main():
                 assert "sync.py" not in done.stderr, done.stderr
         paths_json.write_text(good, encoding="utf-8")
 
+        # A relative --config outside the copy is printed resolved: the command runs from any folder.
+        outside = tmp / "other.json"
+        shutil.copy(clone / "agy" / "harness.json", outside)
+        done = subprocess.run([sys.executable, str(wt / "agy" / "sync.py"), "--apply", "--config", outside.name, *GLOBAL],
+                              capture_output=True, text=True, env=env, cwd=tmp)
+        assert done.returncode == 3 and f"--config {shlex.quote(str(outside))}`" in done.stderr, done.stderr
+
         check_linked_claude(tmp, clone)
 
         # Keep-pass (passes on main). A clone may sit under a plugins/cache without .claude.

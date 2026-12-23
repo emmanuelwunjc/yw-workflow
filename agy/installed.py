@@ -27,7 +27,7 @@ def disposable_copy(root):
     except FileNotFoundError:
         return None
     except (OSError, UnicodeError):
-        return "a folder whose .git file cannot be read"
+        return "a copy whose .git file cannot be read"
     if link.startswith("gitdir:") and Path(link[len("gitdir:"):].strip()).parent.name == "worktrees":
         return "a linked git worktree"
     return None

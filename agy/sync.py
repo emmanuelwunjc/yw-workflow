@@ -154,10 +154,12 @@ def run(argv=None):
         copy_kind = disposable_copy(REPO_ROOT) if mode == "apply" else None
         if copy_kind:
             given = list(sys.argv[1:] if argv is None else argv)
-            if config_path.resolve().is_relative_to(REPO_ROOT):  # never hand the clone this copy's config
-                given = [a for i, a in enumerate(given)
-                         if not (a.startswith("--c") or (i and given[i - 1].startswith("--c") and "=" not in given[i - 1]))]
-            command = clone_command(expand_path(conf["plugin_dir"]), shlex.join(given))
+            kept = [a for i, a in enumerate(given)
+                    if not (a.startswith("--c") or (i and given[i - 1].startswith("--c") and "=" not in given[i - 1]))]
+            config = config_path.resolve()  # printed resolved, so the command runs from any folder
+            if kept != given and not config.is_relative_to(REPO_ROOT):  # never this copy's config
+                kept += ["--config", str(config)]
+            command = clone_command(expand_path(conf["plugin_dir"]), shlex.join(kept))
             raise ValidationError(
                 f"--apply refused: this folder is {copy_kind}. "
                 + (f"Run {command}." if command else "Instead, run it from your primary clone.")
