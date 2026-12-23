@@ -327,13 +327,13 @@ def _load_policy(p, cwd=None):
         return hc, None
 
 
-def _rule_enabled(hc, policy, rule, default=True):
-    """True when rule is enabled by policy, falling back to DEFAULTS on error."""
-    if policy is not None:
-        return policy.enabled(rule)
-    if hc is not None and rule in hc.DEFAULTS:
-        return hc.DEFAULTS[rule]
-    return default
+def _rule_enabled(hc, policy, rule, default=True, payload=None):
+    """tools/local_review.py makes the choice. When it cannot load, the default value holds."""
+    try:
+        sys.path.append(str(Path(hc.__file__).resolve().parent.parent / "tools")); from local_review import rule_enabled
+        return rule_enabled(hc, policy, rule, default, payload)
+    except Exception:
+        return hc.DEFAULTS.get(rule, default) if hc else default
 
 
 def _global_pre_guards(p, payload, hc=None, policy=None):
@@ -389,7 +389,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
                     ("pii-env-guard.py", "pii_env_guard", True), ("bot-handover.py", "bot_handover", True),
                     ("loop1-plan-guard.py", "loop1_plan_guard", True), ("bot-relay-sync-guard.py", "bot_relay_sync_guard", True),
                 ):
-                    if _rule_enabled(hc, policy, rule_key, default_on):
+                    if _rule_enabled(hc, policy, rule_key, default_on, payload):
                         add_optional(hooks_dir / opt)
             if _rule_enabled(hc, policy, "no_email_send", True):
                 add_optional(no_email_script)

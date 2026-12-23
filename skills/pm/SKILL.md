@@ -22,6 +22,15 @@ mode runs other agents and edits nothing.
 thing written down.** A count, a SHA or a test total read out of a doc is a
 claim with a timer on it. Run the command instead.
 
+## A repo that keeps its review reports local
+
+Before you post a review, a verdict or a finding, run `local_review.py listed`,
+as `fresh-eye` "A repo that keeps its review reports local" says. When the repo
+is in `[local_review]`, nothing about a review goes to GitHub: post no plan or
+PR verdict, file no finding ticket, write no `Rounds:` line and put no finding
+in a PR body. The reviewer writes the report. On exit 2, stop, post nothing and
+tell the owner. This section wins over every other part of this skill.
+
 ## Status mode
 
 Answer four questions: what changed, where is it heading, what does it lack,

@@ -51,7 +51,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -64,9 +63,13 @@ TRIVIAL_LINES = 25
 # Found next to this file, never in the working directory, so a merge run from
 # another repo (CI, a `cd`) still reaches it.
 VERDICT_TOOL = Path(__file__).resolve().parent.parent / "tools" / "review_verdict.py"
+try:
+    sys.path.insert(0, str(VERDICT_TOOL.parent)); import local_review
+    from local_review import resolve_pr, run as _run
+except Exception:  # never a weaker guard: main() refuses each merge
+    local_review = None
 # The tool's refusals that mean "could not read GitHub", not "no PASS".
 API_FAILURE = re.compile(r"gh api \S+ failed|cannot read")
-PR_URL = re.compile(r"^https?://[^/\s]+/([\w.-]+/[\w.-]+)/pull/(\d+)")
 # What a merge needs, in every refusal.
 RULE = ("a `COMMENTED` review from `yiming-reviewer[bot]` whose first line is `PASS`, "
         "on the current head diff of the PR (tools/review_verdict.py)")
@@ -281,7 +284,7 @@ def _blind(text: str, cwd, skip: bool) -> list:
     return out
 
 
-def walk_targets(cmd: str, cwd, env=None, cwd_why="") -> list:
+def walk_targets(cmd: str, cwd, env=None, cwd_why="", detect=DETECT) -> list:
     """For each `gh pr merge` the words of cmd spell out, the context it would
     run in. Detection is NOT this function's job: see the comment above.
 
@@ -292,9 +295,9 @@ def walk_targets(cmd: str, cwd, env=None, cwd_why="") -> list:
     sentence saying what could not be read). Raises ValueError on unbalanced
     quotes.
 
-    A merge with no PR argument yields no target, because detection cannot see
-    one either, and a target detection never counted would be counted as
-    missing further down.
+    With DETECT, a merge with no PR argument yields no target, because that
+    pattern cannot see one either. The listed-repo check passes its own
+    pattern, and then gets a target with pr None.
 
     ponytail: this walks shell words, it does not parse shell. `popd` makes the
     directory unknown rather than tracking the stack, and a cd inside `if`/`for`
@@ -367,14 +370,14 @@ def walk_targets(cmd: str, cwd, env=None, cwd_why="") -> list:
                 elif not args[k].startswith("-") and target["pr"] is None:
                     target["pr"] = args[k]
                 k += used or (2 if args[k] in MERGE_VALUE_FLAGS else 1)
-            if target["pr"] is None:
+            if target["pr"] is None and detect is DETECT:
                 continue                     # numberless: detection cannot see it
             # posix shlex glues an adjacent quoted and bare run into one word,
             # so a merge written inside a data structure arrives as `25]]` from
             # `[["x", "gh pr merge 25"]]`. Trailing punctuation is that glue and
             # comes off. A `$` or a backtick is not glue, it is a value only the
             # shell knows, so it stays and the target reads as unreadable.
-            target["pr"] = re.sub(r"[^\w$`/.:@-]+$", "", target["pr"])
+            target["pr"] = target["pr"] and re.sub(r"[^\w$`/.:@-]+$", "", target["pr"])
             scoped = _scoped(raw[:j], env)
             target["skip"] = scoped.pop("SKIP_REVIEW_GATE", "") == "1"
             target["env"] = scoped
@@ -391,16 +394,16 @@ def walk_targets(cmd: str, cwd, env=None, cwd_why="") -> list:
         # `env SKIP_REVIEW_GATE=1 bash -c '<a merge>'` really does set it for
         # the subshell, and so does `env GH_REPO=o/r bash -c ...`.
         for i, w in enumerate(raw):
-            if re.search(r"\s", w) and DETECT.search(_join_lines(w)):
+            if re.search(r"\s", w) and detect.search(_join_lines(w)):
                 inner = _scoped(raw[:i], env)
                 try:
-                    here += walk_targets(w, cwd, inner, cwd_why)
+                    here += walk_targets(w, cwd, inner, cwd_why, detect)
                 except ValueError:       # prose with an apostrophe, most often
                     here += _blind(_join_lines(w), cwd,
                                    inner.get("SKIP_REVIEW_GATE") == "1")
 
         for target in here:
-            if target["unreadable"]:
+            if target["unreadable"] or target["pr"] is None:
                 pass
             elif not LITERAL_PR.match(target["pr"]):
                 target["unreadable"] = ("the PR is written as `%s`, which is not "
@@ -501,17 +504,6 @@ def describe(target: dict) -> str:
     return f"PR #{pr} in {where}"
 
 
-def _run(argv: list, target: dict, timeout: int = 25):
-    """(exit code, stdout) of argv in the merge's own directory and environment.
-    (1, "") when it cannot run at all, which every caller reads as no answer."""
-    try:
-        out = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
-                             cwd=target["cwd"], env=dict(os.environ, **target["env"], PYTHONUTF8="1"))
-        return out.returncode, out.stdout.strip()
-    except Exception:
-        return 1, ""
-
-
 def gh(sub: str, target: dict, *args: str) -> str:
     """Run `gh pr <sub>` against the merge's own target: same PR argument, same
     -R, same GH_REPO and GH_HOST, same directory. See the block comment above."""
@@ -520,36 +512,6 @@ def gh(sub: str, target: dict, *args: str) -> str:
         argv += ["-R", target["repo"]]
     code, out = _run(argv + list(args), target)
     return out if code == 0 else ""
-
-
-def _slug(text: str) -> str:
-    """owner/repo from a repo URL, a git remote, or owner/repo itself."""
-    parts = re.split(r"[/:]", re.sub(r"(\.git)?/*$", "", text.strip()))
-    return "/".join(parts[-2:]) if len(parts) > 1 else ""
-
-
-def resolve_pr(target: dict):
-    """(owner/repo, PR number) for the merge, or (None, None). Deterministic: a
-    PR URL gives both. Else the number is read as typed and the repo comes from,
-    in order, -R, the command's GH_REPO, the hook's GH_REPO, then the directory
-    the merge runs in (the repo of `gh pr view`, `gh repo view`, or origin)."""
-    pr = target["pr"] or ""
-    m = PR_URL.match(pr)
-    if m:
-        return m.group(1), m.group(2)
-    if not pr.isdigit():
-        return None, None
-    for named in (target["repo"], target["env"].get("GH_REPO"), os.environ.get("GH_REPO")):
-        if named and _slug(named):
-            return _slug(named), pr
-    for argv in (["gh", "pr", "view", pr, "--json", "url", "--jq", ".url"],
-                 ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
-                 ["git", "remote", "get-url", "origin"]):
-        code, out = _run(argv, target)
-        m = PR_URL.match(out)
-        if code == 0 and _slug(m.group(1) if m else out):
-            return _slug(m.group(1) if m else out), pr
-    return None, None
 
 
 def code_lines_changed(repo: str, pr: str, target: dict):
@@ -667,11 +629,20 @@ def main() -> None:
         sys.exit(0)
     cmd = (event.get("tool_input") or {}).get("command", "")
 
-    if not DETECT.search(_join_lines(cmd)):
-        sys.exit(0)
     # The event's cwd is where the Bash tool's shell stands now. An earlier call
     # may have cd'd it away from the folder this process was started in.
     start = event.get("cwd") or os.getcwd()
+    # A listed repo first: no override, no diff size and no verdict passes it.
+    if local_review:
+        refused = local_review.merge_refusal(cmd, start, walk_targets)
+    else:
+        refused = re.search(r"\bgh\b[^;&|\n]*\bpr\s+merge\b", _join_lines(cmd)) and (
+            "BLOCKED: tools/local_review.py cannot be loaded, so no merge is allowed. Repair the install.")
+    if refused:
+        deny(refused)
+    # listed_only: agy runs this hook for the check above, with require_review off.
+    if event.get("listed_only") or not DETECT.search(_join_lines(cmd)):
+        sys.exit(0)
     # Every merge in the command is judged, each against its own target. The
     # first one that fails blocks the whole command, because the command runs
     # as a whole or not at all.
