@@ -11,17 +11,36 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD = ROOT / "hooks" / "git-safety-guard.sh"
 FAILED = []
+# Each case is its own process, so the cases run at the same time.
+POOL = ThreadPoolExecutor(os.cpu_count() or 4)
+PENDING = []
 
 
 def check(ok, name):
     print(f"  {'PASS' if ok else 'FAIL'}: {name}")
     if not ok:
         FAILED.append(name)
+
+
+def later(judge, call, *args, **kw):
+    PENDING.append((POOL.submit(call, *args, **kw), judge))
+
+
+def drain():
+    """Report the pending cases, in the order they were added. Call it before a folder they use goes away."""
+    for future, judge in PENDING:
+        check(*judge(future.result()))
+    PENDING.clear()
+
+
+def blocked(want, name, *args, **kw):
+    later(lambda got: (got is want, name), denied, *args, **kw)
 
 
 def git(*args):
@@ -69,8 +88,7 @@ def hook(name, command, cwd, tool="Bash", hooks=ROOT / "hooks", argv=(), event=N
 
 
 def expect(want, label, *args, **kw):
-    got = hook(*args, **kw)
-    check(got == want, f"{label}: {want} (got {got})")
+    later(lambda got: (got == want, f"{label}: {want} (got {got})"), hook, *args, **kw)
 
 
 # Built from parts, so that the repo scans do not match this file.
@@ -113,13 +131,13 @@ with tempfile.TemporaryDirectory() as tmp:
 
     for label, path_dir in (("jq", None), ("CRLF jq", crlf)):
         for command in ("git commit -m x", "git.exe commit -m x", '"/c/Git/cmd/git.exe" commit -m x'):
-            check(denied(command, top / "main", path_dir), f"{label}: {command} on main is denied")
+            blocked(True, f"{label}: {command} on main is denied", command, top / "main", path_dir)
     # Stays true: passes without the change too.
-    check(not denied("git.exe commit -m x", top / "feat"), "git.exe commit on a feature branch is allowed")
+    blocked(False, "git.exe commit on a feature branch is allowed", "git.exe commit -m x", top / "feat")
 
     for command in ("git commit -m x", "git push", f"git -C {top / 'main'} commit -m x", "git.exe commit -m x"):
-        check(denied(command, top / "main", broken), f"failing jq: {command} is blocked")
-    check(not denied("git status", top / "main", broken), "failing jq: git status is allowed")
+        blocked(True, f"failing jq: {command} is blocked", command, top / "main", broken)
+    blocked(False, "failing jq: git status is allowed", "git status", top / "main", broken)
 
     # `/c/repo` names the folder `c:/repo`, here relative to the event cwd.
     # Windows cannot hold that folder name, and there /c/ is the real drive.
@@ -128,8 +146,8 @@ with tempfile.TemporaryDirectory() as tmp:
             for how, env in (("flag", {"YW_HOOK_WINDOWS": "1"}), ("OSTYPE=msys", {"OSTYPE": "msys"})):
                 cwd = top / f"c-{branch[:4]}-{how}"
                 repo(cwd / "c:" / "repo", branch)
-                got = denied("git -C /c/repo commit -m x", cwd, **env)
-                check(got is want, f"{how}: /c/ commit on {branch} is {'blocked' if want else 'allowed'}")
+                blocked(want, f"{how}: /c/ commit on {branch} is {'blocked' if want else 'allowed'}",
+                        "git -C /c/repo commit -m x", cwd, **env)
 
     # The Windows folder can hold a space, a quote or `$` (a user name, for one).
     if os.name != "nt":
@@ -141,37 +159,33 @@ with tempfile.TemporaryDirectory() as tmp:
             win = {"YW_HOOK_WINDOWS": "1", "TEMP": str(temp)}
             for form in ("git -C /tmp/{} commit -m x", 'git -C "/tmp/{}" commit -m x',
                          "git -C '/tmp/{}' commit -m x", "cd /tmp/{} && git commit -m x"):
-                check(denied(form.format("main"), top, **win), f"TEMP under {user}: {form} on main is denied")
-                check(not denied(form.format("feat"), top, **win), f"TEMP under {user}: {form} on feat/x is allowed")
+                blocked(True, f"TEMP under {user}: {form} on main is denied", form.format("main"), top, **win)
+                blocked(False, f"TEMP under {user}: {form} on feat/x is allowed", form.format("feat"), top, **win)
 
     # Windows Python reads a pipe in the system code page. The event is UTF-8.
     cp = {"YW_HOOK_WINDOWS": "1", "PYTHONIOENCODING": "cp1252"}
     for text in ("\u201cquoted\u201d", "\u00c1"):
-        check(not denied(f"git commit -m '{text}'", top / "feat", **cp), f"cp1252: {ascii(text)} on feat/x is allowed")
+        blocked(False, f"cp1252: {ascii(text)} on feat/x is allowed", f"git commit -m '{text}'", top / "feat", **cp)
     repo(top / "Jos\u00e9" / "main", "main")
     for env in (cp, {"PYTHONIOENCODING": "cp1252"}):
-        check(denied("git commit -m x", top / "Jos\u00e9" / "main", **env),
-              f"cp1252 {sorted(env)}: commit on main under a non-ASCII folder is denied")
+        blocked(True, f"cp1252 {sorted(env)}: commit on main under a non-ASCII folder is denied", "git commit -m x", top / "Jos\u00e9" / "main", **env)
 
     # A jq that exits 0 without the fields, and a hook_io.py that prints nothing.
     for name, out in (("empty", ""), ("cut", "cmd='git comm"), ("garbage", "}{ nonsense")):
         bad = stand_in(top / name, "jq", f"printf %s {shlex.quote(out)}")
         for command in ("git commit -m x", f"git -C {top / 'main'} commit -m x", "git push -f origin main"):
-            check(denied(command, top / "main", bad), f"{name} jq: {command} is blocked")
+            blocked(True, f"{name} jq: {command} is blocked", command, top / "main", bad)
     silent = stand_in(top / "silent", "python3", "exit 0")
-    check(denied("git.exe commit -m x", top / "main", GIT_SAFETY_PYTHON=str(silent / "python3")),
-          "silent hook_io.py: git.exe commit is blocked")
-    check(not denied("git status", top / "main", broken, extra={"description": "before the commit"}),
-          "failing jq: git status with `commit` in another field is allowed")
+    blocked(True, "silent hook_io.py: git.exe commit is blocked", "git.exe commit -m x", top / "main", GIT_SAFETY_PYTHON=str(silent / "python3"))
+    blocked(False, "failing jq: git status with `commit` in another field is allowed", "git status", top / "main", broken, extra={"description": "before the commit"})
     # Much text after the command line: a reader that stops early must not let the commit pass.
-    check(denied("git commit -m x", top / "main", broken, extra={"notes": ["y" * 100] * 2000}, indent=1),
-          "failing jq: a commit in a 200 KB event is blocked")
+    blocked(True, "failing jq: a commit in a 200 KB event is blocked", "git commit -m x", top / "main", broken, extra={"notes": ["y" * 100] * 2000}, indent=1)
 
     # Git Bash /tmp is %TEMP%. A TMPDIR set by the user must not move it.
     repo(top / "temp" / "feat", "feat/x")
     (top / "other").mkdir()
-    check(not denied("git -C /tmp/feat commit -m x", top / "other",
-                     YW_HOOK_WINDOWS="1", TEMP=str(top / "temp")), "/tmp/ commit follows TEMP, not TMPDIR")
+    blocked(False, "/tmp/ commit follows TEMP, not TMPDIR", "git -C /tmp/feat commit -m x", top / "other",
+                     YW_HOOK_WINDOWS="1", TEMP=str(top / "temp"))
 
     git("clone", "-q", "-c", "core.autocrlf=true", str(ROOT), str(top / "clone"))
     scripts = list((top / "clone").rglob("*.sh"))
@@ -285,8 +299,10 @@ with tempfile.TemporaryDirectory() as tmp:
             git("-C", str(here / "c:" / "repo"), "add", "-f", ".env")
             expect("blocks", "private data to a tracked /c/ file", "pii-env-guard",
                    f"echo {PRIVATE} > /c/repo/.env", here, YW_HOOK_WINDOWS="1", TEMP=str(top / "temp2"))
+            drain()
     else:
         print("  SKIP: tracked /c/ file case (Windows, or the repo is under /tmp)")
+    drain()
 
 handlers = [h for group in json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
             for h in group["hooks"] if "git-safety-guard.sh" in h["command"]]
