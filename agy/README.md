@@ -112,6 +112,7 @@ Self-tests:
 ```bash
 ./hooks/tests/agy-harness-selftest.py
 ./hooks/tests/agy-sync-selftest.py
+./hooks/tests/agy-junction-selftest.py
 ./hooks/tests/agy-sync-optional-selftest.py
 ./hooks/tests/agy-install-guard-selftest.py
 ```

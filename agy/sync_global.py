@@ -253,7 +253,7 @@ def _discover_managed_skills(
                 skill_md = child / "SKILL.md"
                 if not (child.is_dir() and skill_md.is_file()):
                     continue
-                if native_agy_dirs and child.is_symlink():
+                if native_agy_dirs:
                     try:
                         resolved_child = child.resolve()
                         if any(resolved_child.is_relative_to(d) for d in native_agy_dirs):
@@ -974,12 +974,13 @@ def plan_global(
             if not (child.is_dir() and skill_md.is_file() and valid_skill_frontmatter(skill_md)):
                 continue
             target_link = claude_skills_dir / child.name
+            try:
+                # samefile also follows a Windows junction, which is_symlink() does not report.
+                if target_link.exists() and os.path.samefile(target_link, child):
+                    continue
+            except OSError:
+                pass
             if target_link.is_symlink():
-                try:
-                    if target_link.resolve() == child.resolve():
-                        continue
-                except OSError:
-                    pass
                 plan["units"].append(make_unit(
                     "global", f"agy_skill:{child.name}", "conflict",
                     f"{target_link} points elsewhere ({os.readlink(target_link)})",
