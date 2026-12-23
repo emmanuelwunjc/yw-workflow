@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """`ROOT` for self-tests that run `agy/sync.py --apply` on the checkout.
 
 sync.py refuses a linked worktree and a plugin cache copy. A self-test run from
