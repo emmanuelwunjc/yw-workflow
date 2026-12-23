@@ -208,11 +208,10 @@ with tempfile.TemporaryDirectory() as tmp:
                                ("Bash", "echo x | tee f"), ("Bash", "git status")]}
     for guard, rows in calls.items():
         path = crash / "hooks" / f"{guard}.py"
-        path.write_text(path.read_text().replace(
-            "    import hook_io; hook_io.run(main)",
-            "    def main(): raise RuntimeError('crash')\n    import hook_io; hook_io.run(main)")
-            if "hook_io.run(main)" in path.read_text() else
-            path.read_text().replace("    main()\n", "    def main(): raise RuntimeError('crash')\n    main()\n"))
+        source = path.read_text(encoding="utf-8")
+        line = "    import hook_io; hook_io.run(main)" if "hook_io.run(main)" in source else "    main()"
+        path.write_text(source.replace(line + "\n", f"    def main(): raise RuntimeError('crash')\n{line}\n"),
+                        encoding="utf-8")
         for tool, command in rows:
             expect("blocks", f"crash {guard} {tool} {command}", guard, command, py, tool=tool, hooks=crash / "hooks")
         expect("exit 1", f"crash {guard}, another call", guard, "ls", py, hooks=crash / "hooks")
