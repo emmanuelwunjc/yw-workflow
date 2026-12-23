@@ -3,7 +3,7 @@ name: fresh-eye
 description: Dispatch an independent adversarial reviewer that did not write the code, in an isolated git worktree, to try to break a change rather than agree with it. Use before merging anything non-trivial, when asked for "a fresh eye", "a second opinion", "review this properly", "try to break this", or when you have just finished work and are about to call it done. Also use on the FIX for a previous review, because that is where the next defect usually is.
 origin: authored
 tags: [review, quality, adversarial, worktree]
-version: 1.13.0
+version: 1.14.0
 ---
 
 # Fresh eye
@@ -27,6 +27,44 @@ dispatches someone else.
 
 Passing CI is not a review. CI proves the tests pass. It does not prove the change
 matches what its issue asked for, and it does not catch a bad design decision.
+
+## A repo that keeps its review reports local
+
+The user setting file (`~/.handrail.toml` or `.json`) can list a repo under
+`[local_review]`. For a listed repo, nothing about the review goes to GitHub.
+That means no PR review, no plan verdict, no comment, no `Rounds:` line, no
+finding in a PR body or its `## Handoff notes`, and no ticket made or edited
+for a finding. Small remarks stay in the report. This section wins over every
+other part of this skill.
+
+Before you post anything, run this with the base repo of the pull request, the
+`origin` remote and the parent of a fork:
+
+    python3 ${CLAUDE_PLUGIN_ROOT}/tools/local_review.py listed <base owner/repo> "$(git remote get-url origin)" "$(gh repo view --json parent --jq '.parent | select(.) | .owner.login + "/" + .name')"
+
+- **`not listed` with exit 1:** go on with the rest of this skill. Go on only
+  with both, because a command that cannot load also exits 1.
+- **Exit 0:** the repo is listed, and the command prints the report folder.
+- **Every other result** (e.g. exit 2 for a damaged setting): stop, post nothing
+  and tell the owner.
+
+A plan review has no pull request. Run `listed` with the ticket repo and
+`origin`, and give the verdict in your reply to your caller.
+
+On exit 0, a PR reviewer writes the report. The writer is the reviewer who did
+not write the change:
+
+    python3 ${CLAUDE_PLUGIN_ROOT}/tools/local_review.py write <owner/repo> --sha <full commit ID> --ticket <ticket> --verdict <PASS or "BLOCK n"> --file <body file>
+
+The body file holds the findings. It starts with a plain sentence, with no empty
+line and no heading before it. A call that only the owner can make is a `BLOCK`,
+with the question in the body. When `write` fails, stop and post nothing.
+
+`orca/loop/merge.sh` and the merge hook refuse each merge of a listed repo: it
+is merged only with its own tool. The plan guard wants a plan verdict for a
+branch with a ticket number, and this flow posts none. So a builder uses a
+branch name with no ticket number. When the guard blocks `gh pr create`, stop
+and ask the owner, who can use `SKIP_LOOP1_GATE=1`.
 
 ## How to run it
 

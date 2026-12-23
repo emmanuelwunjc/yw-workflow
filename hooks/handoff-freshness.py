@@ -189,6 +189,13 @@ def main() -> None:
     top = git("rev-parse", "--show-toplevel").strip()
     if not top:
         sys.exit(0)
+    try:  # a repo that keeps its review reports local gets no handoff check (#886)
+        sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+        from local_review import origin_listed
+        if origin_listed(top):
+            sys.exit(0)
+    except Exception:  # cannot tell: the check stays on
+        pass
     freshness_on, shape_on, handoff_path, stray_allow = handoff_policy()
     if not (freshness_on or shape_on):
         sys.exit(0)

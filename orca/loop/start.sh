@@ -83,6 +83,7 @@ print("" if on else need("orca_repo_id"), need("repo"), opt("worker_rules"), opt
 ' "$LOOP" "$PROJECT" "$ON") || exit 2
 { IFS= read -r REPO; IFS= read -r R; IFS= read -r RULES; IFS= read -r rid; IFS= read -r BASE; } <<<"$CFG"
 [ -n "$ON" ] || REPO=id:$REPO
+ans=$(python3 -I "$LOOP/../../tools/local_review.py" listed "$R"); [ "$? $ans" = "1 not listed" ] || { echo "$R keeps its review reports in a local folder, or local_review is damaged (no worker started)"; exit 1; }
 case "$RULES" in "" | /*) ;; *) RULES=$BOT_HOME/$RULES ;; esac
 [ -z "$RULES" ] || [ -s "$RULES" ] || { echo "worker_rules of $PROJECT names $RULES, which is missing or empty (no worker started)"; exit 2; }
 LOCKS=${START_LOCKS:-$BOT_HOME/locks}

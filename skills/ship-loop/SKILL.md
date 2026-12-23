@@ -3,7 +3,7 @@ name: ship-loop
 description: Run work as a closing loop instead of a trailing-off one. Ticket, branch, implement test-first, dispatch an independent review, fix what blocks, file what does not, and repeat until a review round comes back clean. Use when asked to "run the loop", "keep going until it's right", "loop until the feedback is perfect", "babysit this to done", or when handed a backlog of tickets to work through. Also use to decide what happens to review findings.
 origin: authored
 tags: [workflow, review, tdd, subagents, loop, tickets]
-version: 1.5.9
+version: 1.6.0
 ---
 
 # Ship loop
@@ -26,6 +26,31 @@ work, and step 6 says exactly when the PR review loop stops.
 
 The Architecture diagram in this plugin's `README.md` shows where this loop sits
 with the other skills.
+
+## A repo that keeps its review reports local
+
+Before step 0 posts anything, and before each later post, run:
+
+    python3 ${CLAUDE_PLUGIN_ROOT}/tools/local_review.py listed <base owner/repo> "$(git remote get-url origin)" "$(gh repo view --json parent --jq '.parent | select(.) | .owner.login + "/" + .name')"
+
+Go on as this skill says only on `not listed` with exit 1. Every result but that
+and exit 0: stop, post nothing and tell the owner.
+Exit 0: the repo is in `[local_review]`, and nothing about the review goes to GitHub.
+So skip these posts:
+
+- step 0: the plan verdict and the `LOOP1_*` comments
+- step 5: the verdict, the finding tickets and the edits of ticket boxes
+- step 6: the `Rounds:` line and the split ticket
+- step 7: the pattern ticket
+- no finding goes into a PR body or its `## Handoff notes`
+
+A plan review gives its verdict in the reply to its caller. A PR reviewer writes
+the report, and the small remarks stay in it:
+
+    python3 ${CLAUDE_PLUGIN_ROOT}/tools/local_review.py write <owner/repo> --sha <full commit ID> --ticket <ticket> --verdict <PASS or "BLOCK n"> --file <body file>
+
+`fresh-eye`, "A repo that keeps its review reports local", gives the report
+rules, the branch name rule and the merge refusal.
 
 ## 0. Ticket-Plan Review Loop (non-trivial or multi-ticket work)
 
