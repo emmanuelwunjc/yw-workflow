@@ -38,9 +38,11 @@ _POWERSHELL = re.compile(r"""
   | (?P<slash>\\)
   | (?P<name>\$\{[^}\n]*\})
   | (?P<brace>[{}])
+  | (?P<paren>[()])
   | (?<![&>])(?P<call>&)(?!&)
   | (?:^|(?<=[;|&({}]))(?P<lead>[ \t]*)
-    (?P<cd>set-location|push-location|pop-location|sl|chdir)(?![\w.-])(?:[ \t]+-(?:literal)?path(?![\w-]))?
+    (?: (?P<pop>pop-location|popd)(?![\w.-])(?P<popped>(?:[ \t]+-\w+(?:[ \t]+(?!-)[\w'"]+)?)*)
+      | (?P<cd>set-location|push-location|pushd|sl|chdir)(?![\w.-])(?:[ \t]+-(?:literal)?path(?![\w-]))? )
 """, re.VERBOSE | re.MULTILINE | re.DOTALL | re.IGNORECASE)
 
 
@@ -54,14 +56,33 @@ def _bash_double(text: str) -> str:
 
 # `n, `t and `r in PowerShell. Other escapes keep their letter.
 _CONTROL = {"n": "\n", "t": "\t", "r": "\r"}
-_CD_WORDS = {"push-location": "pushd", "pop-location": "popd"}
+_PUSH = ("push-location", "pushd")
+_NO_ARGUMENT = re.compile(r"[ \t]*(?:$|[;|&)}#\n])")
+
+
+def _pairs(command: str) -> set:
+    """Where each Push-Location and Pop-Location that make a pair start.
+
+    A pair is read as a subshell, so both ends must be inside the same parentheses.
+    """
+    paired, frames = set(), [[]]
+    for m in _POWERSHELL.finditer(command):
+        if m["paren"] == "(":
+            frames.append([])
+        elif m["paren"] == ")" and len(frames) > 1:
+            frames.pop()
+        elif (m["cd"] or "").lower() in _PUSH:
+            frames[-1].append(m.start())
+        elif m["pop"] and frames[-1]:
+            paired |= {frames[-1].pop(), m.start()}
+    return paired
 
 
 def _control(text: str) -> str:
     return re.sub(r"`(.)", lambda e: _CONTROL.get(e[1], e[0]), text, flags=re.DOTALL)
 
 
-def _as_bash(m: re.Match) -> str:
+def _as_bash(m: re.Match, paired: set) -> str:
     if m["q"]:
         # A here-string keeps its text. In @"..."@, `$(...)` still runs.
         text = m["here"].removesuffix("\n")
@@ -75,14 +96,20 @@ def _as_bash(m: re.Match) -> str:
         if m["escape"] in _CONTROL:  # quoted, so that it stays in its word
             return f'"{_CONTROL[m["escape"]]}"'
         return " " if m["escape"] == "\n" else "\\" + m["escape"]
-    if m["name"]:
-        return m["name"]
+    if m["name"] or m["paren"]:
+        return m[0]
     if m["brace"]:  # a script block: its commands end here
         return " ; "
     if m["call"]:  # `& git` runs git. At the end of a line, `&` also ends a command.
-        return " "
+        return " ; "
+    if m["pop"]:
+        # With no Push-Location, `popd` leaves the folder unknown.
+        return m["lead"] + (": )" if m.start() in paired else "popd" + m["popped"])
     if m["cd"]:
-        return m["lead"] + _CD_WORDS.get(m["cd"].lower(), "cd")
+        word = "cd"
+        if m["cd"].lower() in _PUSH and _NO_ARGUMENT.match(m.string, m.end()):
+            word = ":"  # a bare Push-Location stays in its folder
+        return m["lead"] + (" ( " if m.start() in paired else "") + word
     return "/" if m["slash"] else " "
 
 
@@ -94,7 +121,8 @@ def from_powershell(event: dict) -> None:
     command = str(tool_input.get("command") or "").replace("\r\n", "\n")
     # The review override as command text is not supported from PowerShell.
     command = command.replace("SKIP_REVIEW_GATE=", "SKIP_REVIEW_GATE_FROM_POWERSHELL=")
-    tool_input["command"] = _POWERSHELL.sub(_as_bash, command)
+    paired = _pairs(command)
+    tool_input["command"] = _POWERSHELL.sub(lambda m: _as_bash(m, paired), command)
     event["tool_name"] = "Bash"
 
 

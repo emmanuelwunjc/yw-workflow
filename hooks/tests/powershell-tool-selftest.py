@@ -6,7 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from guard_harness import (CJK, FAILED, FOOTER, GH, MERGE, PRIVATE, ROOT, blocked, check, drain,
+from guard_harness import (CJK, FAILED, FOOTER, GH, MERGE, ORCH, PRIVATE, ROOT, blocked, check, drain,
                            expect, repo, stand_in)
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -70,6 +70,40 @@ with tempfile.TemporaryDirectory() as tmp:
     # Stays true: passes without the change too.
     expect("passes", "PowerShell escape: clean message", "pii-env-guard", 'git commit -m "a`n`tb"', py, tool="PowerShell")
 
+    # A Push-Location and Pop-Location pair comes back (PR 864 review, F1 and F2).
+    sub = top / "feat" / "sub"
+    sub.mkdir()
+    (sub / "m.txt").write_text(PRIVATE)
+    for command in ("Push-Location sub; git status; Pop-Location; git commit -m x",
+                    "Push-Location sub\ngit status\nPop-Location\ngit commit -m x",
+                    "Push-Location sub; git status; Pop-Location; git push",
+                    "Push-Location sub; try { git status } finally { Pop-Location }; git commit -m x",
+                    "Push-Location sub && git status && Pop-Location && git commit -m x",
+                    "Push-Location; git status; Pop-Location; git commit -m x",
+                    r"Push-Location; cd ..\main; Pop-Location; git commit -m x",
+                    r"Push-Location sub; Push-Location ..\..\main; Pop-Location; Pop-Location; git commit -m x",
+                    r"Push-Location sub; cd ..\..\main; Pop-Location -PassThru; git commit -m x",
+                    r"Push-Location ..\main; if ($?) { git status; Pop-Location }; git commit -m x",
+                    "pushd sub; git status; popd; git commit -m x"):
+        blocked(False, f"PowerShell pair on feat: {command!r}", command, top / "feat", **ps)
+    for command, cwd in ((r"Push-Location ..\main; Push-Location ..\feat; Pop-Location; git commit -m x", "feat"),
+                         (r"Push-Location sub; cd ..\..\main; git commit -m x; Pop-Location", "feat"),
+                         (r"if ($?) { Push-Location ..\main }; git commit -m x; Pop-Location", "feat"),
+                         (r"pushd ..\main; git commit -m x; popd", "feat"),
+                         (r"Push-Location ..\main; git commit -m x", "feat"),
+                         ("Pop-Location; git commit -m x", "main"),
+                         (r"Set-Location ..\feat & git commit -m x", "main")):
+        blocked(True, f"PowerShell pair on {cwd}: {command!r}", command, top / cwd, **ps)
+    for command in ("Push-Location sub; git commit -F m.txt", "Push-Location sub; git commit -F m.txt; Pop-Location",
+                    "Push-Location sub; gh pr create --title t --body-file m.txt", "pushd sub; git commit -F m.txt; popd"):
+        expect("blocks", f"PowerShell: {command!r}", "pii-env-guard", command, top / "feat", tool="PowerShell")
+    (top / "orch-1" / ".git").mkdir(parents=True)
+    expect("passes", "PowerShell: agent launch after Push-Location", "model-rule",
+           f"Push-Location '{top / 'orch-1'}'; orca agent launch {ORCH}", py, tool="PowerShell")
+    # `&` in the middle of a line ends a command (N0).
+    expect("blocks", "PowerShell: worker start after `&`", "model-rule",
+           "git status & orca orchestration worker-start --spec x", py, tool="PowerShell")
+
     if os.name != "nt":
         for command, verdict, want in ((MERGE, f"BLOCK {CJK}", "blocks"), (MERGE, "PASS", "passes"),
                                        (f"export SKIP_REVIEW_GATE=1; {MERGE}", "BLOCK 1", "blocks")):
@@ -80,6 +114,11 @@ with tempfile.TemporaryDirectory() as tmp:
         expect("blocks", "PowerShell merge after Pop-Location", "require-code-review",
                rf"Push-Location ..\other; git pull; Pop-Location; {MERGE}", py, tool="PowerShell", path_dir=gh,
                VERDICT="PASS", MERGE_DIR=os.path.realpath(top / "other"))
+        (py / "sub").mkdir()
+        for command in (f"Push-Location sub; git status; Pop-Location; {MERGE}",
+                        f"Push-Location sub\ngit status\nPop-Location\n{MERGE}"):
+            expect("passes", f"PowerShell reviewed merge: {command!r}", "require-code-review", command, py,
+                   tool="PowerShell", path_dir=gh, VERDICT="PASS", MERGE_DIR=os.path.realpath(py))
     else:
         print("  SKIP: PowerShell merge cases (Windows cannot run the gh stand-in)")
 
