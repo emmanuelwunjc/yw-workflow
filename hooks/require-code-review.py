@@ -53,7 +53,7 @@ import re
 import shlex
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # Files whose change is behaviour, not prose. Matched on the lowercased path.
 CODE_SUFFIXES = (".py", ".pyi", ".yml", ".yaml", ".toml", ".cfg", ".sh", ".bash", ".zsh",
@@ -251,7 +251,7 @@ def _cd(words: list, cwd):
     args = [w for w in words if w not in ("--", "-P", "-L", "-e", "-@")]
     if len(args) != 1 or args[0] == "-" or any(c in args[0] for c in "$`*?"):
         return None
-    path = os.path.expanduser(args[0])
+    path = os.path.expanduser(__import__("hook_io").native_path(args[0]))
     if not os.path.isabs(path):
         if cwd is None:
             return None
@@ -505,8 +505,8 @@ def _run(argv: list, target: dict, timeout: int = 25):
     """(exit code, stdout) of argv in the merge's own directory and environment.
     (1, "") when it cannot run at all, which every caller reads as no answer."""
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                             cwd=target["cwd"], env=dict(os.environ, **target["env"]))
+        out = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
+                             cwd=target["cwd"], env=dict(os.environ, **target["env"], PYTHONUTF8="1"))
         return out.returncode, out.stdout.strip()
     except Exception:
         return 1, ""
@@ -763,4 +763,4 @@ def check_merge(target: dict) -> None:
     )
 
 if __name__ == "__main__":
-    main()
+    import hook_io; hook_io.run(main)

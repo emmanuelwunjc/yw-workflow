@@ -163,8 +163,22 @@ Two companion guard scripts live in `hooks/` for non-plugin callers rather than 
 
 ## Windows
 
-This section covers `git-safety-guard.sh` under Git Bash. It does not cover the
-Python guards (#839) or the PowerShell tool (#840).
+This section covers `git-safety-guard.sh` under Git Bash and the four blocking
+Python guards. It does not cover the PowerShell tool (#840).
+
+The Python guards are `require-code-review.py`, `no-ai-attribution.py`,
+`model-rule.py` and `pii-env-guard.py`:
+
+- On every OS, they read `gh.exe`, `git.exe`, `orca.exe` and `orca.cmd` as
+  `gh`, `git` and `orca`, and read the call as UTF-8.
+- On every OS, a guard that crashes on a call that it checks blocks the call.
+- On Windows, they open a `/c/...` or `/tmp/...` path as the folder it names.
+- On Windows, the temp folder is scratch for `pii-env-guard.py`, as `/tmp` is.
+  `Write`, `Edit` and `NotebookEdit` into it pass.
+- For these guards, Windows means that Python runs on Windows, or that
+  `YW_HOOK_WINDOWS=1` is set.
+
+The shell guard:
 
 - The guard needs Git for Windows, `jq` and `python3` on `PATH`. Check in Git
   Bash with `jq --version && python3 --version`.
