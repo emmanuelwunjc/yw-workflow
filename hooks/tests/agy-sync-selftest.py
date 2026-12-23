@@ -18,7 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from agy_plain_copy import ROOT
 SYNC_PY = ROOT / "agy" / "sync.py"
 BRIDGE_PY = ROOT / "hooks" / "agy-repo-bridge.py"
 sys.dont_write_bytecode = True

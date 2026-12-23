@@ -15,12 +15,12 @@ if str(HERE) not in sys.path:
 import sync  # noqa: E402
 
 
-def main(config=HERE / "harness.json"):
-    code = sync.run(["--apply", "--scope", "global", "--config", str(config)])
+def main(config=None):
+    extra = [] if config is None else ["--config", str(config)]
+    code = sync.run(["--apply", "--scope", "global", *extra])
     if code != 0:
         raise SystemExit(code)
 
 
 if __name__ == "__main__":
-    cfg = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "harness.json"
-    main(cfg)
+    main(Path(sys.argv[1]) if len(sys.argv) > 1 else None)

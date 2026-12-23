@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from agy_plain_copy import ROOT
 
 
 def hung_orca_check(tmp, load_adapter, hook_raw):

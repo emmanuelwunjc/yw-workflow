@@ -112,6 +112,20 @@ def _repo_messages(cwd):
     return messages
 
 
+def _clone_command(args):
+    """The installed clone command, or None. Fails open like the rest of this hook."""
+    agy = Path(__file__).resolve().parent.parent / "agy"
+    try:
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(agy))
+        from installed import clone_command
+
+        conf = json.loads((agy / "harness.json").read_text(encoding="utf-8"))
+        return clone_command(Path(conf["plugin_dir"]).expanduser(), args)
+    except (ImportError, SyntaxError, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def _freshness_message():
     state_dir = Path(os.environ.get("AGY_STATE", "~/.gemini/yw-harness-state")).expanduser()
     state_path = state_dir / "sync-state.json"
@@ -143,11 +157,12 @@ def _freshness_message():
     if not drifted:
         return None
     sample = ", ".join(drifted[:4]) + (f" (+{len(drifted) - 4} more)" if len(drifted) > 4 else "")
-    sync_py = Path(__file__).resolve().parent.parent / "agy" / "sync.py"
-    return (
-        f"[agy-repo-bridge] Global cc/agy sync drift detected ({sample}). "
-        f"Run `python3 {sync_py} --check --scope global` or `--apply --scope global`."
+    command = _clone_command("--check --scope global")
+    advice = (
+        f"Run {command} or `--apply --scope global`." if command
+        else "For `--check` or `--apply` with `--scope global`, run it from your primary clone."
     )
+    return f"[agy-repo-bridge] Global cc/agy sync drift detected ({sample}). {advice}"
 
 
 def main():

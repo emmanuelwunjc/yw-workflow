@@ -13,10 +13,12 @@ Exit codes:
   0  In sync (or all changes applied cleanly)
   1  Drift detected (--check or --dry-run)
   2  Conflict detected (refuses silent overwrite when --resolve abort)
-  3  Validation error (malformed JSON or missing configured path; zero writes)
+  3  Validation error (malformed JSON, missing configured path, or --apply from a
+     plugin cache copy or a linked worktree; zero writes)
 """
 import argparse
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -25,6 +27,7 @@ sys.dont_write_bytecode = True
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from installed import clone_command, disposable_copy  # noqa: E402
 from sync_global import (  # noqa: E402
     DEFAULT_CORE_BOT_SKILLS,
     PROFILES,
@@ -34,6 +37,7 @@ from sync_global import (  # noqa: E402
 )
 from sync_scopes import apply_bots_plan, plan_agents, plan_bots, plan_repos  # noqa: E402
 from sync_state import (  # noqa: E402
+    REPO_ROOT,
     ValidationError,
     expand_path,
     load_json_strict,
@@ -147,6 +151,19 @@ def run(argv=None):
         if not config_path.is_file():
             raise ValidationError(f"config file does not exist: {config_path}")
         conf = load_json_strict(config_path)
+        copy_kind = disposable_copy(REPO_ROOT) if mode == "apply" else None
+        if copy_kind:
+            given = list(sys.argv[1:] if argv is None else argv)
+            kept = [a for i, a in enumerate(given)
+                    if not (a.startswith("--c") or (i and given[i - 1].startswith("--c") and "=" not in given[i - 1]))]
+            config = config_path.resolve()  # printed resolved, so the command runs from any folder
+            if kept != given and not config.is_relative_to(REPO_ROOT):  # never this copy's config
+                kept += ["--config", str(config)]
+            command = clone_command(expand_path(conf["plugin_dir"]), shlex.join(kept))
+            raise ValidationError(
+                f"--apply refused: this folder is {copy_kind}. "
+                + (f"Run {command}." if command else "Instead, run it from your primary clone.")
+            )
         if args.preset is not None:
             ym_mod, _, _ = _load_tools_models()
             if ym_mod is None:
