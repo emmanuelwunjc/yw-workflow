@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make a Windows hook event readable for the blocking hooks.
+"""Make a Windows or PowerShell hook event readable for the blocking hooks.
 
 As a script, for git-safety-guard.sh: reads the event JSON on stdin and prints
 it with the command rewritten. The Python guards call `run(main)` instead. Only
@@ -24,6 +24,57 @@ _DRIVE = re.compile(r"^/([a-zA-Z])(?:/|$)")
 
 def readable(command: str) -> str:
     return _PROGRAM.sub(lambda m: m[1] or m[2], command)
+
+
+# What a PowerShell command is read as, piece by piece. It is no parser: variables,
+# script blocks and user-defined aliases are not followed.
+_POWERSHELL = re.compile(r"""
+    @(?P<q>['"])[ \t]*\n(?P<here>.*?)^(?P=q)@
+  | '(?P<single>(?:[^']|'')*)'
+  | "(?P<double>(?:`.|""|[^"`])*)"
+  | (?P<block><\#.*?\#>)
+  | (?<![^\s;|&(){}])(?P<comment>\#[^\n]*)
+  | `(?P<escape>.)
+  | (?P<slash>\\)
+  | (?P<lead>(?:^|[;|&({])[ \t]*)
+    (?P<cd>set-location|push-location|sl|chdir)(?![\w.-])(?:[ \t]+-(?:literal)?path(?![\w-]))?
+""", re.VERBOSE | re.MULTILINE | re.DOTALL | re.IGNORECASE)
+
+
+def _bash_single(text: str) -> str:
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def _bash_double(text: str) -> str:
+    return '"' + re.sub(r'[\\"`]', r"\\\g<0>", text) + '"'
+
+
+def _as_bash(m: re.Match) -> str:
+    if m["q"]:
+        # A here-string keeps its text. In @"..."@, `$(...)` still runs.
+        return (_bash_single if m["q"] == "'" else _bash_double)(m["here"].removesuffix("\n"))
+    if m["single"] is not None:
+        return _bash_single(m["single"].replace("''", "'").replace("\\", "/"))
+    if m["double"] is not None:
+        return '"' + re.sub(r'`(.)|""|\\', lambda e: '\\"' if e[0] == '""' else "/" if e[0] == "\\" else
+                            "\\" + e[1] if e[1] in '"$`' else e[1], m["double"], flags=re.DOTALL) + '"'
+    if m["escape"]:  # a backtick at the end of a line joins the next one
+        return " " if m["escape"] == "\n" else "\\" + m["escape"]
+    if m["cd"]:
+        return m["lead"] + "cd"
+    return "/" if m["slash"] else " "
+
+
+def from_powershell(event: dict) -> None:
+    """Turn a PowerShell event into the Bash event that the guards read."""
+    if event.get("tool_name") != "PowerShell":
+        return
+    tool_input = event["tool_input"]
+    command = str(tool_input.get("command") or "").replace("\r\n", "\n")
+    # The review override as command text is not supported from PowerShell.
+    command = command.replace("SKIP_REVIEW_GATE=", "SKIP_REVIEW_GATE_FROM_POWERSHELL=")
+    tool_input["command"] = _POWERSHELL.sub(_as_bash, command)
+    event["tool_name"] = "Bash"
 
 
 def temp_dir() -> str:
@@ -76,12 +127,13 @@ def run(main):
     event = {}
     try:
         event = json.loads(text)
+        from_powershell(event)
         for args in (event.get("tool_input"), (event.get("toolCall") or {}).get("args")):
             for key in ("command", "CommandLine", "Input"):
                 if args and isinstance(args.get(key), str):
                     args[key] = readable(args[key])
         text = json.dumps(event)
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, KeyError, TypeError):
         pass  # not an event: `main` decides, from the text as it came
     sys.stdin = io.StringIO(text)
     try:
@@ -99,6 +151,7 @@ def run(main):
 if __name__ == "__main__":
     # Bytes: Windows Python reads a text pipe in the system code page.
     event = json.load(sys.stdin.buffer)
+    from_powershell(event)
     tool_input = event["tool_input"]
     tool_input["command"] = readable(tool_input.get("command") or "")
     print(json.dumps(event))

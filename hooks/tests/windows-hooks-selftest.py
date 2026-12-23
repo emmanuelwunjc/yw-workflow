@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Self-test for the blocking hooks under Git Bash on Windows (#591, #839).
+"""Self-test for the blocking hooks on Windows (#591, #839) and for PowerShell (#840).
 
 A `jq` stand-in gives the CRLF and failure cases on any OS. The CR check
 clones HEAD, so commit a change to .gitattributes before you run it.
 """
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -302,12 +303,53 @@ with tempfile.TemporaryDirectory() as tmp:
             drain()
     else:
         print("  SKIP: tracked /c/ file case (Windows, or the repo is under /tmp)")
+
+    # The PowerShell tool (#840). The session is on feat/x, and `..\main` is on main.
+    ps = {"extra": {"tool_name": "PowerShell"}}
+    for cd in ("Set-Location", "set-location", "sl", "chdir", "Push-Location", "Set-Location -Path"):
+        blocked(True, f"PowerShell: {cd} to main, then commit", rf"{cd} ..\main; git commit -m x", top / "feat", **ps)
+    note = "@'\nit's done\n'@"
+    for command, cwd in ((f"$m = {note}\nSet-Location ..\\main\ngit commit -m $m", "feat"),
+                         ("Set-Location $repo; git commit -m x", "feat"), ("git commit -m x", "main"),
+                         ("git `\n  commit -m x", "main"), ("# it's a note\ngit commit -m x", "main")):
+        blocked(True, f"PowerShell on {cwd}: {command!r}", command, top / cwd, **ps)
+    # Stays true in a session: today no hook runs for a PowerShell call.
+    for command in (f"git commit -m {note}", r"cd ..\feat; git commit -m x", r"Set-Location ..\feat; git commit -m x",
+                    r"git -C ..\feat commit -m x"):
+        blocked(False, f"PowerShell, feature branch: {command!r}", command, top / "feat", **ps)
+
+    body = "gh pr create --body @'\nit's done\n{}\n'@"
+    for guard, command in (("pii-env-guard", "git add .env"), ("model-rule", "orca orchestration worker-start --spec x"),
+                           ("no-ai-attribution", f"gh pr create --body '{FOOTER}'"),
+                           ("no-ai-attribution", body.format(FOOTER)),
+                           ("pii-env-guard", f"git commit -m @'\nit's {PRIVATE}\n'@")):
+        expect("blocks", f"PowerShell {guard}: {command!r}", guard, command, py, tool="PowerShell")
+    # Stays true: passes without the change too.
+    for guard in ("no-ai-attribution", "pii-env-guard"):
+        expect("passes", f"PowerShell {guard}: clean here-string", guard, body.format("text"), py, tool="PowerShell")
+    if os.name != "nt":
+        for command, verdict, want in ((MERGE, f"BLOCK {CJK}", "blocks"), (MERGE, "PASS", "passes"),
+                                       (f"export SKIP_REVIEW_GATE=1; {MERGE}", "BLOCK 1", "blocks")):
+            expect(want, f"PowerShell {command}, verdict {verdict[:5]}", "require-code-review", command, py,
+                   tool="PowerShell", path_dir=gh, VERDICT=verdict)
+    else:
+        print("  SKIP: PowerShell merge cases (Windows cannot run the gh stand-in)")
+
     drain()
 
 handlers = [h for group in json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
             for h in group["hooks"] if "git-safety-guard.sh" in h["command"]]
 for rule in ("Bash(git *)", "Bash(git.exe *)"):
     check(any(h.get("if") == rule for h in handlers), f"hooks.json runs the guard if {rule}")
+for rule in ("PowerShell(git *)", "PowerShell(git.exe *)"):
+    check(any(h.get("if") == rule for h in handlers), f"hooks.json runs the guard if {rule}")
+groups = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+for name in ("git-safety-guard.sh", "require-code-review.py", "no-ai-attribution.py", "model-rule.py",
+             "pii-env-guard.py"):
+    runs = any(re.fullmatch(g["matcher"].replace("*", ".*"), "PowerShell")
+               and any(name in h["command"] and h.get("if", "PowerShell(").startswith("PowerShell(")
+                       for h in g["hooks"]) for g in groups)
+    check(runs, f"hooks.json runs {name} for PowerShell")
 
 print(f"RESULT: {len(FAILED)} failed")
 raise SystemExit(1 if FAILED else 0)
