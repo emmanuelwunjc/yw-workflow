@@ -130,7 +130,7 @@ plugin path only.
 
 | | | |
 |---|---|---|
-| **git-safety-guard.sh** | PreToolUse, `git *` | Blocks commits straight to `main`, hook bypasses, and force-pushes to trunk, and warns on tree moves in a dirty working tree. |
+| **git-safety-guard.sh** | PreToolUse, `git *` and `git.exe *` | Blocks commits straight to `main`, hook bypasses, and force-pushes to trunk, and warns on tree moves in a dirty working tree. |
 | **branch-name-guard.py** | PreToolUse | Blocks non-conforming branch names in `git checkout -b`/`-B`/`--orphan`, `git switch -c`/`-C`/`--create`/`--force-create`/`--orphan`, `git branch` create/move/copy, `git worktree add -b`/`-B`/`--orphan`, `git push` of a new branch with no upstream on the remote (existing remote branches stay allowed), `gh issue develop`, and `orca worktree create` without a conforming `--branch`. Pattern and exceptions live solely in `hooks/branch_names.json` (`<type>/<ticket>-<slug>` or `<type>/<slug>`, 3-6 word lowercase kebab-case slug up to 50 chars; exceptions: `main`, `master`, `docs/handoff-*`, `archive/*`, `dependabot/*`, `release-please--*`, `release-please/*`, `gh-readonly-queue/*`). A branch already on the remote keeps its old name in a command that starts it from `<remote>/<same name>` and in `orca worktree create`. Known misses: branches created by external scripts, git aliases or wrappers (`wt`, `lazygit`), or subprocess calls inside `python3 -c` / `ssh`. Switch: `[rules] branch_name_guard`. |
 | **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` on a 25+ line PR whose head diff has no strict review (see `review-gate`), looked up in the repo the command targets (`cd`, `-R`, a PR URL, `GH_REPO`) rather than the folder the session started in. A merge it finds and cannot tie to a literal PR and repo is blocked with a request for `-R owner/repo`. It reads the merge from the command text, so a command that only mentions one with a number is judged as a merge, and a merge with no number is invisible to it (#17). Override: `export SKIP_REVIEW_GATE=1;` in front of the command, announced on stderr when honored. |
 | **loop1-plan-guard.py** | PreToolUse | Blocks starting work on a ticket that has not passed Loop 1 plan review, as `tools/loop1_verdict.py` decides: the ticket must not carry `needs-plan-review`, and its newest verdict comment must be a `PASS` from the Reviewer app. It checks `gh issue develop <n>`, branch or worktree creation (`git checkout -b`/`-B`, `git switch -c`/`-C`, `git worktree add -b`/`-B`, `orca worktree create`) whose name carries a ticket number, and `gh pr create` with 25+ changed code lines, which must close a passing ticket. Docs and plan branches (`docs/handoff-*`, `chore/*-plan*`, `plan-*`, `grill-*` and similar) are exempt. Any GitHub error or odd data fails closed. `loop1-plan-guard.py check-pr <pr> [-R owner/repo]` runs the pull request rule in CI. Override: `export SKIP_LOOP1_GATE=1;` in front of the command, never honored in CI. Switch: `[rules] loop1_plan_guard`, off only from `~/.handrail.toml`; a repo `.handrail.toml` cannot turn it off. Wired into `agy` through `agy/hook.py` and the `core-bot` profile. |
@@ -160,6 +160,22 @@ Two companion guard scripts live in `hooks/` for non-plugin callers rather than 
 
 - **no-email-send.py** (`agy` PreToolUse via `agy/hook.py` and `agy/sync_global.py`): blocks MCP mail send tools, Gmail SMTP hosts, and Gmail send commands in Bash (`gws gmail +reply`, `messages/send`) while allowing drafts, searches, and reads. Honors `[rules] no_email_send` in `.handrail.toml` (only `~/.handrail.toml` can switch it off).
 - **no-close-needs-owner.py** (`.github/actions/guards/`): blocks PR bodies that use GitHub auto-closing keywords (`close`, `fix`, `resolve`) against tickets carrying `needs-owner`, `wayfinder:grilling` or `needs-plan-review`.
+
+## Windows
+
+This section covers `git-safety-guard.sh` under Git Bash. It does not cover the
+Python guards (#839) or the PowerShell tool (#840).
+
+- The guard needs Git for Windows, `jq` and `python3` on `PATH`. Check in Git
+  Bash with `jq --version && python3 --version`.
+- Without a `jq` or a `python3` that runs, it blocks every commit and push.
+- On every OS, `git.exe` counts as `git`.
+- On Windows, a Git Bash path such as `/c/code/x` or `/tmp/x` is read as the
+  Windows folder it names. The agent still runs the original command.
+- Windows means `OSTYPE` is `msys` or `cygwin`. `YW_HOOK_WINDOWS=1` turns the
+  same reading on for tests. It cannot turn it off.
+- `.gitattributes` keeps LF line ends where `core.autocrlf` is true. In an older
+  clone, a file that did not change keeps CRLF. Clone again to fix it.
 
 ## Self-tests
 

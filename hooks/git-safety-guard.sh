@@ -15,17 +15,38 @@
 set -uo pipefail
 
 input="$(cat)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="${GIT_SAFETY_PYTHON:-python3}"
+
+# The event cannot be read, so no rule can judge it: refuse a commit or push.
+# Exit code 2 blocks without jq.
+refuse_unread() {
+  if printf '%s' "${input#*\"command\"}" | grep -Eq 'git.*(commit|push)'; then
+    echo "git-safety-guard: cannot read this call ($1 failed), so commit and push are blocked. Check that jq and python3 run in this shell." >&2
+    exit 2
+  fi
+  exit 0
+}
+
+# Windows (Git Bash) and `.exe` names: hook_io.py rewrites the command first.
+win="${YW_HOOK_WINDOWS:-}"
+case "${OSTYPE:-}" in msys*|cygwin*) win=1 ;; esac
+if [ "$win" = 1 ] || [[ "$input" == *.exe* ]]; then
+  readable="$(printf '%s' "$input" | YW_HOOK_WINDOWS="$win" "$PY" "$SCRIPT_DIR/hook_io.py")" || refuse_unread hook_io.py
+  input="$readable"
+fi
+
 # One jq call. @sh quotes each value, so newlines, tabs and quotes survive eval.
+# Windows jq ends lines with CRLF, so strip CR from what it prints.
 cmd="" sid="nosession" event_cwd=""
-eval "$(printf '%s' "$input" | jq -r '
+fields="$(printf '%s' "$input" | jq -r '
   @sh "cmd=\(.tool_input.command // "" | tostring)",
   @sh "sid=\(.session_id // "nosession" | tostring)",
-  @sh "event_cwd=\(.cwd // "" | tostring)"')"
+  @sh "event_cwd=\(.cwd // "" | tostring)"' | tr -d '\r')" || refuse_unread jq
+eval "$fields"
 [ -z "$cmd" ] && exit 0
 case "$cmd" in *git*) ;; *) exit 0 ;; esac
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PY="${GIT_SAFETY_PYTHON:-python3}"
 start_dir="${event_cwd:-$PWD}"
 marker="${TMPDIR:-/tmp}/claude-git-status-seen-${sid}"
 
@@ -165,7 +186,7 @@ eval "$(printf '%s' "$plan" | jq -r '
     "fallback_dirs=(\(.fallback_dirs // [] | @sh))",
     "hit_dirs=(\($hits | map(.d) | @sh))",
     "hit_check=(\($hits | map(.c) | @sh))",
-    "hit_norm=(\($hits | map(.n) | @sh))"' 2>/dev/null)"
+    "hit_norm=(\($hits | map(.n) | @sh))"' 2>/dev/null | tr -d '\r')"
 
 if [ "$action" = "deny" ]; then
   deny "$reason"
