@@ -56,6 +56,13 @@ Flags:
 | `--config PATH` | default `agy/harness.json` | Override the declarative config file. |
 | `--json` | | Emit machine-readable JSON (never prints secret values). |
 
+`--apply` runs only from a primary clone, because agy runs the guards from the
+folder that installed it. A copy under `.claude/plugins/cache` or a linked
+worktree exits `3`, writes nothing and prints the command for the clone (read
+from the installed `paths.json` `sync_script`). Without such a clone it says to
+run it from your primary clone. `--check` and `--dry-run` run anywhere, and
+compare agy against the folder they run from.
+
 Compatibility wrappers:
 
 - `python3 agy/install.py` runs `python3 agy/sync.py --apply --scope global`.
@@ -76,6 +83,7 @@ from their `.bak-<date>` copies.
 | `rules.py` | Fence-aware rule splitter, idempotent writer, and `agy -> cc` reassembler |
 | `hook.py` | Global `agy` lifecycle adapter (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) plus dynamic repo `.claude/settings.json` dispatch |
 | `sync.py` | Unified bidirectional CLI entrypoint |
+| `installed.py` | Which copies of the repo may apply, and the clone command |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
 | `sync_optional.py` | Optional user-local file handling (`english_only`, optional rule sources, drop ownership, marker protection) |
@@ -88,6 +96,7 @@ Self-tests:
 ./hooks/tests/agy-harness-selftest.py
 ./hooks/tests/agy-sync-selftest.py
 ./hooks/tests/agy-sync-optional-selftest.py
+./hooks/tests/agy-install-guard-selftest.py
 ```
 
 ## Optional user-local files on secondary hosts

@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from agy_plain_copy import ROOT
 SYNC_PY = ROOT / "agy" / "sync.py"
 OVERRIDES = {"worker": {"agent": "claude", "model": "haiku", "effort": "", "surface": "terminal"}}
 SCOPED = [{"id": "repo-scope", "match": {"repo": "example-org/sample-web"},

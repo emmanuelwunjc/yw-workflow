@@ -16,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from agy_plain_copy import ROOT
 SYNC_PY = ROOT / "agy" / "sync.py"
 HOOK_SRC = ROOT / "agy" / "hook.py"
 REPO = "o/r"
