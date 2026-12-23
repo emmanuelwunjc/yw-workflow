@@ -328,12 +328,12 @@ def _load_policy(p, cwd=None):
 
 
 def _rule_enabled(hc, policy, rule, default=True, payload=None):
-    """tools/local_review.py makes the choice. When it cannot load, the default value holds."""
+    """tools/local_review.py chooses. When it cannot load, require_review keeps its default."""
     try:
         sys.path.append(str(Path(hc.__file__).resolve().parent.parent / "tools")); from local_review import rule_enabled
         return rule_enabled(hc, policy, rule, default, payload)
     except Exception:
-        return hc.DEFAULTS.get(rule, default) if hc else default
+        return policy.enabled(rule) if policy is not None and rule != "require_review" else hc.DEFAULTS.get(rule, default) if hc else default
 
 
 def _global_pre_guards(p, payload, hc=None, policy=None):
