@@ -133,6 +133,16 @@ def valid_skill_frontmatter(skill_md):
     return bool(keys.get("name")) and bool(keys.get("description"))
 
 
+def _installed_json(path, resolve):
+    """An installed plugin file. prefer-cc replaces a broken one instead of stopping at it."""
+    try:
+        return load_json_strict(path, allow_empty=True)
+    except ValidationError:
+        if resolve != "prefer-cc":
+            raise
+        return None
+
+
 def _resolve_conf_paths(conf, config_path=None, profile="dev-loop"):
     raw = conf.get("paths") or {}
     eng_path, _ = parse_english_only_spec(raw.get("english_only"))
@@ -628,7 +638,7 @@ def plan_global(
 
     # Pre-validate required paths BEFORE any write.
     plugin_dir = expand_path(conf["plugin_dir"])
-    cur_plugin_paths = load_json_strict(plugin_dir / "paths.json", allow_empty=True)
+    cur_plugin_paths = _installed_json(plugin_dir / "paths.json", resolve)
     if not p["hooks"].is_dir():
         raise ValidationError(f"configured hooks directory does not exist: {p['hooks']}")
     for req in ("no-ai-attribution.py", "git-safety-guard.sh", "claude-md-guard.py"):
@@ -676,8 +686,8 @@ def plan_global(
 
     cur_skills = load_json_strict(skills_file, allow_empty=True)
     cur_settings = load_json_strict(settings_file, allow_empty=False)
-    cur_plugin_hooks = load_json_strict(plugin_dir / "hooks.json", allow_empty=True)
-    cur_plugin_meta = load_json_strict(plugin_dir / "plugin.json", allow_empty=True)
+    cur_plugin_hooks = _installed_json(plugin_dir / "hooks.json", resolve)
+    cur_plugin_meta = _installed_json(plugin_dir / "plugin.json", resolve)
     cur_cc_json = None if profile == "core-bot" else load_json_strict(cc_mcp_file, allow_empty=True)
     cur_agy_mcp = load_json_strict(agy_mcp_file, allow_empty=True)
     cc_settings = None if profile == "core-bot" else load_json_strict(cc_settings_file, allow_empty=True)
@@ -1052,6 +1062,8 @@ def plan_global(
         base_plugin.get("agy_hash"),
         semantic_equal=same_plugin,
     )
+    if resolve == "prefer-cc" and not same_plugin:
+        cls_plugin = "ff_cc_to_agy"  # also after a plain --apply saved a hand edit as the baseline
     if cls_plugin == "in_sync":
         plan["units"].append(make_unit("global", "plugin", "in_sync", f"{plugin_dir} up to date"))
         plan["state_updates"]["global:plugin"] = {"cc_hash": cc_plugin_hash, "agy_hash": cc_plugin_hash}

@@ -73,8 +73,12 @@ path in each command of that file.
 
 At each Claude Code session start, `hooks/agy-repo-bridge.py` warns when the
 installed `hook.py` or `hooks.json` differs from the running plugin, or the
-named Python does not start. It changes nothing. A missing agy install gives no
-warning.
+named Python does not start (it must be an absolute path or a bare name). It
+changes nothing. A missing agy install gives no warning. When the files match
+your clone, it says to update the plugin, or to pull a clone that is behind.
+Else it prints `--apply --scope global --resolve prefer-cc` for the clone. That
+installs the plugin also over a hand edit, and overwrites other conflicts, such
+as rules or MCP servers.
 
 Compatibility wrappers:
 

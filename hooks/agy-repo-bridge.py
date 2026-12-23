@@ -8,6 +8,7 @@ agy-side global edits surface when opening Claude Code. It also warns when the
 installed agy hook.py or hooks.json differs from this plugin. Always fails open.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -135,34 +136,37 @@ def _clone_command(args):
     return found[0].clone_command(found[1], args) if found else None
 
 
+def _matches_clone(installed, plugin_dir, clone):
+    """True when the installed files are what `clone` installs, by its own hook spec."""
+    try:
+        spec = importlib.util.spec_from_file_location("agy_clone_installed", clone / "agy" / "installed.py")
+        theirs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(theirs)
+        return not installed.differing_files(plugin_dir, clone, theirs.hook_spec)
+    except Exception:  # an old or broken clone
+        return False
+
+
 def _lag_message():
     """One warning when the installed agy hook.py or hooks.json is not this plugin's. Writes nothing."""
     found = _installed()
     if not found or not found[1].is_dir():  # no agy install, nothing to say
         return None
     installed, plugin_dir = found
-    differ = []
-    try:
-        if (plugin_dir / "hook.py").read_bytes() != (AGY / "hook.py").read_bytes():
-            differ.append("hook.py")
-    except OSError:
-        differ.append("hook.py")
-    try:
-        spec = json.loads((plugin_dir / "hooks.json").read_text(encoding="utf-8"))[installed.HOOK_KEY]
-        python = installed.kept_python(spec)
-        if not python or spec != installed.hook_spec(python):
-            differ.append("hooks.json")
-    except (OSError, ValueError, KeyError, TypeError):
-        differ.append("hooks.json")
+    differ = installed.differing_files(plugin_dir, AGY.parent)
     if not differ:
         return None
-    args = "--apply --scope global"
+    head = f"[agy-repo-bridge] WARNING: the installed agy files differ from this plugin ({', '.join(differ)})."
+    script = installed.clone_script(plugin_dir)
+    if script and _matches_clone(installed, plugin_dir, script.parent.parent):
+        if installed.version_of(script.parent.parent) < installed.version_of(AGY.parent):
+            command = installed.clone_command(plugin_dir, "--apply --scope global")
+            return f"{head} They match your clone, which is behind. Pull the clone, then run {command}."
+        return f"{head} They match your clone. Update the Claude plugin, then restart the session."
+    args = "--apply --scope global --resolve prefer-cc"
     command = installed.clone_command(plugin_dir, args)
     advice = f"run {command}" if command else f"run it from your primary clone, with `{args}`"
-    return (
-        f"[agy-repo-bridge] WARNING: the installed agy files differ from this plugin ({', '.join(differ)}). "
-        f"Pull the clone, then {advice}. Add `--resolve prefer-cc` if it reports a manual edit or a conflict."
-    )
+    return f"{head} Pull the clone, then {advice}. It also overwrites other conflicts, such as rules or MCP servers."
 
 
 def _freshness_message():
