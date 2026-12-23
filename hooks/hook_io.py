@@ -23,8 +23,8 @@ _TMP = re.compile(_WORD + r"""/tmp(?=[/\s"';&|)]|$)""")
 def readable(command: str) -> str:
     command = _GIT_EXE.sub("git", command)
     if WINDOWS:
-        # Git Bash mounts /tmp on the Windows temp folder.
-        tmp = tempfile.gettempdir().replace("\\", "/")
+        # Git Bash mounts /tmp on %TEMP%. gettempdir() alone reads TMPDIR first.
+        tmp = (os.environ.get("TEMP") or tempfile.gettempdir()).replace("\\", "/")
         command = _DRIVE.sub(r"\1:/", _TMP.sub(lambda _: tmp, command))
     return command
 

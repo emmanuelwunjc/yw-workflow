@@ -79,6 +79,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 got = denied("git -C /c/repo commit -m x", cwd, **env)
                 check(got is want, f"{how}: /c/ commit on {branch} is {'blocked' if want else 'allowed'}")
 
+    # Git Bash /tmp is %TEMP%. A TMPDIR set by the user must not move it.
+    repo(top / "temp" / "feat", "feat/x")
+    (top / "other").mkdir()
+    check(not denied("git -C /tmp/feat commit -m x", top / "other",
+                     YW_HOOK_WINDOWS="1", TEMP=str(top / "temp")), "/tmp/ commit follows TEMP, not TMPDIR")
+
     git("clone", "-q", "-c", "core.autocrlf=true", str(ROOT), str(top / "clone"))
     scripts = list((top / "clone").rglob("*.sh"))
     with_cr = [str(p.relative_to(top / "clone")) for p in scripts if b"\r" in p.read_bytes()]
