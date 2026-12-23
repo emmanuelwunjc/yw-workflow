@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shlex
 import sys
 from pathlib import Path
 
@@ -13,6 +12,7 @@ except ImportError:  # Python < 3.11
     tomllib = None
 
 import rules as rules_mod
+from installed import HOOK_KEY, hook_spec, kept_python
 from sync_optional import (
     filter_rules_conf_optional,
     parse_english_only_spec,
@@ -35,39 +35,6 @@ from sync_state import (
     validate_safe_name,
 )
 
-_PY = shlex.quote(sys.executable)
-PLUGIN_HOOK_SPEC = {
-    "SessionStart": [
-        {"type": "command", "command": f"{_PY} ./hook.py session-start", "timeout": 15}
-    ],
-    "PreInvocation": [
-        {"type": "command", "command": f"{_PY} ./hook.py pre-invocation", "timeout": 30}
-    ],
-    "PostInvocation": [
-        {"type": "command", "command": f"{_PY} ./hook.py post-invocation", "timeout": 30}
-    ],
-    "PreToolUse": [
-        {
-            "matcher": "*",
-            "hooks": [
-                {"type": "command", "command": f"{_PY} ./hook.py pre", "timeout": 60}
-            ],
-        }
-    ],
-    "PostToolUse": [
-        {
-            "matcher": "*",
-            "hooks": [
-                {"type": "command", "command": f"{_PY} ./hook.py post", "timeout": 30}
-            ],
-        }
-    ],
-    "Stop": [
-        {"type": "command", "command": f"{_PY} ./hook.py stop", "timeout": 30}
-    ],
-}
-
-MANAGED_PLUGIN_HOOK_KEY = "yw-guards"
 PORTABLE_CLAUDE_HOOKS = {
     "english-only.py",
     "no-ai-attribution.py",
@@ -164,6 +131,16 @@ def valid_skill_frontmatter(skill_md):
         k, _, v = line.partition(":")
         keys[k.strip()] = v.strip()
     return bool(keys.get("name")) and bool(keys.get("description"))
+
+
+def _installed_json(path, resolve):
+    """An installed plugin file. prefer-cc replaces a broken one instead of stopping at it."""
+    try:
+        return load_json_strict(path, allow_empty=True)
+    except ValidationError:
+        if resolve != "prefer-cc":
+            raise
+        return None
 
 
 def _resolve_conf_paths(conf, config_path=None, profile="dev-loop"):
@@ -661,7 +638,7 @@ def plan_global(
 
     # Pre-validate required paths BEFORE any write.
     plugin_dir = expand_path(conf["plugin_dir"])
-    cur_plugin_paths = load_json_strict(plugin_dir / "paths.json", allow_empty=True)
+    cur_plugin_paths = _installed_json(plugin_dir / "paths.json", resolve)
     if not p["hooks"].is_dir():
         raise ValidationError(f"configured hooks directory does not exist: {p['hooks']}")
     for req in ("no-ai-attribution.py", "git-safety-guard.sh", "claude-md-guard.py"):
@@ -709,8 +686,8 @@ def plan_global(
 
     cur_skills = load_json_strict(skills_file, allow_empty=True)
     cur_settings = load_json_strict(settings_file, allow_empty=False)
-    cur_plugin_hooks = load_json_strict(plugin_dir / "hooks.json", allow_empty=True)
-    cur_plugin_meta = load_json_strict(plugin_dir / "plugin.json", allow_empty=True)
+    cur_plugin_hooks = _installed_json(plugin_dir / "hooks.json", resolve)
+    cur_plugin_meta = _installed_json(plugin_dir / "plugin.json", resolve)
     cur_cc_json = None if profile == "core-bot" else load_json_strict(cc_mcp_file, allow_empty=True)
     cur_agy_mcp = load_json_strict(agy_mcp_file, allow_empty=True)
     cc_settings = None if profile == "core-bot" else load_json_strict(cc_settings_file, allow_empty=True)
@@ -1046,13 +1023,15 @@ def plan_global(
         desired_paths_json["config_path"] = str(p["config_path"])
 
     desired_hooks_doc = dict(cur_plugin_hooks) if cur_plugin_hooks is not None else {}
-    desired_hooks_doc[MANAGED_PLUGIN_HOOK_KEY] = PLUGIN_HOOK_SPEC
+    # A working Python 3 already named there is kept, so a sync by another python3 is no drift.
+    spec = hook_spec(kept_python((cur_plugin_hooks or {}).get(HOOK_KEY)) or sys.executable)
+    desired_hooks_doc[HOOK_KEY] = spec
     desired_plugin_meta = {"name": plugin_dir.name}
     desired_hook_py = (HERE / "hook.py").read_text(encoding="utf-8")
 
     desired_plugin_bundle = {
         "plugin.json": desired_plugin_meta,
-        "hooks.json:yw-guards": PLUGIN_HOOK_SPEC,
+        "hooks.json:yw-guards": spec,
         "paths.json": desired_paths_json,
         "hook.py": desired_hook_py,
     }
@@ -1067,7 +1046,7 @@ def plan_global(
     else:
         existing_plugin_bundle = {
             "plugin.json": cur_plugin_meta,
-            "hooks.json:yw-guards": (cur_plugin_hooks or {}).get(MANAGED_PLUGIN_HOOK_KEY),
+            "hooks.json:yw-guards": (cur_plugin_hooks or {}).get(HOOK_KEY),
             "paths.json": cur_plugin_paths,
             "hook.py": existing_hook_py,
         }
@@ -1083,6 +1062,8 @@ def plan_global(
         base_plugin.get("agy_hash"),
         semantic_equal=same_plugin,
     )
+    if resolve == "prefer-cc" and not same_plugin:
+        cls_plugin = "ff_cc_to_agy"  # also after a plain --apply saved a hand edit as the baseline
     if cls_plugin == "in_sync":
         plan["units"].append(make_unit("global", "plugin", "in_sync", f"{plugin_dir} up to date"))
         plan["state_updates"]["global:plugin"] = {"cc_hash": cc_plugin_hash, "agy_hash": cc_plugin_hash}

@@ -67,6 +67,19 @@ Without such a clone it says to run it from your primary clone. `--check` and
 The marketplace clone under `~/.claude/plugins/marketplaces` is allowed. Its path
 stays, but a plugin update changes its content, and agy then runs the new content.
 
+A Python 3 already named in the installed `hooks.json` is kept while it starts,
+so a sync by another `python3` is no drift. To change it on purpose, edit the
+path in each command of that file.
+
+At each Claude Code session start, `hooks/agy-repo-bridge.py` warns when the
+installed `hook.py` or `hooks.json` differs from the running plugin, or the
+named Python does not start (it must be an absolute path or a bare name). It
+changes nothing. A missing agy install gives no warning. When the files match
+your clone, it says to update the plugin, or to pull a clone that is behind.
+Else it prints `--apply --scope global --resolve prefer-cc` for the clone. That
+installs the plugin also over a hand edit, and overwrites other conflicts, such
+as rules or MCP servers.
+
 Compatibility wrappers:
 
 - `python3 agy/install.py` runs `python3 agy/sync.py --apply --scope global`.
@@ -87,7 +100,7 @@ from their `.bak-<date>` copies.
 | `rules.py` | Fence-aware rule splitter, idempotent writer, and `agy -> cc` reassembler |
 | `hook.py` | Global `agy` lifecycle adapter (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) plus dynamic repo `.claude/settings.json` dispatch |
 | `sync.py` | Unified bidirectional CLI entrypoint |
-| `installed.py` | Which copies of the repo may apply, and the clone command |
+| `installed.py` | Which copies of the repo may apply, the clone command, and the hook spec |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
 | `sync_optional.py` | Optional user-local file handling (`english_only`, optional rule sources, drop ownership, marker protection) |

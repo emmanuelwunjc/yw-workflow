@@ -4,9 +4,11 @@
 Injects repo AGENTS.md, GEMINI.md, .agents/rules/*.md, and unmirrored
 .agents/skills/ when CLAUDE.md does not already mirror them, and runs a fast
 stat/hash freshness check against ~/.gemini/yw-harness-state/sync-state.json so
-agy-side global edits surface when opening Claude Code. Always fails open.
+agy-side global edits surface when opening Claude Code. It also warns when the
+installed agy hook.py or hooks.json differs from this plugin. Always fails open.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -112,18 +114,59 @@ def _repo_messages(cwd):
     return messages
 
 
-def _clone_command(args):
-    """The installed clone command, or None. Fails open like the rest of this hook."""
-    agy = Path(__file__).resolve().parent.parent / "agy"
+AGY = Path(__file__).resolve().parent.parent / "agy"
+
+
+def _installed():
+    """`(agy/installed.py, the agy plugin folder)`, or None. Fails open like the rest of this hook."""
     try:
         sys.dont_write_bytecode = True
-        sys.path.insert(0, str(agy))
-        from installed import clone_command
+        sys.path.insert(0, str(AGY))
+        import installed
 
-        conf = json.loads((agy / "harness.json").read_text(encoding="utf-8"))
-        return clone_command(Path(conf["plugin_dir"]).expanduser(), args)
+        conf = json.loads((AGY / "harness.json").read_text(encoding="utf-8"))
+        return installed, Path(conf["plugin_dir"]).expanduser()
     except (ImportError, SyntaxError, OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def _clone_command(args):
+    """The installed clone command, or None."""
+    found = _installed()
+    return found[0].clone_command(found[1], args) if found else None
+
+
+def _matches_clone(installed, plugin_dir, clone):
+    """True when the installed files are what `clone` installs, by its own hook spec."""
+    try:
+        spec = importlib.util.spec_from_file_location("agy_clone_installed", clone / "agy" / "installed.py")
+        theirs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(theirs)
+        return not installed.differing_files(plugin_dir, clone, theirs.hook_spec)
+    except Exception:  # an old or broken clone
+        return False
+
+
+def _lag_message():
+    """One warning when the installed agy hook.py or hooks.json is not this plugin's. Writes nothing."""
+    found = _installed()
+    if not found or not found[1].is_dir():  # no agy install, nothing to say
+        return None
+    installed, plugin_dir = found
+    differ = installed.differing_files(plugin_dir, AGY.parent)
+    if not differ:
+        return None
+    head = f"[agy-repo-bridge] WARNING: the installed agy files differ from this plugin ({', '.join(differ)})."
+    script = installed.clone_script(plugin_dir)
+    if script and _matches_clone(installed, plugin_dir, script.parent.parent):
+        if installed.version_of(script.parent.parent) < installed.version_of(AGY.parent):
+            command = installed.clone_command(plugin_dir, "--apply --scope global")
+            return f"{head} They match your clone, which is behind. Pull the clone, then run {command}."
+        return f"{head} They match your clone. Update the Claude plugin, then restart the session."
+    args = "--apply --scope global --resolve prefer-cc"
+    command = installed.clone_command(plugin_dir, args)
+    advice = f"run {command}" if command else f"run it from your primary clone, with `{args}`"
+    return f"{head} Pull the clone, then {advice}. It also overwrites other conflicts, such as rules or MCP servers."
 
 
 def _freshness_message():
@@ -174,16 +217,15 @@ def main():
     fresh = _freshness_message()
     if fresh:
         messages.append(fresh)
+    lag = _lag_message()
+    if lag:
+        messages.append(lag)
     if messages:
-        json.dump(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "SessionStart",
-                    "additionalContext": "\n\n".join(messages),
-                }
-            },
-            sys.stdout,
-        )
+        output = {"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                         "additionalContext": "\n\n".join(messages)}}
+        if lag:
+            output["systemMessage"] = lag  # additionalContext reaches the model only
+        json.dump(output, sys.stdout)
     return 0
 
 
