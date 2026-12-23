@@ -17,6 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD = ROOT / "hooks" / "git-safety-guard.sh"
+# From PowerShell, a bare `bash` is the WSL one. Claude Code runs hooks with Git Bash.
+_GIT_BASH = Path(shutil.which("git")).parents[1] / "bin" / "bash.exe"
+BASH = str(_GIT_BASH) if os.name == "nt" and _GIT_BASH.exists() else "bash"
 FAILED = []
 # Each case is its own process, so the cases run at the same time.
 POOL = ThreadPoolExecutor(os.cpu_count() or 4)
@@ -68,7 +71,7 @@ def denied(command, cwd, path_dir=None, extra=None, indent=None, **env):
         base["PATH"] = f"{path_dir}{os.pathsep}{base['PATH']}"
     event = {"tool_name": "Bash", "session_id": "t", "cwd": str(cwd), "tool_input": {"command": command}, **(extra or {})}
     # Claude Code sends raw UTF-8, so the text is not escaped here.
-    run = subprocess.run(["bash", str(GUARD)], input=json.dumps(event, ensure_ascii=False, indent=indent), env=base,
+    run = subprocess.run([BASH, str(GUARD)], input=json.dumps(event, ensure_ascii=False, indent=indent), env=base,
                          capture_output=True, encoding="utf-8", timeout=30)
     return run.returncode == 2 or '"deny"' in run.stdout
 
