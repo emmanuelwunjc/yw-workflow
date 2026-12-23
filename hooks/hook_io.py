@@ -36,8 +36,11 @@ _POWERSHELL = re.compile(r"""
   | (?<![^\s;|&(){}])(?P<comment>\#[^\n]*)
   | `(?P<escape>.)
   | (?P<slash>\\)
-  | (?P<lead>(?:^|[;|&({])[ \t]*)
-    (?P<cd>set-location|push-location|sl|chdir)(?![\w.-])(?:[ \t]+-(?:literal)?path(?![\w-]))?
+  | (?P<name>\$\{[^}\n]*\})
+  | (?P<brace>[{}])
+  | (?<![&>])(?P<call>&)(?!&)
+  | (?:^|(?<=[;|&({}]))(?P<lead>[ \t]*)
+    (?P<cd>set-location|push-location|pop-location|sl|chdir)(?![\w.-])(?:[ \t]+-(?:literal)?path(?![\w-]))?
 """, re.VERBOSE | re.MULTILINE | re.DOTALL | re.IGNORECASE)
 
 
@@ -49,19 +52,37 @@ def _bash_double(text: str) -> str:
     return '"' + re.sub(r'[\\"`]', r"\\\g<0>", text) + '"'
 
 
+# `n, `t and `r in PowerShell. Other escapes keep their letter.
+_CONTROL = {"n": "\n", "t": "\t", "r": "\r"}
+_CD_WORDS = {"push-location": "pushd", "pop-location": "popd"}
+
+
+def _control(text: str) -> str:
+    return re.sub(r"`(.)", lambda e: _CONTROL.get(e[1], e[0]), text, flags=re.DOTALL)
+
+
 def _as_bash(m: re.Match) -> str:
     if m["q"]:
         # A here-string keeps its text. In @"..."@, `$(...)` still runs.
-        return (_bash_single if m["q"] == "'" else _bash_double)(m["here"].removesuffix("\n"))
+        text = m["here"].removesuffix("\n")
+        return _bash_single(text) if m["q"] == "'" else _bash_double(_control(text))
     if m["single"] is not None:
         return _bash_single(m["single"].replace("''", "'").replace("\\", "/"))
     if m["double"] is not None:
         return '"' + re.sub(r'`(.)|""|\\', lambda e: '\\"' if e[0] == '""' else "/" if e[0] == "\\" else
-                            "\\" + e[1] if e[1] in '"$`' else e[1], m["double"], flags=re.DOTALL) + '"'
+                            "\\" + e[1] if e[1] in '"$`' else _CONTROL.get(e[1], e[1]), m["double"], flags=re.DOTALL) + '"'
     if m["escape"]:  # a backtick at the end of a line joins the next one
+        if m["escape"] in _CONTROL:  # quoted, so that it stays in its word
+            return f'"{_CONTROL[m["escape"]]}"'
         return " " if m["escape"] == "\n" else "\\" + m["escape"]
+    if m["name"]:
+        return m["name"]
+    if m["brace"]:  # a script block: its commands end here
+        return " ; "
+    if m["call"]:  # `& git` runs git. At the end of a line, `&` also ends a command.
+        return " "
     if m["cd"]:
-        return m["lead"] + "cd"
+        return m["lead"] + _CD_WORDS.get(m["cd"].lower(), "cd")
     return "/" if m["slash"] else " "
 
 

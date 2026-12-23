@@ -199,14 +199,15 @@ The same five guards also run for the `PowerShell` tool. `hook_io.py` reads the
 call as a Bash command before a guard sees it. The agent still runs the
 original command.
 
-It reads these forms: `Set-Location`, `sl`, `chdir`, `Push-Location`, `-Path`
-and `-LiteralPath` after them, backslash paths, a backtick at the end of a line,
-here-strings and comments.
+It reads these forms: `Set-Location`, `sl`, `chdir`, `Push-Location` and
+`Pop-Location`, `-Path` and `-LiteralPath` after them, backslash paths, the call
+operator `&`, the braces of `if ($?) { ... }`, a backtick at the end of a line,
+`` `n ``, `` `t `` and `` `r ``, here-strings and comments.
 
 Limits:
 
-- It does not parse PowerShell. It does not follow variables, script blocks or
-  your own aliases.
+- It does not parse PowerShell. A brace ends a command, but it does not follow
+  variables, script blocks or your own aliases.
 - `SKIP_REVIEW_GATE=1` in the command text does nothing from PowerShell. Set the
   variable in the environment that starts Claude Code.
 - The git guard starts for `git` and `git.exe` commands only.

@@ -1,129 +1,19 @@
 #!/usr/bin/env python3
-"""Self-test for the blocking hooks on Windows (#591, #839) and for PowerShell (#840).
+"""Self-test for the blocking hooks on Windows (#591, #839).
 
 A `jq` stand-in gives the CRLF and failure cases on any OS. The CR check
 clones HEAD, so commit a change to .gitattributes before you run it.
 """
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-GUARD = ROOT / "hooks" / "git-safety-guard.sh"
-# From PowerShell, a bare `bash` is the WSL one. Claude Code runs hooks with Git Bash.
-_GIT_BASH = Path(shutil.which("git")).parents[1] / "bin" / "bash.exe"
-BASH = str(_GIT_BASH) if os.name == "nt" and _GIT_BASH.exists() else "bash"
-FAILED = []
-# Each case is its own process, so the cases run at the same time.
-POOL = ThreadPoolExecutor(os.cpu_count() or 4)
-PENDING = []
-
-
-def check(ok, name):
-    print(f"  {'PASS' if ok else 'FAIL'}: {name}")
-    if not ok:
-        FAILED.append(name)
-
-
-def later(judge, call, *args, **kw):
-    PENDING.append((POOL.submit(call, *args, **kw), judge))
-
-
-def drain():
-    """Report the pending cases, in the order they were added. Call it before a folder they use goes away."""
-    for future, judge in PENDING:
-        check(*judge(future.result()))
-    PENDING.clear()
-
-
-def blocked(want, name, *args, **kw):
-    later(lambda got: (got is want, name), denied, *args, **kw)
-
-
-def git(*args):
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-                   check=True, capture_output=True)
-
-
-def repo(path, branch):
-    git("init", "-q", "-b", branch, str(path))
-    git("-C", str(path), "commit", "-q", "--allow-empty", "-m", "i")
-
-
-def stand_in(folder, name, body):
-    folder.mkdir()
-    (folder / name).write_text(f"#!/bin/sh\n{body}\n", newline="\n")
-    (folder / name).chmod(0o755)
-    return folder
-
-
-def denied(command, cwd, path_dir=None, extra=None, indent=None, **env):
-    base = {k: v for k, v in os.environ.items() if k not in ("YW_HOOK_WINDOWS", "OSTYPE")}
-    base.update(env, TMPDIR=str(cwd))
-    if path_dir:
-        base["PATH"] = f"{path_dir}{os.pathsep}{base['PATH']}"
-    event = {"tool_name": "Bash", "session_id": "t", "cwd": str(cwd), "tool_input": {"command": command}, **(extra or {})}
-    # Claude Code sends raw UTF-8, so the text is not escaped here.
-    run = subprocess.run([BASH, str(GUARD)], input=json.dumps(event, ensure_ascii=False, indent=indent), env=base,
-                         capture_output=True, encoding="utf-8", timeout=30)
-    return run.returncode == 2 or '"deny"' in run.stdout
-
-
-def hook(name, command, cwd, tool="Bash", hooks=ROOT / "hooks", argv=(), event=None, path_dir=None, **env):
-    """"blocks", "passes" or "exit N" for one call of a Python guard. HOME is `cwd`."""
-    base = {k: v for k, v in os.environ.items() if k not in ("YW_HOOK_WINDOWS", "OSTYPE", "TEMP")}
-    base.update({"HOME": str(cwd), "USERPROFILE": str(cwd), **env})
-    if path_dir:
-        base["PATH"] = f"{path_dir}{os.pathsep}{base['PATH']}"
-    tool_input = command if isinstance(command, dict) else {"command": command}
-    event = event or {"tool_name": tool, "session_id": "t", "cwd": str(cwd), "tool_input": tool_input}
-    run = subprocess.run([sys.executable, str(hooks / f"{name}.py"), *argv], env=base, cwd=cwd, timeout=60,
-                         input=json.dumps(event, ensure_ascii=False).encode(), capture_output=True)
-    if run.returncode == 2 or b'"deny"' in run.stdout:
-        return "blocks"
-    return "passes" if run.returncode == 0 else f"exit {run.returncode}"
-
-
-def expect(want, label, *args, **kw):
-    later(lambda got: (got == want, f"{label}: {want} (got {got})"), hook, *args, **kw)
-
-
-# Built from parts, so that the repo scans do not match this file.
-FOOTER = "Generated with " + "Claude" + " Code"
-PRIVATE = "someone@" + "private-domain.org"
-CJK = "\u4fee"
-ORCH = "--agent claude --model opus --surface terminal"
-WORKER = "--agent claude --model sonnet --effort medium --surface terminal"
-MERGE = "gh pr me" + "rge 24"
-
-# A `gh` for one PR, #24 of o/r. MERGE_DIR names the folder where its checks pass.
-GH = """#!/usr/bin/env python3
-import json, os, sys
-a = sys.argv[1:]
-def out(text):
-    sys.stdout.buffer.write(text.encode("utf-8"))
-if a[:2] == ["pr", "checks"]:
-    if os.environ.get("MERGE_DIR") not in (None, os.getcwd()):
-        out("FAILURE ci")
-elif a[:2] == ["pr", "view"]:
-    out("https://github.com/o/r/pull/24")
-elif "files" in a[1]:
-    out(json.dumps([[{"filename": "a.py", "additions": 100, "deletions": 0}]]))
-elif "reviews" in a[1]:
-    out(json.dumps([[{"id": 1, "state": "COMMENTED", "commit_id": "h", "submitted_at": "1",
-                      "user": {"login": "yiming-reviewer[bot]"}, "body": os.environ["VERDICT"]}]],
-                   ensure_ascii=False))
-else:
-    out(json.dumps({"head": {"sha": "h"}, "base": {"ref": "main"}}))
-"""
-
+from guard_harness import (CJK, FAILED, FOOTER, GH, MERGE, ORCH, PRIVATE, ROOT, WORKER, blocked, check, drain,
+                           expect, git, repo, stand_in)
 
 with tempfile.TemporaryDirectory() as tmp:
     top = Path(tmp)
@@ -307,52 +197,11 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         print("  SKIP: tracked /c/ file case (Windows, or the repo is under /tmp)")
 
-    # The PowerShell tool (#840). The session is on feat/x, and `..\main` is on main.
-    ps = {"extra": {"tool_name": "PowerShell"}}
-    for cd in ("Set-Location", "set-location", "sl", "chdir", "Push-Location", "Set-Location -Path"):
-        blocked(True, f"PowerShell: {cd} to main, then commit", rf"{cd} ..\main; git commit -m x", top / "feat", **ps)
-    note = "@'\nit's done\n'@"
-    for command, cwd in ((f"$m = {note}\nSet-Location ..\\main\ngit commit -m $m", "feat"),
-                         ("Set-Location $repo; git commit -m x", "feat"), ("git commit -m x", "main"),
-                         ("git `\n  commit -m x", "main"), ("# it's a note\ngit commit -m x", "main")):
-        blocked(True, f"PowerShell on {cwd}: {command!r}", command, top / cwd, **ps)
-    # Stays true in a session: today no hook runs for a PowerShell call.
-    for command in (f"git commit -m {note}", r"cd ..\feat; git commit -m x", r"Set-Location ..\feat; git commit -m x",
-                    r"git -C ..\feat commit -m x"):
-        blocked(False, f"PowerShell, feature branch: {command!r}", command, top / "feat", **ps)
-
-    body = "gh pr create --body @'\nit's done\n{}\n'@"
-    for guard, command in (("pii-env-guard", "git add .env"), ("model-rule", "orca orchestration worker-start --spec x"),
-                           ("no-ai-attribution", f"gh pr create --body '{FOOTER}'"),
-                           ("no-ai-attribution", body.format(FOOTER)),
-                           ("pii-env-guard", f"git commit -m @'\nit's {PRIVATE}\n'@")):
-        expect("blocks", f"PowerShell {guard}: {command!r}", guard, command, py, tool="PowerShell")
-    # Stays true: passes without the change too.
-    for guard in ("no-ai-attribution", "pii-env-guard"):
-        expect("passes", f"PowerShell {guard}: clean here-string", guard, body.format("text"), py, tool="PowerShell")
-    if os.name != "nt":
-        for command, verdict, want in ((MERGE, f"BLOCK {CJK}", "blocks"), (MERGE, "PASS", "passes"),
-                                       (f"export SKIP_REVIEW_GATE=1; {MERGE}", "BLOCK 1", "blocks")):
-            expect(want, f"PowerShell {command}, verdict {verdict[:5]}", "require-code-review", command, py,
-                   tool="PowerShell", path_dir=gh, VERDICT=verdict)
-    else:
-        print("  SKIP: PowerShell merge cases (Windows cannot run the gh stand-in)")
-
     drain()
 
 handlers = [h for group in json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
             for h in group["hooks"] if "git-safety-guard.sh" in h["command"]]
 for rule in ("Bash(git *)", "Bash(git.exe *)"):
     check(any(h.get("if") == rule for h in handlers), f"hooks.json runs the guard if {rule}")
-for rule in ("PowerShell(git *)", "PowerShell(git.exe *)"):
-    check(any(h.get("if") == rule for h in handlers), f"hooks.json runs the guard if {rule}")
-groups = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
-for name in ("git-safety-guard.sh", "require-code-review.py", "no-ai-attribution.py", "model-rule.py",
-             "pii-env-guard.py"):
-    runs = any(re.fullmatch(g["matcher"].replace("*", ".*"), "PowerShell")
-               and any(name in h["command"] and h.get("if", "PowerShell(").startswith("PowerShell(")
-                       for h in g["hooks"]) for g in groups)
-    check(runs, f"hooks.json runs {name} for PowerShell")
-
 print(f"RESULT: {len(FAILED)} failed")
 raise SystemExit(1 if FAILED else 0)
