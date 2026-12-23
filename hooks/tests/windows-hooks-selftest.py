@@ -56,7 +56,7 @@ def denied(command, cwd, path_dir=None, extra=None, indent=None, **env):
 def hook(name, command, cwd, tool="Bash", hooks=ROOT / "hooks", argv=(), event=None, path_dir=None, **env):
     """"blocks", "passes" or "exit N" for one call of a Python guard. HOME is `cwd`."""
     base = {k: v for k, v in os.environ.items() if k not in ("YW_HOOK_WINDOWS", "OSTYPE", "TEMP")}
-    base.update({"HOME": str(cwd), **env})
+    base.update({"HOME": str(cwd), "USERPROFILE": str(cwd), **env})
     if path_dir:
         base["PATH"] = f"{path_dir}{os.pathsep}{base['PATH']}"
     tool_input = command if isinstance(command, dict) else {"command": command}
@@ -219,10 +219,12 @@ with tempfile.TemporaryDirectory() as tmp:
 
     gh = stand_in(top / "gh", "gh", "")
     (gh / "gh").write_text(GH)
-    locale = {"LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
-    for body, want in ((f"PASS\n{CJK}", "passes"), (f"BLOCK {CJK}", "blocks")):
-        expect(want, f"non-ASCII review body {ascii(body)}", "require-code-review", MERGE, py,
-               path_dir=gh, VERDICT=body, **locale)
+    # Windows cannot run a `#!` stand-in for gh.
+    if os.name != "nt":
+        locale = {"LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
+        for body, want in ((f"PASS\n{CJK}", "passes"), (f"BLOCK {CJK}", "blocks")):
+            expect(want, f"non-ASCII review body {ascii(body)}", "require-code-review", MERGE, py,
+                   path_dir=gh, VERDICT=body, **locale)
 
     for label, selector in (("slash", "path:C:/w/orch-1"), ("backslash", r"path:C:\w\orch-1")):
         for flags, want in ((ORCH, "passes"), (WORKER, "blocks")):
