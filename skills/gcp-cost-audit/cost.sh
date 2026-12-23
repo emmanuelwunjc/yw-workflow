@@ -11,6 +11,7 @@ PROJECT=$1
 APP=$2
 LEGACY=${3:-}
 die() { echo "ERROR: $*" >&2; exit 2; }
+. "$(dirname "$0")/resolve_project.sh"
 
 TABLE=${BILLING_EXPORT_TABLE:-}
 if [ -z "$TABLE" ]; then
