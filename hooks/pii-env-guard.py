@@ -49,7 +49,6 @@ Self-test: ./hooks/pii-env-guard-selftest.py
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 from collections import Counter
@@ -60,6 +59,7 @@ try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
     handrail_config = None
+from pii_words import _skip_options, _strip_prefixes, _words_of
 
 RULE = "pii_env_guard"
 READ_LIMIT = 1_000_000
@@ -207,8 +207,6 @@ UNQUOTED_YAML_ENV_RE = re.compile(
 LOCAL_ENV_RE = re.compile(r"^\.env(?:\.local|\.[A-Za-z0-9_-]+\.local)?$")
 
 SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
-PREFIX_WORDS = {"env", "command", "time", "sudo", "nohup", "exec"}
-ASSIGNMENT = re.compile(r"^\w+=")
 GIT_WRITES = {"commit", "tag", "notes", "merge", "revert"}
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 GH_GROUPS = {"pr", "issue", "release", "gist"}
@@ -537,30 +535,6 @@ def _added_matches(old_text, new_text, allow_regexes=()):
     old_counts = Counter(find_matches(old_text, allow_regexes))
     diff = new_counts - old_counts
     return list(diff.elements())
-
-
-def _words_of(segment):
-    try:
-        return shlex.split(segment)
-    except ValueError:
-        return segment.split()
-
-
-def _skip_options(words, i, with_value, collect=None):
-    while i < len(words) and words[i].startswith("-"):
-        if words[i] in with_value:
-            if collect is not None and words[i] == "-C" and i + 1 < len(words):
-                collect.append(words[i + 1])
-            i += 2
-        else:
-            i += 1
-    return i
-
-
-def _strip_prefixes(words):
-    while words and (ASSIGNMENT.match(words[0]) or words[0] in PREFIX_WORDS):
-        words = words[1:]
-    return words
 
 
 def _git_subcommand(words):
@@ -1196,7 +1170,9 @@ def _target_is_exempt(target, bases):
 
 def _check_bash(command, cwd, allow_regexes=()):
     shell_text, has_heredoc = _shell_lines_without_heredocs(command)
-    segments = [s for s in SEGMENT_SPLIT.split(shell_text) if s.strip()]
+    # Both splitters: only the new one splits at `&` and `(`, only the old one keeps `$(cat f)` whole.
+    parts = SEGMENT_SPLIT.split(shell_text) + _split_pipelines(shell_text, split_commands=True)
+    segments = [s for s in parts if s.strip()]
     base = Path(cwd or os.getcwd())
     bases = [base]
     cur = base
