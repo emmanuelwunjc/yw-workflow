@@ -3,7 +3,7 @@ name: fresh-eye
 description: Dispatch an independent adversarial reviewer that did not write the code, in an isolated git worktree, to try to break a change rather than agree with it. Use before merging anything non-trivial, when asked for "a fresh eye", "a second opinion", "review this properly", "try to break this", or when you have just finished work and are about to call it done. Also use on the FIX for a previous review, because that is where the next defect usually is.
 origin: authored
 tags: [review, quality, adversarial, worktree]
-version: 1.14.0
+version: 1.15.0
 ---
 
 # Fresh eye
@@ -225,6 +225,11 @@ boundaries under `(c)`; traceability and verification under `(e)`). Loop 1 may
   contract breakage, dark mode, piecemeal patches / root-cause soundness, and a
   missing `## ELI5` or skipped `.github/ISSUE_TEMPLATE/` section (**AUTOMATIC
   BLOCK**).
+  - **Language (`yw-workflow:language-fit`):** New code with no `## Language`
+    part, or with no evidence in it, blocks. A change inside an existing file
+    needs only the one line that the skill gives. The number of languages in a
+    repo never blocks, and no language is the default. Judge the evidence: a
+    script checks only that the part is there.
 - **(c) Scope, split, or size violation:** Scope creep, file conflicts with
   active PRs, unsplit modules exceeding the repo limit from
   `hooks/module_size_lib.py` (never hardcode a line count), and the mandatory
@@ -506,6 +511,11 @@ function, or line number, it belongs in Agent-facing specifics instead.
         in the guides, as BLOCKING. Backend, Python, CLI, and infrastructure
         diffs are exempt. Items 13. and 14. take precedence if any generic
         `modern-web-guidance` guide (e.g. a dark-mode guide) conflicts.
+    16. Compare each new code file with the `## Language` part of the ticket
+        (`yw-workflow:language-fit`). It is BLOCKING when no line of that part
+        covers the file, or when its language is different. A new test file is
+        exempt. A plan that got its PASS before this rule (plugin version
+        1.41.0) and has no language part is exempt.
 
     Start with one decision line: BLOCK n if you found a blocking finding,
     else REVIEW n if a call only a person can make is open, else PASS.
