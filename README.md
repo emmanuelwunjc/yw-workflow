@@ -19,7 +19,7 @@ An engineering workflow and multi-agent orchestration platform for Claude Code, 
 Pick one install mode (both read the default `main` branch; installing both creates duplicate skills):
 
 ```bash
-# Full platform: 20 skills, 25 hooks, and 4 role agents (recommended)
+# Full platform: 21 skills, 25 hooks, and 4 role agents (recommended)
 claude plugin marketplace add emmanuelwunjc/yw-workflow
 claude plugin install yw-workflow@yw-workflow
 
@@ -27,7 +27,7 @@ claude plugin install yw-workflow@yw-workflow
 npx skills add emmanuelwunjc/yw-workflow -g --skill '*' -y
 ```
 
-Restart Claude Code after installing. `npx skills add` installs the 20 skills alone and skips the 25 hooks; `skills/orca-bot`, `skills/orca-loop`, `skills/space-cleanup`, and `skills/needs-you` also expect an Orca runtime.
+Restart Claude Code after installing. `npx skills add` installs the 21 skills alone and skips the 25 hooks; `skills/orca-bot`, `skills/orca-loop`, `skills/space-cleanup`, and `skills/needs-you` also expect an Orca runtime.
 
 Optional CLI and cross-tool sync setup:
 
@@ -105,7 +105,7 @@ flowchart LR
 
 | Subsystem | Entry point | Purpose | Guide |
 |---|---|---|---|
-| **Skills & Role Agents** | `skills/*/SKILL.md`, `agents/*.md` | 20 workflow skills and 4 specialized subagent roles (`builder`, `reviewer`, `fixer`, `documenter`) | [Skills](#skills) |
+| **Skills & Role Agents** | `skills/*/SKILL.md`, `agents/*.md` | 21 workflow skills and 4 specialized subagent roles (`builder`, `reviewer`, `fixer`, `documenter`) | [Skills](#skills) |
 | **Runtime & CI Guards** | `hooks/hooks.json`, `.github/actions/guards/` | 25 Claude Code / `agy` hooks (plus `no-email-send.py` and `no-close-needs-owner.py`) and reusable GitHub Actions PR guards | [`docs/HOOKS.md`](docs/HOOKS.md) |
 | **Orca Autonomous Loop** | `orca/loop/`, `skills/orca-bot/` | Free-ticket ranking, merge-trial clash check, patrol precheck, cap tuning, terminal watcher, and cleanup | [`orca/README.md`](orca/README.md) |
 | **Agy Cross-Tool Sync** | `agy/sync.py`, `agy/harness.json` | Bidirectional sync across global configs, Orca bots, agent scripts, and local repos | [`agy/README.md`](agy/README.md) |
@@ -137,6 +137,7 @@ Each row carries the skill's `**In one line:**` summary. Invoke any skill namesp
 | **gcp-cost-audit** | Finds the GCP resources of one app that lack the deploy labels, shows what the app spends, and prints the fix commands without running them. |
 | **restate** | Restates a requirement in plain words so the owner can check your understanding in 15 seconds before you write tickets or code. |
 | **split-first** | Splits a new project or multi-section feature into independent section files and a thin entry layer before code is written. |
+| **language-fit** | Picks the language of each new piece of code from ordered questions, and writes the choice with its evidence in the plan. |
 
 ## Hooks
 
@@ -225,7 +226,7 @@ yw-workflow/
 ├── docs/                 # Hook manual, handoff state, ADRs, and frozen decisions
 ├── hooks/                # 25 wired hooks, helpers, hooks.json, and tests/
 ├── orca/loop/            # Autonomous Orca work-loop scripts and tests/
-├── skills/               # 20 workflow skills (including orca-loop symlink)
+├── skills/               # 21 workflow skills (including orca-loop symlink)
 └── tools/                # check-repo.py, yw-models, yw-caps, label_sync.py, ticket_parts.py
 ```
 

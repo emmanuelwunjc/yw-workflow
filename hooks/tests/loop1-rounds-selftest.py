@@ -41,6 +41,66 @@ def lbls(*names):
     return [{"name": n} for n in names]
 
 
+LANG_OK = "## Language\n\nNo code.\n"
+THREE_LINES = "Language: Go.\nDecided by: question 3, Install.\nEvidence: one file to install.\n"
+FENCE = "```"
+# Each issue body, and whether it has a language part: a `## Language` heading with text below it.
+LANGUAGE_BODIES = {
+    "three lines": ("## ELI5\nx\n\n## Language\n\n%s\n## Files\ny\n" % THREE_LINES, True),
+    "three lines in a code block": ("## Language\n\n%s\n%s%s\n" % (FENCE, THREE_LINES, FENCE), True),
+    "bold labels": ("## Language\n**Language:** Go.\n", True),
+    "existing code": ("## Language\nStays in Python, because it changes existing code.\n", True),
+    "no code": (LANG_OK, True),
+    "form heading": ("### Problem\nx\n\n### Language\n\nNo code.\n", True),
+    "CRLF line ends": ("## Problem\r\nx\r\n## Language\r\nNo code.\r\n", True),
+    "comment mark in inline code above": ("Strip `<!--` first.\n" + LANG_OK, True),
+    "real part after a code block": ("%s\n## Language\n%s\n%s" % (FENCE, FENCE, LANG_OK), True),
+    "part below a comment": ("<!-- a hint -->\n" + LANG_OK, True),
+    "no body": (None, False),
+    "no heading": ("## Problem\nLanguage: Go.\n", False),
+    "other heading": ("## Language server\nIt is slow.\n", False),
+    "empty part": ("## Language\n\n## Files\ny\n", False),
+    "empty part at the end": ("## Language\n", False),
+    "empty form field": ("### Language\n\n_No response_\n\n### Files\ny\n", False),
+    "only a comment in the part": ("## Language\n<!-- say why -->\n## Files\ny\n", False),
+    "only an empty code block in the part": ("## Language\n%s\n%s\n## Files\ny\n" % (FENCE, FENCE), False),
+    "heading only in a code block": ("## Design\n%s\n%s%s\n" % (FENCE, LANG_OK, FENCE), False),
+    "heading only in a tilde block": ("~~~~md\n%s\n~~~\n%s~~~~\n" % (FENCE, LANG_OK), False),
+    "heading only in an indented code block": ("1. e.g.\n\n    %s\n    %s    x\n    %s\n" % (FENCE, LANG_OK, FENCE), False),
+    "heading only in a comment": ("<!--\n%s-->\n" % LANG_OK, False),
+    "heading only in an open comment": ("<!--\n%s" % LANG_OK, False),
+}
+
+
+def check_language(check):
+    """check_dispatch refuses a plan with no language part, and only after the PASS and the caps."""
+    old_api = loop1_rounds.api
+
+    def dispatch(body, comments):
+        issue = {"labels": [], "body": body}
+        loop1_rounds.api = lambda path, paginate=False: [comments] if paginate else issue
+        try:
+            return run_cli(["check-dispatch", "o/r", "1"])
+        finally:
+            loop1_rounds.api = old_api
+
+    for name, (body, has_part) in LANGUAGE_BODIES.items():
+        rc, out, err = dispatch(body, [])
+        if has_part:
+            check("language: %s -> allow" % name, rc == 0, out + err)
+        else:
+            check("language: %s -> exit 2, names the skill" % name, rc == 2 and "language-fit" in out, out + err)
+    rc, out, err = dispatch("## Problem\nx\n", [cmt(1, "BLOCK 1"), cmt(2, "PASS")])
+    check("language: a PASS needs no language part", rc == 0 and "already passed" in out, out + err)
+    rc, out, err = dispatch("## Problem\nx\n", [cmt(1, "PASS"), cmt(2, "BLOCK 1")])
+    check("language: a BLOCK after a PASS needs it", rc == 2 and "language-fit" in out, out + err)
+    at_cap = [cmt(n, "BLOCK %d" % (5 - n)) for n in range(1, 5)]
+    rc, out, err = dispatch(LANG_OK, at_cap)
+    check("language: the part does not lift the round cap", rc == 2 and "4/4" in out, out + err)
+    rc, out, err = dispatch("## Problem\nx\n", at_cap)
+    check("language: the round cap is named first", rc == 2 and "4/4" in out and "language-fit" not in out, out + err)
+
+
 def run_cli(argv):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -120,6 +180,8 @@ def main():
     shuffled_streak = [cmt(30, "BLOCK 2"), cmt(10, "BLOCK 2"), cmt(20, "BLOCK 2")]
     check("out-of-order IDs detect streak", ev([], shuffled_streak)["exit_code"] == 2)
 
+    check_language(check)
+
     # 12. End-to-end CLI with two-page paginated comments + API failure (fail closed)
     with tempfile.TemporaryDirectory() as tmp:
         gh_bin = Path(tmp) / "gh"
@@ -132,7 +194,7 @@ def main():
                 [cmt(1, "BLOCK 2"), cmt(2, "Note", login="user")],
                 [cmt(3, "BLOCK 1")],
             ],
-            "repos/o/r/issues/11": {"labels": []},
+            "repos/o/r/issues/11": {"labels": [], "body": LANG_OK},
             "repos/o/r/issues/11/comments": [
                 [cmt(1, "BLOCK 3"), cmt(2, "BLOCK 2")],
                 [cmt(3, "BLOCK 1")],

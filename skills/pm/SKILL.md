@@ -3,7 +3,7 @@ name: pm
 description: The one chat the owner talks to. Status mode reports what changed, where it is heading, what it lacks and which tickets are taken, and first starts a worker on each free ticket, unless the work-in-progress limit is reached. It reads git, gh, docs/HANDOFF.md and the repo's free work check. Batch mode writes a spec per ticket, starts builder and reviewer agents, and loops to a clean review. It reports once per batch and never edits files itself. Batch mode wants Orca (the `orca` CLI) and falls back to the yw-workflow builder, reviewer and fixer subagents without it. Use when asked for project status, what happened, what to work on next, to "run these tickets", "run a batch", or "be the PM".
 origin: authored
 tags: [project-management, orchestration, orca, status, coordination]
-version: 1.1.3
+version: 1.2.0
 ---
 
 # PM
@@ -130,8 +130,10 @@ builder workers:
    `yw-workflow:split-first` File-Ownership Map before creating branches or
    launching builder workers (one-off scripts, small non-expanding
    single-concern tools, and everyday/routine single-point edits are exempt).
-   Keep waiting multi-ticket backlog issues labeled `needs-plan-review` so
-   `free_tickets.py` emits `PLAN-WAIT:` and automatic patrol skips them while
+   Load `yw-workflow:language-fit` and write the `## Language` part of each
+   ticket: new code names its language, the question that decided and the
+   evidence. Keep waiting multi-ticket backlog issues labeled
+   `needs-plan-review` so `free_tickets.py` emits `PLAN-WAIT:` and automatic patrol skips them while
    planning review runs.
 2. Dispatch the full multi-ticket root-cause plan to an independent reviewer
    (`bot:Yiming's Reviewer` or `fresh-eye`) and loop until `PASS` before
@@ -146,6 +148,11 @@ builder workers:
      hardcoding, contract breakage, dark mode, piecemeal patches / root-cause
      soundness, and a missing `## ELI5` or skipped `.github/ISSUE_TEMPLATE/`
      section (**AUTOMATIC BLOCK**).
+     - **Language (`yw-workflow:language-fit`):** New code with no
+       `## Language` part, or with no evidence in it, blocks. A change inside
+       an existing file needs only the one line that the skill gives. The
+       number of languages in a repo never blocks, and no language is the
+       default.
    - **(c) Scope, split, or size violation:** Scope creep, file conflicts with
      active PRs, unsplit modules exceeding the repo limit from
      `hooks/module_size_lib.py` (never hardcode a line count), and the
@@ -179,8 +186,10 @@ builder workers:
    `python3 ${CLAUDE_PLUGIN_ROOT}/tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>`
    (or `python3 tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>`
    inside this repo). Exit `0` permits dispatch; exit `2` forbids dispatch
-   (including GitHub API errors, which fail closed). Caps are `2` rounds for
-   `loop1:routine` and `4` rounds by default for `complex` (`complex` is the
+   (including GitHub API errors, which fail closed). It also exits `2` when the
+   ticket has no PASS yet and no `## Language` heading with text below it: load
+   `yw-workflow:language-fit`, add the part, and run it again. Caps are
+   `2` rounds for `loop1:routine` and `4` rounds by default for `complex` (`complex` is the
    default; apply `loop1:routine` only to routine UI, copy, and small fixes with
    no hook, guard, data, or spend effect, and omit it when in doubt). Change
    direction if the blocking count fails to fall across 3 consecutive rounds,

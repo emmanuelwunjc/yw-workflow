@@ -79,8 +79,17 @@ def _check_language_rule(name, sec):
     return errs
 
 
+def check_code_review_line(text):
+    """The prompt of a code review must compare the new files with the language of the plan."""
+    low = re.sub(r"\s+", " ", section_at("## Prompt skeleton", text) or "").lower()
+    if re.search(r"new code files in the language that the `## language` part[^?]*" + LANG
+                 + r"[^?]*\? a different language is blocking", low):
+        return []
+    return [f"fresh-eye: the code review prompt does not compare new files with the plan ({LANG})"]
+
+
 def check_language_callers():
-    errs = []
+    errs = check_code_review_line(TARGETS["fresh-eye"][0].read_text(encoding="utf-8"))
     for rel, heading in LANG_CALLERS:
         text = (ROOT / rel).read_text(encoding="utf-8")
         part = section_at(heading, text) if heading else text
@@ -91,10 +100,12 @@ def check_language_callers():
     skill = LANG_SKILL.read_text(encoding="utf-8")
     first_cells = {c.strip() for c in re.findall(r"^\|([^|\n]+)\|", LANG_SOURCES.read_text(encoding="utf-8"), re.M)}
     errs += [f"language-fit: no table row for {n}" for n in LANG_NAMES if n not in first_cells]
-    errs += [f"language-fit: missing question {q}" for q in LANG_QUESTIONS if f"**{q}:**" not in skill]
+    found = re.findall(r"^\d+\. \*\*(.+?):\*\*", skill, re.M)
+    if found != list(LANG_QUESTIONS):
+        errs.append(f"language-fit: the ten questions or their order differ: {found}")
     errs += [f"language-fit: missing {t!r}" for t in (
         "## Language", "Language:", "Decided by:", "Evidence:", "Cost:", "because it changes existing code",
-        "No language is the default", "One repo may hold several languages") if t not in skill]
+        "No language is the default", "## What is not known", "One repo may hold several languages") if t not in skill]
     return errs
 
 
@@ -198,6 +209,16 @@ def run_negative_cases():
             errs.append(f"negative case {label!r}: expected pass, got {got}")
         elif want is not None and not any(want in e for e in got):
             errs.append(f"negative case {label!r}: expected {want!r} in {got}")
+    line = (f"Are the new code files in the language that the `## Language` part of the ticket chose (`{LANG}`)?"
+            " A different language is BLOCKING until the plan or the code is corrected.\n")
+    for label, sample, ok in (
+        ("review line", "## Prompt skeleton\n" + line, True),
+        ("no review line", "## Prompt skeleton\nRead the code.\n", False),
+        ("review line that does not block", "## Prompt skeleton\n" + line.replace("BLOCKING", "a nit"), False),
+        ("review line outside the prompt", "## Prompt skeleton\nRead.\n## Notes\n" + line, False),
+    ):
+        if (not check_code_review_line(sample)) != ok:
+            errs.append(f"negative case {label!r}: expected {'pass' if ok else 'a failure'}")
     return errs
 
 

@@ -20,6 +20,7 @@ The literal commands, and the wrong output they give today.
 ## Acceptance criteria
 
 <!-- New project or multi-section feature: add a Parallel File Map, per yw-workflow:split-first. -->
+<!-- New code file: add a "## Language" part with the language, what decided it and the evidence, per yw-workflow:language-fit. -->
 - [ ] A criterion that is objectively true or false, e.g. "exit code 0 on 12 rows".
 
 ## Verification
