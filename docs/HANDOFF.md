@@ -38,7 +38,7 @@ within hours. Derive them with `gh issue list` and the scripts in the repo.
 
 ## Now
 
-This repo is a standalone engineering workflow and multi-agent orchestration platform for Claude Code, Antigravity CLI (`agy`), and Orca. It ships 17 skills, 4 role agents (`agents/*.md`), 15 wired hooks in `hooks/hooks.json` (including `hooks/bot-delegation-guard.py`), `hooks/no-email-send.py` for `agy`, and the Orca work loop (`orca/loop/`). `README.md` summarizes each skill and hook, `docs/HOOKS.md` documents the hook rules, and `tools/check-repo.py` checks counts and tables on every run.
+This repo is a standalone engineering workflow and multi-agent orchestration platform for Claude Code, Antigravity CLI (`agy`), and Orca. It ships skills, role agents (`agents/*.md`), hooks wired in `hooks/hooks.json`, `hooks/no-email-send.py` for `agy`, and the Orca work loop (`orca/loop/`). `.claude-plugin/plugin.json` gives the counts. `README.md` summarizes each skill and hook, `docs/HOOKS.md` documents the hook rules, and `tools/check-repo.py` checks counts and tables on every run.
 
 Core subsystems in place:
 
@@ -61,12 +61,13 @@ git log --oneline origin/main..HEAD
 
 - **Short handoff layout (`#193`):** This file keeps only `## Start here`, `## Now`, `## Next`, and `## Read next`. Durable trade-offs go to `docs/adr/`. `docs/DECISIONS.md` is frozen history.
 - **Every PR raises the plugin version:** Check `git show origin/main:.claude-plugin/plugin.json` before raising `.claude-plugin/plugin.json`.
+- **Agent limit and start queue:** the owner wants a limit on agents in work, a load report, and EG377 first for heavy work. The order is #643, then #894, then #895. #897 holds the small remote-start faults and shares `start.sh`. The text of #895 is on hold: a smaller design waits on a yes from the coordinator of that work, so do not build or review #895 before its body changes. No project sweep was running on 2026-12-24 (`orca automations list --json`), so a design must not depend on one.
 - **This repo is public:** Check every commit on a branch for private-repo detail before pushing (`docs/adr/0004-public-repo-holds-no-private-detail.md`). Never push local `feat/132*` branches (`#278`).
 
 ## Next
 
-1. `after #496`: Execute Stage 3 (`#497`) to overhaul `README.md` as the standalone platform front page and align companion docs (`docs/HOOKS.md`, `agy/README.md`, `skills/*/SKILL.md`, and `.claude-plugin/marketplace.json`).
-2. `parallel`: Take any open ticket on GitHub with no linked branch, no open blocker, and no `needs-owner` or `wayfinder:grilling` label:
+1. #643 (late EG377 start), then #894 (the limit), then #895 (the queue), after its body changes.
+2. `parallel`: Take any open ticket with no linked branch, no open blocker, and no `needs-owner`, `needs-plan-review` or `wayfinder:grilling` label:
    `gh issue list --state open --json number,title,labels`
 
 Waits on the owner:
