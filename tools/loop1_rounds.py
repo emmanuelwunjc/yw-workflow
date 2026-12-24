@@ -5,10 +5,12 @@ Usage:
   python3 tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>
 
 Exit 0 when another Loop 1 plan review round may be dispatched (or PASS already
-landed). Exit 2 when the tier cap or 3-round non-falling streak is hit, or on
-GitHub API errors (fail closed).
+landed). Exit 2 when the tier cap or 3-round non-falling streak is hit, when the
+ticket has no language part (skill language-fit), or on GitHub API errors (fail
+closed).
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -24,6 +26,17 @@ from review_rounds import (  # noqa: E402
 from review_verdict import REVIEWER_LOGIN, Refuse, api  # noqa: E402
 
 CONFIG_PATH = _TOOLS_DIR / "loop1_tiers.json"
+LANGUAGE_SKILL = "yw-workflow:language-fit"
+
+# Read left to right, so a fence in a comment and a comment in a fence both stay inert.
+_INERT = re.compile(
+    r"^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*\n?(?P<code>.*?)(?:^[ \t]*(?P=fence)[`~]*[ \t]*$|\Z)"
+    r"|(?P<inline>`[^`\n]+`)"
+    r"|<!--.*?(?:-->|\Z)",
+    re.M | re.S,
+)
+_HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*)")
+_NO_TEXT = ("", "_No response_")  # GitHub writes the second one for an empty form field
 
 
 def load_config(path=CONFIG_PATH):
@@ -144,6 +157,28 @@ def evaluate_dispatch(labels, comments, config=None):
     )
 
 
+def has_language_part(body):
+    """True when a `## Language` or `### Language` heading has text below it.
+
+    Code in a block is text, but a heading in a code block or a comment is not a heading.
+    """
+    def inert(m):
+        return m.group("inline") or ("code" if (m.group("code") or "").strip() else "")
+
+    level = 0
+    for line in _INERT.sub(inert, (body or "").replace("\r\n", "\n")).split("\n"):
+        heading = _HEADING.match(line)
+        if heading:
+            depth = len(heading.group(1))
+            if depth in (2, 3) and heading.group(2).rstrip(" \t#").lower() == "language":
+                level = depth
+            elif depth <= level:
+                level = 0
+        elif level and line.strip() not in _NO_TEXT:
+            return True
+    return False
+
+
 def check_dispatch(repo, issue_number, config=None):
     """Fetch issue labels and paginated comments from GitHub and evaluate dispatch."""
     meta = api("repos/%s/issues/%s" % (repo, issue_number))
@@ -155,7 +190,17 @@ def check_dispatch(repo, issue_number, config=None):
     comments = [
         c for page in pages for c in (page if isinstance(page, list) else [page])
     ]
-    return evaluate_dispatch(meta.get("labels") or [], comments, config=config)
+    result = evaluate_dispatch(meta.get("labels") or [], comments, config=config)
+    if (
+        not result["allow"]
+        or _latest_reviewer_verdict_is_pass(sort_comments(comments))
+        or has_language_part(meta.get("body"))
+    ):
+        return result
+    return dict(result, allow=False, exit_code=2, reason=(
+        "dispatch blocked: the ticket has no `## Language` heading with text below it; "
+        "load skill %s, add that part to the ticket, and run this again" % LANGUAGE_SKILL
+    ))
 
 
 def main(argv=None):

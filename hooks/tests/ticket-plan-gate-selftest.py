@@ -11,10 +11,28 @@ TARGETS = {
     "pm": (ROOT / "skills/pm/SKILL.md", "### 1b. Run the Ticket-Plan Review Loop"),
     "fresh-eye": (ROOT / "skills/fresh-eye/SKILL.md", "### Loop 1 Ticket-Plan Review"),
 }
+LANG = "yw-workflow:language-fit"
+LANG_SKILL = ROOT / "skills/language-fit/SKILL.md"
+LANG_SOURCES = ROOT / "skills/language-fit/references/sources.md"
+# Texts outside the Loop 1 section that load the skill too: (file, heading of the part to read, or None for all).
+LANG_CALLERS = (
+    ("skills/ship-loop/SKILL.md", "## 1. Ticket"),
+    ("skills/harden/SKILL.md", "## Kickoff layout"),
+    ("orca/loop/worker-rules.txt", None),
+    (".github/ISSUE_TEMPLATE/ticket.md", None),
+)
+LANG_NAMES = ("Python", "Rust", "Go", "C", "C++", "Java or Kotlin", "JavaScript", "TypeScript",
+              "Swift", "C#", "Shell", "SQL")
+LANG_QUESTIONS = ("Existing part", "Host or library", "Install", "Measured limit", "Check",
+                  "Later changes and modularity", "Agents", "Real bugs", "Reviewer", "Default")
 
 
 def extract_loop1_section(name, text):
     heading = TARGETS[name][1]
+    return section_at(heading, text)
+
+
+def section_at(heading, text):
     m = re.search(r"^" + re.escape(heading) + r"\b[^\n]*\n(.*)", text.replace("\r\n", "\n"), re.M | re.S)
     if not m:
         return None
@@ -47,12 +65,85 @@ def _check_fatal_classes(name, low):
     return errs
 
 
+def _check_language_rule(name, sec):
+    """The language rule must be in class (b), the part that says what blocks a plan."""
+    m_b = re.search(r"\(b\) Architecture.*?(?=\(c\) Scope)", sec, re.S)
+    low = re.sub(r"\s+", " ", m_b.group(0) if m_b else "").lower()
+    if not (LANG in low and "## language" in low and "no evidence" in low):
+        return [f"{name}: missing {LANG} blocker (no language part or no evidence) inside class (b)"]
+    errs = []
+    if "existing file" not in low:
+        errs.append(f"{name}: missing {LANG} exception for a change inside an existing file")
+    if "number of languages in a repo never blocks" not in low:
+        errs.append(f"{name}: missing {LANG} rule that the number of languages never blocks")
+    return errs
+
+
+REVIEW_LINE = (
+    ("compares the new files", r"compare each new code file with the `## language` part[^.]*" + LANG),
+    ("blocks a file that no line covers", r"blocking when no line of that part covers the file"),
+    ("blocks a different language", r"or when its language is different\."),
+    ("exempts test files", r"a new test file is exempt\."),
+    ("exempts older plans", r"a plan that got its pass before this rule[^.]*(?:\d\.[^.]*)*and has no language part is exempt\."),
+)
+
+
+def check_code_review_line(text):
+    """The prompt of a code review must compare the new files with the language of the plan."""
+    low = re.sub(r"\s+", " ", section_at("## Prompt skeleton", text) or "").lower()
+    return [f"fresh-eye: the code review prompt lacks the line that {what} ({LANG})"
+            for what, pattern in REVIEW_LINE if not re.search(pattern, low)]
+
+
+def check_sources(text):
+    """Each language has a full row, and no number stands without a source link."""
+    errs, rows = [], {}
+    for line in text.splitlines():
+        if line.startswith("|"):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            rows[cells[0]] = cells
+            if re.search(r"\d", re.sub(r"\]\[\w+\]", "", " ".join(cells[1:]))) and "][" not in line:
+                errs.append(f"language-fit: a number with no source link in: {line[:70]}")
+    for name in LANG_NAMES:
+        cells = rows.get(name)
+        if not cells:
+            errs.append(f"language-fit: no table row for {name}")
+        elif len(cells) != 5 or not all(cells):
+            errs.append(f"language-fit: the row of {name} is not full (good for, bad for, agents, install)")
+        elif not all(k in cells[4].lower() for k in ("macos", "windows", "cloud")):
+            errs.append(f"language-fit: the row of {name} lacks the cost on macOS, Windows or in the cloud")
+        else:
+            errs += [f"language-fit: a number with no source link in the row of {name}: {c[:50]}"
+                     for c in cells[1:] if re.search(r"\d", c) and "][" not in c]
+    return errs
+
+
+def check_language_callers():
+    errs = check_code_review_line(TARGETS["fresh-eye"][0].read_text(encoding="utf-8"))
+    for rel, heading in LANG_CALLERS:
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        part = section_at(heading, text) if heading else text
+        if LANG not in (part or ""):
+            errs.append(f"{rel}: does not name {LANG}" + (f" under {heading!r}" if heading else ""))
+    if not (LANG_SKILL.is_file() and LANG_SOURCES.is_file()):
+        return errs + ["skills/language-fit: SKILL.md or references/sources.md is missing"]
+    skill = LANG_SKILL.read_text(encoding="utf-8")
+    errs += check_sources(LANG_SOURCES.read_text(encoding="utf-8"))
+    found = re.findall(r"^\d+\. \*\*(.+?):\*\*", skill, re.M)
+    if found != list(LANG_QUESTIONS):
+        errs.append(f"language-fit: the ten questions or their order differ: {found}")
+    errs += [f"language-fit: missing {t!r}" for t in (
+        "## Language", "Language:", "Decided by:", "Evidence:", "Cost:", "because it changes existing code",
+        "No language is the default", "## What is not known", "One repo may hold several languages") if t not in skill]
+    return errs
+
+
 def check_skill_gate(name, text):
     sec = extract_loop1_section(name, text)
     if sec is None:
         return [f"{name}: missing Loop 1 section ({TARGETS[name][1]})"]
     low = re.sub(r"\s+", " ", sec).lower()
-    errs = _check_fatal_classes(name, low)
+    errs = _check_fatal_classes(name, low) + _check_language_rule(name, sec)
     if "automatic block" not in low:
         errs.append(f"{name}: missing AUTOMATIC BLOCK gate")
     if not (("single-concern" in low or "single concern" in low)
@@ -98,7 +189,12 @@ def check_skill_gate(name, text):
 def run_negative_cases():
     fatal_hdr = "Loop 1 may BLOCK ONLY on these 5 fatal defect classes:\n"
     ca = "- (a) Misunderstood goal or owner requirement.\n"
-    cb = "- (b) Architecture or hard-rule violation, including missing ## ELI5 / skipped .github/ISSUE_TEMPLATE/ section AUTOMATIC BLOCK.\n"
+    cb_base = "- (b) Architecture or hard-rule violation, including missing ## ELI5 / skipped .github/ISSUE_TEMPLATE/ section AUTOMATIC BLOCK.\n"
+    cl_rule = "New code with no ## Language part, or with no evidence in it, blocks (yw-workflow:language-fit).\n"
+    cl_exist = "A change inside an existing file needs one line, as the skill says.\n"
+    cl_count = "The number of languages in a repo never blocks.\n"
+    cl = cl_rule + cl_exist + cl_count
+    cb = cb_base + cl
     cc = "- (c) Scope, split, or size violation: scope creep, active PRs, hooks/module_size_lib.py, and the 3-check AUTOMATIC BLOCK:\n"
     c1 = "1. Single-concern atomicity: <= 4 non-test source files unless split-exemption or mechanical deletion/rename.\n"
     c2 = "2. Isolated TDD attribution: failing-then-passing verification test proving that specific concern broke.\n"
@@ -123,6 +219,10 @@ def run_negative_cases():
         ("drop split-first exemption", valid.replace(csf_exempt, ""), "exempt"),
         ("drop one-off script exemption", valid.replace("One-off scripts, ", ""), "exempt"),
         ("drop small tool exemption", valid.replace("small non-expanding single-concern tools, and ", ""), "exempt"),
+        ("drop language rule", valid.replace(cl, ""), "blocker (no language part"),
+        ("language rule only outside class b", valid.replace(cl, "") + cl, "blocker (no language part"),
+        ("drop existing file exception", valid.replace(cl_exist, ""), "exception for a change inside"),
+        ("drop number of languages", valid.replace(cl_count, ""), "number of languages never blocks"),
         ("drop class a", valid.replace(ca, ""), "class (a)"),
         ("drop class b", valid.replace(cb, ""), "class (b)"),
         ("drop class c", valid.replace(cc, ""), "class (c)"),
@@ -138,6 +238,32 @@ def run_negative_cases():
             errs.append(f"negative case {label!r}: expected pass, got {got}")
         elif want is not None and not any(want in e for e in got):
             errs.append(f"negative case {label!r}: expected {want!r} in {got}")
+    covers = (f"Compare each new code file with the `## Language` part of the ticket (`{LANG}`)."
+              " It is BLOCKING when no line of that part covers the file, or when its language is different.")
+    tests = " A new test file is exempt."
+    older = " A plan that got its PASS before this rule (plugin version 1.41.0) and has no language part is exempt."
+    head = "## Prompt skeleton\n"
+    full = head + covers + tests + older
+    row = "| %s | good | bad | agents | macOS, Windows and cloud |\n"
+    table = "".join(row % n for n in LANG_NAMES)
+    for label, check, sample, want in (
+        ("review line", check_code_review_line, full, None),
+        ("no review line", check_code_review_line, head + "Read the code.", "compares the new files"),
+        ("review line that does not block", check_code_review_line, full.replace("BLOCKING", "a nit"), "no line covers"),
+        ("no different language", check_code_review_line, full.replace("is different", "is new"), "a different language"),
+        ("no test exemption", check_code_review_line, full.replace(tests, ""), "exempts test files"),
+        ("no older plan exemption", check_code_review_line, full.replace(older, ""), "exempts older plans"),
+        ("review line outside the prompt", check_code_review_line, head + "Read.\n## Notes\n" + covers, "compares"),
+        ("full table", check_sources, table, None),
+        ("missing row", check_sources, table.replace(row % "Go", ""), "no table row for Go"),
+        ("empty cell", check_sources, table.replace("| Go | good |", "| Go |  |"), "row of Go is not full"),
+        ("no cloud cost", check_sources, table.replace(row % "Go", (row % "Go").replace(" and cloud", "")), "in the cloud"),
+        ("number with no source", check_sources, table.replace("| Go | good |", "| Go | 3 times faster |"), "no source link"),
+        ("number with a source", check_sources, table.replace("| Go | good |", "| Go | 3 times faster ([a][b]) |"), None),
+    ):
+        got = check(sample)
+        if (want is None and got) or (want is not None and not any(want in e for e in got)):
+            errs.append(f"negative case {label!r}: expected {want!r}, got {got}")
     return errs
 
 
@@ -160,6 +286,7 @@ def main():
         errs.extend(check_skill_gate(name, text))
         if name in ("ship-loop", "pm"):
             errs.extend(check_loop1_round_wiring(name, text))
+    errs.extend(check_language_callers())
     spec = importlib.util.spec_from_file_location("ticket_parts", ROOT / "tools" / "ticket_parts.py")
     tp = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tp)

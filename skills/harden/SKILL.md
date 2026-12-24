@@ -3,7 +3,7 @@ name: harden
 description: Set up CI, pre-commit hooks, a PR template, and GitHub branch protection for a repo, so its review gate holds where the work runs rather than only on one laptop. Use when the user asks to "set up CI", "add branch protection", "bootstrap this repo", "add git hygiene", "harden this repo's git workflow", or when starting real work in a repo that has none of this yet.
 origin: authored
 tags: [git, ci, github-actions, pre-commit, branch-protection, bootstrap]
-version: 1.0.3
+version: 1.0.4
 ---
 
 # Harden
@@ -37,7 +37,7 @@ live inside each repo, so there is no global equivalent):
 
 ## Kickoff layout (`yw-workflow:split-first`)
 
-Before writing the first source files in a new repo, load `yw-workflow:split-first` and create a File-Ownership Map. Splitting independent sections, shared contracts, and a thin entry layer from Day 1 prevents parallel worker collisions and oversized single-file bottlenecks.
+Before writing the first source files in a new repo, load `yw-workflow:split-first` and create a File-Ownership Map. Splitting independent sections, shared contracts, and a thin entry layer from Day 1 prevents parallel worker collisions and oversized single-file bottlenecks. Pick the language with `yw-workflow:language-fit` before you write the first file.
 
 ## Step 1: Detect the stack
 
