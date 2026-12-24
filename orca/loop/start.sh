@@ -298,7 +298,12 @@ if [ -n "$ON" ]; then
   out=$(orca orchestration worker-start --on "$ON" --worktree new-top-level --repo "$REPO" --name "$NAME" \
     "${RFLAGS[@]}" --spec "$SPEC" 2>&1) || fail "worker-start on $ON failed, lock dropped. Check $ON for a worker in $NAME: $out"
   echo "$out" | grep -o 'dispatchId=[^ ]*' || echo "$out"
-  echo "workspace=$NAME on $ON"
+  # Orca gives a taken name a suffix, so print the name in the receipt. A path can hold spaces: the text
+  # ends at the next key= part or at the end of the line.
+  real=$(echo "$out" | sed -n 's/.*workspace=//p' | head -1 \
+    | sed 's/ [A-Za-z][A-Za-z0-9_-]*=.*//;s/[[:space:]]*$//;s|.*[/\\]||')
+  [ -z "$real" ] || [ "$real" = "$NAME" ] || echo "WARNING: Orca named the workspace on $ON $real, not $NAME" >&2
+  echo "workspace=${real:-$NAME} on $ON"
   started
   # Orca takes no --item with --on, so link the dispatch now. The worker runs, so a failure only warns.
   if [ ${#ITEM[@]} -gt 0 ]; then

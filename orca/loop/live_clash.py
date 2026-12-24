@@ -3,7 +3,8 @@
 
 Queries `orca worktree ps --json --limit 100000` across a FIFO queue seeded by
 `--envs` (default `local`) and expands `hostScope.omittedHostSelectors`.
-Exits 0 when clean, 10 on a live-terminal clash, and 11 when verification fails.
+Exits 0 when clean, 10 on a live-terminal clash (also when a later host then fails),
+and 11 when verification fails and no clash was found.
 """
 import argparse
 import json
@@ -224,7 +225,7 @@ def main(argv=None):
             seen.add(raw.lower())
             queue.append(raw)
     target = "/".join(x for x in (ticket and f"#{ticket}", pr and f"PR #{pr}", lock_key and f"lock:{lock_key}") if x)
-    local_ok, remote_errs, clashes = False, [], []
+    local_ok, remote_errs, clashes, failure = False, [], [], None
     while queue:
         env = queue.popleft()
         is_local = env.lower() == "local"
@@ -233,11 +234,13 @@ def main(argv=None):
             if not is_local and retryable and args.allow_unreachable_remote:
                 remote_errs.append(err)
                 continue
-            return _fail(err)
+            failure = err
+            break
         local_ok = local_ok or is_local
         scope_err = inspect_host_scope(result.get("hostScope"), env, seen, queue)
         if scope_err:
-            return _fail(scope_err)
+            failure = scope_err
+            break
         for w in result["worktrees"]:
             if not isinstance(w, dict) or w.get("botHome") or w.get("isArchived"):
                 continue
@@ -253,7 +256,11 @@ def main(argv=None):
                 clashes.append(f"LIVE_CLASH: {target} active on host={host_label} workspace={ws_name} path={w.get('path') or '-'} terminal={live[0]} status={live[1]}")
     if clashes:
         print("\n".join(clashes), file=sys.stderr)
+        if failure:
+            _fail(failure)
         return EXIT_CLASH
+    if failure:
+        return _fail(failure)
     if remote_errs and not local_ok:
         return _fail("; ".join(remote_errs))
     return EXIT_CLEAN

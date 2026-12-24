@@ -1,5 +1,6 @@
 """Live-terminal pre-start clash and non-fallback tests for start_worker.py."""
 import json
+import shutil
 
 
 def run_live_clash_suite(case):
@@ -58,3 +59,49 @@ def run_live_clash_suite(case):
         code, started, out = case.start(case.command("eg377", f"sys.exit({rc})"), terminals=40)
         case.assertEqual((code, started), (rc, ["eg377"]), out)
         case.assertEqual(case.ledger(), "")
+
+    run_late_worker_cases(case)
+
+
+def run_late_worker_cases(case):
+    """A failed EG377 start is checked for a late worker before the Mac starts."""
+    def late(rows=(), put=None):
+        """An EG377 command that leaves `put` (else live `rows` in the EG377 list) and exits 1."""
+        name, value = put or ("ws-EG377.json", list(rows))
+        return case.command("eg377", f"open({str(case.fix / name)!r}, 'w').write({json.dumps(value)!r}); sys.exit(1)")
+
+    def run(eg377, extra=()):
+        for name in ("ws-EG377.json", "truncated.json"):
+            (case.fix / name).unlink(missing_ok=True)
+        shutil.rmtree(case.root / "state", ignore_errors=True)
+        return case.start(eg377, extra=extra, terminals=40)
+
+    def worker(folder, **extra):
+        return case.ws(case.root / folder, hostId="EG377", state="working", **extra)
+
+    ticket = ["--ticket", "42", "--repo", "o/alpha"]
+    by_ticket = worker("ws-late", repo="o/alpha", linkedIssue={"number": 42})
+    for label, extra, rows, name in (("ticket", ticket, [by_ticket], []),
+                                     ("--name x", [], [worker("loop-late")], ["--name", "loop-late"]),
+                                     ("--name=x", [], [worker("loop-late")], ["--name=loop-late"])):
+        with case.subTest(late_worker_by=label):
+            code, started, out = run(late(rows) + name, extra)
+            case.assertEqual((code, started), (10, ["eg377"]), out)
+            case.assertIn("LIVE_CLASH:", out)
+            case.assertIn("not started on the Mac", case.ledger())
+
+    with case.subTest("no late worker"):
+        code, started, out = run(late(), ticket)
+        case.assertEqual((code, started), (0, ["eg377", "mac"]), out)
+        case.assertEqual(sum("--environment EG377" in c for c in case.calls("worktree ps")), 2, "a second check")
+        case.assertNotIn("check was not possible", out)
+
+    with case.subTest("EG377 list cannot be trusted"):
+        code, started, out = run(late(put=("truncated.json", True)), ticket)
+        case.assertEqual((code, started), (0, ["eg377", "mac"]), out)
+        case.assertIn("late worker check was not possible", out)
+
+    with case.subTest("nothing to check"):
+        code, started, out = run(late())
+        case.assertEqual((code, started), (0, ["eg377", "mac"]), out)
+        case.assertIn("no late worker check", out)
