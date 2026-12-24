@@ -56,13 +56,14 @@ with tempfile.TemporaryDirectory() as tmp:
     case("passes", "git status && git log", top, *BOTH)
     case("passes", "$null = git add src/a.py", top, "PowerShell")
     case("passes", "git commit -m 'a; git add .env'", top, *BOTH)
-    # The general GitHub ssh address after an escape in a string (#901).
+    # The general GitHub ssh address after an escape in a string (#901). A
+    # commit message, because a redirect in /tmp is exempt.
     ssh = "git" + chr(64) + "github.com"
     for escape in (r"\n", r"\t", r"\r"):
-        case("passes", f"printf 'x{escape}{ssh}' > setup.sh", top, "Bash")
+        case("passes", f"git commit -m 'x{escape}{ssh}'", top, "Bash")
     other = "someone" + chr(64) + "github.com"
-    case("blocks", "printf 'x\\n" + other + "' > setup.sh", top, "Bash")
-    case("blocks", f"printf 'n{ssh}' > setup.sh", top, "Bash")
+    case("blocks", "git commit -m 'x\\n" + other + "'", top, "Bash")
+    case("blocks", f"git commit -m 'n{ssh}'", top, "Bash")
     drain()
 
 sys.exit(1 if FAILED else 0)
