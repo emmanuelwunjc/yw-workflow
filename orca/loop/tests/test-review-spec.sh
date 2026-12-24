@@ -18,7 +18,7 @@ case "$*" in
   *compare/m2...main*) echo ahead ;;
   *compare/g1...main*) echo diverged ;;
   *compare/*) exit 1 ;;
-  *body*) echo "Fix the sweep stall" ;;
+  *body*) printf '%s\n' "${FAKE_BODY:-Fix the sweep stall}" ;;
 esac
 GH
 chmod +x "$T/bin/gh"
@@ -79,6 +79,13 @@ PROJECTS_JSON=$T/projects.json bash "$HERE/review-spec.sh" 701 700 "$T/none" >/d
 bash "$HERE/review-spec.sh" --fix main 701 700 >/dev/null 2>&1; check "--fix with no sha: exit 2" $? 2
 bash "$HERE/review-spec.sh" --fix 701 700 >/dev/null 2>&1; check "--fix with no sha, PR next: exit 2" $? 2
 bash "$HERE/review-spec.sh" --finding x 701 700 >/dev/null 2>&1; check "--finding with no --fix: exit 2" $? 2
+
+# Ticket and finding text is data (#298): a token in it stays as written and does not stop the spec.
+TOKENS='<branch> <commit> <n> <repo> <project> <git_dir> <review_rules> pasted in \1 \g<0> C:\new'
+FAKE_BODY=$TOKENS bash "$HERE/review-spec.sh" 701 700 "$T/tokens" >/dev/null; check "tokens in the body: written" $? 0
+check "tokens in the body: the body line is unchanged" "$(grep -cFx -- "Spec: $TOKENS." "$T/tokens/adversarial.txt" 2>/dev/null)" 1
+bash "$HERE/review-spec.sh" --fix abc1234 --finding "$TOKENS" 701 700 "$T/findtokens" >/dev/null; check "tokens in the finding: written" $? 0
+check "tokens in the finding: the finding line is unchanged" "$(grep -cFx -- "Earlier blocking finding: $TOKENS" "$T/findtokens/adversarial.txt" 2>/dev/null)" 1
 
 # Octopus merge, with a real git repo (review of 2026-11-24, round 3). After the reviewed commit B the PR
 # merges main (gh pr update-branch), then runs `git merge main t650`: one merge, 3 parents.
