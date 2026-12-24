@@ -11,10 +11,28 @@ TARGETS = {
     "pm": (ROOT / "skills/pm/SKILL.md", "### 1b. Run the Ticket-Plan Review Loop"),
     "fresh-eye": (ROOT / "skills/fresh-eye/SKILL.md", "### Loop 1 Ticket-Plan Review"),
 }
+LANG = "yw-workflow:language-fit"
+LANG_SKILL = ROOT / "skills/language-fit/SKILL.md"
+LANG_SOURCES = ROOT / "skills/language-fit/references/sources.md"
+# Texts outside the Loop 1 section that load the skill too: (file, heading of the part to read, or None for all).
+LANG_CALLERS = (
+    ("skills/ship-loop/SKILL.md", "## 1. Ticket"),
+    ("skills/harden/SKILL.md", "## Kickoff layout"),
+    ("orca/loop/worker-rules.txt", None),
+    (".github/ISSUE_TEMPLATE/ticket.md", None),
+)
+LANG_NAMES = ("Python", "Rust", "Go", "C", "C++", "Java or Kotlin", "JavaScript", "TypeScript",
+              "Swift", "C#", "Shell", "SQL")
+LANG_QUESTIONS = ("Existing part", "Host or library", "Install", "Measured limit", "Check",
+                  "Later changes and modularity", "Agents", "Real bugs", "Reviewer", "Default")
 
 
 def extract_loop1_section(name, text):
     heading = TARGETS[name][1]
+    return section_at(heading, text)
+
+
+def section_at(heading, text):
     m = re.search(r"^" + re.escape(heading) + r"\b[^\n]*\n(.*)", text.replace("\r\n", "\n"), re.M | re.S)
     if not m:
         return None
@@ -47,12 +65,45 @@ def _check_fatal_classes(name, low):
     return errs
 
 
+def _check_language_rule(name, sec):
+    """The language rule must be in class (b), the part that says what blocks a plan."""
+    m_b = re.search(r"\(b\) Architecture.*?(?=\(c\) Scope)", sec, re.S)
+    low = re.sub(r"\s+", " ", m_b.group(0) if m_b else "").lower()
+    if not (LANG in low and "## language" in low and "no evidence" in low):
+        return [f"{name}: missing {LANG} blocker (no language part or no evidence) inside class (b)"]
+    errs = []
+    if "existing file" not in low:
+        errs.append(f"{name}: missing {LANG} exception for a change inside an existing file")
+    if "number of languages in a repo never blocks" not in low:
+        errs.append(f"{name}: missing {LANG} rule that the number of languages never blocks")
+    return errs
+
+
+def check_language_callers():
+    errs = []
+    for rel, heading in LANG_CALLERS:
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        part = section_at(heading, text) if heading else text
+        if LANG not in (part or ""):
+            errs.append(f"{rel}: does not name {LANG}" + (f" under {heading!r}" if heading else ""))
+    if not (LANG_SKILL.is_file() and LANG_SOURCES.is_file()):
+        return errs + ["skills/language-fit: SKILL.md or references/sources.md is missing"]
+    skill = LANG_SKILL.read_text(encoding="utf-8")
+    first_cells = {c.strip() for c in re.findall(r"^\|([^|\n]+)\|", LANG_SOURCES.read_text(encoding="utf-8"), re.M)}
+    errs += [f"language-fit: no table row for {n}" for n in LANG_NAMES if n not in first_cells]
+    errs += [f"language-fit: missing question {q}" for q in LANG_QUESTIONS if f"**{q}:**" not in skill]
+    errs += [f"language-fit: missing {t!r}" for t in (
+        "## Language", "Language:", "Decided by:", "Evidence:", "Cost:", "because it changes existing code",
+        "No language is the default", "One repo may hold several languages") if t not in skill]
+    return errs
+
+
 def check_skill_gate(name, text):
     sec = extract_loop1_section(name, text)
     if sec is None:
         return [f"{name}: missing Loop 1 section ({TARGETS[name][1]})"]
     low = re.sub(r"\s+", " ", sec).lower()
-    errs = _check_fatal_classes(name, low)
+    errs = _check_fatal_classes(name, low) + _check_language_rule(name, sec)
     if "automatic block" not in low:
         errs.append(f"{name}: missing AUTOMATIC BLOCK gate")
     if not (("single-concern" in low or "single concern" in low)
@@ -98,7 +149,12 @@ def check_skill_gate(name, text):
 def run_negative_cases():
     fatal_hdr = "Loop 1 may BLOCK ONLY on these 5 fatal defect classes:\n"
     ca = "- (a) Misunderstood goal or owner requirement.\n"
-    cb = "- (b) Architecture or hard-rule violation, including missing ## ELI5 / skipped .github/ISSUE_TEMPLATE/ section AUTOMATIC BLOCK.\n"
+    cb_base = "- (b) Architecture or hard-rule violation, including missing ## ELI5 / skipped .github/ISSUE_TEMPLATE/ section AUTOMATIC BLOCK.\n"
+    cl_rule = "New code with no ## Language part, or with no evidence in it, blocks (yw-workflow:language-fit).\n"
+    cl_exist = "A change inside an existing file needs one line, as the skill says.\n"
+    cl_count = "The number of languages in a repo never blocks.\n"
+    cl = cl_rule + cl_exist + cl_count
+    cb = cb_base + cl
     cc = "- (c) Scope, split, or size violation: scope creep, active PRs, hooks/module_size_lib.py, and the 3-check AUTOMATIC BLOCK:\n"
     c1 = "1. Single-concern atomicity: <= 4 non-test source files unless split-exemption or mechanical deletion/rename.\n"
     c2 = "2. Isolated TDD attribution: failing-then-passing verification test proving that specific concern broke.\n"
@@ -123,6 +179,10 @@ def run_negative_cases():
         ("drop split-first exemption", valid.replace(csf_exempt, ""), "exempt"),
         ("drop one-off script exemption", valid.replace("One-off scripts, ", ""), "exempt"),
         ("drop small tool exemption", valid.replace("small non-expanding single-concern tools, and ", ""), "exempt"),
+        ("drop language rule", valid.replace(cl, ""), "blocker (no language part"),
+        ("language rule only outside class b", valid.replace(cl, "") + cl, "blocker (no language part"),
+        ("drop existing file exception", valid.replace(cl_exist, ""), "exception for a change inside"),
+        ("drop number of languages", valid.replace(cl_count, ""), "number of languages never blocks"),
         ("drop class a", valid.replace(ca, ""), "class (a)"),
         ("drop class b", valid.replace(cb, ""), "class (b)"),
         ("drop class c", valid.replace(cc, ""), "class (c)"),
@@ -160,6 +220,7 @@ def main():
         errs.extend(check_skill_gate(name, text))
         if name in ("ship-loop", "pm"):
             errs.extend(check_loop1_round_wiring(name, text))
+    errs.extend(check_language_callers())
     spec = importlib.util.spec_from_file_location("ticket_parts", ROOT / "tools" / "ticket_parts.py")
     tp = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tp)
