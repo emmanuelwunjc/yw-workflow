@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -90,6 +91,12 @@ def check_language(check):
             check("language: %s -> allow" % name, rc == 0, out + err)
         else:
             check("language: %s -> exit 2, names the skill" % name, rc == 2 and "language-fit" in out, out + err)
+    start = time.monotonic()
+    rc, out, err = dispatch("## a%sb\n%s" % (" " * 20000, LANG_OK), [])
+    took = time.monotonic() - start
+    check("language: a heading with many inner spaces is read fast", rc == 0 and took < 1, "%.1f s" % took)
+    rc, out, err = dispatch("## Language ##\nNo code.\n", [])
+    check("language: a heading with closing marks -> allow", rc == 0, out + err)
     rc, out, err = dispatch("## Problem\nx\n", [cmt(1, "BLOCK 1"), cmt(2, "PASS")])
     check("language: a PASS needs no language part", rc == 0 and "already passed" in out, out + err)
     rc, out, err = dispatch("## Problem\nx\n", [cmt(1, "PASS"), cmt(2, "BLOCK 1")])

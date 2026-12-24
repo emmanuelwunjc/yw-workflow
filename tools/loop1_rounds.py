@@ -35,7 +35,7 @@ _INERT = re.compile(
     r"|<!--.*?(?:-->|\Z)",
     re.M | re.S,
 )
-_HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.+?)[ \t#]*$")
+_HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*)")
 _NO_TEXT = ("", "_No response_")  # GitHub writes the second one for an empty form field
 
 
@@ -170,7 +170,7 @@ def has_language_part(body):
         heading = _HEADING.match(line)
         if heading:
             depth = len(heading.group(1))
-            if depth in (2, 3) and heading.group(2).lower() == "language":
+            if depth in (2, 3) and heading.group(2).rstrip(" \t#").lower() == "language":
                 level = depth
             elif depth <= level:
                 level = 0
