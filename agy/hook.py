@@ -1159,7 +1159,7 @@ def session_start(data):
             source = data.get("source") or "startup"
             for name, rule_key in (
                 ("handoff-freshness.py", "handoff_shape"),
-                ("unpushed-branches.py", None),
+                ("unpushed-branches.py", None), ("no-write-repos.py", None),
                 ("bot-handover.py", "bot_handover"),
             ):
                 if rule_key and not _rule_enabled(hc, policy, rule_key, True):
