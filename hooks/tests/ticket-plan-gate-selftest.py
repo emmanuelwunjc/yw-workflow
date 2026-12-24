@@ -79,13 +79,43 @@ def _check_language_rule(name, sec):
     return errs
 
 
+REVIEW_LINE = (
+    ("compares the new files", r"compare each new code file with the `## language` part[^.]*" + LANG),
+    ("blocks a file that no line covers", r"blocking when no line of that part covers the file"),
+    ("blocks a different language", r"or when its language is different\."),
+    ("exempts test files", r"a new test file is exempt\."),
+    ("exempts older plans", r"a plan that got its pass before this rule[^.]*(?:\d\.[^.]*)*and has no language part is exempt\."),
+)
+
+
 def check_code_review_line(text):
     """The prompt of a code review must compare the new files with the language of the plan."""
     low = re.sub(r"\s+", " ", section_at("## Prompt skeleton", text) or "").lower()
-    if re.search(r"new code files in the language that the `## language` part[^?]*" + LANG
-                 + r"[^?]*\? a different language is blocking", low):
-        return []
-    return [f"fresh-eye: the code review prompt does not compare new files with the plan ({LANG})"]
+    return [f"fresh-eye: the code review prompt lacks the line that {what} ({LANG})"
+            for what, pattern in REVIEW_LINE if not re.search(pattern, low)]
+
+
+def check_sources(text):
+    """Each language has a full row, and no number stands without a source link."""
+    errs, rows = [], {}
+    for line in text.splitlines():
+        if line.startswith("|"):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            rows[cells[0]] = cells
+            if re.search(r"\d", re.sub(r"\]\[\w+\]", "", " ".join(cells[1:]))) and "][" not in line:
+                errs.append(f"language-fit: a number with no source link in: {line[:70]}")
+    for name in LANG_NAMES:
+        cells = rows.get(name)
+        if not cells:
+            errs.append(f"language-fit: no table row for {name}")
+        elif len(cells) != 5 or not all(cells):
+            errs.append(f"language-fit: the row of {name} is not full (good for, bad for, agents, install)")
+        elif not all(k in cells[4].lower() for k in ("macos", "windows", "cloud")):
+            errs.append(f"language-fit: the row of {name} lacks the cost on macOS, Windows or in the cloud")
+        else:
+            errs += [f"language-fit: a number with no source link in the row of {name}: {c[:50]}"
+                     for c in cells[1:] if re.search(r"\d", c) and "][" not in c]
+    return errs
 
 
 def check_language_callers():
@@ -98,8 +128,7 @@ def check_language_callers():
     if not (LANG_SKILL.is_file() and LANG_SOURCES.is_file()):
         return errs + ["skills/language-fit: SKILL.md or references/sources.md is missing"]
     skill = LANG_SKILL.read_text(encoding="utf-8")
-    first_cells = {c.strip() for c in re.findall(r"^\|([^|\n]+)\|", LANG_SOURCES.read_text(encoding="utf-8"), re.M)}
-    errs += [f"language-fit: no table row for {n}" for n in LANG_NAMES if n not in first_cells]
+    errs += check_sources(LANG_SOURCES.read_text(encoding="utf-8"))
     found = re.findall(r"^\d+\. \*\*(.+?):\*\*", skill, re.M)
     if found != list(LANG_QUESTIONS):
         errs.append(f"language-fit: the ten questions or their order differ: {found}")
@@ -209,16 +238,32 @@ def run_negative_cases():
             errs.append(f"negative case {label!r}: expected pass, got {got}")
         elif want is not None and not any(want in e for e in got):
             errs.append(f"negative case {label!r}: expected {want!r} in {got}")
-    line = (f"Are the new code files in the language that the `## Language` part of the ticket chose (`{LANG}`)?"
-            " A different language is BLOCKING until the plan or the code is corrected.\n")
-    for label, sample, ok in (
-        ("review line", "## Prompt skeleton\n" + line, True),
-        ("no review line", "## Prompt skeleton\nRead the code.\n", False),
-        ("review line that does not block", "## Prompt skeleton\n" + line.replace("BLOCKING", "a nit"), False),
-        ("review line outside the prompt", "## Prompt skeleton\nRead.\n## Notes\n" + line, False),
+    covers = (f"Compare each new code file with the `## Language` part of the ticket (`{LANG}`)."
+              " It is BLOCKING when no line of that part covers the file, or when its language is different.")
+    tests = " A new test file is exempt."
+    older = " A plan that got its PASS before this rule (plugin version 1.41.0) and has no language part is exempt."
+    head = "## Prompt skeleton\n"
+    full = head + covers + tests + older
+    row = "| %s | good | bad | agents | macOS, Windows and cloud |\n"
+    table = "".join(row % n for n in LANG_NAMES)
+    for label, check, sample, want in (
+        ("review line", check_code_review_line, full, None),
+        ("no review line", check_code_review_line, head + "Read the code.", "compares the new files"),
+        ("review line that does not block", check_code_review_line, full.replace("BLOCKING", "a nit"), "no line covers"),
+        ("no different language", check_code_review_line, full.replace("is different", "is new"), "a different language"),
+        ("no test exemption", check_code_review_line, full.replace(tests, ""), "exempts test files"),
+        ("no older plan exemption", check_code_review_line, full.replace(older, ""), "exempts older plans"),
+        ("review line outside the prompt", check_code_review_line, head + "Read.\n## Notes\n" + covers, "compares"),
+        ("full table", check_sources, table, None),
+        ("missing row", check_sources, table.replace(row % "Go", ""), "no table row for Go"),
+        ("empty cell", check_sources, table.replace("| Go | good |", "| Go |  |"), "row of Go is not full"),
+        ("no cloud cost", check_sources, table.replace(row % "Go", (row % "Go").replace(" and cloud", "")), "in the cloud"),
+        ("number with no source", check_sources, table.replace("| Go | good |", "| Go | 3 times faster |"), "no source link"),
+        ("number with a source", check_sources, table.replace("| Go | good |", "| Go | 3 times faster ([a][b]) |"), None),
     ):
-        if (not check_code_review_line(sample)) != ok:
-            errs.append(f"negative case {label!r}: expected {'pass' if ok else 'a failure'}")
+        got = check(sample)
+        if (want is None and got) or (want is not None and not any(want in e for e in got)):
+            errs.append(f"negative case {label!r}: expected {want!r}, got {got}")
     return errs
 
 

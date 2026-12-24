@@ -511,10 +511,11 @@ function, or line number, it belongs in Agent-facing specifics instead.
         in the guides, as BLOCKING. Backend, Python, CLI, and infrastructure
         diffs are exempt. Items 13. and 14. take precedence if any generic
         `modern-web-guidance` guide (e.g. a dark-mode guide) conflicts.
-    16. Are the new code files in the language that the `## Language` part of
-        the ticket chose (`yw-workflow:language-fit`)? A different language is
-        BLOCKING until the plan or the code is corrected. A ticket with no
-        such part, e.g. an older plan with a PASS, has nothing to compare.
+    16. Compare each new code file with the `## Language` part of the ticket
+        (`yw-workflow:language-fit`). It is BLOCKING when no line of that part
+        covers the file, or when its language is different. A new test file is
+        exempt. A plan that got its PASS before this rule (plugin version
+        1.41.0) and has no language part is exempt.
 
     Start with one decision line: BLOCK n if you found a blocking finding,
     else REVIEW n if a call only a person can make is open, else PASS.
