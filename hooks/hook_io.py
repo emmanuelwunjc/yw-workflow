@@ -17,13 +17,30 @@ from pathlib import Path
 # The env var is for tests and for a shell that found Windows. It only turns the flag on.
 WINDOWS = sys.platform == "win32" or os.environ.get("YW_HOOK_WINDOWS") == "1"
 
-_PROGRAM = re.compile(r"(?<![\w.-])(?:(git|gh)\.exe|(orca)\.(?:exe|cmd))(?![\w.-])")
+# Windows also runs `GH.EXE`, so there the letter case does not count.
+_PROGRAM = re.compile(r"(?<![\w.-])(?:(git|gh)\.exe|(orca)\.(?:exe|cmd))(?![\w.-])",
+                      re.IGNORECASE if WINDOWS else 0)
+# Words that can stand in front of a command without changing what it is.
+# require-code-review.py reads its commands with these too.
+SHELL_PREFIXES = {"{", "}", "!", "then", "do", "else", "elif", "if", "while",
+                  "until", "time", "command", "builtin", "exec"}
+# A quoted full path to a program, where a command starts. An argument stays as it is.
+_BEFORE = "|".join([*map(re.escape, sorted(SHELL_PREFIXES)), "sudo", "nohup",
+                    r"env(?:[ \t]+-u[ \t]+\S+)*",
+                    r"timeout(?:[ \t]+-\w[ \t]+\S+)*[ \t]+\d+(?:\.\d+)?[smhd]?",
+                    r"""[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s"';&|])*"""])
+_QUOTED = re.compile(rf"""
+    (?P<lead> (?:^|[;&|(\n]) (?:[ \t]*(?:{_BEFORE})(?=[ \t]))* [ \t]* )
+    (?P<q>["']) (?:(?!(?P=q))[^\n])*[/\\] (?P<name>gh|git|orca)(?:\.(?:exe|cmd))? (?P=q)
+    (?![^\s;&|()<>])
+""", re.VERBOSE)
 _TMP = re.compile(r"^/tmp(?=/|$)")
 _DRIVE = re.compile(r"^/([a-zA-Z])(?:/|$)")
 
 
 def readable(command: str) -> str:
-    return _PROGRAM.sub(lambda m: m[1] or m[2], command)
+    command = _PROGRAM.sub(lambda m: (m[1] or m[2]).lower(), command)
+    return _QUOTED.sub(lambda m: m["lead"] + m["name"], command)
 
 
 # What a PowerShell command is read as, piece by piece. It is no parser: variables,
@@ -172,7 +189,7 @@ def run(main):
     if sys.argv[1:2] in (["scan"], ["check-pr"]):
         return main()
     # Bytes: Windows Python reads a text pipe in the system code page.
-    text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    text = sys.stdin.buffer.read().decode("utf-8-sig", errors="replace")
     event = {}
     try:
         event = json.loads(text)

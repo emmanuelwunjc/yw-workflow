@@ -170,7 +170,12 @@ The Python guards are `require-code-review.py`, `no-ai-attribution.py`,
 `model-rule.py` and `pii-env-guard.py`:
 
 - On every OS, they read `gh.exe`, `git.exe`, `orca.exe` and `orca.cmd` as
-  `gh`, `git` and `orca`, and read the call as UTF-8.
+  `gh`, `git` and `orca`, and read the call as UTF-8, with or without a byte
+  order mark.
+- On every OS, they read a quoted full path to `gh`, `git` or `orca` as the bare
+  name where a command starts. A path that is an argument stays as it is.
+- On Windows, the letter case of `GH.EXE`, `GIT.EXE`, `ORCA.EXE` and
+  `ORCA.CMD` does not count.
 - On every OS, a guard that crashes on a call that it checks blocks the call.
 - On Windows, they open a `/c/...` or `/tmp/...` path as the folder it names.
 - On Windows, the temp folder is scratch for `pii-env-guard.py`, as `/tmp` is.
