@@ -40,7 +40,8 @@ blocks = [b for b in re.findall(r"^```markdown\n(.*?)\n```$", skill, re.M | re.S
 check("the skill holds the words of the hook, once", blocks == [WORDS], blocks)
 flat = " ".join(WORDS.split())
 for part in ("writes, edits or closes an issue or comment", "pull request", "branch or tag", "release",
-             "Only the bot that owns the repo", "with a yes from the owner"):
+             "Only the bot that owns the repo", "with a yes from the owner",
+             "Do not write the listed names in a public text"):
     check("the words name: " + part, part in flat)
 
 tmp = pathlib.Path(tempfile.mkdtemp())

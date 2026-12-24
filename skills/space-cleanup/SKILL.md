@@ -76,6 +76,8 @@ So look on EG377 after an `EG377 start failed` line. Exit 10 after a failed EG37
 
 The check can take up to 2 minutes when `lsof` is slow.
 
+For heavy work (e.g. a worker that runs test suites), add `--heavy` before `--eg377`. The helper then tries EG377 first, also when the Mac has room. A failed EG377 start goes to the Mac under the same limit. The caller decides that the work is heavy. Nothing detects it.
+
 The model rule applies to both commands. A refused command starts nothing (exit 2).
 
 To run the check alone:
@@ -91,6 +93,24 @@ python3 <this folder>/cleanup.py --placement
 | 2 | A count failed. The reason is on stderr | On EG377, else on the Mac |
 
 It prints the reason and all three readings. It counts only this machine. Memory pressure is the same test as in the precheck (`swap_used_percent`, `compressor_percent`). Agent ports are the listening TCP ports of `port_process_names`. The 1-minute load does not count.
+
+## The limit on agents in work
+
+`live_limit.py` holds one limit for all projects on this computer: `live_agents_max` in `config.json` (20). Zero or a missing key turns it off.
+
+```bash
+python3 <this folder>/live_limit.py --repo <owner/name>
+```
+
+It prints one line, e.g. `LOAD per core 9.0 / 6.5 / 6.8 (1, 5, 15 min), free memory 73%, agents in work 12/20`. A value that cannot be read shows `unknown`. Load and memory never change the exit code.
+
+- An agent counts when it is not `done`, `idle` or another finished state (`live_clash.FINISHED_STATES`). Agents of other hosts do not count.
+- Exit 0: the start may continue. Exit 12: the count is at or above the limit, and the project is not exempt.
+- `start.sh` without `--on`, and `start_worker.py` before its `--mac` command, run this check. An EG377 start has no check.
+- A failed, slow or truncated `orca worktree ps`, or a bad config file, prints a `WARNING` line and exits 0. The `orca` call gets `agent_count_timeout_seconds` (30, also when the key is missing).
+- `exempt_projects` is a list of `owner/name` that the limit never refuses. Their agents still count. Put your list in `config.local.json` in `state_dir` (`~/.orca/space-cleanup`), which is read over `config.json`. When no repo is known and the list is not empty, the start continues with a warning. Pass `--repo`.
+- Two starts at the same time can both pass. Other start paths (`start-grill.sh`, a direct `worker-start`, subagents) have no check.
+- `live_agent_cap` in `projects.json` is shown by `yw-caps` and is not enforced.
 
 ## Schedule it
 
