@@ -54,7 +54,7 @@ cat > "$T/projects.json" <<J
 {"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid", "ws_root": "$T/ws", "git_dir": "$T/home",
   "worker_cap": 8, "pr_cap": 6, "labels": {"work": "slice:"}}}}
 J
-export T PATH="$T/bin:$PATH" HOME="$T/user-home" BOT_HOME=$T/home PROJECTS_JSON=$T/projects.json \
+export T PATH="$T/bin:$PATH" HOME="$T/user-home" USERPROFILE="$T/user-home" BOT_HOME=$T/home PROJECTS_JSON=$T/projects.json \
   SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=1
 mkdir -p "$HOME"; echo "fix it" > "$T/spec"; echo '[]' > "$T/prs.json"
 fail=0
@@ -70,7 +70,7 @@ developed() { cat "$T/develop.log" 2>/dev/null | wc -l | tr -d ' '; }
 worker() { [ -f "$T/start-args" ] && echo started || echo none; }
 # guard <command>: the exit code of the branch-name hook on that command (0 = it passes).
 guard() { jq -nc --arg c "$1" --arg d "$T/home" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' |
-  HOME="$T/user-home" python3 "$HERE/../../hooks/branch-name-guard.py" >/dev/null 2>&1; echo $?; }
+  HOME="$T/user-home" USERPROFILE="$T/user-home" python3 "$HERE/../../hooks/branch-name-guard.py" >/dev/null 2>&1; echo $?; }
 B=fix/7-missing-data-line
 
 reset

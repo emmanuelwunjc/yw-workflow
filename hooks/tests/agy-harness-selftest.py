@@ -190,7 +190,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
     plugin_hook = load_adapter(tmp / "plugin" / "hook.py", "agy_plugin_hook")
 
     def hook_raw(mode, payload, env_extra=None, e2e=False, adapter=plugin_hook, base_env=None):
-        env = {**(base_env or dict(os.environ, HOME=str(tmp))), **(env_extra or {})}
+        env = {**(base_env or dict(os.environ, HOME=str(tmp), USERPROFILE=str(tmp))), **(env_extra or {})}
         stdin_text = payload if isinstance(payload, str) else json.dumps(payload)
         if e2e:
             done = subprocess.run([sys.executable, adapter.__file__, mode],
@@ -292,7 +292,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
 
     # 3b. End-to-end yw-models phase 2 enforcement through agy/hook.py -> hooks/model-rule.py --agy.
     ywm_cli = str(ROOT / "tools" / "yw-models")
-    ywm_env = dict(os.environ, HOME=str(tmp))
+    ywm_env = dict(os.environ, HOME=str(tmp), USERPROFILE=str(tmp))
     # Default claude preset: orchestrator and cli require opus terminal.
     with rules_only("model_rule", "bot_delegation_guard"):
         assert call("run_command", CommandLine="orca worktree create --name orchestrator-1 --branch feat/test-orchestrator-role --agent claude --model sonnet --surface terminal")["decision"] == "deny"

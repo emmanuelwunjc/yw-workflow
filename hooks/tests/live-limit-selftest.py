@@ -37,7 +37,7 @@ class Base(unittest.TestCase):
         self.cfg = json.loads((SKILL / "config.json").read_text())
         self.cfg.update(state_dir=str(self.root / "state"), live_agents_max=20, exempt_projects=[])
         self.env = {k: v for k, v in os.environ.items() if k != "GH_REPO"}
-        self.env.update(PATH=f"{self.root / 'bin'}:{os.environ['PATH']}", FIX=str(self.root), HOME=str(self.root),
+        self.env.update(PATH=f"{self.root / 'bin'}:{os.environ['PATH']}", FIX=str(self.root), HOME=str(self.root), USERPROFILE=str(self.root),
                         SPACE_CLEANUP_CONFIG=str(self.root / "config.json"))
         self.rows(row(20))
 

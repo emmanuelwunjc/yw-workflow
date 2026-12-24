@@ -7,7 +7,7 @@ stderr a process would. Each self-test keeps a few real command-line checks so
 the shebang, argv and stdin wiring stay covered.
 
     mod = load("my_hook", path_to_hook)
-    res = call(mod.main, stdin=payload_json, env={"HOME": tmp}, cwd=tmp)
+    res = call(mod.main, stdin=payload_json, env={"HOME": tmp, "USERPROFILE": tmp}, cwd=tmp)
     res.returncode, res.stdout, res.stderr
 
 `call` saves and restores sys.stdin, sys.stdout, sys.stderr, sys.argv,

@@ -30,7 +30,7 @@ def path_without_orca():
 def run(command, home, cwd):
     payload = json.dumps({"tool_name": "Bash", "cwd": cwd,
                           "tool_input": {"command": command}})
-    env = dict(os.environ, HOME=home, PATH=path_without_orca())
+    env = dict(os.environ, HOME=home, USERPROFILE=home, PATH=path_without_orca())
     return subprocess.run([sys.executable, HOOK], input=payload, env=env,
                           cwd=cwd, capture_output=True, text=True, timeout=5)
 
