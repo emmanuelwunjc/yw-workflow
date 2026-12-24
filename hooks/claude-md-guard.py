@@ -184,8 +184,16 @@ def check(data):
     turn = last_assistant_turn(data.get("transcript_path") or "")
     texts, tools = texts_and_tools(turn)
     # A reply can be many text blocks. White space is ignored, so the way they are joined does not matter.
+    # A blank block is left out: it must not become the last text of the turn.
+    texts = [t for t in texts if t.strip()]
     said = "".join(final.split())
-    if said and all("".join("".join(texts[i:]).split()) != said for i in range(len(texts))):
+    tail, size = [], 0  # the last blocks, up to the length of the reply
+    for text in reversed(texts):
+        if size >= len(said):
+            break
+        tail.append("".join(text.split()))
+        size += len(tail[-1])
+    if said and "".join(reversed(tail)) != said:
         texts.append(final)
     if not texts:
         return {}

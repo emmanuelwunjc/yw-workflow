@@ -3,7 +3,7 @@ name: ship-loop
 description: Run work as a closing loop instead of a trailing-off one. Ticket, branch, implement test-first, dispatch an independent review, fix what blocks, file what does not, and repeat until a review round comes back clean. Use when asked to "run the loop", "keep going until it's right", "loop until the feedback is perfect", "babysit this to done", or when handed a backlog of tickets to work through. Also use to decide what happens to review findings.
 origin: authored
 tags: [workflow, review, tdd, subagents, loop, tickets]
-version: 1.6.0
+version: 1.7.0
 ---
 
 # Ship loop
@@ -66,7 +66,9 @@ changes run Stage 0 first before creating branches or launching builder workers.
    `yw-workflow:split-first` to map independent sections to separate files and
    a thin entry layer before writing code (one-off scripts, small
    non-expanding single-concern tools, and everyday/routine single-point edits
-   are exempt). Label waiting multi-ticket backlog issues `needs-plan-review`
+   are exempt). Load `yw-workflow:language-fit` and write the `## Language`
+   part of each ticket: new code names its language, the question that decided
+   and the evidence. Label waiting multi-ticket backlog issues `needs-plan-review`
    so automatic patrol holds them until Loop 1 returns `PASS`.
 2. **Iterative independent Ticket-Plan Review Loop (Loop 1).** Dispatch the
    full plan to an independent reviewer (`bot:Yiming's Reviewer` or `fresh-eye`)
@@ -90,6 +92,11 @@ changes run Stage 0 first before creating branches or launching builder workers.
      hardcoding, contract breakage, dark mode, piecemeal patches / root-cause
      soundness, and a missing `## ELI5` or skipped `.github/ISSUE_TEMPLATE/`
      section (**AUTOMATIC BLOCK**).
+     - **Language (`yw-workflow:language-fit`):** New code with no
+       `## Language` part, or with no evidence in it, blocks. A change inside
+       an existing file needs only the one line that the skill gives. The
+       number of languages in a repo never blocks, and no language is the
+       default.
    - **(c) Scope, split, or size violation:** Scope creep, file conflicts with
      active PRs, unsplit modules exceeding the repo limit from
      `hooks/module_size_lib.py` (never hardcode a line count), and the
@@ -132,7 +139,10 @@ changes run Stage 0 first before creating branches or launching builder workers.
      `python3 ${CLAUDE_PLUGIN_ROOT}/tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>`
      (or `python3 tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>`
      inside this repo). Exit `0` permits dispatch; exit `2` forbids dispatch
-     (including any GitHub API error, which fails closed). Caps are tiered:
+     (including any GitHub API error, which fails closed). It also exits `2` when
+     the ticket has no PASS yet and no `## Language` heading with text below it:
+     load `yw-workflow:language-fit`, add the part, and run it again. That
+     refusal counts as no round. Caps are tiered:
      `2` rounds for `loop1:routine`, and `4` rounds by default for `complex`.
      `complex` is the default; apply `loop1:routine` only to routine UI, copy,
      and small fixes with no hook, guard, data, or spend effect (when in doubt,
@@ -176,6 +186,10 @@ move or be cut up before the work starts. In twenty, ticket 521 named the
 behavior, but its Reproduction said only "Read `scripts/save_step.py`". PR
 630 then cut that file into three and moved `_log` out of it, so the worker
 lost time to find the code.
+
+A ticket that skips step 0 and adds a new file with code also gets a
+`## Language` part, after the Problem part. Load `yw-workflow:language-fit` for
+its three lines. A small ticket with no new code file needs no such part.
 
 In any repo, write the ticket with these five parts, each as a `## ` heading.
 The plugin's own check, `tools/check-repo.py` in the yw-workflow repo, fails

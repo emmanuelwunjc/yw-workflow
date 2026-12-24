@@ -5,6 +5,7 @@ Standing rules for every loop worker:
 - Every ticket you file gets the project's work label at once, so the free work check counts it.
 - Every ticket and every PR body you write starts with "## ELI5": two or three plain sentences a five-year-old could follow, saying what it is and why it matters, plus any required `.github/ISSUE_TEMPLATE/` sections for tickets and any required repository PR template sections for PRs. Then the rest, per ship-loop steps 1 and 6.
 - Before writing code for a new project or multi-section feature, load `yw-workflow:split-first` and map independent sections into disjoint files under a thin entry layer.
+- Before you write a ticket plan or a new code file, load `yw-workflow:language-fit`. The `## Language` part of the ticket names the language of new code, the question that decided and the evidence.
 - Include any `Builder: <agent> / <model> / <effort>` line from your brief verbatim in the PR body.
 - Never back up, overwrite or rm a live file under ~/.orca/bots: that trips a permission prompt and stalls you.
 - Never pass gh or git a body file at a shared temp path (e.g. /tmp/pr.md): run f=$(mktemp -t pr.XXXXXX), write there, read it back, then pass --body-file "$f" (git commit: -F "$f").

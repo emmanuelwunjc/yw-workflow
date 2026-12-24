@@ -12,6 +12,7 @@ import json
 import re as _re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
@@ -236,6 +237,9 @@ EVENT_CASES = [
        {"type": "text", "text": "Done."}]],
      {"last_assistant_message": "Why did it fail? The path was wrong.\n\nDone."},
      True, None),
+    ("a blank block after the question keeps the question check",
+     [[{"type": "text", "text": ASKS}, {"type": "text", "text": "\n"}]],
+     {"last_assistant_message": ASKS}, True, "AskUserQuestion"),
 ]
 with tempfile.TemporaryDirectory() as tmp:
     guard.STATE_DIR = Path(tmp) / "state"
@@ -264,8 +268,24 @@ with tempfile.TemporaryDirectory() as tmp:
             failures.append("EVENT: %s (expected %r, got %r)"
                             % (name, expected, reason[:80]))
 
+# A turn of many long blocks: the hook must not join the whole turn one time for each block.
+with tempfile.TemporaryDirectory() as tmp:
+    guard.STATE_DIR = Path(tmp) / "state"
+    block = "Clean text. " * 90
+    path = Path(tmp) / "long.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in (
+        {"type": "user", "message": {"role": "user", "content": "hi"}},
+        {"type": "assistant", "message": {"role": "assistant",
+                                          "content": [{"type": "text", "text": block}] * 500}},
+    )), encoding="utf-8")
+    start = time.process_time()  # CPU time, so a loaded computer does not fail it
+    guard.check({"session_id": "long", "transcript_path": str(path), "last_assistant_message": block})
+    spent = time.process_time() - start
+    if spent > 0.6:  # 0.2 s here, and 1.1 s with one join for each block
+        failures.append("EVENT: a turn of 500 long blocks took %.1f s of CPU" % spent)
+
 total = (len(MUST_TRIP) + len(MUST_NOT_TRIP) + len(FENCE_CASES)
-         + len(EVENT_CASES))
+         + len(EVENT_CASES) + 1)
 if failures:
     print("\n".join(failures))
     print("\nRESULT: %d failed of %d cases" % (len(failures), total))
@@ -273,4 +293,4 @@ if failures:
 print("claude-md-guard: %d cases pass (%d trip, %d stay quiet, %d code-fence, "
       "%d event field), and all %d patterns are uniquely covered"
       % (total, len(MUST_TRIP), len(MUST_NOT_TRIP), len(FENCE_CASES),
-         len(EVENT_CASES), len(guard.NEGATION_PATTERNS)))
+         len(EVENT_CASES) + 1, len(guard.NEGATION_PATTERNS)))
