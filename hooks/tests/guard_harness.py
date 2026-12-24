@@ -70,7 +70,7 @@ def denied(command, cwd, path_dir=None, extra=None, indent=None, **env):
     return run.returncode == 2 or '"deny"' in run.stdout
 
 
-def hook(name, command, cwd, tool="Bash", hooks=ROOT / "hooks", argv=(), event=None, path_dir=None, **env):
+def hook(name, command, cwd, tool="Bash", hooks=ROOT / "hooks", argv=(), event=None, path_dir=None, encoding="utf-8", **env):
     """"blocks", "passes" or "exit N" for one call of a Python guard. HOME is `cwd`."""
     base = {k: v for k, v in os.environ.items() if k not in ("YW_HOOK_WINDOWS", "OSTYPE", "TEMP")}
     base.update({"HOME": str(cwd), "USERPROFILE": str(cwd), **env})
@@ -79,7 +79,7 @@ def hook(name, command, cwd, tool="Bash", hooks=ROOT / "hooks", argv=(), event=N
     tool_input = command if isinstance(command, dict) else {"command": command}
     event = event or {"tool_name": tool, "session_id": "t", "cwd": str(cwd), "tool_input": tool_input}
     run = subprocess.run([sys.executable, str(hooks / f"{name}.py"), *argv], env=base, cwd=cwd, timeout=60,
-                         input=json.dumps(event, ensure_ascii=False).encode(), capture_output=True)
+                         input=json.dumps(event, ensure_ascii=False).encode(encoding), capture_output=True)
     if run.returncode == 2 or b'"deny"' in run.stdout:
         return "blocks"
     return "passes" if run.returncode == 0 else f"exit {run.returncode}"

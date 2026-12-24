@@ -49,7 +49,9 @@ python3 <this folder>/start_worker.py \
   --mac <your start command for this Mac>
 ```
 
-When EG377 is offline, or its start fails or takes more than `eg377_start_timeout_seconds`, the helper starts the worker on the Mac at once, logs a line and never waits for EG377.
+When EG377 is offline, or its start fails or takes more than `eg377_start_timeout_seconds`, the helper checks once more for a late worker. It then starts the worker on the Mac, logs a line and never waits for EG377.
+
+The second check uses `--ticket`, and `--lock-key` or else the `--name` of the EG377 command. With none of the three, there is no second check.
 
 A start that takes too long gets `TERM` on its process group, and `KILL` after `kill_grace_seconds`.
 
@@ -59,12 +61,18 @@ Example with the start script of skill orca-loop. Give both commands one workspa
 export BOT_HOME=~/.orca/bots/<bot>
 LOOP=<yw-workflow>/orca/loop
 NAME=loop-652-$(date +%s)
-python3 <this folder>/start_worker.py \
+python3 <this folder>/start_worker.py --ticket 652 --repo <owner/name> \
   --eg377 bash "$LOOP/start.sh" --project <p> --on EG377 --name "$NAME" <item> <spec-file> 652 652 \
   --mac bash "$LOOP/start.sh" --project <p> --name "$NAME" <item> <spec-file> 652 652
 ```
 
-The shared name lets you find a late EG377 worker. It does not stop one: look on EG377 after an `EG377 start failed` line.
+The second check stops the Mac start when it finds a late EG377 worker. These late workers are still possible:
+
+- A request that arrives after the second check.
+- An EG377 that cannot be read.
+- A late workspace that has no agent and no terminal yet.
+
+So look on EG377 after an `EG377 start failed` line. Exit 10 after a failed EG377 start means that a worker runs, so do not delete the linked branch.
 
 The check can take up to 2 minutes when `lsof` is slow.
 
