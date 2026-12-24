@@ -8,7 +8,7 @@ HERE=$(cd "$TESTS/.." && pwd)
 . "$TESTS/patrol_test_lib.sh"
 
 export SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=1
-export HOME="$T/user-home"
+export HOME="$T/user-home" USERPROFILE="$T/user-home"
 mkdir -p "$HOME" "$T/home/locks"
 
 # 1. Fast-path: no quota phrase -> zero `orca terminal read` calls, HEALTHY

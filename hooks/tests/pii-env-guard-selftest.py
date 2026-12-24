@@ -70,7 +70,7 @@ GIT_ROOTS = {}  # resolved start directory -> what the real _git_root returned
 
 def invoke_cli(payload, home, cwd):
     """Run the hook as Claude Code does: a new process (the smoke checks)."""
-    env = dict(os.environ, HOME=str(home))
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     return subprocess.run(
         [sys.executable, str(HOOK)],
         input=json.dumps(payload),
@@ -96,7 +96,7 @@ def invoke(payload, home, cwd):
     out, err, code = io.StringIO(), io.StringIO(), 0
     try:
         config._git_root = git_root
-        os.environ["HOME"] = str(home)
+        os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
         os.chdir(cwd)
         sys.stdin = io.StringIO(json.dumps(payload))
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):

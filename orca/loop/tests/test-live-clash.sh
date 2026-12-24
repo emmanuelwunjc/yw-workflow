@@ -316,7 +316,7 @@ ORCA
   echo '{"projects":{"alpha":{"repo":"o/alpha","orca_repo_id":"rid-a","orca_repo_ids":{"EG377":"rid-eg"}}}}' > "$T/on.json"
   srun() {
     rm -rf "$T/locks" "$T/start-args"; local rc=0
-    HOME="$T/u" BOT_HOME="$T/home" PROJECTS_JSON="$T/on.json" START_LOCKS="$T/locks" SUBMIT_WAIT_SECS=0 \
+    HOME="$T/u" USERPROFILE="$T/u" BOT_HOME="$T/home" PROJECTS_JSON="$T/on.json" START_LOCKS="$T/locks" SUBMIT_WAIT_SECS=0 \
       bash "$HERE/start.sh" "$@" > "$T/sout" 2>&1 || rc=$?
     echo "$rc"
   }

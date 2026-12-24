@@ -121,7 +121,7 @@ class Env:
         payload = {"session_id": session, "transcript_path": str(self.transcript),
                    "hook_event_name": event, "cwd": str(self.cwd)}
         payload.update(extra or {})
-        env = dict(os.environ, HOME=str(self.home))
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
         cmd = ([sys.executable, hook] if now is None
                else [sys.executable, "-c", DRIVER, hook, str(now)])
         done = subprocess.run(cmd, cwd=self.cwd, env=env,
@@ -144,7 +144,7 @@ class Env:
             return {}
 
     def git(self, *args, when=None):
-        env = dict(os.environ, HOME=str(self.home), GIT_CONFIG_GLOBAL="/dev/null",
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), GIT_CONFIG_GLOBAL="/dev/null",
                    GIT_CONFIG_SYSTEM="/dev/null")
         if when is not None:
             stamp = "@%d +0000" % when

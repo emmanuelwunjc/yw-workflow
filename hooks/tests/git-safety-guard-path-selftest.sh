@@ -20,9 +20,9 @@ has_note() { printf '%s' "$1" | jq -e '.systemMessage | strings | test("uncommit
 run_hook() {
   local cmd="$1" cwd="$2" ev_cwd="${3:-}"
   if [ -n "$ev_cwd" ]; then
-    ( cd "$cwd" && jq -n --arg c "$cmd" --arg d "$ev_cwd" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c},session_id:"selftest-p"}' | HOME="$HOME_DIR" "$HOOK" )
+    ( cd "$cwd" && jq -n --arg c "$cmd" --arg d "$ev_cwd" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c},session_id:"selftest-p"}' | HOME="$HOME_DIR" USERPROFILE="$HOME_DIR" "$HOOK" )
   else
-    ( cd "$cwd" && jq -n --arg c "$cmd" '{tool_name:"Bash",tool_input:{command:$c},session_id:"selftest-p"}' | HOME="$HOME_DIR" "$HOOK" )
+    ( cd "$cwd" && jq -n --arg c "$cmd" '{tool_name:"Bash",tool_input:{command:$c},session_id:"selftest-p"}' | HOME="$HOME_DIR" USERPROFILE="$HOME_DIR" "$HOOK" )
   fi
 }
 
@@ -107,7 +107,7 @@ DASH_MAIN="$MAIN_SP/-dir"
 git init -q -b main "$DASH_MAIN"
 
 echo "=== parser matrix (one Python process) ==="
-batch="$(HOME="$HOME_DIR" MAIN_SP="$MAIN_SP" FEAT_SP="$FEAT_SP" MAIN_HOME="$MAIN_HOME" \
+batch="$(HOME="$HOME_DIR" USERPROFILE="$HOME_DIR" MAIN_SP="$MAIN_SP" FEAT_SP="$FEAT_SP" MAIN_HOME="$MAIN_HOME" \
   PARENT_DIR="$PARENT_DIR" CHILD_MAIN="$CHILD_MAIN" WT_DIR="$WT_DIR" DASH_MAIN="$DASH_MAIN" \
   PYTHONDONTWRITEBYTECODE=1 "${GIT_SAFETY_PYTHON:-python3}" - "$(dirname "$HOOK")" <<'PY'
 import os, sys

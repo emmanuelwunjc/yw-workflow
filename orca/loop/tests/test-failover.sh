@@ -8,7 +8,7 @@ HERE=$(cd "$TESTS/.." && pwd)
 . "$TESTS/patrol_test_lib.sh"
 
 export ALLOW_FAILOVER_MUTATIONS=1
-export HOME="$T/user-home"
+export HOME="$T/user-home" USERPROFILE="$T/user-home"
 export SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=60
 mkdir -p "$HOME" "$T/home/locks"
 

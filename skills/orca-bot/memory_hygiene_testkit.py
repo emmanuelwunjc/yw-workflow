@@ -118,7 +118,7 @@ def run_cli(args, env_extra=None, cwd=None):
     """Run memory_hygiene.py with the active Python interpreter."""
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", "/tmp"),
+        "HOME": os.environ.get("HOME", "/tmp"), "USERPROFILE": os.environ.get("HOME", "/tmp"),
     }
     if env_extra:
         env.update(env_extra)
@@ -132,7 +132,7 @@ def _cli_env(env_extra):
     """Return the minimal environment a CLI run sees, plus env_extra."""
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", "/tmp"),
+        "HOME": os.environ.get("HOME", "/tmp"), "USERPROFILE": os.environ.get("HOME", "/tmp"),
     }
     env.update(env_extra or {})
     return env

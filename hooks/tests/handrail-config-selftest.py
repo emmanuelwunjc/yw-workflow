@@ -53,7 +53,7 @@ def load(home, repo, ci=False, env=None):
     Several cases exist precisely to provoke one.
     """
     previous = dict(os.environ)
-    os.environ["HOME"] = str(home)
+    os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
     os.environ.update(env or {})
     stderr, sys.stderr = sys.stderr, io.StringIO()
     try:
@@ -486,7 +486,7 @@ def guard(script, payload, home, cwd, *args, env=None):
     output, which reads exactly like "did not block" and is how these cases
     first passed for the wrong reason.
     """
-    env = dict(os.environ, HOME=str(home), **(env or {}))
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), **(env or {}))
     return subprocess.run([sys.executable, str(HOOKS / script), *args],
                           input=payload, capture_output=True, text=True,
                           timeout=20, cwd=str(cwd), env=env)

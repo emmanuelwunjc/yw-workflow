@@ -35,7 +35,7 @@ def stop_text(got):
 def run_hook(cwd):
     env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
     with tempfile.TemporaryDirectory() as home:
-        env["HOME"] = home
+        env["HOME"] = env["USERPROFILE"] = home
         return subprocess.run(
             [sys.executable, HOOK],
             input="{}",

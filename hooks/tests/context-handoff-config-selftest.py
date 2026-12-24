@@ -23,18 +23,19 @@ def _err_lines(stderr):
 
 
 def _load_with_stderr(home, cwd):
-    prev_home = os.environ.get("HOME")
-    os.environ["HOME"] = str(home)
+    prev = {key: os.environ.get(key) for key in ("HOME", "USERPROFILE")}
+    os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
     buf = io.StringIO()
     old_err, sys.stderr = sys.stderr, buf
     try:
         cfg = _hook.handrail_config.load(cwd=cwd)
     finally:
         sys.stderr = old_err
-        if prev_home is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = prev_home
+        for key, value in prev.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
     return cfg, buf.getvalue()
 
 

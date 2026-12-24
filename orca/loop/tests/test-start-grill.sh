@@ -27,7 +27,7 @@ case "$1 $2" in
 esac
 ORCA
 chmod +x "$T/bin/"*
-export T PATH="$T/bin:$PATH" HOME="$T/user-home" BOT_HOME=$T/home
+export T PATH="$T/bin:$PATH" HOME="$T/user-home" USERPROFILE="$T/user-home" BOT_HOME=$T/home
 mkdir -p "$HOME"
 # Two fake projects: alpha (alone in its own file, the default) and beta (in a two-project file).
 echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha"}, "beta": {"repo": "o/beta", "orca_repo_id": "rid-beta"}}}' > "$T/projects.json"

@@ -75,6 +75,7 @@ def main():
         home = Path(tmp, "home")
         home.mkdir()
         orig_home, orig_pj = os.environ.get("HOME"), os.environ.get("PROJECTS_JSON")
+        orig_profile = os.environ.get("USERPROFILE")
         state_file, bin_dir, orca_log = home / ".yw-models.json", Path(tmp, "bin"), Path(tmp, "orca.log")
         bin_dir.mkdir()
 
@@ -133,7 +134,7 @@ def main():
             "ambig-b": {"repo": "other-org/shared-name"},
         }}), encoding="utf-8")
 
-        env = dict(os.environ, HOME=str(home), PROJECTS_JSON=str(proj_json), ORCA_LOG=str(orca_log),
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PROJECTS_JSON=str(proj_json), ORCA_LOG=str(orca_log),
                    LOCAL_REPOS=json.dumps(local_repos), REMOTE_REPOS=json.dumps(remote_repos),
                    PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
 
@@ -151,7 +152,7 @@ def main():
         def ywm(*args):
             return subprocess.run([CLI, *args], env=env, capture_output=True, text=True)
 
-        os.environ["HOME"], os.environ["PROJECTS_JSON"] = str(home), str(proj_json)
+        os.environ["HOME"], os.environ["USERPROFILE"], os.environ["PROJECTS_JSON"] = str(home), str(home), str(proj_json)
         try:
             # 1. Malformed scoped_overrides fail closed in resolve() and load_effective(strict=False)
             for label, bad_val in MALFORMED_STATES:
@@ -324,7 +325,9 @@ def main():
             ], env=env, capture_output=True, text=True, cwd=str(tmp))
             check("start_worker pass-through blocks unscoped commands", sw_bad.returncode == 2 and "Blocked by the model rule" in sw_bad.stderr, sw_bad.stderr)
         finally:
-            os.environ["HOME"] = orig_home if orig_home is not None else ""
+            os.environ["HOME"], os.environ["USERPROFILE"] = orig_home or "", orig_profile or ""
+            if orig_profile is None:
+                os.environ.pop("USERPROFILE")
             if orig_pj is None:
                 os.environ.pop("PROJECTS_JSON", None)
             else:
