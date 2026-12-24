@@ -65,6 +65,11 @@ git log --oneline origin/main..HEAD
 
 ## Next
 
+0. Before the other items: build #906. Its plan review passed on 2026-12-24 (read the nits: `gh issue view 906 --comments`). For the build:
+   start from the new `origin/main` (#907 is merged: `start.sh` and `start_worker.py` changed, and the version must go up again).
+   The skip path of the helper must still pass `live_limit.py`. After #906, #895 also takes the box in its last comments.
+   A second agent has the new step order of the tracker #912. `docs/handoff-2026-12-24` also edits `## Next`: merge one, then the other.
+
 1. `after #496`: Execute Stage 3 (`#497`) to overhaul `README.md` as the standalone platform front page and align companion docs (`docs/HOOKS.md`, `agy/README.md`, `skills/*/SKILL.md`, and `.claude-plugin/marketplace.json`).
 2. `parallel`: Take any open ticket on GitHub with no linked branch, no open blocker, and no `needs-owner` or `wayfinder:grilling` label:
    `gh issue list --state open --json number,title,labels`
