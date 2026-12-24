@@ -78,6 +78,22 @@ The check can take up to 2 minutes when `lsof` is slow.
 
 For heavy work (e.g. a worker that runs test suites), add `--heavy` before `--eg377`. The helper then tries EG377 first, also when the Mac has room. A failed EG377 start goes to the Mac under the same limit. The caller decides that the work is heavy. Nothing detects it.
 
+The model rule applies to both commands. A refused command starts nothing (exit 2).
+
+To run the check alone:
+
+```bash
+python3 <this folder>/cleanup.py --placement
+```
+
+| Exit | Meaning | The helper starts the worker |
+|---|---|---|
+| 0 | There is room | On the Mac |
+| 1 | Memory pressure is high, or live terminals reach `live_terminals_max`, or agent ports reach `agent_ports_max` | On EG377, else on the Mac |
+| 2 | A count failed. The reason is on stderr | On EG377, else on the Mac |
+
+It prints the reason and all three readings. It counts only this machine. Memory pressure is the same test as in the precheck (`swap_used_percent`, `compressor_percent`). Agent ports are the listening TCP ports of `port_process_names`. The 1-minute load does not count.
+
 ## The limit on agents in work
 
 `live_limit.py` holds one limit for all projects on this computer: `live_agents_max` in `config.json` (20). Zero or a missing key turns it off.
@@ -95,22 +111,6 @@ It prints one line, e.g. `LOAD per core 9.0 / 6.5 / 6.8 (1, 5, 15 min), free mem
 - `exempt_projects` is a list of `owner/name` that the limit never refuses. Their agents still count. Put your list in `config.local.json` in `state_dir` (`~/.orca/space-cleanup`), which is read over `config.json`. When no repo is known and the list is not empty, the start continues with a warning. Pass `--repo`.
 - Two starts at the same time can both pass. Other start paths (`start-grill.sh`, a direct `worker-start`, subagents) have no check.
 - `live_agent_cap` in `projects.json` is shown by `yw-caps` and is not enforced.
-
-The model rule applies to both commands. A refused command starts nothing (exit 2).
-
-To run the check alone:
-
-```bash
-python3 <this folder>/cleanup.py --placement
-```
-
-| Exit | Meaning | The helper starts the worker |
-|---|---|---|
-| 0 | There is room | On the Mac |
-| 1 | Memory pressure is high, or live terminals reach `live_terminals_max`, or agent ports reach `agent_ports_max` | On EG377, else on the Mac |
-| 2 | A count failed. The reason is on stderr | On EG377, else on the Mac |
-
-It prints the reason and all three readings. It counts only this machine. Memory pressure is the same test as in the precheck (`swap_used_percent`, `compressor_percent`). Agent ports are the listening TCP ports of `port_process_names`. The 1-minute load does not count.
 
 ## Schedule it
 

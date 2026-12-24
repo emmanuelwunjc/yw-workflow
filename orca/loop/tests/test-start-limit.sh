@@ -15,12 +15,18 @@ case "$1 $2" in
   "orchestration worker-start") echo "dispatchId=d workspace=id::/w/y" ;;
 esac
 ORCA
+# Record each gh call, then answer as the shared fake gh does.
+mv "$T/bin/gh" "$T/bin/gh-lib"
+wbin gh <<'GH'
+#!/bin/bash
+echo "$*" >> "$T/gh-calls"; exec "$T/bin/gh-lib" "$@"
+GH
 python3 -c 'import json; print(json.dumps({"result": {"truncated": False, "worktrees": [{"hostId": "local", "agents": [{"state": "working"}] * 20}]}}))' > "$T/ps.json"
 python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
 echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"EG377": "rid-eg"}}}}' > "$T/on.json"
 STATE=$HOME/.orca/space-cleanup; mkdir -p "$STATE"
 run() { # start.sh arguments. Prints the exit code.
-  rm -rf "${T:?}/locks" "${T:?}/calls"
+  rm -rf "${T:?}/locks" "${T:?}/calls" "${T:?}/gh-calls"
   PROJECTS_JSON=$T/on.json START_LOCKS="$T/locks" bash "$HERE/start.sh" "$@" > "$T/out" 2>&1; echo $?
 }
 called() { grep -c -x "$1" "$T/calls" 2>/dev/null || true; }
@@ -29,7 +35,7 @@ said() { grep -c -- "$1" "$T/out"; }
 check "at the limit: exit 12" "$(run 7 "$T/spec" 652 652)" 12
 check "at the limit: says so" "$(said '^AT LIMIT: 20 agents in work, limit 20. No worker started.')" 1
 check "at the limit: no lock and no workspace" "$([ -e "$T/locks" ] && echo lock || echo none):$(called 'worktree create')" "none:0"
-check "at the limit: no branch" "$(said 'branch')" 0
+check "at the limit: no gh call, so no branch" "$(cat "$T/gh-calls" 2>/dev/null)" ""
 check "DRY prints the line and does not stop" "$(DRY=1 run 7 "$T/spec"):$(said '^LOAD per core ')" "0:1"
 check "--on starts as today" "$(run --on EG377 7 "$T/spec" 652 652):$(said '^LOAD per core ')" "0:0"
 echo '{"exempt_projects": ["O/Alpha"]}' > "$STATE/config.local.json"
