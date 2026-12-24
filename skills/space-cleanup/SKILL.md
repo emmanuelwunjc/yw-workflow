@@ -51,6 +51,8 @@ python3 <this folder>/start_worker.py \
 
 When EG377 is offline, or its start fails or takes more than `eg377_start_timeout_seconds`, the helper checks once more for a late worker. It then starts the worker on the Mac, logs a line and never waits for EG377.
 
+With `--ticket` or `--lock-key`, the helper first runs `orca/loop/live_clash.py`. Exit 10 (a live worker) or 11 (a list that cannot be read or trusted) starts nothing. A computer that does not answer is passed with a `WARNING` line. When it is the `--on` computer, the helper does not run that command: it logs the computer and the ticket or lock key, and starts on this Mac under the same limit. A live worker on the silent computer is not seen, so look there.
+
 The second check uses `--ticket`, and `--lock-key` or else the `--name` of the EG377 command. With none of the three, there is no second check.
 
 A start that takes too long gets `TERM` on its process group, and `KILL` after `kill_grace_seconds`.

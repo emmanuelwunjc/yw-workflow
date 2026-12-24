@@ -1,6 +1,10 @@
 """Live-terminal pre-start clash and non-fallback tests for start_worker.py."""
 import json
 import shutil
+import sys
+from pathlib import Path
+
+START = Path(__file__).resolve().parents[2] / "orca" / "loop" / "start.sh"
 
 
 def run_live_clash_suite(case):
@@ -61,6 +65,7 @@ def run_live_clash_suite(case):
         case.assertEqual(case.ledger(), "")
 
     run_late_worker_cases(case)
+    run_silent_computer_cases(case)
 
 
 def run_late_worker_cases(case):
@@ -105,3 +110,90 @@ def run_late_worker_cases(case):
         code, started, out = run(late())
         case.assertEqual((code, started), (0, ["eg377", "mac"]), out)
         case.assertIn("no late worker check", out)
+
+
+def run_silent_computer_cases(case):
+    """A second computer that does not answer (PC2) does not stop the local start."""
+    orca = case.root / "bin" / "orca"
+    real = case.root / "real" / "orca"  # the fake reads its own file name, so keep it
+    real.parent.mkdir()
+    shutil.copy(orca, real)
+    silent = case.fix / "silent"
+    orca.write_text(f"#!{sys.executable}\nimport os, sys\n"
+                    f"if 'PC2' in sys.argv and os.path.exists({str(silent)!r}): sys.exit('PC2 does not answer')\n"
+                    f"os.execv({str(real)!r}, ['orca', *sys.argv[1:]])\n")
+
+    def command(where, then=""):
+        return ["PC2" if a == "EG377" else a for a in case.command(where, then)]
+
+    def run(extra, eg377=None, quiet=True, **mac):
+        for name in ("ws.json", "ws-PC2.json", "truncated.json", "fail.json"):
+            (case.fix / name).unlink(missing_ok=True)
+        shutil.rmtree(case.root / "state", ignore_errors=True)
+        silent.unlink(missing_ok=True)
+        setup = mac.pop("setup", None)
+
+        def prepare():
+            if quiet:
+                silent.write_text("")
+            if setup:
+                setup()
+
+        return case.start(eg377 or command("eg377"), extra=extra, setup=prepare, **mac)
+
+    for label, extra, target, mac in (("ticket, room", ["--ticket", "42"], "#42", {}),
+                                      ("lock key, room", ["--lock-key", "job"], "lock:job", {}),
+                                      ("ticket, full", ["--ticket", "42"], "#42", {"terminals": 40}),
+                                      ("ticket, heavy", ["--ticket", "42", "--heavy"], "#42", {})):
+        with case.subTest(silent=label):
+            code, started, out = run(extra, **mac)
+            case.assertEqual((code, started), (0, ["mac"]), out)
+            for text in (out, case.ledger()):
+                case.assertIn("PC2 does not answer", text)
+                case.assertIn(target, text)
+
+    live = lambda: case.put("ws.json", [case.ws(case.root / "ws-42", state="working", linkedIssue={"number": 42})])
+    for label, setup, want in (("clash", live, 10),
+                               ("local list unread", lambda: case.put("fail.json", ["worktree ps"]), 11)):
+        with case.subTest(keep=label):
+            code, started, out = run(["--ticket", "42"], setup=setup)
+            case.assertEqual((code, started), (want, []), out)
+
+    with case.subTest(keep="truncated list of the second computer"):
+        code, started, out = run(["--ticket", "42"], quiet=False, setup=lambda: case.put("truncated.json", True))
+        case.assertEqual((code, started), (11, []), out)
+
+    with case.subTest("the skip path still passes the limit on agents in work"):
+        before = dict(case.cfg)
+        case.cfg.update(live_agents_max=1, exempt_projects=[])
+        busy = lambda: case.put("ws.json", [case.ws(case.root / "other", state="working")])
+        try:
+            code, started, out = run(["--ticket", "42", "--heavy"], setup=busy)
+        finally:
+            case.cfg = before
+        case.assertEqual((code, started), (12, []), out)
+        case.assertIn("AT LIMIT", out)
+
+    die = f"open({str(silent)!r}, 'w').close(); sys.exit(1)"
+    with case.subTest(keep="silent at the late check"):
+        code, started, out = run(["--ticket", "42"], command("eg377", die), quiet=False, terminals=40)
+        case.assertEqual((code, started), (0, ["eg377", "mac"]), out)
+        case.assertIn("late worker check was not possible", out)
+
+    with case.subTest("silent at the check of the remote start.sh"):
+        (case.root / "spec").write_text("fix #42")
+        (case.root / "projects.json").write_text(json.dumps({"projects": {"alpha": {
+            "repo": "o/alpha", "orca_repo_id": "rid", "orca_repo_ids": {"PC2": "rid-pc2"}}}}))
+        start = ["bash", str(START), "--project", "alpha", "--on", "PC2", "7", str(case.root / "spec"), "42", "42"]
+        # The remote start.sh runs for real. PC2 stops to answer just before it.
+        eg377 = ["bash", "-c", 'touch "$1"; shift; exec "$@"', "_", str(silent), *start]
+        before = dict(case.env)
+        case.env.update(PROJECTS_JSON=str(case.root / "projects.json"), BOT_HOME=str(case.root / "bot"))
+        try:
+            code, started, out = run(["--ticket", "42", "--repo", "o/alpha"], eg377, quiet=False, terminals=40)
+        finally:
+            case.env = before
+        case.assertEqual((code, started), (0, ["mac"]), out)
+        case.assertEqual(case.calls("orchestration"), [], out)
+        case.assertIn("#42: PC2 does not answer", out)
+        case.assertIn("late worker check was not possible", out)
