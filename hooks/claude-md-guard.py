@@ -174,17 +174,27 @@ def check(data):
     if data.get("stop_hook_active"):
         return {}
 
-    transcript_path = data.get("transcript_path")
-    if not transcript_path:
-        return {}
+    # The transcript is written late, so it can lack the final reply (#156). The
+    # event carries that reply. The transcript still gives the rest of the turn.
+    final = data.get("last_assistant_message")
+    final = final if isinstance(final, str) else ""
 
     policy = _policy()
     session_id = data.get("session_id") or "unknown"
-    turn = last_assistant_turn(transcript_path)
-    if not turn:
-        return {}
-
+    turn = last_assistant_turn(data.get("transcript_path") or "")
     texts, tools = texts_and_tools(turn)
+    # A reply can be many text blocks. White space is ignored, so the way they are joined does not matter.
+    # A blank block is left out: it must not become the last text of the turn.
+    texts = [t for t in texts if t.strip()]
+    said = "".join(final.split())
+    tail, size = [], 0  # the last blocks, up to the length of the reply
+    for text in reversed(texts):
+        if size >= len(said):
+            break
+        tail.append("".join(text.split()))
+        size += len(tail[-1])
+    if said and "".join(reversed(tail)) != said:
+        texts.append(final)
     if not texts:
         return {}
 
