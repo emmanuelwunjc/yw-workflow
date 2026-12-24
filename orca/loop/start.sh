@@ -37,6 +37,8 @@
 # After the start close_done.py watches the dispatch, and closes the terminal soon after its worker_done.
 # After the start it checks the brief left the worker's input box, and sends Enter again
 # (3 tries) if not. Exit 3 means the worker started but its brief is still unsent.
+# A computer that does not answer gets a WARNING line from live_clash.py and the start goes on. When it is the
+#   --on computer, nothing starts there and the exit is 1, a failed start.
 # Without --on, live_limit.py exits 12 at the limit on agents in work, before any lock or branch.
 # A ticket start needs a Loop 1 PASS on the ticket (tools/loop1_verdict.py); SKIP_LOOP1_GATE=1 skips it. Not for --pr, pr-<n>.
 # Test: bash test-start.sh (a fake gh and orca, no network).
@@ -204,12 +206,15 @@ else:
   [ "$held" = free ] || refuse "${held:-the held check printed nothing}"
 fi
 if [ -n "${TK:-}" ] || [ -n "$PR_FIX" ] || [ -n "$LOCK_KEY" ]; then
-  LC_ARGS=(--envs "local${ON:+,$ON}" --repo "$R" --repo-id "${REPO#id:}" --exclude-path "$BOT_HOME")
+  LC_ARGS=(--envs "local${ON:+,$ON}" --repo "$R" --repo-id "${REPO#id:}" --exclude-path "$BOT_HOME" --allow-unreachable-remote)
+  [ -n "$ON" ] && LC_ARGS+=(--require-env "$ON")
   [ -n "${TK:-}" ] && LC_ARGS+=(--ticket "$TK")
   [ -n "$PR_FIX" ] && LC_ARGS+=(--pr "$PR_FIX")
   [ -n "$LOCK_KEY" ] && LC_ARGS+=(--lock-key "$LOCK_KEY")
   lc_rc=0; python3 -I "$LOOP/live_clash.py" "${LC_ARGS[@]}" || lc_rc=$?
-  case $lc_rc in 0) ;; 10|11) exit "$lc_rc" ;; *) echo "live_clash failed (exit $lc_rc, no worker started)" >&2; exit 11 ;; esac
+  case $lc_rc in 0) ;; 10|11) exit "$lc_rc" ;;
+    14) echo "${TK:+#$TK: }$ON does not answer, so live workers there are not checked and none starts there (no worker started)"; exit 1 ;;
+    *) echo "live_clash failed (exit $lc_rc, no worker started)" >&2; exit 11 ;; esac
 fi
 
 # Every worker runs as a CLI terminal using the active preset from tools/yw_models.py.

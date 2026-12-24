@@ -265,6 +265,22 @@ run_lc 11 "unreachable remote fails closed by default" --ticket 42 --envs local,
 run_lc 0 "unreachable remote allowed when --allow-unreachable-remote and local succeeded" --ticket 42 --envs local,EG377 --allow-unreachable-remote
 run_lc 11 "unreachable remote without local fails closed even with --allow-unreachable-remote" --ticket 42 --envs EG377 --allow-unreachable-remote
 
+# 11c. A silent computer that is passed gets one warning line. --require-env makes it exit 14, under 10 and 11
+reset_ps
+touch "$T/fail-PC2"
+run_lc 0 "a passed computer exits 0" --ticket 42 --envs local,PC2 --allow-unreachable-remote
+[[ "$LAST_OUT" == *"WARNING: PC2 does not answer. Live workers there are not checked for #42."* ]] \
+  || { echo "FAIL no warning line: $LAST_OUT"; fail=1; }
+run_lc 14 "a silent --require-env computer exits 14, any letter case" --ticket 42 --envs local,PC2 --allow-unreachable-remote --require-env pc2
+run_lc 0 "a silent computer that is not required exits 0" --ticket 42 --envs local,PC2 --allow-unreachable-remote --require-env PC3
+echo '{"result":{"truncated":true,"worktrees":[]}}' > "$T/ps-PC3.json"
+run_lc 11 "a list that cannot be trusted wins over 14" --ticket 42 --envs local,PC2,PC3 --allow-unreachable-remote --require-env PC2
+echo '{"result":{"truncated":false,"worktrees":[{"name":"w","path":"/w","linkedIssue":42,"agents":[{"state":"working"}]}]}}' > "$T/ps-PC3.json"
+run_lc 10 "a clash wins over 14" --ticket 42 --envs local,PC2,PC3 --allow-unreachable-remote --require-env PC2
+rm -f "$T/fail-PC2" "$T/ps-PC3.json"
+echo '[]' > "$T/ps-PC2.json"
+run_lc 11 "JSON that is not an object fails closed" --ticket 42 --envs local,PC2 --allow-unreachable-remote
+
 # 11b. A clash that was found wins over a later host that fails or has a wrong host list
 reset_ps
 cat > "$T/ps-local.json" <<'J'
@@ -353,6 +369,14 @@ ORCA
   chk_s "start.sh clean --lock-key starts and tags spec" "$(srun --lock-key sync-job - "$T/spec"):$(grep -c '\[lock:sync-job\]' "$T/start-args")" "0:1"
   echo '{"result":{"truncated":true,"worktrees":[]}}' > "$T/ps-local.json"
   chk_s "start.sh truncated ps exits 11 and drops lock" "$(srun 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped)" "11:dropped"
+  # A crash or an unknown exit code of live_clash.py is no silent computer: start.sh still exits 11.
+  rm -f "$T/ps-local.json"
+  printf '#!/bin/bash\ncase "$*" in *live_clash.py*) exit "$LC_RC" ;; esac\nexec "%s" "$@"\n' "$(command -v python3)" > "$T/bin/python3"
+  chmod +x "$T/bin/python3"
+  for code in 1 7; do
+    chk_s "start.sh --on: live_clash exit $code gives 11" "$(LC_RC=$code srun --on EG377 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped)" "11:dropped"
+  done
+  rm -f "$T/bin/python3"
 fi
 
 [ $fail = 0 ] && echo "ALL test-live-clash CHECKS PASSED"
