@@ -154,6 +154,7 @@ plugin path only.
 | **bot-relay-sync-guard.py** | PreToolUse, `Bash` (plus `agy` `pre`) | Issue #764. In the boss bot home only: blocks `orca orchestration send --to bot:<peer>` that names none of that peer's open `Needs you` items. Pass `--item <n>`, or write `item:<n>` in the body. `--type status` passes. Switch: `[rules] bot_relay_sync_guard`. |
 | **unpushed-branches.py** | SessionStart (`startup`, `clear`) | Lists each local branch that has commits no remote has, with its ahead count and last commit subject, so reviewed work left unpushed is seen. Newest first, at most 10, then a count of the rest. Leaves out `main`, `master`, the branch `origin/HEAD` names, a branch whose tip is the head of an open or merged PR or an ancestor of it, and a branch whose tip another unpushed branch contains (of two branches on one tip, the first stays). Prints nothing in a repo with no remote on GitHub. When a git read fails, prints one line that says the check could not run and why. One `gh pr list` call. When `gh` is missing, fails, or takes over 3 seconds, no branch is left out for a PR, the other rules and the cap still apply, and each line is marked "PR unknown". The 3-second limit is for `gh` only, so a hung GitHub can add about 3 seconds to session start. Each git call has its own 15-second limit. |
 | **plugin-lag.py** | SessionStart (`startup`, `clear`) | Prints one line when the installed copy of the plugin is older than its marketplace, with the two versions and the update command: `claude plugin marketplace update <marketplace> && claude plugin update <plugin>@<marketplace>`, then a restart. "Latest" is the higher of the marketplace clone's work tree and its `origin/HEAD`. The hook also starts a detached `git fetch` in the clone and does not wait for it, so a new release shows one session later. Silent when current or newer, outside a `plugins/cache` folder (e.g. `--plugin-dir`), and when a file it reads is missing or broken. Always exits 0. Added after the installed copy fell 16 versions behind on 2026-11-24. |
+| **no-write-repos.py** | SessionStart (`startup`, `clear`, `resume`, `compact`) (plus `agy` `session-start`) | Issue #893. In a bot home (`~/.orca/bots/<name>/`) or an Orca terminal (`ORCA_TERMINAL_HANDLE` is set), adds the no-write rule and the listed repos to the session. It blocks no write. See [No-write list](#no-write-list). |
 | **agy-repo-bridge.py** | SessionStart (`startup`, `clear`) | Bridges repository `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, and unmirrored `.agents/skills/` into Claude Code when `CLAUDE.md` does not already import or mirror them (capping each file at 24 KB), and compares `~/.gemini/yw-harness-state/sync-state.json` hashes to report global Claude Code / `agy` drift. The drift notice names the installed `sync_script` of the primary clone, or says to run it from your primary clone. It warns at each session start while the installed agy `hook.py` or `hooks.json` differs from the plugin, or the Python that `hooks.json` names does not start. Always fails open. |
 
 Two companion guard scripts live in `hooks/` for non-plugin callers rather than `hooks/hooks.json`:
@@ -397,6 +398,42 @@ A damaged setting never causes a post. A caller of `named` or `listed` goes on
 only on the answer `not listed` with exit 1. A table that cannot be read refuses each
 merge in each repo. The hook reads only the command that an agent types, so it
 does not stop a script, `gh api`, an alias or the button on GitHub.
+
+## No-write list
+
+Public repos where no bot writes are in the user setting file only
+(`~/.handrail.toml` or `~/.handrail.json`). A repo config file is never read for
+it.
+
+```toml
+[no_write]
+repos = ["example-org/public-tool"]
+```
+
+The TOML file wins. If the JSON file is also there and holds `no_write`, the
+list cannot be read.
+
+This is a written rule with no hard stop: nothing blocks a write. Only Claude
+Code and `agy` run the hook, so other agent tools get no text. The words are in
+rule 7 of skill `orca-bot`.
+
+| Setting | Session text |
+|---|---|
+| One or more good names | The words, then the names |
+| `repos = []` | Nothing |
+| No file, no table, no `repos` key, a file that cannot be parsed, or a JSON file with `no_write` beside the TOML file | The words, then `The no-write list cannot be read.` and a request to ask the owner |
+| A wrong entry or a wrong type | The words, the good names, then the same line |
+
+A good entry is `owner/repo`. A bot compares names in any letter case and takes
+`owner/repo` from a full URL. A fork or a renamed repo matches only under a name
+on the list.
+
+`[no_write]` and `[local_review]` are two lists, so add a repo to both. In
+`[no_write]` only, no tool keeps the report or refuses a merge. In
+`[local_review]` only, no bot gets this text.
+
+On another computer, update the plugin first (an old plugin has no hook), then
+add the table to its setting file.
 
 ## Loop 1 round caps
 

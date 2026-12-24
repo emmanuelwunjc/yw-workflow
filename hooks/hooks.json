@@ -200,6 +200,15 @@
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bot-handover.py"
           }
         ]
+      },
+      {
+        "matcher": "startup|clear|resume|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/no-write-repos.py"
+          }
+        ]
       }
     ],
     "Stop": [

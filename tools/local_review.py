@@ -60,12 +60,13 @@ def _folder(value):
     return Path(value) if os.path.isabs(value) else None
 
 
-def read_setting():
-    """(entries, unreadable, damaged).
+def load_setting(table):
+    """(path, data, names_table) of the user setting file that holds `table`.
 
-    entries maps a lower-case repo name to its folder, or None for a bad value.
-    unreadable names the file whose table cannot be read, or is None. damaged is
-    True when anything about the setting is wrong.
+    data is None when there is no file (path is then None) or the file at path
+    cannot be used. names_table is then True when the file must be read for
+    `table` to be known: it cannot be opened, the second file holds the table,
+    or the broken file names it. hooks/no-write-repos.py reads through this too.
     """
     found = {}
     for name in handrail_config.BASENAMES:
@@ -75,21 +76,33 @@ def read_setting():
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError:
-            return {}, path, True
+            return path, None, True
     if not found:
-        return {}, None, False
+        return None, None, False
     path, raw = next(iter(found.items()))  # the TOML file wins, as for every rule
     for extra, text in list(found.items())[1:]:
-        if TABLE.encode() in text:
-            return {}, extra, True
-    broken = TABLE.encode() in raw
+        if table.encode() in text:
+            return extra, None, True
     try:
         text = raw.decode("utf-8")
         data = json.loads(text) if path.suffix == ".json" else handrail_config.parse_toml(text)
-        if not isinstance(data, dict):
-            return ({}, path, True) if broken else ({}, None, False)
     except Exception:
-        return ({}, path, True) if broken else ({}, None, False)
+        data = None
+    if not isinstance(data, dict):
+        return path, None, table.encode() in raw
+    return path, data, False
+
+
+def read_setting():
+    """(entries, unreadable, damaged).
+
+    entries maps a lower-case repo name to its folder, or None for a bad value.
+    unreadable names the file whose table cannot be read, or is None. damaged is
+    True when anything about the setting is wrong.
+    """
+    path, data, names_table = load_setting(TABLE)
+    if data is None:
+        return ({}, path, True) if names_table else ({}, None, False)
     table = data.get(TABLE, {})
     if not isinstance(table, dict):
         return {}, path, True
