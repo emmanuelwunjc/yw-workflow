@@ -64,7 +64,7 @@ CASES = [
 
 
 def run(payload, home):
-    env = dict(os.environ, HOME=home, TMPDIR=TMPDIR)
+    env = dict(os.environ, HOME=home, USERPROFILE=home, TMPDIR=TMPDIR)
     return subprocess.run([sys.executable, HOOK], input=payload, env=env,
                           cwd=home, capture_output=True, text=True)
 

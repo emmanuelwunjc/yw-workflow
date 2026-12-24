@@ -16,7 +16,7 @@ cases = 0
 
 
 def run_guard(payload, home, cwd=None):
-    env = dict(os.environ, HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PYTHONDONTWRITEBYTECODE="1")
     return subprocess.run(
         [sys.executable, str(HOOK)],
         input=json.dumps(payload),
@@ -25,7 +25,7 @@ def run_guard(payload, home, cwd=None):
 
 
 def run_agy(payload, home, cwd=None):
-    env = dict(os.environ, HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PYTHONDONTWRITEBYTECODE="1")
     return subprocess.run(
         [sys.executable, str(AGY_HOOK), "pre"],
         input=json.dumps(payload),

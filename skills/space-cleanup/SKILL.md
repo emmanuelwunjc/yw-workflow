@@ -49,7 +49,9 @@ python3 <this folder>/start_worker.py \
   --mac <your start command for this Mac>
 ```
 
-When EG377 is offline, or its start fails or takes more than `eg377_start_timeout_seconds`, the helper starts the worker on the Mac at once, logs a line and never waits for EG377.
+When EG377 is offline, or its start fails or takes more than `eg377_start_timeout_seconds`, the helper checks once more for a late worker. It then starts the worker on the Mac, logs a line and never waits for EG377.
+
+The second check uses `--ticket`, and `--lock-key` or else the `--name` of the EG377 command. With none of the three, there is no second check.
 
 A start that takes too long gets `TERM` on its process group, and `KILL` after `kill_grace_seconds`.
 
@@ -59,14 +61,22 @@ Example with the start script of skill orca-loop. Give both commands one workspa
 export BOT_HOME=~/.orca/bots/<bot>
 LOOP=<yw-workflow>/orca/loop
 NAME=loop-652-$(date +%s)
-python3 <this folder>/start_worker.py \
+python3 <this folder>/start_worker.py --ticket 652 --repo <owner/name> \
   --eg377 bash "$LOOP/start.sh" --project <p> --on EG377 --name "$NAME" <item> <spec-file> 652 652 \
   --mac bash "$LOOP/start.sh" --project <p> --name "$NAME" <item> <spec-file> 652 652
 ```
 
-The shared name lets you find a late EG377 worker. It does not stop one: look on EG377 after an `EG377 start failed` line.
+The second check stops the Mac start when it finds a late EG377 worker. These late workers are still possible:
+
+- A request that arrives after the second check.
+- An EG377 that cannot be read.
+- A late workspace that has no agent and no terminal yet.
+
+So look on EG377 after an `EG377 start failed` line. Exit 10 after a failed EG377 start means that a worker runs, so do not delete the linked branch.
 
 The check can take up to 2 minutes when `lsof` is slow.
+
+For heavy work (e.g. a worker that runs test suites), add `--heavy` before `--eg377`. The helper then tries EG377 first, also when the Mac has room. A failed EG377 start goes to the Mac under the same limit. The caller decides that the work is heavy. Nothing detects it.
 
 The model rule applies to both commands. A refused command starts nothing (exit 2).
 
@@ -83,6 +93,24 @@ python3 <this folder>/cleanup.py --placement
 | 2 | A count failed. The reason is on stderr | On EG377, else on the Mac |
 
 It prints the reason and all three readings. It counts only this machine. Memory pressure is the same test as in the precheck (`swap_used_percent`, `compressor_percent`). Agent ports are the listening TCP ports of `port_process_names`. The 1-minute load does not count.
+
+## The limit on agents in work
+
+`live_limit.py` holds one limit for all projects on this computer: `live_agents_max` in `config.json` (20). Zero or a missing key turns it off.
+
+```bash
+python3 <this folder>/live_limit.py --repo <owner/name>
+```
+
+It prints one line, e.g. `LOAD per core 9.0 / 6.5 / 6.8 (1, 5, 15 min), free memory 73%, agents in work 12/20`. A value that cannot be read shows `unknown`. Load and memory never change the exit code.
+
+- An agent counts when it is not `done`, `idle` or another finished state (`live_clash.FINISHED_STATES`). Agents of other hosts do not count.
+- Exit 0: the start may continue. Exit 12: the count is at or above the limit, and the project is not exempt.
+- `start.sh` without `--on`, and `start_worker.py` before its `--mac` command, run this check. An EG377 start has no check.
+- A failed, slow or truncated `orca worktree ps`, or a bad config file, prints a `WARNING` line and exits 0. The `orca` call gets `agent_count_timeout_seconds` (30, also when the key is missing).
+- `exempt_projects` is a list of `owner/name` that the limit never refuses. Their agents still count. Put your list in `config.local.json` in `state_dir` (`~/.orca/space-cleanup`), which is read over `config.json`. When no repo is known and the list is not empty, the start continues with a warning. Pass `--repo`.
+- Two starts at the same time can both pass. Other start paths (`start-grill.sh`, a direct `worker-start`, subagents) have no check.
+- `live_agent_cap` in `projects.json` is shown by `yw-caps` and is not enforced.
 
 ## Schedule it
 

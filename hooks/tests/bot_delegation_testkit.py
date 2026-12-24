@@ -97,7 +97,7 @@ class EnvFixture:
         env = {k: v for k, v in os.environ.items()
                if k not in ("ORCA_TERMINAL_ID", "ORCA_TASK_ID", "ORCA_BOTS_DIR",
                             "YW_ORCA_BOTS_DIR", "ANTIGRAVITY_APP_DATA_DIR")}
-        env["HOME"] = str(self.home)
+        env["HOME"] = env["USERPROFILE"] = str(self.home)
         env["YW_HARNESS_STATE_DIR"] = str(self.state)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         if use_bots_override:

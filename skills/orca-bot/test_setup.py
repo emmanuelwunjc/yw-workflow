@@ -45,7 +45,7 @@ def make_world(tmp, with_orca=True, with_soul=True):
 
 
 def run(home, bindir, *args):
-    env = {"HOME": str(home), "PATH": str(bindir)}
+    env = {"HOME": str(home), "USERPROFILE": str(home), "PATH": str(bindir)}
     return subprocess.run([sys.executable, str(SETUP), *args],
                           env=env, capture_output=True, text=True)
 

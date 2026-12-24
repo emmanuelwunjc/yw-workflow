@@ -37,6 +37,7 @@
 # After the start close_done.py watches the dispatch, and closes the terminal soon after its worker_done.
 # After the start it checks the brief left the worker's input box, and sends Enter again
 # (3 tries) if not. Exit 3 means the worker started but its brief is still unsent.
+# Without --on, live_limit.py exits 12 at the limit on agents in work, before any lock or branch.
 # A ticket start needs a Loop 1 PASS on the ticket (tools/loop1_verdict.py); SKIP_LOOP1_GATE=1 skips it. Not for --pr, pr-<n>.
 # Test: bash test-start.sh (a fake gh and orca, no network).
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
@@ -92,6 +93,8 @@ LOCK_MIN=180
 SPEC="$(cat "$2"; sed -e "s#~/.orca/bots/<bot>#$BOT_HOME#g" "$LOOP/worker-rules.txt" ${RULES:+"$RULES"})"
 [ -z "$LOCK_KEY" ] || [[ "$SPEC" == *"[lock:$LOCK_KEY]"* ]] || SPEC="$SPEC"$'\n\n'"[lock:$LOCK_KEY]"
 ITEM=(--item "$1"); [ "$1" = - ] && ITEM=()
+# The limit on agents in work (skill space-cleanup). --on adds no agent here. Only exit 12 stops, and never a DRY run.
+if [ -z "$ON" ]; then lim=0; python3 -I "$LOOP/../../skills/space-cleanup/live_limit.py" --repo "$R" || lim=$?; [ "$lim:$DRY" != 12: ] || exit 12; fi
 if [ -n "$DRY" ]; then echo "worker-start ${ITEM[*]} (spec $(echo "$SPEC" | wc -l) lines)"; exit 0; fi
 
 # A repo id is local to one Orca server, so a start on <env> needs that server's own id.
@@ -298,7 +301,12 @@ if [ -n "$ON" ]; then
   out=$(orca orchestration worker-start --on "$ON" --worktree new-top-level --repo "$REPO" --name "$NAME" \
     "${RFLAGS[@]}" --spec "$SPEC" 2>&1) || fail "worker-start on $ON failed, lock dropped. Check $ON for a worker in $NAME: $out"
   echo "$out" | grep -o 'dispatchId=[^ ]*' || echo "$out"
-  echo "workspace=$NAME on $ON"
+  # Orca gives a taken name a suffix, so print the name in the receipt. A path can hold spaces: the text
+  # ends at the next key= part or at the end of the line.
+  real=$(echo "$out" | sed -n 's/.*workspace=//p' | head -1 \
+    | sed 's/ [A-Za-z][A-Za-z0-9_-]*=.*//;s/[[:space:]]*$//;s|.*[/\\]||')
+  [ -z "$real" ] || [ "$real" = "$NAME" ] || echo "WARNING: Orca named the workspace on $ON $real, not $NAME" >&2
+  echo "workspace=${real:-$NAME} on $ON"
   started
   # Orca takes no --item with --on, so link the dispatch now. The worker runs, so a failure only warns.
   if [ ${#ITEM[@]} -gt 0 ]; then

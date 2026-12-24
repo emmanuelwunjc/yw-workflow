@@ -231,6 +231,11 @@ EVENT_CASES = [
     ("an empty turn", [], {"last_assistant_message": BROKEN}, False,
      DASH),
     ("no transcript_path and no event field", None, {}, False, None),
+    ("a last message with two text blocks is not added again",
+     [[{"type": "text", "text": "Why did it fail? The path was wrong."},
+       {"type": "text", "text": "Done."}]],
+     {"last_assistant_message": "Why did it fail? The path was wrong.\n\nDone."},
+     True, None),
 ]
 with tempfile.TemporaryDirectory() as tmp:
     guard.STATE_DIR = Path(tmp) / "state"

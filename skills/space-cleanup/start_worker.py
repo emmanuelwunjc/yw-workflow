@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Start the next worker where there is room.
 
-usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] --eg377 <start command with --on EG377> --mac <start command for this machine>
+usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] [--heavy] --eg377 <start command with --on EG377> --mac <start command for this machine>
 
 With `--repo`, GH_REPO is set for the hooks. With `--ticket` and `--repo`, `tools/loop1_verdict.py` must say PASS before
 placement (SKIP_LOOP1_GATE=1 skips it). When `--ticket` or `--lock-key` is given, runs `orca/loop/live_clash.py` across local and remote `--on`
 hosts before placement and propagates exit 10/11 without falling back to `--mac`.
 The Mac has room (cleanup.py --placement): run the --mac command. Else run the --eg377 command, and
-when that fails or takes too long (TERM, then KILL), run the --mac command at once and log a line. It never waits for
-EG377 (owner, 2026-12-08). Exit code: that of the last command (or 10/11 on clash/verification failure). 2: nothing was started.
+when that fails or takes too long (TERM, then KILL), check again for a late worker (`--ticket`, and `--lock-key` or else
+the `--name` of the EG377 command). A clash exits 10. Else run the --mac command and log a line. It never waits for
+EG377 (owner, 2026-12-08). `--heavy` tries --eg377 first also when the Mac has room: the caller decides that the
+work is heavy. Before each --mac run, live_limit.py applies the limit on agents in work (exit 12). Exit code: that of the last command (or 10/11 on clash/verification failure). 2: nothing was started.
 """
 import json
 import os
@@ -19,6 +21,7 @@ import sys
 from pathlib import Path
 
 import cleanup
+import live_limit
 
 RULE = cleanup.HERE.parents[1] / "hooks" / "model-rule.py"
 LIVE_CLASH = Path(__file__).resolve().parents[2] / "orca" / "loop" / "live_clash.py"
@@ -57,26 +60,27 @@ def mac_has_room(cfg):
         return False
 
 
-def remote_envs(command):
-    envs, i = [], 0
+def flag_values(command, flag):
+    """Each value of `flag x` or `flag=x` in command."""
+    values, i = [], 0
     while i < len(command):
-        if command[i] == "--on" and i + 1 < len(command):
-            envs.append(command[i + 1])
+        if command[i] == flag and i + 1 < len(command):
+            values.append(command[i + 1])
             i += 2
-        elif command[i].startswith("--on="):
-            envs.append(command[i].split("=", 1)[1])
+        elif command[i].startswith(flag + "="):
+            values.append(command[i].split("=", 1)[1])
             i += 1
         else:
             i += 1
-    return envs
+    return values
 
 
 def check_live_clash(ticket, lock_key, repo, eg377):
-    """Run live_clash.py across local + remote --on hosts before placement."""
+    """Run live_clash.py across local + remote --on hosts."""
     if not ticket and not lock_key:
         return 0
     envs, seen = [], set()
-    for env in ["local"] + remote_envs(eg377):
+    for env in ["local"] + flag_values(eg377, "--on"):
         if env and env.lower() not in seen:
             seen.add(env.lower())
             envs.append(env)
@@ -100,8 +104,12 @@ def check_live_clash(ticket, lock_key, repo, eg377):
 
 def parse_opts(argv):
     opts, i = {"--ticket": "", "--lock-key": "", "--repo": ""}, 0
+    heavy = False
     while i < len(argv) and argv[i] != "--eg377":
         arg = argv[i]
+        if arg == "--heavy":
+            heavy, i = True, i + 1
+            continue
         matched = False
         for flag in opts:
             if arg == flag:
@@ -121,7 +129,7 @@ def parse_opts(argv):
                 break
         if not matched:
             return None, argv[i:]
-    return opts, argv[i:]
+    return {**opts, "--heavy": heavy}, argv[i:]
 
 
 def run_limited(command, timeout, grace):
@@ -167,7 +175,7 @@ def main(argv):
     if clash_code != 0:
         return clash_code
     cfg = cleanup.config()
-    if not mac_has_room(cfg):
+    if opts["--heavy"] or not mac_has_room(cfg):
         sys.stdout.flush()
         try:
             code = run_limited(eg377, cfg["eg377_start_timeout_seconds"], cfg["kill_grace_seconds"])
@@ -178,13 +186,28 @@ def main(argv):
             failure = str(why).split("]")[-1] if isinstance(why, OSError) else "timed out"
         if not failure:
             return 0
-        # A start that timed out can still arrive on EG377, so the line says to look there.
-        note = f"{failure}. Started on the Mac. Check EG377 for a late worker."
+        # A start that failed or timed out can still arrive on EG377, so look again before the Mac starts.
+        lock_key = opts["--lock-key"] or (flag_values(eg377, "--name") or [""])[-1]
+        sys.stdout.flush()
+        late = check_live_clash(opts["--ticket"], lock_key, opts["--repo"], eg377)
+        if late == 10:
+            note = f"{failure}. A late worker runs, so it was not started on the Mac."
+        else:
+            note = f"{failure}. Started on the Mac. Check EG377 for a late worker."
+            if not opts["--ticket"] and not lock_key:
+                note += " No ticket, lock key or name: no late worker check."
+            elif late:
+                note += " The late worker check was not possible."
         print(f"EG377 start failed: {note}", file=sys.stderr)
         try:
             cleanup.log(cfg, "start", "EG377", "failed", note)
         except OSError as why:  # a full disk must not stop the start
             print(f"ledger not written: {why}", file=sys.stderr)
+        if late == 10:
+            return late
+    code = live_limit.check(opts["--repo"])
+    if code:
+        return code
     sys.stdout.flush()
     return subprocess.run(mac).returncode
 

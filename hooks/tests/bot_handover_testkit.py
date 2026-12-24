@@ -145,8 +145,8 @@ class Env:
         data = {"session_id": "s1", "transcript_path": str(self.transcript),
                 "cwd": str(cwd or self.bot), "hook_event_name": event}
         data.update(extra)
-        saved = {k: os.environ.get(k) for k in ("HOME", "ORCA_CLI_COMMAND")}
-        os.environ["HOME"] = str(self.home)
+        saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "ORCA_CLI_COMMAND")}
+        os.environ["HOME"] = os.environ["USERPROFILE"] = str(self.home)
         os.environ["ORCA_CLI_COMMAND"] = str(self.orca)
         hook = load_hook()
         fake = types.SimpleNamespace(run=self._run_hook_command,

@@ -206,7 +206,7 @@ def main():
             tmp = str(Path(tmp).resolve())
             Path(tmp, "sub").mkdir()
             Path(tmp, "sub", "msg.txt").write_text(FOOTER, encoding="utf-8")
-            env = dict(os.environ, HOME=tmp)
+            env = dict(os.environ, HOME=tmp, USERPROFILE=tmp)
             env.pop("NOPE", None)
             got = run(json.dumps({"tool_name": "Bash", "cwd": tmp, "tool_input":
                                   {"command": command.format(tmp=tmp)}}), env=env)

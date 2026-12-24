@@ -453,7 +453,7 @@ class _StartBase(Placement):
         def run(*_):
             if setup: setup()
             (self.root / "config.json").write_text(json.dumps(self.cfg))
-            out = subprocess.run([sys.executable, str(HERE / "start_worker.py"), *extra, "--eg377", *(eg377 or self.command("eg377")), "--mac", *self.command("mac")], env={**self.env, "HOME": str(self.root)}, capture_output=True, text=True, timeout=60)
+            out = subprocess.run([sys.executable, str(HERE / "start_worker.py"), *extra, "--eg377", *(eg377 or self.command("eg377")), "--mac", *self.command("mac")], env={**self.env, "HOME": str(self.root), "USERPROFILE": str(self.root)}, capture_output=True, text=True, timeout=60)
             return out.returncode, out.stdout + out.stderr
         code, out = self.place(run=run, **mac)
         started = self.root / "started"

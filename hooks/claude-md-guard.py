@@ -183,7 +183,9 @@ def check(data):
     session_id = data.get("session_id") or "unknown"
     turn = last_assistant_turn(data.get("transcript_path") or "")
     texts, tools = texts_and_tools(turn)
-    if final.strip() and [t.strip() for t in texts[-1:]] != [final.strip()]:
+    # A reply can be many text blocks. White space is ignored, so the way they are joined does not matter.
+    said = "".join(final.split())
+    if said and all("".join("".join(texts[i:]).split()) != said for i in range(len(texts))):
         texts.append(final)
     if not texts:
         return {}

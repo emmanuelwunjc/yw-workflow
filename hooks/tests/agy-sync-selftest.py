@@ -80,7 +80,7 @@ def run_hook(hook_py, mode, payload, env):
 def main():
     with tempfile.TemporaryDirectory() as tmp_str:
         home = Path(tmp_str)
-        env = dict(os.environ, HOME=str(home))
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
         for k in ("ORCA_BOTS_JSON", "ORCA_REPOS_JSON", "ORCA_AUTOMATIONS_JSON"):
             env.pop(k, None)
 
@@ -914,7 +914,7 @@ def main():
     # ------------------------------------------------------------------
     with tempfile.TemporaryDirectory() as cb_str:
         cb_home = Path(cb_str)
-        cb_env = dict(os.environ, HOME=str(cb_home))
+        cb_env = dict(os.environ, HOME=str(cb_home), USERPROFILE=str(cb_home))
         for k in ("ORCA_BOTS_JSON", "ORCA_REPOS_JSON", "ORCA_AUTOMATIONS_JSON"):
             cb_env.pop(k, None)
 
@@ -1211,7 +1211,7 @@ def main():
     # ------------------------------------------------------------------
     with tempfile.TemporaryDirectory() as sk_str:
         sk_home = Path(sk_str)
-        sk_env = dict(os.environ, HOME=str(sk_home))
+        sk_env = dict(os.environ, HOME=str(sk_home), USERPROFILE=str(sk_home))
         for k in ("ORCA_BOTS_JSON", "ORCA_REPOS_JSON", "ORCA_AUTOMATIONS_JSON"):
             sk_env.pop(k, None)
         sk_bot = sk_home / "bot"

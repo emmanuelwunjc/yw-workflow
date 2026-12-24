@@ -28,7 +28,7 @@ def main():
     target = catalog["failover_presets"]["claude"]
     want = catalog["presets"][target]["roles"]["worker"]
     with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, HOME=tmp)
+        env = dict(os.environ, HOME=tmp, USERPROFILE=tmp)
         state_file = Path(tmp) / ".yw-models.json"
 
         def run(*args):
