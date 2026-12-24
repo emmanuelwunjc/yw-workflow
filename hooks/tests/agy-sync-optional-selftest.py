@@ -70,7 +70,7 @@ def test_fresh_host_flow():
         home = Path(tmp)
         seed_fresh_home(home)
         _, conf_path = make_conf(home)
-        env = dict(os.environ, HOME=str(home))
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
 
         out1, err1 = run_sync(["--check", "--scope", "global", "--config", str(conf_path)], env, 1)
         assert WARN_LINE in out1 and WARN_LINE in err1
@@ -97,7 +97,7 @@ def test_installed_english_only_missing_exits_3():
         eng.parent.mkdir(parents=True, exist_ok=True)
         eng.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
         _, conf_path = make_conf(home)
-        env = dict(os.environ, HOME=str(home))
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
 
         run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, 0)
         eng.unlink()
@@ -116,7 +116,7 @@ def test_missing_required_repo_hook_exits_3():
         conf, conf_path = make_conf(home)
         conf["paths"]["hooks"] = str(fake_hooks)
         conf_path.write_text(json.dumps(conf), encoding="utf-8")
-        env = dict(os.environ, HOME=str(home))
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
 
         _, err = run_sync(["--check", "--scope", "global", "--config", str(conf_path)], env, 3)
         assert "no-ai-attribution.py" in err
@@ -132,7 +132,7 @@ def test_stale_drop_and_partial_sources():
         cc_main.write_text("# Main\n- Memory: when I ask about my own notes, query.\n- Keep small.\n", encoding="utf-8")
         cc_sub.write_text("# Sub\n- Local rule.\n", encoding="utf-8")
         conf, conf_path = make_conf(home)
-        env = dict(os.environ, HOME=str(home))
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
 
         # All sources present + stale drop -> exits 3.
         bad_conf = json.loads(json.dumps(conf))
@@ -162,7 +162,7 @@ def test_drop_matched_in_secondary_source_and_core_bot():
             encoding="utf-8",
         )
         _, conf_path = make_conf(home)
-        env = dict(os.environ, HOME=str(home))
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
 
         # B1: no ~/CLAUDE.md, ~/.claude/CLAUDE.md has dropped line -> dropped, not copied.
         run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, 0)
@@ -176,7 +176,7 @@ def test_drop_matched_in_secondary_source_and_core_bot():
         seed_fresh_home(home)
         (home / "CLAUDE.md").write_text("# Main\n- Only normal rule.\n", encoding="utf-8")
         _, conf_path = make_conf(home)
-        env = dict(os.environ, HOME=str(home))
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
 
         # B2: core-bot with ~/CLAUDE.md lacking drop line exits 1 (not 3).
         run_sync(["--check", "--profile", "core-bot", "--scope", "global", "--config", str(conf_path)], env, 1)
@@ -192,7 +192,7 @@ def test_absent_source_with_existing_marker_exits_3():
         cc_main.write_text("# Main\n- Memory: when I ask about my own notes, query.\n- Keep small.\n", encoding="utf-8")
         cc_sub.write_text("# Sub\n- Local rule.\n", encoding="utf-8")
         _, conf_path = make_conf(home)
-        env = dict(os.environ, HOME=str(home))
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
 
         run_sync(["--apply", "--scope", "global", "--config", str(conf_path)], env, 0)
         cc_main.unlink()

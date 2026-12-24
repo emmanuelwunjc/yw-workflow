@@ -88,7 +88,7 @@ def make_home(home):
     (hooks / "english-only.py").write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     (home / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
     (home / "CLAUDE.md").write_text(RULES, encoding="utf-8")
-    env = dict(os.environ, HOME=str(home))
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     for key in ("AGY_STATE", "ORCA_BOTS_JSON", "ORCA_REPOS_JSON", "ORCA_AUTOMATIONS_JSON"):
         env.pop(key, None)
     return env

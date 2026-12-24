@@ -4,7 +4,7 @@ set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/home" "$T/fake_home" "$T/logs"
-export HOME="$T/fake_home" BOT_HOME="$T/home" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0
+export HOME="$T/fake_home" USERPROFILE="$T/fake_home" BOT_HOME="$T/home" MERGE_POLL_SECS=0 MERGE_HEAD_SECS=0
 
 g() { git -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
 g init -q --bare -b main "$T/origin.git"

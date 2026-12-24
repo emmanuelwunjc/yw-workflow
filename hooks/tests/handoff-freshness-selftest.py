@@ -479,7 +479,7 @@ def run_hook(cwd, env_extra=None, event=None, extra=None, inline=True):
     way Claude Code does, and is for the end-to-end checks of stdin, stdout and
     the exit code. The rest call main() in this process (run_inline)."""
     env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
-    env.update({"HOME": HOME_DIR, **(env_extra or {})})
+    env.update({"HOME": HOME_DIR, "USERPROFILE": HOME_DIR, **(env_extra or {})})
     data = json.dumps(dict({"hook_event_name": event} if event else {}, **(extra or {})))
     if inline:
         got = run_inline(cwd, env, data)
@@ -610,7 +610,7 @@ def run_plugin_copy_hook(repo_files, tracked, setup_plugin, event="SessionStart"
         repo = pathlib.Path(tmp, "repo")
         make_repo(repo, repo_files, tracked)
         env = {k: v for k, v in os.environ.items() if k != "SKIP_HANDOFF_CHECK"}
-        env["HOME"] = tmp
+        env["HOME"] = env["USERPROFILE"] = tmp
         restore = setup_plugin(skill_path)
         try:
             got = subprocess.run([sys.executable, str(hooks / "handoff-freshness.py")],
@@ -1177,7 +1177,7 @@ def config_failures():
         stale_repo(repo)
         pathlib.Path(repo, "AGENT_HANDOFF.md").write_text("x\n")
         git(repo, "add", "AGENT_HANDOFF.md")
-        env_home = {"HOME": str(home)}
+        env_home = {"HOME": str(home), "USERPROFILE": str(home)}
 
         # Baseline: both fire on Stop, shape fires on SessionStart.
         check("toggle baseline Stop fires both",
@@ -1234,10 +1234,10 @@ def config_failures():
         # SKIP_HANDOFF_CHECK=1 stays the blunt escape for both.
         (repo / ".handrail.toml").unlink()
         check("SKIP_HANDOFF_CHECK=1 silences both on Stop",
-              run_hook(repo, {"HOME": str(home), "SKIP_HANDOFF_CHECK": "1"}),
+              run_hook(repo, {"HOME": str(home), "USERPROFILE": str(home), "SKIP_HANDOFF_CHECK": "1"}),
               forbid=["HANDOFF"])
         check("SKIP_HANDOFF_CHECK=1 silences SessionStart",
-              run_hook(repo, {"HOME": str(home), "SKIP_HANDOFF_CHECK": "1"},
+              run_hook(repo, {"HOME": str(home), "USERPROFILE": str(home), "SKIP_HANDOFF_CHECK": "1"},
                        event="SessionStart"),
               event="SessionStart", forbid=["HANDOFF"])
 
@@ -1478,7 +1478,7 @@ def merge_handoff_failures():
                 for e in events
             ) + b"\n")
             payload_extra = {"transcript_path": str(tr), **(extra or {})}
-            env = {"HOME": tmp, **(env_extra or {})}
+            env = {"HOME": tmp, "USERPROFILE": tmp, **(env_extra or {})}
             return run_hook(repo, env_extra=env, event=event, extra=payload_extra)
 
     def block_reason(got):

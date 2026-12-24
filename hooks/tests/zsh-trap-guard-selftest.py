@@ -82,7 +82,7 @@ def main():
     # the off switch: a user config with the rule off lets the command run
     with tempfile.TemporaryDirectory() as home:
         Path(home, ".handrail.toml").write_text("[rules]\nzsh_traps = false\n")
-        env = dict(os.environ, HOME=home)
+        env = dict(os.environ, HOME=home, USERPROFILE=home)
         got = run(json.dumps({"tool_name": "Bash",
                               "tool_input": {"command": "echo $s:r"}}),
                   env=env).returncode

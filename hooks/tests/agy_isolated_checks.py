@@ -26,7 +26,7 @@ def hung_orca_check(tmp, load_adapter, hook_raw):
     stub.chmod(0o755)
     adapter = load_adapter(shutil.copytree(tmp / "plugin", home / "plugin") / "hook.py", "agy_hang_hook")
     out = hook_raw("session-start", {"conversationId": "ss7", "cwd": str(bot)}, adapter=adapter,
-                   env_extra={"HOME": str(home), "ORCA_CLI_COMMAND": str(stub)})[0]
+                   env_extra={"HOME": str(home), "USERPROFILE": str(home), "ORCA_CLI_COMMAND": str(stub)})[0]
     text = "\n".join(s["systemMessage"]["systemMessage"] for s in out["injectSteps"])
     assert "# Fresh" in text and "chat metadata unavailable" in text, text
 
@@ -51,7 +51,7 @@ def core_bot_checks(cb_str, load_adapter, hook_raw):
     cb_conf_path = cb_home / "harness.json"
     cb_conf_path.write_text(json.dumps(cb_conf), encoding="utf-8")
 
-    cb_env = dict(os.environ, HOME=str(cb_home))
+    cb_env = dict(os.environ, HOME=str(cb_home), USERPROFILE=str(cb_home))
     for k in ("ORCA_BOTS_JSON", "ORCA_REPOS_JSON", "ORCA_AUTOMATIONS_JSON"):
         cb_env.pop(k, None)
     subprocess.run([sys.executable, str(ROOT / "agy" / "sync.py"), "--apply", "--profile", "core-bot", "--scope", "global", "--config", str(cb_conf_path)], env=cb_env, check=True, capture_output=True, text=True)

@@ -24,7 +24,7 @@ _MR_SPEC.loader.exec_module(model_rule)
 
 def _cli(home, *args):
     buf_out, buf_err = io.StringIO(), io.StringIO()
-    with mock.patch.dict(os.environ, {"HOME": str(home)}), mock.patch.object(sys, "argv", ["yw-models", *args]):
+    with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}), mock.patch.object(sys, "argv", ["yw-models", *args]):
         with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
             try:
                 rc = yw_models_cli.main()
@@ -36,7 +36,7 @@ def _cli(home, *args):
 def _hook(home, cmd, cwd=None):
     payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd or home)}
     buf_out, buf_err = io.StringIO(), io.StringIO()
-    with mock.patch.dict(os.environ, {"HOME": str(home)}), mock.patch.object(sys, "argv", ["model-rule.py"]):
+    with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}), mock.patch.object(sys, "argv", ["model-rule.py"]):
         with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))):
             with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
                 try:

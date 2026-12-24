@@ -19,7 +19,7 @@ BAD_SCOPED = [{"bad": "rule"}]
 
 
 def sync(home, args):
-    env = dict(os.environ, HOME=str(home))
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     for key in ("ORCA_BOTS_JSON", "ORCA_REPOS_JSON", "ORCA_AUTOMATIONS_JSON"):
         env.pop(key, None)
     conf = json.loads((ROOT / "agy" / "harness.json").read_text(encoding="utf-8"))

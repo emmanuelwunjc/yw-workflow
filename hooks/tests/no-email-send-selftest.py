@@ -11,7 +11,7 @@ HOOK = Path(__file__).resolve().parent.parent / "no-email-send.py"
 
 
 def run_hook(payload, home, cwd):
-    env = dict(os.environ, HOME=str(home))
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     raw = payload if isinstance(payload, str) else json.dumps(payload)
     done = subprocess.run(
         [sys.executable, str(HOOK)],

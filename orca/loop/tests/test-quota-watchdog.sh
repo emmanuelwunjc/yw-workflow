@@ -10,7 +10,7 @@ HERE=$(cd "$TESTS/.." && pwd)
 # shellcheck source=patrol_test_lib.sh
 . "$TESTS/patrol_test_lib.sh"
 
-export HOME="$T/user-home"
+export HOME="$T/user-home" USERPROFILE="$T/user-home"
 export SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=60
 mkdir -p "$HOME" "$T/home/locks" "$T/home/logs"
 NOW_MS=$(python3 -c 'import time; print(int(time.time() * 1000))')
