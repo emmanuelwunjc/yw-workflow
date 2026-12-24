@@ -53,6 +53,7 @@ import re
 import shlex
 import sys
 from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hook_io import SHELL_PREFIXES
 
 # Files whose change is behaviour, not prose. Matched on the lowercased path.
 CODE_SUFFIXES = (".py", ".pyi", ".yml", ".yaml", ".toml", ".cfg", ".sh", ".bash", ".zsh",
@@ -153,10 +154,7 @@ REDIRECT_HINT = re.compile(
 # gh flags that take a value, so the value is never mistaken for the PR.
 MERGE_VALUE_FLAGS = {"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t",
                      "--subject", "-A", "--author-email", "--match-head-commit"}
-# Words that can stand in front of a command without changing what it is.
-# Without these, `{ cd /elsewhere; gh pr merge 5; }` hides its cd behind the `{`.
-SHELL_PREFIXES = {"{", "}", "!", "then", "do", "else", "elif", "if", "while",
-                  "until", "time", "command", "builtin", "exec"}
+# Without SHELL_PREFIXES, a `cd` behind a `{` is not seen.
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 # Environment names copied from the command onto the hook's own gh calls, plus
 # the override, which counts only as a real assignment.

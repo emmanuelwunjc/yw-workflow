@@ -105,6 +105,37 @@ with tempfile.TemporaryDirectory() as tmp:
         agy = {"toolCall": {"name": tool, "args": {key: "orca.exe orchestration worker-start --spec x"}}}
         expect("blocks", f"agy {key}: orca.exe", "model-rule", "", py, event=agy, argv=("--agy",))
 
+    # A quoted full path, upper case names and a byte order mark (#857, #860).
+    # With no repo to read, a merge only warns. A repo that only the shell knows blocks it.
+    args = MERGE[2:] + ' -R "$R"'
+    for command in (f'"/usr/local/bin/gh"{args}', f"'/opt/my tools/gh.exe'{args}", f'"/home/O\'Brien/gh"{args}',
+                    f'cd x && "/usr/bin/gh"{args}',
+                    f'echo a\n"/usr/bin/gh"{args}', f'( "/usr/bin/gh"{args} )'):
+        expect("blocks", f"quoted path: {command!r}", "require-code-review", command, py)
+    for lead in ("if true; then", "!", "{", "sudo", "nohup", "env", "env -u X", "command", "time", "timeout 60",
+                 "timeout 5m", "timeout -k 5 10", 'A="b c"', "A=b"):
+        expect("blocks", f"quoted path after {lead}", "require-code-review", f'{lead} "/usr/bin/gh"{args}', py)
+    expect("blocks", "PowerShell & with a single-quoted path", "require-code-review",
+           f"& 'C:\\Program Files\\GitHub CLI\\gh.exe'{args}", py, tool="PowerShell")
+    expect("blocks", "quoted path: git", "pii-env-guard", '"/usr/bin/git" add .env', py)
+    expect("blocks", "quoted path: orca", "model-rule", '"/opt/Orca/orca.cmd" orchestration worker-start --spec x', py)
+    win = {"YW_HOOK_WINDOWS": "1"}
+    for guard, command in (("require-code-review", f"GH.EXE{args}"),
+                           ("require-code-review", f'"C:/Program Files/GitHub CLI/GH.EXE"{args}'),
+                           ("model-rule", "ORCA.CMD orchestration worker-start --spec x"),
+                           ("pii-env-guard", "GIT.EXE add .env")):
+        expect("blocks", f"upper case: {command}", guard, command, py, **win)
+    for guard, command in (("require-code-review", "gh" + args), ("no-ai-attribution", f"gh pr create --body '{FOOTER}'"),
+                           ("model-rule", "orca orchestration worker-start --spec x"),
+                           ("pii-env-guard", "git add .env")):
+        expect("blocks", f"byte order mark: {guard}", guard, command, py, encoding="utf-8-sig")
+    # Stays true: passes without the change too.
+    message = "git commit -m 'call \"C:/Program Files/GitHub CLI/gh.exe\", not (\"bin/git\")'"
+    for guard in ("require-code-review", "no-ai-attribution", "model-rule", "pii-env-guard"):
+        for command in (message, f'rg "{MERGE[:-3]}"', 'echo "bin/gh" 24'):
+            expect("passes", f"{guard} allows {command}", guard, command, py, **win)
+    blocked(False, "git-safety-guard allows a quoted path in a message", message, top / "feat", **win)
+
     # A crash on a call that the guard checks blocks. A crash on another call does not.
     crash = top / "crash"
     shutil.copytree(ROOT / "hooks", crash / "hooks", ignore=shutil.ignore_patterns("tests", "__pycache__"))
