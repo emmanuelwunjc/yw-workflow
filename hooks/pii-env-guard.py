@@ -59,7 +59,7 @@ try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
     handrail_config = None
-from pii_words import _skip_options, _strip_prefixes, _words_of
+from pii_words import _skip_options, _strip_prefixes, _unescaped_user, _words_of
 
 RULE = "pii_env_guard"
 READ_LIMIT = 1_000_000
@@ -467,7 +467,7 @@ def find_matches(text, allow_regexes=()):
     hits = []
 
     for m in EMAIL_RE.finditer(text):
-        local, domain = m.group(1), m.group(2)
+        local, domain = _unescaped_user(m, text), m.group(2)
         if _is_allowed_email(local, domain, text, m.end()):
             continue
         raw = m.group(0)
