@@ -61,7 +61,7 @@ PORTABLE_CLAUDE_HOOKS = {
     "orca-final-language.py",
     "issue-first-guard.py",
     "handoff-freshness.py",
-    "unpushed-branches.py",
+    "unpushed-branches.py", "no-write-repos.py",
     "ste-guard.py",
     "agy-repo-bridge.py",
     "context-handoff.py",
