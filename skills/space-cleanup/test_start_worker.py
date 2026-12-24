@@ -13,7 +13,7 @@ def run_live_clash_suite(case):
 
     code, started, out = case.start(setup=add_live_no_clash)
     case.assertEqual((code, started), (0, ["mac"]), out)
-    case.assertEqual(len(case.calls("worktree ps")), 1, "placement only, no live_clash ps")
+    case.assertEqual(len(case.calls("worktree ps")), 2, "placement and the agent limit, no live_clash ps")
 
     # 2. --ticket clash blocks before placement with exit 10 and zero fallback.
     def add_ticket_clash():
