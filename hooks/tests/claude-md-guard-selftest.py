@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Self-test for claude-md-guard.py: negation-then-correction and code stripping.
+"""Self-test for claude-md-guard.py: negation-then-correction, code stripping,
+and the final reply that the Stop event carries (#156).
 
 Rule 1 (AskUserQuestion and URL-query handling) lives in
 claude-md-guard-ask-selftest.py.
@@ -7,8 +8,10 @@ claude-md-guard-ask-selftest.py.
 Run: ./hooks/tests/claude-md-guard-selftest.py
 """
 import importlib.util
+import json
 import re as _re
 import sys
+import tempfile
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
@@ -202,12 +205,67 @@ for text in KNOWN_MISSES:
     if guard.find_negation(text):
         print("NOTE: a recorded gap is now caught, which is an improvement: " + text)
 
-total = len(MUST_TRIP) + len(MUST_NOT_TRIP) + len(FENCE_CASES)
+# #156: the transcript can lag the final reply, which the Stop event carries in
+# last_assistant_message. A rule in both places is one problem by construction
+# (check adds one per rule), so no case covers that.
+CLEAN, BROKEN = "Clean text.", "One \u2014 two."
+ASKS = "Which option do you want?"
+DASH = "em-dash"  # a word of the block reason for rule 2
+EVENT_CASES = [
+    # (name, transcript replies, event fields, grill mode, expected problem)
+    ("only the event field breaks a rule",
+     [CLEAN], {"last_assistant_message": BROKEN}, False, DASH),
+    ("an earlier break in the turn, clean event field",
+     [BROKEN], {"last_assistant_message": CLEAN}, False, DASH),
+    ("no event field, clean transcript", [CLEAN], {}, False, None),
+    ("no event field, broken transcript", [BROKEN], {}, False, DASH),
+    ("an event field that is no string",
+     [CLEAN], {"last_assistant_message": [BROKEN]}, False, None),
+    ("grill mode, only the event field asks in prose",
+     [CLEAN], {"last_assistant_message": ASKS}, True, "AskUserQuestion"),
+    ("no transcript_path",
+     None, {"last_assistant_message": BROKEN}, False, DASH),
+    ("a null transcript_path",
+     None, {"transcript_path": None, "last_assistant_message": BROKEN},
+     False, DASH),
+    ("an empty turn", [], {"last_assistant_message": BROKEN}, False,
+     DASH),
+    ("no transcript_path and no event field", None, {}, False, None),
+]
+with tempfile.TemporaryDirectory() as tmp:
+    guard.STATE_DIR = Path(tmp) / "state"
+    guard.STATE_DIR.mkdir()
+    guard._policy = lambda ci=False: None  # defaults: every rule on
+    for i, (name, replies, fields, grill, expected) in enumerate(EVENT_CASES):
+        data = {"session_id": "event-%d" % i}
+        if replies is not None:
+            path = Path(tmp) / ("%d.jsonl" % i)
+            rows = [{"type": "user", "message": {"role": "user", "content": "hi"}}]
+            rows += [{"type": "assistant",
+                      "message": {"role": "assistant", "content": reply}}
+                     for reply in replies]
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows),
+                            encoding="utf-8")
+            data["transcript_path"] = str(path)
+        data.update(fields)
+        if grill:
+            guard.state_file(data["session_id"], "grill").write_text("1")
+        try:
+            reason = guard.check(data).get("reason", "")
+        except Exception as exc:
+            failures.append("EVENT: %s raised %r" % (name, exc))
+            continue
+        if (expected not in reason) if expected else reason:
+            failures.append("EVENT: %s (expected %r, got %r)"
+                            % (name, expected, reason[:80]))
+
+total = (len(MUST_TRIP) + len(MUST_NOT_TRIP) + len(FENCE_CASES)
+         + len(EVENT_CASES))
 if failures:
     print("\n".join(failures))
     print("\nRESULT: %d failed of %d cases" % (len(failures), total))
     sys.exit(1)
-print("claude-md-guard: %d cases pass (%d trip, %d stay quiet, %d code-fence), "
-      "and all %d patterns are uniquely covered"
+print("claude-md-guard: %d cases pass (%d trip, %d stay quiet, %d code-fence, "
+      "%d event field), and all %d patterns are uniquely covered"
       % (total, len(MUST_TRIP), len(MUST_NOT_TRIP), len(FENCE_CASES),
-         len(guard.NEGATION_PATTERNS)))
+         len(EVENT_CASES), len(guard.NEGATION_PATTERNS)))
