@@ -3,7 +3,7 @@ name: pm
 description: The one chat the owner talks to. Status mode reports what changed, where it is heading, what it lacks and which tickets are taken, and first starts a worker on each free ticket, unless the work-in-progress limit is reached. It reads git, gh, docs/HANDOFF.md and the repo's free work check. Batch mode writes a spec per ticket, starts builder and reviewer agents, and loops to a clean review. It reports once per batch and never edits files itself. Batch mode wants Orca (the `orca` CLI) and falls back to the yw-workflow builder, reviewer and fixer subagents without it. Use when asked for project status, what happened, what to work on next, to "run these tickets", "run a batch", or "be the PM".
 origin: authored
 tags: [project-management, orchestration, orca, status, coordination]
-version: 1.1.2
+version: 1.1.3
 ---
 
 # PM
@@ -310,7 +310,7 @@ hooks.
 
    ```bash
    orca orchestration worker-start --terminal <term_ handle> \
-     --task-title "<ticket>" --spec-file - <<'SPEC'
+     --task-title "<what the worker does> (#<ticket>)" --spec-file - <<'SPEC'
    <the spec from step 2 of batch mode>
    SPEC
    ```
