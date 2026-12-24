@@ -18,7 +18,7 @@ case "$1 $2" in
   "repo list") printf '%s\n' "$@" > "$T/list-args"; cat "$T/repos" ;;
   "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; [ ! -f "$T/hang" ] || { touch "$T/hanging"; exec sleep 30; }
     [ ! -f "$T/start-fails" ] || exit 1
-    echo "dispatchId=d workspace=id::/w/y" ;;
+    if [ -f "$T/receipt" ]; then cat "$T/receipt"; else echo "dispatchId=d workspace=id::/w/y"; fi ;;
 esac
 ORCA
 rm -f "$T/comments" "$T/issue-body" "$T/start-fails" "$T/hang"
@@ -64,6 +64,18 @@ touch "$T/start-fails"
 check "--on: a failed remote start drops the lock" "$(on on.json --on EG377 7 "$T/spec" 652 652):$(held)" "1:dropped"
 rm -f "$T/start-fails"
 check "--name with no value starts nothing" "$(on on.json 7 "$T/spec" --name):$([ -f "$T/start-args" ] && echo started || echo none)" "2:none"
+
+# Orca suffixes a taken name, so the printed name is the one in the receipt.
+named() { # $1 = workspace= text of the receipt. Prints "<exit> <workspace line> <warnings> <lock>".
+  echo "dispatchId=d taskId=t runId=r state=ready terminal=term_x workspace=$1" > "$T/receipt"
+  local rc; rc=$(on on.json --on EG377 --name my-name 7 "$T/spec" 652 652)
+  echo "$rc $(grep '^workspace=' "$T/out") $(grep -c '^WARNING: .*my-name-2.*not my-name$' "$T/out") $(held)"
+  rm -f "$T/receipt"
+}
+want="0 workspace=my-name-2 on EG377 1 kept"
+check "--on: a suffixed name is printed, with a warning" "$(named 'id::/w/my-name-2')" "$want"
+check "--on: a Windows path with spaces" "$(named 'id::C:\work space\orca\my-name-2')" "$want"
+check "--on: the name stops at the next key= part" "$(named 'id::/w/my-name-2 state=ready terminal=term_x')" "$want"
 
 # TERM or INT on the process group during a start frees the lock, so the next start takes it at once.
 cut() { # $1 = signal name, rest = start.sh arguments. Prints "<exit> <lock>".

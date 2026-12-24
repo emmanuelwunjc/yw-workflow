@@ -265,6 +265,23 @@ run_lc 11 "unreachable remote fails closed by default" --ticket 42 --envs local,
 run_lc 0 "unreachable remote allowed when --allow-unreachable-remote and local succeeded" --ticket 42 --envs local,EG377 --allow-unreachable-remote
 run_lc 11 "unreachable remote without local fails closed even with --allow-unreachable-remote" --ticket 42 --envs EG377 --allow-unreachable-remote
 
+# 11b. A clash that was found wins over a later host that fails or has a wrong host list
+reset_ps
+cat > "$T/ps-local.json" <<'J'
+{"ok":true,"result":{"truncated":false,"worktrees":[
+  {"name":"loop-42-1","path":"/w/42","linkedIssue":42,"agents":[{"state":"working","address":"term_first"}]}
+]}}
+J
+touch "$T/fail-EG377"
+run_lc 10 "a clash before a failed host exits 10" --ticket 42 --envs local,EG377
+[[ "$LAST_OUT" == *"LIVE_CLASH:"*"term_first"*"VERIFICATION_FAILED:"*"unreachable EG377"* ]] \
+  || { echo "FAIL clash and failure not both printed: $LAST_OUT"; fail=1; }
+rm -f "$T/fail-EG377"
+echo '{"ok":true,"result":{"truncated":false,"hostScope":{"omittedHostIds":["id-1"]},"worktrees":[]}}' > "$T/ps-EG377.json"
+run_lc 10 "a clash before a wrong host list exits 10" --ticket 42 --envs local,EG377
+[[ "$LAST_OUT" == *"LIVE_CLASH:"*"term_first"*"VERIFICATION_FAILED:"* ]] \
+  || { echo "FAIL clash and host list failure not both printed: $LAST_OUT"; fail=1; }
+
 # 12. Repo isolation, skip botHome/isArchived/exclude-path, bounded tokens & branch regex
 reset_ps
 cat > "$T/ps-local.json" <<'J'
