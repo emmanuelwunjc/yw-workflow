@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: review-spec.sh [--project <name>] [--fix <from-sha> [--finding "<text>"]] <pr> <issue> [outdir]
 # Writes adversarial.txt (the reviewer spec) for a PR of the project's repo. The project's
-# name, git_dir, repo and review_rules fill the templates. Fails when a placeholder stays empty.
+# name, git_dir, repo and review_rules fill the templates. Fails on an empty branch, commit or body.
 # Line 1 names the PR ("Review of PR <n>." or "FIX ROUND of PR <n>. ..."): orca worktree ps cuts a prompt
 # to 200 characters, and the sweep's pr_wait.sh finds a working reviewer by that line.
 # --fix writes a fix-round spec: the reviewer reads only the fix since <from-sha> (the commit the last
@@ -66,9 +66,9 @@ import os,sys
 e=os.environ
 s=open(sys.argv[1]).read()
 s=s.replace("<project>",e["PROJ"]).replace("<git_dir>",e["GD"]).replace("<repo>",e["R"]).replace("<review_rules>",e["RULES"])
-s=s.replace("<branch>",e["BRANCH"]).replace("<commit>",e["SHA"]).replace("<the ticket or PR body, pasted in>",e["BODY"]).replace("<n>",e["PR"])
+# The body goes in last: its text is data, so no later replace reads it.
+s=s.replace("<branch>",e["BRANCH"]).replace("<commit>",e["SHA"]).replace("<n>",e["PR"]).replace("<the ticket or PR body, pasted in>",e["BODY"])
 open(sys.argv[2],"w").write(e["FIRST"]+"\n"+s+(e["MERGE"]+"\n" if e["MERGE"] else ""))' "$F" "$OUT/$t.txt"
-  grep -n '<branch>\|<commit>\|<n>\|pasted in\|<repo>\|<project>\|<git_dir>\|<review_rules>' "$OUT/$t.txt" && { echo "placeholder left in $t.txt"; exit 1; } || true
 done
 echo "$OUT"
 echo "start it with: bash $D/start.sh --project $PROJECT - $OUT/adversarial.txt pr-$PR (no item link, one reviewer per PR)"
