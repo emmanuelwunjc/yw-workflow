@@ -241,7 +241,11 @@ def priority_rank(note, labels):
     try:
         if pr:
             refs = gh("pr", "view", pr, "-R", repo, "--json", "closingIssuesReferences").get("closingIssuesReferences") or []
-            names = {name for ref in refs if ref.get("number") for name in _issue_labels(repo, ref["number"])}
+            names = set()
+            for ref in refs:
+                if ref.get("number"):
+                    home = ref.get("repository")
+                    names |= _issue_labels(f"{home['owner']['login']}/{home['name']}" if home else repo, ref["number"])
         else:
             names = _issue_labels(repo, ticket)
     except Exception as why:
@@ -266,6 +270,8 @@ def notice(cfg):
     labels = cfg.get("queue_priority_labels") or []
     if labels and len(due_notes) >= 2:
         order = sorted(due_notes, key=lambda n: (n.get("failed") or 0, priority_rank(n, labels), n.get("created") or 0))
+        if not room(cfg):  # the label reads take time, so the load can be high by now
+            return
     else:
         order = sorted(due_notes, key=lambda n: n.get("failed") or 0)
     note = order[0]

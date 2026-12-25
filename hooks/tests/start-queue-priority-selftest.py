@@ -121,7 +121,7 @@ class PriorityOrder(unittest.TestCase):
         sent, out = self.run_notice()
         self.assertEqual(sent, ["Room now, start o/alpha pr-7 fix.txt"], out)
 
-    def test_lock_no_repo_and_failed_read_go_behind_p0_and_p1(self):
+    def test_lock_key_and_failed_read_go_behind_p0_and_p1(self):
         self.issue_labels = {"12": ["P1"]}
         self.empty_issues = {"10"}
         self.fail_issues = {"11"}
@@ -174,6 +174,45 @@ class PriorityOrder(unittest.TestCase):
         sent, out = self.run_notice(load_avg=100.0)
         self.assertEqual(sent, [], out)
         self.assertEqual(self.label_reads(), [])
+
+    def test_pr_note_reads_a_closed_ticket_in_that_ticket_repo(self):
+        self.issue_labels = {"10": ["P1"], "20": ["P0"]}
+        self.pr_refs = {"7": [20]}
+        self.add_note(ticket="10", age_seconds=200)
+        self.add_note(pr="7", spec="fix.txt", age_seconds=100)
+        run = self.fake_run
+
+        def with_repo(cmd, *args, **kwargs):
+            out = run(cmd, *args, **kwargs)
+            if "closingIssuesReferences" in cmd and cmd[1:3] == ["pr", "view"]:
+                refs = [{"number": 20, "repository": {"name": "beta", "owner": {"login": "o"}}}]
+                out.stdout = json.dumps({"closingIssuesReferences": refs})
+            return out
+
+        self.fake_run = with_repo
+        sent, out = self.run_notice()
+        self.assertEqual(sent, ["Room now, start o/alpha pr-7 fix.txt"], out)
+        self.assertTrue(any(c[1:4] == ["issue", "view", "20"] and "o/beta" in c for c in self.gh_calls), out)
+
+    def test_load_that_goes_high_during_label_reads_sends_nothing(self):
+        self.issue_labels = {"10": ["P1"], "11": ["P0"]}
+        self.add_note(ticket="10", age_seconds=200)
+        self.add_note(ticket="11", age_seconds=100)
+        run = self.fake_run
+
+        def load_goes_high(cmd, *args, **kwargs):
+            if "labels" in cmd:
+                os.getloadavg.return_value = (100.0, 100.0, 100.0)
+            return run(cmd, *args, **kwargs)
+
+        self.fake_run = load_goes_high
+        sent, out = self.run_notice()
+        self.assertEqual(sent, [], out)
+        self.assertTrue(self.label_reads())
+
+    def test_shipped_config_ranks_p0_then_p1(self):
+        shipped = json.loads((SKILL / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(shipped["queue_priority_labels"], ["P0", "P1"])
 
 
 if __name__ == "__main__":
