@@ -325,19 +325,13 @@ if [ -n "$ON" ]; then
   [ -z "$real" ] || [ "$real" = "$NAME" ] || echo "WARNING: Orca named the workspace on $ON $real, not $NAME" >&2
   echo "workspace=${real:-$NAME} on $ON"
   started
-  # Orca takes no --item with --on, so link the dispatch now. The worker runs, so a failure only warns.
+  # Orca takes no --item with --on, so link now; a failure only warns. shutil.which also finds orca.cmd or orca.exe.
   if [ ${#ITEM[@]} -gt 0 ]; then
     did=$(echo "$out" | grep -o 'dispatchId=[^ ]*' | head -1); did=${did#dispatchId=}
-    if [ -z "$did" ]; then
-      echo "item $1 is not linked: no dispatch id in the start receipt, link the worker on $ON by hand (\`orca orchestration worker-list --include-remote\` shows dispatch ids)" >&2
-    else
-      # shutil.which also finds orca.cmd or orca.exe on Windows. A timeout ends python3 with an error.
-      python3 -I -c '
-import shutil, subprocess, sys
-sys.exit(subprocess.run([shutil.which("orca") or "orca", *sys.argv[2:]], timeout=float(sys.argv[1]),
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)' \
-        "${LINK_TIMEOUT_SECS:-30}" bot item link "$1" "dispatch:$did" 2>/dev/null \
-        || echo "item $1 is not linked: run \`orca bot item link $1 dispatch:$did\`" >&2
+    if [ -z "$did" ]; then echo "item $1 is not linked: no dispatch id in the start receipt, link the worker on $ON by hand (\`orca orchestration worker-list --include-remote\` shows dispatch ids)" >&2
+    elif ! python3 -I -c 'import shutil, subprocess, sys; sys.exit(subprocess.run([shutil.which("orca") or "orca", *sys.argv[2:]], timeout=float(sys.argv[1])).returncode)' \
+        "${LINK_TIMEOUT_SECS:-30}" bot item link "$1" "dispatch:$did" >/dev/null 2>&1; then
+      echo "item $1 is not linked: run \`orca bot item link $1 dispatch:$did\`" >&2
     fi
   fi
   exit 0

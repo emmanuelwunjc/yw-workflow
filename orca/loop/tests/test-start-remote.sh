@@ -14,7 +14,7 @@ case "$1 $2" in
     echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
   "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
   "terminal read") echo '{"result":{"terminal":{"source":"screen","tail":["\u276f"]}}}' ;;
-  "bot item") printf '%s\n' "$@" > "$T/link-args"; [ ! -f "$T/link-hangs" ] || exec sleep 10; [ ! -f "$T/link-fails" ] || exit 1 ;;
+  "bot item") printf '%s\n' "$@" > "$T/link-args"; [ ! -f "$T/link-hangs" ] || { sleep 10; touch "$T/link-finished"; }; [ ! -f "$T/link-fails" ] || exit 1 ;;
   "repo list") printf '%s\n' "$@" > "$T/list-args"; cat "$T/repos" ;;
   "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; [ ! -f "$T/hang" ] || { touch "$T/hanging"; exec sleep 30; }
     [ ! -f "$T/start-fails" ] || exit 1
@@ -50,10 +50,10 @@ touch "$T/link-fails"
 check "--on: a failed link warns, exit 0, keeps the lock" \
   "$(on on.json --on EG377 7 "$T/spec" 652 652):$(grep -c 'item 7 is not linked' "$T/out"):$(held)" "0:1:kept"
 rm -f "$T/link-fails"
-touch "$T/link-hangs"; t0=$SECONDS
+touch "$T/link-hangs"
 rc=$(LINK_TIMEOUT_SECS=1 on on.json --on EG377 7 "$T/spec" 652 652)
 check "--on: a link that hangs is cut off, warns, exit 0, keeps the lock" \
-  "$rc:$((SECONDS - t0 < 5)):$(grep -c 'item 7 is not linked' "$T/out"):$(held)" "0:1:1:kept"
+  "$rc:$([ -f "$T/link-finished" ] && echo finished || echo cut):$(grep -c 'item 7 is not linked' "$T/out"):$(held)" "0:cut:1:kept"
 rm -f "$T/link-hangs"
 echo "taskId=t workspace=id::/w/y" > "$T/receipt"
 rc=$(on on.json --on EG377 7 "$T/spec" 652 652)
