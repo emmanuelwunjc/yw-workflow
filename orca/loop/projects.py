@@ -59,7 +59,7 @@ def expand(v):
 
 def load():
     try:
-        with open(path()) as f:
+        with open(path(), encoding="utf-8") as f:
             return expand(json.load(f))
     except (OSError, ValueError) as e:
         fail(f"cannot read {path()}: {e}")
@@ -154,4 +154,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main(sys.argv[1:]))

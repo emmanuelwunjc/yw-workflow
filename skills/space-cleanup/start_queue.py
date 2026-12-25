@@ -116,7 +116,7 @@ def _check(writer, bot_home, fields):
     if repo.lower() in exempt or (exempt and not repo):
         return 0
     try:
-        alive = float((state_io.state_dir(cfg) / "last_precheck").read_text())
+        alive = float((state_io.state_dir(cfg) / "last_precheck").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         alive = 0
     if time.time() - alive > cfg["queue_drain_max_age_minutes"] * 60:
@@ -165,7 +165,7 @@ def done(**fields):
 
 
 def gh(*args):
-    out = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60, check=True)
+    out = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=True)
     return json.loads(out.stdout)
 
 
@@ -273,4 +273,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main(sys.argv[1:]))

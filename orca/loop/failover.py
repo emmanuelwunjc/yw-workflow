@@ -43,7 +43,7 @@ class Fail(Exception):
 
 def run(cmd, timeout=120):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Fail(f"{' '.join(cmd[:4])} failed: {exc}")
 
@@ -312,6 +312,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     try:
         sys.exit(main(sys.argv[1:]))
     except Fail as exc:

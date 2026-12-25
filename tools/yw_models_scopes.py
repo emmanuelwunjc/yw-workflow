@@ -101,7 +101,7 @@ def _run_git(path, *args):
     if not path or not os.path.isdir(path):
         return None
     try:
-        out = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=5)
+        out = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         return out.stdout.strip() if out.returncode == 0 else None
     except Exception:
         return None
@@ -180,7 +180,7 @@ def _projects_for_repo(repo_slug):
 def _orca_repos(env=""):
     cmd = [os.environ.get("ORCA_CLI_COMMAND", "orca"), "repo", "list"] + (["--environment", env] if env and env != "local" else [])
     try:
-        out = subprocess.run(cmd + ["--json"], capture_output=True, text=True, timeout=10)
+        out = subprocess.run(cmd + ["--json"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         data = json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else {}
     except Exception:
         return []

@@ -51,14 +51,14 @@ def main(argv):
         kind = "a symlink" if memory.is_symlink() else "a plain file"
         stop("%s is %s. Setup needs a folder there: move it, then run setup again" % (memory, kind))
 
-    pointer = (TEMPLATES / "soul-pointer.md").read_text()
+    pointer = (TEMPLATES / "soul-pointer.md").read_text(encoding="utf-8")
     marker = pointer.splitlines()[0]
-    text = soul.read_text()
+    text = soul.read_text(encoding="utf-8")
     if marker in text:
         print("kept      %s (it holds the marker)" % soul)
     else:
         sep = "" if text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
-        soul.write_text(text + sep + pointer)
+        soul.write_text(text + sep + pointer, encoding="utf-8")
         print("appended  %s" % soul)
 
     memory.mkdir(exist_ok=True)
@@ -68,9 +68,11 @@ def main(argv):
         if dst.exists() or dst.is_symlink():
             print("kept      %s" % dst)
         else:
-            dst.write_text(src.read_text())
+            dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
             print("wrote     %s" % dst)
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     main(sys.argv[1:])

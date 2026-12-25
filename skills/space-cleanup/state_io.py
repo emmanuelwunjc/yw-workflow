@@ -18,14 +18,14 @@ def state_dir(cfg):
 
 def last_apply(cfg):
     try:
-        return float((state_dir(cfg) / "last_apply").read_text())
+        return float((state_dir(cfg) / "last_apply").read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         return 0
 
 
 def nudged(cfg):
     try:
-        return set((state_dir(cfg) / "nudged.txt").read_text().splitlines())
+        return set((state_dir(cfg) / "nudged.txt").read_text(encoding="utf-8", errors="replace").splitlines())
     except FileNotFoundError:
         return set()
 
@@ -34,7 +34,7 @@ def log(cfg, action, target, result, detail=""):
     path = state_dir(cfg) / "ledger.tsv"
     if path.exists() and path.stat().st_size >= cfg["ledger_max_bytes"]:
         path.replace(path.with_suffix(".1.tsv"))  # one old file is kept
-    with path.open("a") as f:
+    with path.open("a", encoding="utf-8") as f:
         f.write("\t".join([time.strftime("%Y-%m-%dT%H:%M:%S%z"), action, target, result,
                            " ".join(detail.split())]) + "\n")
 

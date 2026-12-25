@@ -52,7 +52,7 @@ def run_json(cmd, timeout_secs, check_orca=False):
     """Execute cmd with timeout and parse JSON output, raising PrecheckError on failure."""
     label = " ".join(cmd[:3])
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_secs)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_secs)
     except FileNotFoundError as exc:
         raise PrecheckError(f"missing binary {cmd[0]}: {exc}")
     except subprocess.TimeoutExpired:
@@ -267,7 +267,7 @@ def resolve_bot_name(bot_arg):
     if not os.path.exists(bot_json):
         return ""
     try:
-        with open(bot_json) as f:
+        with open(bot_json, encoding="utf-8") as f:
             return json.load(f).get("name") or ""
     except (OSError, ValueError) as exc:
         raise PrecheckError(f"cannot read {bot_json}: {exc}")
@@ -303,4 +303,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main(sys.argv[1:]))

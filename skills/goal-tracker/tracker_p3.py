@@ -28,6 +28,7 @@ gh is a function that takes the arguments of `gh api` and returns its stdout.
 """
 import json
 import re
+import sys
 
 P3 = "p3"  # the priority label of tools/label_taxonomy.json that no tracker holds
 LAYER_PREFIX = "Layer:"  # the layer title form of the goal-tracker skill
@@ -269,3 +270,10 @@ def check(gh, repo, tracker, layer_titles=()):
     """One line for each P3 still under the tracker. Writes nothing."""
     findings, _, hand = scan(gh, repo, tracker, layer_titles)
     return [describe(f, repo) for f in findings] + hand
+
+
+def run_utf8(main):
+    """Run tracker_sync.py's main with UTF-8 output. Here, because that file is at its size limit."""
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
+    sys.exit(main())

@@ -36,7 +36,7 @@ LOCK_SECS = 3 * 3600
 
 
 def run(*cmd):
-    out = subprocess.run(cmd, capture_output=True, text=True)
+    out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if out.returncode:
         sys.exit(f"slots: {' '.join(cmd[:3])} failed: {out.stderr.strip()[-500:]}")
     return out.stdout
@@ -85,7 +85,7 @@ def dead(worktrees, taken, own):
 
 
 def main():
-    out = subprocess.run(["bash", f"{D}/free_tickets.sh", "--project", NAME], capture_output=True, text=True)
+    out = subprocess.run(["bash", f"{D}/free_tickets.sh", "--project", NAME], capture_output=True, text=True, encoding="utf-8", errors="replace")
     sys.stdout.write(out.stdout)
     if out.returncode:
         if not os.path.exists(f"{D}/free_tickets.sh"):
@@ -113,4 +113,6 @@ def main():
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main())

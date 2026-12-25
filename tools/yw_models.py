@@ -392,6 +392,9 @@ def subagent_spec(effective, subagent_type=""):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import yw_models_cli
     sys.exit(yw_models_cli.main())

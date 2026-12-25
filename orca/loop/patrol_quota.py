@@ -79,7 +79,7 @@ def is_banner(lines, banner_re=BANNER_RE):
 def _read(handle, args, timeout_secs):
     try:
         proc = subprocess.run(["orca", "terminal", "read", "--terminal", handle] + args + ["--json"],
-                              capture_output=True, text=True, timeout=timeout_secs)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_secs)
         term = (json.loads(proc.stdout).get("result") or {}).get("terminal")
     except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
         return None
