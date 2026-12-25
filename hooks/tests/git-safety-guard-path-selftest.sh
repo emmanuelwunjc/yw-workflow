@@ -131,7 +131,8 @@ done
 
 echo "=== #560: git commit -n is --no-verify ==="
 expect deny "$FEAT_SP" 'git commit -n -m x' 'git commit -nm x' 'git commit -an -m x' \
-  "git -C \"$WT_DIR\" commit -n -m x"
+  "git -C \"$WT_DIR\" commit -n -m x" \
+  'git commit -m x -n' 'git commit -S -n -m x'
 expect allow "$FEAT_SP" 'git commit -m "-n"' 'git commit -mn' 'git commit -m x -- -n' \
   'git commit --author "-n <n@example.com>" -m x' 'git log -n 1' 'git push -n'
 
