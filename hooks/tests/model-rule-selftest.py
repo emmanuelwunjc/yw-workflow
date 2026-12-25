@@ -434,9 +434,9 @@ CHAT_ROLE_BASH = [
 
 
 REPOS = {"result": {"repos": [
-    {"id": "64ed486f-0085-477a-9d9f-a4552aef276f", "path": "/remote/twenty", "displayName": "twenty-orca",
-     "gitRemoteIdentity": {"canonicalKey": "github.com/georgetown-mdi-gates4/twenty",
-                           "remoteUrl": "https://github.com/georgetown-mdi-gates4/twenty.git"}},
+    {"id": "64ed486f-0085-477a-9d9f-a4552aef276f", "path": "/remote/demo-repo", "displayName": "demo-repo-orca",
+     "gitRemoteIdentity": {"canonicalKey": "github.com/demo-owner/demo-repo",
+                           "remoteUrl": "https://github.com/demo-owner/demo-repo.git"}},
 ]}}
 
 
@@ -672,7 +672,7 @@ def main():
         esc_proj_json.write_text(json.dumps({
             "projects": {
                 "demo": {"repo": "o/r", "orca_repo_id": "repo-1"},
-                "twenty": {"repo": "georgetown-mdi-gates4/twenty", "orca_repo_id": "rid-twenty"},
+                "demo-repo": {"repo": "demo-owner/demo-repo", "orca_repo_id": "rid-demo-repo"},
             }
         }), encoding="utf-8")
         bot_user = {"login": "yiming-reviewer[bot]"}
@@ -696,7 +696,7 @@ def main():
                 {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T03:00:00Z", "user": {"login": "emmanuelwunjc"}},
                 {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T04:00:00Z", "user": {"login": "emmanuelwunjc"}},
             ],
-            "repos/georgetown-mdi-gates4/twenty/pulls/2701/reviews": [
+            "repos/demo-owner/demo-repo/pulls/2701/reviews": [
                 {"state": "COMMENTED", "body": "BLOCK 2", "submitted_at": "2026-12-07T01:00:00Z", "user": bot_user},
                 {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T02:00:00Z", "user": bot_user},
                 {"state": "COMMENTED", "body": "BLOCK 1", "submitted_at": "2026-12-07T03:00:00Z", "user": bot_user},

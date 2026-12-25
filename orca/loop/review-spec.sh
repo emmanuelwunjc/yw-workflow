@@ -28,7 +28,7 @@ PR=$1; ISSUE=$2; OUT=${3:-$(mktemp -d)}
 [ -n "$PR" ] && [ -n "$ISSUE" ] || { echo "$USAGE"; exit 2; }
 R=$(pget repo); GIT_DIR_=$(pget git_dir); RULES=$(pget review_rules); D=$LOOP
 rc=0; ans=$(python3 -I "$LOOP/../../tools/local_review.py" listed "$R") || rc=$?; [ "$rc $ans" = "1 not listed" ] || { echo "$R keeps its review reports in a local folder, or local_review is damaged: no spec written"; exit 1; }
-# shared_files: PRs of the project share these files and merge main before review (twenty: Matteo Wu, 2026-11-24).
+# shared_files: PRs of the project share these files and merge main before review (twenty: the owner, 2026-11-24).
 SHARED_FILES=$(python3 -I "$LOOP/projects.py" get "$PROJECT" shared_files 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
 MERGE=
 [ -z "$SHARED_FILES" ] || MERGE="When the branch merged main and $SHARED_FILES changed on both sides, check the merge resolved it: no lost line from either side. A lost one blocks."

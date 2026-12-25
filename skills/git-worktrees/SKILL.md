@@ -66,7 +66,7 @@ commit your work on your own branch before you return (on a detached HEAD, `git 
 
 A reviewer brief ends with fresh-eye's "Do not fix anything. Do not commit." instead.
 
-An EdSim session once closed while a builder worktree held a real build.
+A session in a project repo once closed while a builder worktree held a real build.
 The next session, isolated to its own worktree, could not
 run git in that worktree. The WIP commit is local, and the stopping session names
 its branch, so a session on the same machine can read it. `/yw-workflow:handoff`

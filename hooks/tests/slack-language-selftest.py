@@ -70,7 +70,7 @@ def main():
             ("CJK in --text", BLOCK,
              "orca slack post '#general' --text '" + KANA + "'", "cjk"),
             ("Hangul argument", BLOCK,
-             'orca slack post @matteo "' + HANGUL + '"', "U+C548"),
+             'orca slack post @demo-user "' + HANGUL + '"', "U+C548"),
             ("CJK text file", BLOCK,
              "orca slack post '#general' --text-file cjk.md", "cjk.md"),
             ("CJK text file, = form", BLOCK,

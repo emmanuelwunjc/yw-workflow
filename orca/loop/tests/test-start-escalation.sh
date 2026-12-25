@@ -12,7 +12,7 @@ echo '[{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOC
 echo '[{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 3","submitted_at":"2026-12-07T01:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 2","submitted_at":"2026-12-07T02:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"REVIEW 0","submitted_at":"2026-12-07T03:00:00Z"},{"user":{"login":"yiming-reviewer[bot]"},"state":"COMMENTED","body":"BLOCK 1","submitted_at":"2026-12-07T04:00:00Z"}]' > "$T/reviews-44.json"
 cat > "$T/esc-projects.json" <<J
 {"projects": {
-  "twenty": {"repo": "o/twenty", "orca_repo_id": "rid-twenty"},
+  "demo-app": {"repo": "o/demo-app", "orca_repo_id": "rid-demo-app"},
   "alpha":  {"repo": "o/alpha",  "orca_repo_id": "rid-alpha"}}}
 J
 export PROJECTS_JSON=$T/esc-projects.json
@@ -58,9 +58,9 @@ check "round-4 PR under agy-claude escalates to claude opus high" \
 python3 "$HERE/../../tools/yw_models.py" use hybrid --no-automations >/dev/null
 python3 "$HERE/../../tools/yw_models.py" failover worker --quota anthropic --no-automations >/dev/null
 rm -f "$T/create-args" "$BOT_HOME/logs/escalation.log"
-bash "$HERE/start.sh" --project twenty --pr 44 202 "$T/spec" >/dev/null 2>>"$T/err"
+bash "$HERE/start.sh" --project demo-app --pr 44 202 "$T/spec" >/dev/null 2>>"$T/err"
 check "failover --quota anthropic on round-4 PR uses antigravity hydrogen and logs failover won" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal'):$(grep -c 'project=twenty ticket=202 pr=44 rounds=4 agent=antigravity model=gemini-4-hydrogen effort=medium failover (won over escalation)$' "$BOT_HOME/logs/escalation.log")" "1:1"
+  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal'):$(grep -c 'project=demo-app ticket=202 pr=44 rounds=4 agent=antigravity model=gemini-4-hydrogen effort=medium failover (won over escalation)$' "$BOT_HOME/logs/escalation.log")" "1:1"
 python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
 
 # A round lookup that fails starts no worker: gh cannot read the reviews or the ticket body, or the Parent PR line is unreadable.

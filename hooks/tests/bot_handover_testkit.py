@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared fixtures for hooks/bot-handover-selftest.py (issue #336, #458).
 
-Each Env() makes a temp HOME with one bot home at ~/.orca/bots/twenty/, a
+Each Env() makes a temp HOME with one bot home at ~/.orca/bots/demo-app/, a
 fake transcript, and a stub `orca` (through ORCA_CLI_COMMAND) that answers
 `orca bot chats --all --json` the way Orca does from inside a bot's chat.
 run() calls the hook's main(stdin_text, now) the way Claude Code calls it.
@@ -78,7 +78,7 @@ class Env:
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         atexit.register(shutil.rmtree, self.tmp, True)
         self.home = self.tmp / "home"
-        self.bot = self.home / ".orca" / "bots" / "twenty"
+        self.bot = self.home / ".orca" / "bots" / "demo-app"
         (self.bot / "memory").mkdir(parents=True)
         (self.bot / "bot.json").write_text('{"name": "DemoBot"}')
         (self.bot / "SOUL.md").write_text("# DemoBot\n")

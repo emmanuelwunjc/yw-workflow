@@ -30,7 +30,7 @@ page() { jq -sc '{data: {repository: {issues: {nodes: .}}}}'; }
 #  #19 a layer (sub-issues): not free and no NO SLICE line. #20 taken by a branch with no PR (1 worker,
 #  its diff is BUSY). #21 taken by the head branch of an open PR (no worker). #22 an open PR closes it.
 #  #23 no slice label: NO SLICE. #40 a nit: waits while another ticket is free.
-{ iss 3 slice:twenty-data; iss 5 slice:mvp-chat; iss 10 slice:mvp-rules; iss 11 slice:mvp-rules 0 OPEN; iss 12 slice:mvp-rules 0 CLOSED
+{ iss 3 slice:demo-repo-data; iss 5 slice:mvp-chat; iss 10 slice:mvp-rules; iss 11 slice:mvp-rules 0 OPEN; iss 12 slice:mvp-rules 0 CLOSED
   iss 13 slice:mvp-rules,needs-owner; iss 14 slice:mvp-rules,wayfinder:grilling; iss 15 slice:mvp-rules,wayfinder:map
   iss 16 slice:mvp-rules,deferred; iss 17 slice:later-slices; iss 18 slice:mvp-rules,tracker; iss 19 slice:mvp-rules 3
   iss 20 slice:mvp-rules 0 "" ticket-20; iss 21 slice:mvp-rules 0 "" feat/x; iss 22 slice:mvp-rules 0 "" "" 1
@@ -92,8 +92,8 @@ psj() { jq -sc '{result: {worktrees: .}}'; }
   # Reviewers by task title, as review-spec.sh and the reviewer specs write it. m is a fixer: it counts.
   ws j "" "Pr 793" working "" "" "Review of PR 793."
   ws k "" "Round" working "" "" "FIX ROUND of PR 701. Review ONLY the fix diff"
-  ws l "" "Fresh eye 36" working "" "" "Repo: twenty (~/code/twenty). You are an independent adversarial reviewer (sk..."
-  ws m "" "Fix twenty status" working "" "" "Cap 8 review: BLOCK 2, fix now"; } | psj > "$T/ps-live.json"
+  ws l "" "Fresh eye 36" working "" "" "Repo: demo-repo (~/code/demo-repo). You are an independent adversarial reviewer (sk..."
+  ws m "" "Fix demo-repo status" working "" "" "Cap 8 review: BLOCK 2, fix now"; } | psj > "$T/ps-live.json"
 for i in 1 2 3 4 5 6 7; do ws "l$i" "" "Fix $i"; done | psj > "$T/ps-7.json"
 # reviews <pr> "<first line>[@login]" ...: the PR's reviews, oldest first.
 reviews() { local pr=$1 i=0 r l; shift; for r in "$@"; do i=$((i+1)); l='yiming-reviewer[bot]'; [[ $r == *@* ]] && l=${r##*@}

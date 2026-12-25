@@ -35,11 +35,11 @@ case "$1" in ls) echo "[]" ;; *) echo "fake bq: no call allowed but ls" >&2; exi
 EOF
 chmod +x "$T/bin/gcloud" "$T/bin/bq"
 
-L='"owner": "yw1084", "team": "mdi", "purpose": "twenty-bot", "app": "twenty-bot"'
-D='Runs it. docs/app-weekly.md. owner=yw1084,team=mdi,purpose=friday-dump-run,app=twenty-bot'
+L='"owner": "demo-owner", "team": "demo-team", "purpose": "demo-app", "app": "demo-app"'
+D='Runs it. docs/app-weekly.md. owner=demo-owner,team=demo-team,purpose=weekly-report-run,app=demo-app'
 reset_fx() {
   cat >"$T/fx/run-service.json" <<EOF
-[{"metadata": {"name": "twenty-chatbot", "labels": {$L, "cloud.googleapis.com/location": "us-east1"}, "annotations": {"run.googleapis.com/description": "Main service. docs/twenty-bot.md"}}},
+[{"metadata": {"name": "demo-legacy", "labels": {$L, "cloud.googleapis.com/location": "us-east1"}, "annotations": {"run.googleapis.com/description": "Main service. docs/demo-app.md"}}},
  {"metadata": {"name": "other-model", "labels": {"app": "other-chatbot"}}}]
 EOF
   echo "[{\"metadata\": {\"name\": \"app-weekly\", \"labels\": {$L, \"doc\": \"app-weekly-docs\"}}}]" >"$T/fx/run-job.json"
@@ -50,37 +50,37 @@ EOF
   echo "[{\"labels\": {\"app\": \"other-chatbot\"}, \"name\": \"projects/p/locations/us-east1/repositories/cloud-run-source-deploy\"}]" >"$T/fx/repo.json"
   echo '[{"labels": {"goog-managed-by": "artifact-analysis"}, "name": "projects/p/topics/container-analysis-notes-v1beta1"}]' >"$T/fx/topic.json"
   echo "[{\"description\": \"$D\", \"email\": \"app-weekly-runtime@p.iam.gserviceaccount.com\"}]" >"$T/fx/sa.json"
-  echo '[{"displayName": "app-budget", "amount": {"specifiedAmount": {"units": "100", "currencyCode": "USD"}}, "budgetFilter": {"projects": ["projects/123"], "labels": {"app": ["twenty-bot"]}, "calendarPeriod": "MONTH"}}]' >"$T/fx/budgets.json"
+  echo '[{"displayName": "app-budget", "amount": {"specifiedAmount": {"units": "100", "currencyCode": "USD"}}, "budgetFilter": {"projects": ["projects/123"], "labels": {"app": ["demo-app"]}, "calendarPeriod": "MONTH"}}]' >"$T/fx/budgets.json"
 }
 reset_fx
 
 run() {  # run <script> <FAKE_FAIL kind|none> [args]: stdout to $T/out, exit code to $T/rc
   local s=$1 f=$2; shift 2
-  [ $# -gt 0 ] || set -- p us-east1 twenty-bot twenty-chatbot
+  [ $# -gt 0 ] || set -- p us-east1 demo-app demo-legacy
   PATH="$T/bin:$PATH" FAKE_DIR="$T/fx" FAKE_LOG="$T/calls" FAKE_FAIL="$f" \
     bash "$HERE/$s" "$@" >"$T/out" 2>"$T/err"; echo $? >"$T/rc"
 }
 check "the fake gcloud and bq come first on PATH" '[ "$(PATH="$T/bin:$PATH" command -v gcloud)" = "$T/bin/gcloud" ] && [ "$(PATH="$T/bin:$PATH" command -v bq)" = "$T/bin/bq" ]'
 
-# 1. Every twenty resource labelled and documented. Other apps and Google topics are out of scope.
+# 1. Every demo-app resource labelled and documented. Other apps and Google topics are out of scope.
 : >"$T/calls"
 run audit.sh none
 check "region and project reach gcloud in their places" 'grep -q "^run services list --region us-east1 --project p " $T/calls'
 check "all labelled: exit 0" '[ "$(cat $T/rc)" = 0 ]'
-check "all labelled: 5 in scope, 0 gaps" 'grep -q "^5 in scope for app=twenty-bot, 0 with gaps" $T/out'
+check "all labelled: 5 in scope, 0 gaps" 'grep -q "^5 in scope for app=demo-app, 0 with gaps" $T/out'
 check "other apps not listed" '! grep -qE "other-model|other-rag|cloud-run-source|container-analysis" $T/out'
 check "in-scope bucket README queried" 'grep -q "storage objects list gs://p-app-weekly/README.md --project p --format=json" $T/calls'
 check "out-of-scope bucket skipped" '! grep -q "p-other-rag" $T/calls'
 
 # 2. One bucket lacks team, and carries the legacy app value.
-echo '[{"labels": {"owner": "yw1084", "purpose": "eval", "app": "twenty-chatbot"}, "name": "p-app-eval"}]' >"$T/fx/bucket.json"
+echo '[{"labels": {"owner": "demo-owner", "purpose": "eval", "app": "demo-legacy"}, "name": "p-app-eval"}]' >"$T/fx/bucket.json"
 run audit.sh none
 check "one missing: exit 1" '[ "$(cat $T/rc)" = 1 ]'
-check "one missing: row names team and the rename" 'grep -q "p-app-eval .*missing team + RENAME app=twenty-chatbot" $T/out'
+check "one missing: row names team and the rename" 'grep -q "p-app-eval .*missing team + RENAME app=demo-legacy" $T/out'
 check "one missing: 1 gap" 'grep -q "1 with gaps" $T/out'
 run fixes.sh none
 check "fixes: one printed command" '[ "$(wc -l <$T/out)" -eq 1 ]'
-check "fixes: keeps purpose, fills team, renames app" 'grep -q "buckets update gs://p-app-eval --update-labels=owner=yw1084,team=mdi,purpose=eval,app=twenty-bot --project p" $T/out'
+check "fixes: keeps purpose, fills team, renames app" 'grep -q "buckets update gs://p-app-eval --update-labels=owner=demo-owner,team=demo-team,purpose=eval,app=demo-app --project p" $T/out'
 
 # 3. A gcloud error stops the run. It is never read as zero resources.
 run audit.sh bucket
@@ -108,18 +108,18 @@ bad() {  # bad <script> <args, "-" for empty>: run it and check the stop
   : >"$T/calls"; run "$s" none "${a[@]}"
   check "$s $*: exit 2 with usage, no output, no call" '[ "$(cat $T/rc)" = 2 ] && grep -q "Usage:" $T/err && [ ! -s $T/out ] && [ ! -s $T/calls ]'
 }
-for s in audit.sh fixes.sh; do bad $s p us-east1; bad $s p us-east1 -; bad $s p - twenty-bot; bad $s - us-east1 twenty-bot; done
-bad cost.sh p; bad cost.sh p -; bad cost.sh - twenty-bot
-check "no default project, region or app in the code lines of the scripts" '! grep -nE "mdi-|twenty|us-east1|AUDIT_REGION" "$HERE"/audit.sh "$HERE"/fixes.sh "$HERE"/cost.sh "$HERE"/resolve_project.sh "$HERE"/scan.py | grep -vE ":[0-9]+:\s*#"'
-: >"$T/calls"; run audit.sh none p us-east1 twenty-bot
+for s in audit.sh fixes.sh; do bad $s p us-east1; bad $s p us-east1 -; bad $s p - demo-app; bad $s - us-east1 demo-app; done
+bad cost.sh p; bad cost.sh p -; bad cost.sh - demo-app
+check "no default project, region or app in the code lines of the scripts" '! grep -nE "demo-|us-east1|AUDIT_REGION|(^|[^[:alnum:]_])(PROJECT|REGION|APP)=([^$]|[$][{][^}]+:?[-=][^}]+[}])" "$HERE"/audit.sh "$HERE"/fixes.sh "$HERE"/cost.sh "$HERE"/resolve_project.sh "$HERE"/scan.py | grep -vE ":[0-9]+:[[:space:]]*#"'
+: >"$T/calls"; run audit.sh none p us-east1 demo-app
 check "no legacy values: a resource with the old value is out of scope" '[ "$(cat $T/rc)" = 0 ] && grep -q "Legacy values: none" $T/out && ! grep -q p-app-eval $T/out && ! grep -q "storage objects list" $T/calls'
 
-# 6. cost.sh past its guard, with no billing export: the budget covers app=twenty-bot only.
-: >"$T/calls"; run cost.sh none p twenty-bot
+# 6. cost.sh past its guard, with no billing export: the budget covers app=demo-app only.
+: >"$T/calls"; run cost.sh none p demo-app
 check "cost: app in the budget, no legacy: exit 0, budget listed, no warning" '[ "$(cat $T/rc)" = 0 ] && grep -q "^Budget app-budget: 100 USD" $T/out && ! grep -q WARNING $T/out'
 check "cost: the fake bq ran and the budget call names the project" 'grep -q "^bq ls --project_id=p" $T/calls && grep -q "^billing budgets list --billing-account=AAA --project p" $T/calls'
-run cost.sh none p twenty-bot twenty-chatbot
-check "cost: a legacy value outside the budget warns once" '[ "$(grep -c WARNING $T/out)" = 1 ] && grep -q "WARNING: spend labelled app=twenty-chatbot falls outside every budget" $T/out'
+run cost.sh none p demo-app demo-legacy
+check "cost: a legacy value outside the budget warns once" '[ "$(grep -c WARNING $T/out)" = 1 ] && grep -q "WARNING: spend labelled app=demo-legacy falls outside every budget" $T/out'
 run cost.sh none p other-app
 check "cost: an app in no budget warns" '[ "$(grep -c WARNING $T/out)" = 1 ] && grep -q "WARNING: no budget on this project filters on app=other-app" $T/out'
 
@@ -153,45 +153,45 @@ check "bucket versioned with live README.md: exit 0" '[ "$(cat $T/rc)" = 0 ] && 
 
 # 8. Non-bucket doc pointers (annotations, descriptions, labels) and GA fix commands.
 reset_fx
-echo "[{\"metadata\": {\"name\": \"twenty-chatbot\", \"labels\": {$L, \"doc\": \"twenty-bot-doc\"}}}]" >"$T/fx/run-service.json"
-echo "[{\"labels\": {$L, \"doc_path\": \"twenty_bot_doc\"}, \"name\": \"projects/p/topics/twenty-events\"}]" >"$T/fx/topic.json"
-echo "[{\"labels\": {$L}, \"description\": \"Artifact repo. https://github.com/org/repo\", \"name\": \"projects/p/locations/us-east1/repositories/twenty-repo\"}]" >"$T/fx/repo.json"
+echo "[{\"metadata\": {\"name\": \"demo-legacy\", \"labels\": {$L, \"doc\": \"demo-app-doc\"}}}]" >"$T/fx/run-service.json"
+echo "[{\"labels\": {$L, \"doc_path\": \"demo_app_doc\"}, \"name\": \"projects/p/topics/demo-events\"}]" >"$T/fx/topic.json"
+echo "[{\"labels\": {$L}, \"description\": \"Artifact repo. https://github.com/org/repo\", \"name\": \"projects/p/locations/us-east1/repositories/demo-repo\"}]" >"$T/fx/repo.json"
 run audit.sh none
-check "label-key and repo-desc doc pointers pass: exit 0" '[ "$(cat $T/rc)" = 0 ] && grep -q "^7 in scope for app=twenty-bot, 0 with gaps" $T/out'
+check "label-key and repo-desc doc pointers pass: exit 0" '[ "$(cat $T/rc)" = 0 ] && grep -q "^7 in scope for app=demo-app, 0 with gaps" $T/out'
 
 reset_fx
-ND='Runs it. owner=yw1084,team=mdi,purpose=friday-dump-run,app=twenty-bot'
-echo "[{\"metadata\": {\"name\": \"twenty-chatbot\", \"labels\": {$L}}}]" >"$T/fx/run-service.json"
+ND='Runs it. owner=demo-owner,team=demo-team,purpose=weekly-report-run,app=demo-app'
+echo "[{\"metadata\": {\"name\": \"demo-legacy\", \"labels\": {$L}}}]" >"$T/fx/run-service.json"
 echo "[{\"metadata\": {\"name\": \"app-weekly\", \"labels\": {$L}}}]" >"$T/fx/run-job.json"
 echo "[{\"description\": \"$ND\", \"httpTarget\": {\"uri\": \"https://x\"}, \"name\": \"projects/p/locations/us-east1/jobs/app-weekly-run\"}]" >"$T/fx/scheduler.json"
 echo "[{\"description\": \"$ND\", \"email\": \"app-weekly-runtime@p.iam.gserviceaccount.com\"}]" >"$T/fx/sa.json"
-echo "[{\"labels\": {$L, \"doc\": \"docs/bad.md\"}, \"name\": \"projects/p/topics/twenty-events\"}]" >"$T/fx/topic.json"
-echo "[{\"labels\": {$L}, \"name\": \"projects/p/locations/us-east1/repositories/twenty-repo\"}]" >"$T/fx/repo.json"
+echo "[{\"labels\": {$L, \"doc\": \"docs/bad.md\"}, \"name\": \"projects/p/topics/demo-events\"}]" >"$T/fx/topic.json"
+echo "[{\"labels\": {$L}, \"name\": \"projects/p/locations/us-east1/repositories/demo-repo\"}]" >"$T/fx/repo.json"
 run audit.sh none
 check "missing non-bucket doc pointers: exit 1, 6 gaps" '[ "$(cat $T/rc)" = 1 ] && grep -q "6 with gaps" $T/out'
 run fixes.sh none
-check "scheduler fix preserves cost labels and adds doc pointer" 'grep -qE "scheduler jobs update http app-weekly-run .*--description=.*docs/twenty-bot\.md.*owner=yw1084,team=mdi,purpose=friday-dump-run,app=twenty-bot" $T/out'
-check "sa fix preserves cost labels and adds doc pointer" 'grep -qE "iam service-accounts update app-weekly-runtime@p\.iam\.gserviceaccount\.com .*--description=.*docs/twenty-bot\.md.*owner=yw1084,team=mdi,purpose=friday-dump-run,app=twenty-bot" $T/out'
-check "repo fix prints --description pointer" 'grep -q "artifacts repositories update twenty-repo --location us-east1 --description=docs/twenty-bot.md --project p" $T/out'
-check "run-service fix prints valid doc label" 'grep -qE "run services update twenty-chatbot --region us-east1 --update-labels=doc=[a-z0-9_-]{1,63} --project p" $T/out'
+check "scheduler fix preserves cost labels and adds doc pointer" 'grep -qE "scheduler jobs update http app-weekly-run .*--description=.*docs/demo-app\.md.*owner=demo-owner,team=demo-team,purpose=weekly-report-run,app=demo-app" $T/out'
+check "sa fix preserves cost labels and adds doc pointer" 'grep -qE "iam service-accounts update app-weekly-runtime@p\.iam\.gserviceaccount\.com .*--description=.*docs/demo-app\.md.*owner=demo-owner,team=demo-team,purpose=weekly-report-run,app=demo-app" $T/out'
+check "repo fix prints --description pointer" 'grep -q "artifacts repositories update demo-repo --location us-east1 --description=docs/demo-app.md --project p" $T/out'
+check "run-service fix prints valid doc label" 'grep -qE "run services update demo-legacy --region us-east1 --update-labels=doc=[a-z0-9_-]{1,63} --project p" $T/out'
 check "run-job fix prints valid doc label" 'grep -qE "run jobs update app-weekly --region us-east1 --update-labels=doc=[a-z0-9_-]{1,63} --project p" $T/out'
-check "topic fix prints valid doc label" 'grep -qE "pubsub topics update twenty-events --update-labels=doc=[a-z0-9_-]{1,63} --project p" $T/out'
+check "topic fix prints valid doc label" 'grep -qE "pubsub topics update demo-events --update-labels=doc=[a-z0-9_-]{1,63} --project p" $T/out'
 
 # 9. Combined label + doc gap counts once per resource and prints both fixes / preserves labels.
 reset_fx
 echo '[]' >"$T/fx/readme-p-app-weekly.json"
-echo '[{"labels": {"owner": "yw1084", "purpose": "eval", "app": "twenty-bot"}, "name": "p-app-weekly"}]' >"$T/fx/bucket.json"
-echo '[{"description": "Runs it. owner=yw1084,purpose=friday-dump-run,app=twenty-bot", "httpTarget": {"uri": "https://x"}, "name": "projects/p/locations/us-east1/jobs/app-weekly-run"}]' >"$T/fx/scheduler.json"
+echo '[{"labels": {"owner": "demo-owner", "purpose": "eval", "app": "demo-app"}, "name": "p-app-weekly"}]' >"$T/fx/bucket.json"
+echo '[{"description": "Runs it. owner=demo-owner,purpose=weekly-report-run,app=demo-app", "httpTarget": {"uri": "https://x"}, "name": "projects/p/locations/us-east1/jobs/app-weekly-run"}]' >"$T/fx/scheduler.json"
 run audit.sh none
 check "combined label+doc gaps counted once per resource: 2 gaps" '[ "$(cat $T/rc)" = 1 ] && grep -q "2 with gaps" $T/out'
 run fixes.sh none
-check "combined bucket fix prints update and storage cp" 'grep -q "buckets update gs://p-app-weekly --update-labels=owner=yw1084,team=mdi,purpose=eval,app=twenty-bot --project p" $T/out && grep -q "gcloud storage cp <local-doc> gs://p-app-weekly/README.md --project p" $T/out'
-check "combined scheduler fix fills team, preserves owner/purpose/app, adds doc" 'grep -qE "scheduler jobs update http app-weekly-run .*--description=.*docs/twenty-bot\.md.*owner=yw1084,team=mdi,purpose=friday-dump-run,app=twenty-bot" $T/out'
+check "combined bucket fix prints update and storage cp" 'grep -q "buckets update gs://p-app-weekly --update-labels=owner=demo-owner,team=demo-team,purpose=eval,app=demo-app --project p" $T/out && grep -q "gcloud storage cp <local-doc> gs://p-app-weekly/README.md --project p" $T/out'
+check "combined scheduler fix fills team, preserves owner/purpose/app, adds doc" 'grep -qE "scheduler jobs update http app-weekly-run .*--description=.*docs/demo-app\.md.*owner=demo-owner,team=demo-team,purpose=weekly-report-run,app=demo-app" $T/out'
 
 # The placeholder project: resolved from ./.env or the env var, else stop with no cloud call.
 unset GCP_AUDIT_PROJECT; reset_fx; mkdir -p "$T/cwd"; cd "$T/cwd"
 for s in audit.sh cost.sh fixes.sh; do
-  a=(YOUR_PROJECT_ID us-east1 twenty-bot); [ $s = cost.sh ] && a=(YOUR_PROJECT_ID twenty-bot)
+  a=(YOUR_PROJECT_ID us-east1 demo-app); [ $s = cost.sh ] && a=(YOUR_PROJECT_ID demo-app)
   rm -f .env; : >"$T/calls"; run $s none "${a[@]}"
   check "$s placeholder with no value: exit 2, clear message, no call" '[ "$(cat $T/rc)" = 2 ] && grep -q "set GCP_AUDIT_PROJECT" $T/err && [ ! -s $T/calls ]'
   echo "GCP_AUDIT_PROJECT=p" >.env; : >"$T/calls"; run $s none "${a[@]}"

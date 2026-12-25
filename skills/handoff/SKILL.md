@@ -48,7 +48,7 @@ georgetown-mdi-gates4/twenty#672, and it retired lane issues here (#228):
 - The **free work check** is the repo's command that prints each ticket
   that may start now: open, no open blocker, not waiting, not taken. The
   repo's `CLAUDE.md` names it. Each repo writes its own, since order and
-  caps differ, e.g. twenty orders by its `slice:` labels.
+  caps differ, e.g. a project repo orders by its `slice:` labels.
 
 Before 2026-11-24, each open lane of work had a `lane` issue with a
 `Held by:` line and a `## Next` list, claimed with `scripts/lane_claim.py`.

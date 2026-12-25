@@ -42,11 +42,11 @@ def check_fix1_bot_skill_reads(fx):
     (yw / "hooks").mkdir(parents=True)
     (yw / "hooks" / "secret.py").write_text("SECRET = 1\n", encoding="utf-8")
 
-    (fx.bot / "skills" / "twenty-sweep").mkdir(parents=True)
-    (fx.bot / "skills" / "twenty-sweep" / "SKILL.md").write_text("# Sweep\n", encoding="utf-8")
+    (fx.bot / "skills" / "demo-app-sweep").mkdir(parents=True)
+    (fx.bot / "skills" / "demo-app-sweep" / "SKILL.md").write_text("# Sweep\n", encoding="utf-8")
     (fx.bot / ".agents" / "skills").mkdir(parents=True)
-    (fx.bot / ".claude" / "skills" / "twenty-cleanup").mkdir(parents=True)
-    (fx.bot / ".claude" / "skills" / "twenty-cleanup" / "SKILL.md").write_text("# Clean\n", encoding="utf-8")
+    (fx.bot / ".claude" / "skills" / "demo-app-cleanup").mkdir(parents=True)
+    (fx.bot / ".claude" / "skills" / "demo-app-cleanup" / "SKILL.md").write_text("# Clean\n", encoding="utf-8")
 
     cc_sk = fx.home / ".claude" / "skills" / "inst"
     ag_sk = fx.home / ".agents" / "skills" / "ag"
@@ -64,9 +64,9 @@ def check_fix1_bot_skill_reads(fx):
 
     # Allowlisted reads: run 6 times (> MAX_REPO_READS=2 and > MAX_OTHER_CALLS=4).
     allowed_reads = [
-        ("Read", {"file_path": str(fx.bot / "skills" / "twenty-sweep" / "SKILL.md")}),
+        ("Read", {"file_path": str(fx.bot / "skills" / "demo-app-sweep" / "SKILL.md")}),
         ("read_file", {"AbsolutePath": str(fx.bot / ".agents" / "skills" / "grill" / "SKILL.md")}),
-        ("Read", {"file_path": str(fx.bot / ".claude" / "skills" / "twenty-cleanup" / "SKILL.md")}),
+        ("Read", {"file_path": str(fx.bot / ".claude" / "skills" / "demo-app-cleanup" / "SKILL.md")}),
         ("Read", {"file_path": str(fx.bot / "skills" / "grill" / "SKILL.md")}),
         ("Read", {"file_path": str(fx.bot / "skills" / "inst-link" / "SKILL.md")}),
         *[("Read", {"file_path": str(d / "SKILL.md")}) for d in (cc_sk, ag_sk, pl_sk, bi_sk)],
@@ -82,7 +82,7 @@ def check_fix1_bot_skill_reads(fx):
     # Relative .. before skills/ from memory/ resolves inside bot_dir and is allowed.
     denied, msg = fx.run_guard({
         "session_id": "f1-ok", "cwd": str(fx.bot / "memory"),
-        "tool_name": "Read", "tool_input": {"file_path": "../skills/twenty-sweep/SKILL.md"},
+        "tool_name": "Read", "tool_input": {"file_path": "../skills/demo-app-sweep/SKILL.md"},
     })
     assert not denied, f"relative ../skills from memory should pass: {msg}"
 
@@ -128,13 +128,13 @@ def check_fix2_scripts_and_gh(fx):
     yw_loop.mkdir(parents=True, exist_ok=True)
     # Named scripts must all be allowlisted (test >4 calls in one session).
     script_cmds = [
-        "skills/twenty-status/status.sh", "bash skills/twenty-status/status.sh",
+        "skills/demo-app-status/status.sh", "bash skills/demo-app-status/status.sh",
         f"sh {fx.bot}/skills/loop.sh free_tickets.py", "bash skills/loop.sh slots.py",
-        f"python3 {yw_loop}/slots.py --project twenty", f"python3 -I {yw_loop}/free_tickets.py --project twenty",
+        f"python3 {yw_loop}/slots.py --project demo-app", f"python3 -I {yw_loop}/free_tickets.py --project demo-app",
         f"{yw_loop}/allow", f"bash {yw_loop}/start-guard.sh", f"sh {yw_loop}/slot.sh",
-        f"bash {yw_loop}/start.sh --project twenty", f"bash {yw_loop}/stall.sh",
+        f"bash {yw_loop}/start.sh --project demo-app", f"bash {yw_loop}/stall.sh",
         f"bash {yw_loop}/pr_wait.sh", f"bash {yw_loop}/merge.sh 10", f"bash {yw_loop}/patrol_precheck.sh",
-        "bash skills/review-send.sh 10", "python3 skills/twenty-eval-gate/eval_blockers.py",
+        "bash skills/review-send.sh 10", "python3 skills/demo-app-eval-gate/eval_blockers.py",
         "bash skills/slack-post/post.sh --channel c --text hi", "bash skills/needs-you/ask.sh --item 1",
     ]
     for cmd in script_cmds:
@@ -152,7 +152,7 @@ def check_fix2_scripts_and_gh(fx):
         "gh pr ready 2", "gh pr close 2", "gh run list", "gh run view 9",
         "gh workflow run ci.yml", "gh workflow list", "gh workflow view ci.yml",
         "GH_PAGER=cat gh label list -R o/r", "gh api repos/o/r/issues",
-        "gh pr list --json number | jq '.[]' | head -n 20", "orca bot chats --all --json | grep twenty",
+        "gh pr list --json number | jq '.[]' | head -n 20", "orca bot chats --all --json | grep demo-app",
         "orca terminal close term_123", "orca terminal list --json", "orca terminal read term_123",
         "orca terminal status", "orca terminal switch term_123", "orca terminal show term_123",
         "orca terminal wait term_123", "orca skills list", "orca skills get orca-cli",

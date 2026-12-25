@@ -12,7 +12,7 @@ version: 1.5.0
 
 Say that line back when you start, so whoever invoked this knows what they got.
 
-The pattern comes from the tracker of edsim-paper, a private repo, read
+The pattern comes from the tracker of a project repo, read
 2026-11-15. The code beside this file is a general copy of its code:
 
 - `tracker_sync.py`: the sync logic.
@@ -95,7 +95,7 @@ list is enough there.
 
 A session starts from the free work check. It reads `docs/tracker.md` (step 3)
 to pick the `slice:` label of a new ticket. A start-order reader (e.g. the sweep of
-twenty's `~/.orca/bots/twenty/skills/loop.sh`) reads the start order from the
+demo-app's `~/.orca/bots/demo-app/skills/loop.sh`) reads the start order from the
 layers with `--order` (step 3).
 
 ## Setup
@@ -109,7 +109,7 @@ Ask each question as checkboxes, with the recommended option marked.
   Ask once, so the layer list does not change after the build.
 - **Is this format right?** Show a draft of the top issue's goal line, the
   repo doc `docs/tracker.md` (step 3) and the layer list (step 4). Options: yes, build it (recommended once the draft
-  is shown), or change it first. #81, a retro of the edsim-paper session
+  is shown), or change it first. #81, a retro of a project repo session
   that built the tracker three times, asks for this: "Show the owner the
   tracker format before building it".
 - **May the repo get the sync workflow?** It spends Actions minutes on five
@@ -121,7 +121,7 @@ Ask each question as checkboxes, with the recommended option marked.
 
 List every part that the finished product needs. Then map the open tickets
 onto that list, and file a ticket for each part with none. #81 gives the
-reason: the first edsim-paper tracker "was built from the open tickets, so
+reason: the first demo-repo tracker "was built from the open tickets, so
 whole paper parts had no ticket". It names the acknowledgments, the data and
 code availability statement, one approval per state, the arXiv form fields,
 and the owner's read of the draft.

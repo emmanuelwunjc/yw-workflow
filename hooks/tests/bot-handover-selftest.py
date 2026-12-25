@@ -124,7 +124,7 @@ check("box 6: the owner's session in a repo is silent",
       e.run(cwd=e.home / "code" / "repo") is None)
 check("box 6: a subfolder of a bot home is silent", e.run(cwd=e.bot / "skills") is None)
 check("box 6: a subagent is silent", e.run(agent_id="a1") is None)
-for where in (e.bot / "skills" / "x", e.tmp / "elsewhere" / "twenty"):
+for where in (e.bot / "skills" / "x", e.tmp / "elsewhere" / "demo-app"):
     where.mkdir(parents=True)
     (where / "bot.json").write_text("{}")
     check("box 6: a bot.json at %s is silent" % where, e.run(cwd=where) is None)

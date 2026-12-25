@@ -8,7 +8,7 @@ since prose alone lost.
 
 It also blocks a Claude co-author trailer: a Co-Authored-By line, with ":" or
 "=" after the key, that carries an @anthropic.com address anywhere on that
-line, case folded. EdSim's tools/loop_authorship.py applies the same address
+line, case folded. A project repo's tools/loop_authorship.py applies the same address
 test. A co-author trailer that names a person passes.
 
 It also blocks the disclaimer line that the triage skill puts at the top of
