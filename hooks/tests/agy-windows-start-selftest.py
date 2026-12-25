@@ -122,7 +122,7 @@ def check_module_load(tmp):
     for label, module in (("is missing", None), ("has a syntax error", "def ("), ("is empty", "")):
         folder = tmp / f"module {label}"
         folder.mkdir()
-        for name in ("hook.py", "tool_calls.py"):
+        for name in ("hook.py", "tool_calls.py", "repo_root.py"):
             (folder / name).write_bytes((ROOT / "agy" / name).read_bytes())
         if module is not None:
             (folder / "yw_shell.py").write_text(module, encoding="utf-8")

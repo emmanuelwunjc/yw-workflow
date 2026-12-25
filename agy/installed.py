@@ -13,7 +13,7 @@ from pathlib import Path
 
 CACHE_PARTS = (".claude", "plugins", "cache")  # where Claude Code unpacks plugins
 HOOK_KEY = "yw-guards"
-COPIED = ("yw_shell.py", "tool_calls.py", "context_hook.py", "hook.py")  # installed as in agy/; hook.py imports the others
+COPIED = ("yw_shell.py", "tool_calls.py", "repo_root.py", "context_hook.py", "hook.py")  # installed as in agy/; hook.py imports the others
 CMD_START = ".\\hook.cmd "  # the Windows command; hook.cmd names the interpreter
 CMD_END = ' "%~dp0hook.py" %*'
 # The answer of mode `pre` when hook.py gives none. No character in it is read by cmd.exe or sh.

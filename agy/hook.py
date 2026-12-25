@@ -28,6 +28,17 @@ try:
     from tool_calls import claude_calls  # noqa: E402
 except BaseException as why:
     MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'tool_calls.py'}: {why}"
+try:
+    from repo_root import workspace_root  # noqa: E402
+except BaseException as why:
+    MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'repo_root.py'}: {why}"
+try:
+    from context_hook import _run_context_hook  # noqa: E402
+except BaseException as why:  # only the two invocation modes call it; each one prints this
+    CONTEXT_FAULT = f"cannot load {HERE / 'context_hook.py'}: {why}"
+
+    def _run_context_hook(*args, **kwargs):
+        raise RuntimeError(CONTEXT_FAULT)
 MAX_RULE_BYTES = 24000
 
 
@@ -52,36 +63,6 @@ def load_config():
         else:
             out[k] = Path(env_val if env_val is not None else str(v)).expanduser()
     return out
-
-
-def workspace_root(cwd):
-    """Resolve the git repo root or nearest workspace root, never returning HOME."""
-    if not cwd or not os.path.isdir(cwd):
-        return None
-    home = Path.home().resolve()
-    start = Path(cwd).resolve()
-    if start == home:
-        return None
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
-        )
-        if done.returncode == 0 and done.stdout.strip():
-            root = Path(done.stdout.strip()).resolve()
-            return None if root == home else root
-    except (OSError, subprocess.SubprocessError):
-        pass
-    cur = start
-    while cur != cur.parent and cur != home:
-        if (
-            (cur / ".claude" / "settings.json").is_file()
-            or (cur / "CLAUDE.md").is_file()
-            or (cur / "bot.json").is_file()
-        ):
-            return cur
-        cur = cur.parent
-    return None
 
 
 def _clean_payload(payload):

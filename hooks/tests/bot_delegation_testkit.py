@@ -134,7 +134,7 @@ class EnvFixture:
     def setup_agy_plugin(self):
         pdir = self.tmp / "agy-plugin"
         pdir.mkdir()
-        for name in ("yw_shell.py", "tool_calls.py"):
+        for name in ("yw_shell.py", "tool_calls.py", "repo_root.py"):
             (pdir / name).write_bytes(AGY_HOOK.with_name(name).read_bytes())
         (pdir / "hook.py").write_text(AGY_HOOK.read_text(encoding="utf-8"), encoding="utf-8")
         (pdir / "paths.json").write_text(json.dumps({
