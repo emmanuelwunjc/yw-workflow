@@ -245,7 +245,7 @@ def _parse_git(args: list, dirs: list[str], err: str | None) -> tuple[dict | Non
     return ({"dirs": [] if cur_err else cur_dirs, "subcmd": subcmd, "check_cmd": " ".join(check_p), "norm_cmd": " ".join(norm_p)}, None) if subcmd else (None, None)
 
 
-def _walk_commands(tokens: list, start_dir: str, complex_hd: bool) -> dict:
+def _walk_commands(tokens: list, start_dir: str, complex_hd: bool, segments: list | None = None) -> dict:
     in_st, acc_ok, acc_fail, prev_op, pipe_st = ([start_dir], None, []), ([start_dir], None, []), ([], None, []), None, None
     sub_stack, if_stack, cmds, fdirs, seg, skip_redir, seg_complex, fallback, prev_open = [], [], [], [], [], False, False, complex_hd, False
     redir, git_seen, herestr_git, piped = None, False, False, False
@@ -281,8 +281,11 @@ def _walk_commands(tokens: list, start_dir: str, complex_hd: bool) -> dict:
                     ds, err = _merge(ds, ed), err or ee
                 in_st, prev_op = (ds or [start_dir], err, []), None
         seg_ok = seg_fail = _dup(in_st)
+        typed = list(words)
         words, cmd_dirs, cmd_err, bad_wrap, is_env = _unwrap_wrappers(words, in_st[0], in_st[1])
         entry = None
+        if segments is not None and typed:  # for git_push_rule.py
+            segments.append((typed, words, cmd_dirs, cmd_err))
         if words:
             name = os.path.basename(_unquote(words[0]))
             if not is_env and name in ("cd", "pushd"):
@@ -332,9 +335,18 @@ def analyze_command(cmd: str, cwd: str | None = None) -> dict:
     return _deny("unterminated heredoc with git") if unterminated else _walk_commands(tokens, start, complex_hd)
 
 def main() -> None:
+    cmd = ""
     try:
         p = json.loads(hook_io.read_input())
-        print(json.dumps(analyze_command((p.get("tool_input") or {}).get("command") or "", p.get("cwd") or os.getcwd())))
-    except Exception: print(json.dumps({"action": "fallback", "commands": [], "fallback_dirs": []}))
+        cmd, cwd = (p.get("tool_input") or {}).get("command") or "", p.get("cwd") or os.getcwd()
+        plan = analyze_command(cmd, cwd)
+        if plan["action"] != "deny":
+            import git_push_rule
+            if reason := git_push_rule.check(cmd, cwd):
+                plan = {"action": "deny", "reason": reason}
+        print(json.dumps(plan))
+    except BaseException:  # no answer: the shell hook refuses a push
+        if "push" not in cmd:
+            print(json.dumps({"action": "fallback", "commands": [], "fallback_dirs": []}))
 
 if __name__ == "__main__": main()

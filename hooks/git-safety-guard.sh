@@ -219,6 +219,10 @@ eval "$(printf '%s' "$plan" | jq -r '
 if [ "$action" = "deny" ]; then
   deny "$reason"
 fi
+# No plan means the push rule did not run.
+if [ -z "$action" ] && [[ "$cmd" == *git*push* ]]; then
+  deny "git-safety-guard: cannot check where this push goes, so it is refused. Check that python3 and jq run in this shell."
+fi
 
 # Index loops: Bash 3.2 rejects "${empty[@]}" under set -u.
 for ((i = 0; i < ${#hit_dirs[@]}; i++)); do

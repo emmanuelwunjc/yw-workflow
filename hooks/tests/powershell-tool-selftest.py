@@ -126,8 +126,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 groups = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
 handlers = [h for group in groups for h in group["hooks"] if "git-safety-guard.sh" in h["command"]]
-for rule in ("PowerShell(git *)", "PowerShell(git.exe *)"):
-    check(any(h.get("if") == rule for h in handlers), f"hooks.json runs the guard if {rule}")
+check(any(h.get("if") == "PowerShell(*git*)" for h in handlers), "hooks.json runs the guard if PowerShell(*git*)")
 groups = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
 for name in ("git-safety-guard.sh", "require-code-review.py", "no-ai-attribution.py", "model-rule.py",
              "pii-env-guard.py"):

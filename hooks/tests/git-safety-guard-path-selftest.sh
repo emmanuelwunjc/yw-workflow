@@ -124,10 +124,9 @@ expect allow "$MAIN_SP" 'bash x.sh <<< "git commit -m x"' 'echo "git commit" | b
 expect deny "$FEAT_SP" "bash <<< \"git commit $nv -m x\""
 
 echo "=== #560: hooks.json starts the guard for a shell ==="
-for rule in bash sh zsh dash ksh eval; do
-  ok 'jq -e --arg r "Bash($rule *)" '\''[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | endswith("/git-safety-guard.sh")) | .if] | index($r) != null'\'' "$DIR/../hooks.json" >/dev/null' \
-    "hooks.json runs the guard if Bash($rule *)"
-done
+# The one filter matches each command whose text holds git, so also a shell that reads git text.
+ok 'jq -e '\''[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | endswith("/git-safety-guard.sh")) | .if] == ["Bash(*git*)"]'\'' "$DIR/../hooks.json" >/dev/null' \
+  "hooks.json runs the guard if Bash(*git*)"
 
 echo "=== #560: git commit -n is --no-verify ==="
 expect deny "$FEAT_SP" 'git commit -n -m x' 'git commit -nm x' 'git commit -an -m x' \

@@ -24,8 +24,8 @@ what actually went wrong that time so it doesn't get rediscovered.
 - this plugin's `hooks/git-safety-guard.sh`, wired by its own
   `hooks/hooks.json` under `${CLAUDE_PLUGIN_ROOT}` and active wherever the
   plugin is enabled. Blocks direct commits to main/master,
-  `--no-verify`/`--no-gpg-sign`, force-push to main/master, and flags
-  destructive commands without a prior `git status`.
+  `--no-verify`/`--no-gpg-sign`, each agent push that changes main/master, and
+  flags destructive commands without a prior `git status`.
 
   It protects one machine only. A cloud routine, a remote agent, or a
   teammate's checkout never loads it, which is the whole reason the per-repo CI
@@ -250,7 +250,7 @@ Put it at `.pre-commit-config.yaml`.
    version) actually exists**. Run `curl -s https://api.github.com/repos/<org>/<repo>/tags`
    or `.../releases/latest`, don't guess a version number from memory.
 4. **Run it for real before enabling branch protection.** Push a branch,
-   open a PR (or push directly if the repo allows it pre-protection), and
+   open a PR, and
    watch the actual CI run (`gh run watch <id> --exit-status`) rather than
    trusting the YAML looks right. A version-skew failure (CI's fresh
    `pip install` grabbing a newer major version of a core dependency than
@@ -299,8 +299,10 @@ violations" even though the API shows branch protection as configured). Set
 `"enforce_admins": true` when you want the gate to bind admins too. Keep
 `false` only as a deliberate, visible exception.
 
-End this step with a probe push to the protected branch. Use your real git
-identity, because a throwaway address once resolved to a stranger's GitHub
+End this step with a probe push to the protected branch. **A person runs it,
+in a normal terminal.** The git guard refuses an agent's push to `main`, so an
+agent gives these commands to the person and waits for the result. Use your real
+git identity, because a throwaway address once resolved to a stranger's GitHub
 account and credited them with the commit.
 
 ```bash

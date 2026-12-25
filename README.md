@@ -145,7 +145,7 @@ Each hook exists because a rule broke and prose was not enough. The 26 hooks wir
 
 | | | |
 |---|---|---|
-| **git-safety-guard.sh** | PreToolUse, `git *` | Blocks commits straight to `main`, hook bypasses, and force-pushes to trunk, and warns on tree moves in a dirty working tree. |
+| **git-safety-guard.sh** | PreToolUse, `*git*` | Blocks commits straight to `main`, hook bypasses, and each push that changes trunk, and warns on tree moves in a dirty working tree. |
 | **branch-name-guard.py** | PreToolUse | Blocks non-conforming branch names in `git checkout -b`, `git switch -c`, `git branch`, `git worktree add -b`, new `git push`, `gh issue develop`, and `orca worktree create` using `hooks/branch_names.json`. |
 | **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` when a PR changes 25+ lines of code files (e.g. `.py`, `.sh`, `.yml`) and has no review. Override: `export SKIP_REVIEW_GATE=1;` in front of the command. |
 | **loop1-plan-guard.py** | PreToolUse | Blocks starting a build on a ticket whose newest plan verdict is not a `PASS` from the Reviewer app, e.g. `gh issue develop 7` or `git checkout -b feat/7-add-new-thing`. Also blocks `gh pr create` with 25+ code lines that closes no passing ticket. Docs and plan branches are exempt. Override: `export SKIP_LOOP1_GATE=1;` in front of the command. Switch: `[rules] loop1_plan_guard`. |
