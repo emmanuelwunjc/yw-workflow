@@ -70,7 +70,7 @@ try:
 except Exception:  # never a weaker guard: main() refuses each merge
     local_review = None
 # The tool's refusals that mean "could not read GitHub", not "no PASS".
-API_FAILURE = re.compile(r"gh api \S+ failed|cannot read")
+API_FAILURE = re.compile(r"^not mergeable: (gh api \S+ failed|GitHub sent data the check cannot read)")
 # What a merge needs, in every refusal.
 RULE = ("a `COMMENTED` review from `yiming-reviewer[bot]` whose first line is `PASS`, "
         "on the current head diff of the PR (tools/review_verdict.py)")
@@ -551,7 +551,7 @@ def review_status(target: dict):
     code, out = _run([sys.executable, str(VERDICT_TOOL), pr, "-R", repo], target, 90)
     if code == 0:
         return "ok", code_lines, ""
-    if code != 1 or not out or API_FAILURE.search(out):
+    if code != 1 or not out or API_FAILURE.match(out):
         return "unknown", code_lines, out or "tools/review_verdict.py gave no answer"
     return "unreviewed", code_lines, out
 
