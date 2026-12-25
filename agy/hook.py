@@ -9,7 +9,6 @@ files; this adapter translates payloads and dynamically dispatches repo
 import hashlib
 import importlib.util
 import json
-import locale
 import os
 import re
 import subprocess
@@ -18,6 +17,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # no __pycache__ in the plugin folder
+sys.path.insert(0, str(HERE))
+from yw_shell import decided as _decided, git_shell  # noqa: E402
 # Keys of an edit call that hold the text being replaced.
 OLD_KEYS = {"Target", "TargetContent"}
 # Keys that hold no new text.
@@ -174,17 +176,6 @@ def _clean_payload(payload):
     return {k: v for k, v in payload.items() if not k.startswith("_")}
 
 
-def _decided(argv, payload, **kw):  # a decision is read as UTF-8, else as the encoding of the computer
-    done = subprocess.run(argv, input=json.dumps(payload).encode("utf-8"), capture_output=True, **kw)
-    for name, raw in (("stdout", done.stdout), ("stderr", done.stderr)):
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            text = raw.decode(locale.getpreferredencoding(False), errors="replace")
-        setattr(done, name, text.replace("\r\n", "\n").replace("\r", "\n"))
-    return done
-
-
 def _parse_pre_output(script_name, done):
     """Interpret a Claude PreToolUse hook's exit code and stdout."""
     if done.returncode == 2:
@@ -204,7 +195,7 @@ def _parse_pre_output(script_name, done):
 def run_guard(script, payload, env_extra=None):
     """Run one guard script; return (deny_reason, warning_message)."""
     cwd = payload["cwd"] if os.path.isdir(payload["cwd"]) else None
-    interpreter = [sys.executable] if script.suffix == ".py" else ["bash"]
+    interpreter = [sys.executable] if script.suffix == ".py" else [git_shell("bash")]
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     if env_extra:
         env.update(env_extra)
@@ -243,7 +234,7 @@ def _run_repo_command(cmd_template, root, payload, fail_closed=False):
     """Execute one command from a repo .claude/settings.json hook."""
     cmd = cmd_template.replace("${CLAUDE_PROJECT_DIR}", str(root))
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(root), PYTHONDONTWRITEBYTECODE="1")
-    done = _decided(["sh", "-c", cmd], _clean_payload(payload), cwd=str(root), timeout=20, env=env)
+    done = _decided([git_shell("sh"), "-c", cmd], _clean_payload(payload), cwd=str(root), timeout=20, env=env)
     if fail_closed:
         return _parse_pre_output(cmd.split()[0], done)
     if done.returncode == 2:

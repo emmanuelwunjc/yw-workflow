@@ -10,7 +10,8 @@ Requires Python 3.9+ stdlib only (`hooks/handrail_config.py` includes a shared
 stdlib TOML fallback when `tomllib` is absent on Python 3.9 and 3.10, used by
 both `agy/sync.py` and runtime hooks).
 Installing the plugin records the active interpreter path (`sys.executable`) in
-`hooks.json` so hooks run with the same Python binary on macOS.
+`hooks.json` so hooks run with the same Python binary on macOS and Linux. On
+Windows it is recorded in `hook.cmd` (see [Windows](#windows)).
 
 Check drift or conflicts across all four scopes without writing anything:
 
@@ -69,11 +70,11 @@ stays, but a plugin update changes its content, and agy then runs the new conten
 
 A Python 3 already named in the installed `hooks.json` is kept while it starts,
 so a sync by another `python3` is no drift. To change it on purpose, edit the
-path in each command of that file.
+path in each command of that file. On Windows, edit `hook.cmd` instead.
 
 At each Claude Code session start, `hooks/agy-repo-bridge.py` warns when the
-installed `hook.py` or `hooks.json` differs from the running plugin, or the
-named Python does not start (it must be an absolute path or a bare name). It
+installed `hook.py`, `yw_shell.py`, `hooks.json` or `hook.cmd` differs from the
+running plugin, or the named Python does not start (it must be an absolute path or a bare name). It
 changes nothing. A missing agy install gives no warning. When the files match
 your clone, it says to update the plugin, or to pull a clone that is behind.
 Else it prints `--apply --scope global --resolve prefer-cc` for the clone. That
@@ -90,6 +91,24 @@ Remove: delete `~/.gemini/config/plugins/yw-harness`,
 `~/.gemini/yw-harness-state/sync-state.json`, then restore
 `~/.gemini/config/skills.json` and `~/.gemini/antigravity-cli/settings.json`
 from their `.bak-<date>` copies.
+
+## Windows
+
+`--apply` writes `hook.cmd` beside `hook.py`, and each command in `hooks.json`
+is `.\hook.cmd <mode>`. The file names the interpreter:
+
+```bat
+@echo off
+setlocal DisableDelayedExpansion
+"C:\path to\python.exe" "%~dp0hook.py" %*
+```
+
+To use another Python, change the quoted path in that line. Write each `%` of
+the path as `%%`, and save the file as UTF-8. The next `--apply` keeps the path.
+
+The `.sh` guards and the repo hooks run in the `bash` and `sh` of Git for
+Windows, found from the place of `git.exe`. With no Git Bash, a tool call that
+needs one is denied.
 
 ## Self-check
 
@@ -123,7 +142,8 @@ The check runs at two places:
 | `rules.py` | Fence-aware rule splitter, idempotent writer, and `agy -> cc` reassembler |
 | `hook.py` | Global `agy` lifecycle adapter (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) plus dynamic repo `.claude/settings.json` dispatch |
 | `sync.py` | Unified bidirectional CLI entrypoint |
-| `installed.py` | Which copies of the repo may apply, the clone command, and the hook spec |
+| `installed.py` | Which copies of the repo may apply, the clone command, the hook spec, and the installed files |
+| `yw_shell.py` | Installed beside `hook.py`: which shell to start, and how to read the answer of a guard |
 | `probe.py` | The self-check of the installed setup |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
@@ -140,6 +160,7 @@ Self-tests:
 ./hooks/tests/agy-sync-optional-selftest.py
 ./hooks/tests/agy-install-guard-selftest.py
 ./hooks/tests/agy-probe-selftest.py
+./hooks/tests/agy-windows-start-selftest.py
 ```
 
 ## Optional user-local files on secondary hosts
