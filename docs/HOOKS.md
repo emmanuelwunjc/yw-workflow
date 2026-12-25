@@ -449,7 +449,7 @@ this failure. `gh issue develop` and branch names keep working.
 A small repair in a file that is already too long can pass `module-size`.
 
 1. The writer adds this line to the pull request text: `size-exemption: <path> | <reason>`. One line covers one file.
-2. The reviewer accepts it: they copy the same line into the body of their `PASS` review.
+2. The reviewer accepts it: they copy the same line into their `PASS` review, directly below the verdict row. All accepted lines go there, before other text. To reject it, the reviewer uses `BLOCK`, or does not copy the line. They do not put the line on a row of its own, also not below a quote or a list, and they say why in the report.
 3. That review starts a new `guards` run, and `tools/size_exemption.py` reads the two texts.
 
 The line counts when all of these are true:
@@ -457,6 +457,7 @@ The line counts when all of these are true:
 - The newest verdict is a `PASS` from the Reviewer app (`yiming-reviewer[bot]`) at the head commit. A newer `BLOCK` or `REVIEW` ends it, and so does a new push.
 - The pull request head is the head of the event that started the run.
 - The two lines are identical. CRLF and LF are equal. The path is an exact name, with no pattern match.
+- In the review, the line is one of the exemption rows directly below the verdict row. Blank rows between them are permitted. The first other row ends the list, and the same line at a later place accepts nothing.
 - The line is outside code fences and HTML comments.
 - The file is a code file that had more lines than the limit on the base commit of the pull request event. A new file and a file that crosses the limit in this pull request cannot get an exemption.
 
