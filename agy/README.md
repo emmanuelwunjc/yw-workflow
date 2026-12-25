@@ -143,7 +143,7 @@ The check runs at two places:
 | `hook.py` | Global `agy` lifecycle adapter (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) plus dynamic repo `.claude/settings.json` dispatch |
 | `sync.py` | Unified bidirectional CLI entrypoint |
 | `installed.py` | Which copies of the repo may apply, the clone command, the hook spec, and the installed files |
-| `yw_shell.py` | Installed beside `hook.py`: which shell to start, and how to read the answer of a guard |
+| `yw_shell.py` | Installed before `hook.py`, beside it: which shell to start, and how to read the answer of a guard. When it does not load, `hook.py` denies each tool call and names the file |
 | `probe.py` | The self-check of the installed setup |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
