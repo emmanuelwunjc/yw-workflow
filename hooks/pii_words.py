@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The words of one command part, for hooks/pii-env-guard.py.
 
-Splits the part and drops what can stand in front of the command.
+Splits the part and drops what can stand in front of the command. Also reads
+the user name of an address that follows a string escape.
 """
 import re
 import shlex
@@ -14,6 +15,23 @@ ASSIGNMENT = re.compile(r"^\w+=")
 # A PowerShell target (`$r`, `$env:X`, `$a.b`, `[string]$r`), then `=`, `+=`
 # or the end of the word.
 PS_ASSIGNMENT = re.compile(r"^(?:\[\w+\])?\$[\w:.]+(\+?=|$)")
+
+
+def _unescaped_user(match, text):
+    """The user name of an EMAIL_RE match, without the letter of an escape.
+
+    After `\\n`, `\\t` or `\\r` the match starts at the letter of the escape.
+    Only the general ssh user at GitHub is read without it, and only after an
+    odd count of backslashes: an even count is a literal backslash. So JSON
+    inside JSON stays refused.
+    """
+    user, domain = match.group(1), match.group(2)
+    after = text[match.end():match.end() + 1]
+    if user in ("ngit", "tgit", "rgit") and domain.lower() == "github.com" and after != "-":
+        head = text[:match.start()]
+        if (len(head) - len(head.rstrip("\\"))) % 2:
+            return "git"
+    return user
 
 
 def _words_of(segment):
