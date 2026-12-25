@@ -41,7 +41,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-import json_dupes, stdin_check, ticket_parts, version_check  # noqa: E401,E402
+import json_dupes, source_utf8, stdin_check, ticket_parts, version_check  # noqa: E401,E402
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")  # it prints names and text it read
 failures = []
 
 
@@ -74,7 +75,7 @@ for base, subdirs, names in os.walk(ROOT):
     mds += [pathlib.Path(base, n) for n in names if n.endswith(".md")]
 for md in sorted(mds) + extra:
     scanned += 1
-    prose = guard.prose_only(md.read_text())
+    prose = guard.prose_only(md.read_text(encoding="utf-8"))
     rel = md.relative_to(ROOT)
     if guard.EM_DASH in prose:
         check("%s has no em-dash" % rel, False)
@@ -97,7 +98,7 @@ check("skills/ is non-empty", bool(skills))
 check("every skills/ directory has a SKILL.md (%d dirs, %d files)"
       % (len(dirs), len(skills)), len(dirs) == len(skills))
 for skill in skills:
-    text = skill.read_text().replace("\r\n", "\n")
+    text = skill.read_text(encoding="utf-8").replace("\r\n", "\n")
     # the fence has to be a whole line, or a horizontal rule in the body
     # re-anchors the block and an unterminated one parses as if it closed
     front = ""
@@ -151,12 +152,12 @@ ROLE_TOOLS = {
 ROLE_REQUIRED = {"builder": {"Skill"}, "documenter": {"Bash"}}
 agent_files = sorted((ROOT / "agents").glob("*.md"))
 check("agents/ is non-empty", bool(agent_files))
-skill_text = {s.parent.name: s.read_text() for s in skills}
+skill_text = {s.parent.name: s.read_text(encoding="utf-8") for s in skills}
 for agent in agent_files:
     role = agent.stem
     # whole-line fences, both of them. Splitting on "---" took everything after
     # the first fence, so an unterminated block still parsed and passed.
-    fenced = re.match(r"---\n(.*?)\n---(?:\n|$)", agent.read_text().replace("\r\n", "\n"),
+    fenced = re.match(r"---\n(.*?)\n---(?:\n|$)", agent.read_text(encoding="utf-8").replace("\r\n", "\n"),
                       re.DOTALL)
     check("agent %s frontmatter is terminated" % role, bool(fenced))
     meta = {}
@@ -195,12 +196,12 @@ check("every agent type a skill names has a file",
 # That is green when two rows swap summaries, when a row is deleted and its text
 # survives in a code block, and when a row is missing entirely. It has to find
 # the row BY NAME and compare that cell, which is why this parses the table.
-wiring_for_readme = json.loads((ROOT / "hooks" / "hooks.json").read_text())
+wiring_for_readme = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
 print("README agrees with the skills")
 # fenced blocks are examples, not claims. Without this, deleting a row and
 # leaving its text in a code sample reads as though the row is still there, and
 # the guard's own module already knows how to strip them.
-readme = guard.strip_fences((ROOT / "README.md").read_text())
+readme = guard.strip_fences((ROOT / "README.md").read_text(encoding="utf-8"))
 WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six",
          7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve",
          13: "thirteen", 14: "fourteen", 15: "fifteen", 16: "sixteen",
@@ -237,7 +238,7 @@ check("the Skills table has exactly one row per skill",
                                             sorted(names - set(rows))))
 for skill in skills:
     name = skill.parent.name
-    text = skill.read_text()
+    text = skill.read_text(encoding="utf-8")
     marker = "**In one line:**"
     if marker not in text:
         check("%s has a one-line summary" % name, False)
@@ -282,7 +283,7 @@ check("the Hooks table has exactly one row per wired hook",
 
 # 1d. the marketplace description lists skill names by hand, which drifts the
 # moment a skill is added. Same failure the README check above exists for.
-market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
+market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
 blurb = market["plugins"][0]["description"]
 # tokenised, because a substring test lets "eli5-text" satisfy "eli5"
 words = set(re.findall(r"[a-z0-9-]+", blurb.lower()))
@@ -312,8 +313,8 @@ print("ticket template agrees with ship-loop step 1")
 tmpl_path = ROOT / ticket_parts.TEMPLATE
 check(ticket_parts.TEMPLATE + " exists", tmpl_path.exists())
 part_problems = ticket_parts.problems(
-    tmpl_path.read_text() if tmpl_path.exists() else "",
-    (ROOT / ticket_parts.SHIP_LOOP).read_text())
+    tmpl_path.read_text(encoding="utf-8") if tmpl_path.exists() else "",
+    (ROOT / ticket_parts.SHIP_LOOP).read_text(encoding="utf-8"))
 check("template headings and ship-loop step 1 bullets name the same parts",
       not part_problems, "; ".join(part_problems))
 
@@ -322,21 +323,20 @@ print("manifests")
 for rel in (".claude-plugin/marketplace.json", ".claude-plugin/plugin.json",
             "hooks/hooks.json"):
     try:
-        json.loads((ROOT / rel).read_text())
+        json.loads((ROOT / rel).read_text(encoding="utf-8"))
         check(rel + " parses", True)
     except Exception as exc:  # noqa: BLE001 - report any parse failure the same way
         check(rel + " parses", False, str(exc))
 try:
-    dupes = json_dupes.duplicate_keys((ROOT / "hooks" / "hooks.json").read_text())
+    dupes = json_dupes.duplicate_keys((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
 except ValueError:
     dupes = []  # the parse check above already failed
 check("hooks/hooks.json names no key twice in one object", not dupes, "; ".join(dupes))
 
 # 3. the exec bit as git records it, which is what a fresh clone gets
 print("hook permissions (git index, not the local filesystem)")
-listing = subprocess.run(
-    ["git", "ls-files", "-s", "hooks/"], cwd=ROOT, capture_output=True, text=True
-).stdout.splitlines()
+listing = subprocess.run(["git", "ls-files", "-s", "-z", "hooks/"], cwd=ROOT, capture_output=True, text=True,
+                         encoding="utf-8", errors="surrogateescape").stdout.split("\0")[:-1]  # -z: names as git has them
 # an empty listing would make this whole section check nothing and say so by
 # saying nothing, which is the failure this script exists to catch
 check("git ls-files found hooks", bool(listing))
@@ -352,7 +352,7 @@ for line in listing:
 # never in CI).
 # The glob is read from ci.yml, so this check and CI cannot disagree.
 print("every self-test lives in hooks/tests/ and matches the CI glob")
-ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 ci_glob = re.search(r"tools/run_tests_parallel\.py --glob '(hooks/tests/[^']+)'", ci)
 check("ci.yml runs tools/run_tests_parallel.py --glob 'hooks/tests/<glob>'", bool(ci_glob))
 if ci_glob:
@@ -380,9 +380,9 @@ for event, groups in wiring["hooks"].items():
 # tracked file under orca/ is linked from it, so a new script cannot hide.
 # Its test is the last WIRED case of hooks/ticket-parts-selftest.py.
 print("orca/README.md links every file under orca/")
-orca_readme = (ROOT / "orca" / "README.md").read_text()
-for path in subprocess.run(["git", "ls-files", "orca"], cwd=ROOT, capture_output=True,
-                           text=True, check=True).stdout.splitlines():
+orca_readme = (ROOT / "orca" / "README.md").read_text(encoding="utf-8")
+for path in subprocess.run(["git", "ls-files", "-z", "orca"], cwd=ROOT, capture_output=True, text=True, check=True,
+                           encoding="utf-8", errors="surrogateescape").stdout.split("\0")[:-1]:
     rel = path[len("orca/"):]
     check("orca/README.md links %s" % rel,
           rel == "README.md" or "](%s)" % rel in orca_readme)
@@ -395,7 +395,7 @@ starts = 0
 for md in sorted((ROOT / "skills").glob("**/*.md")):
     if md.is_symlink() or "skills/orca-loop/" in md.as_posix():
         continue
-    for line in md.read_text().replace("\\\n", " ").splitlines():
+    for line in md.read_text(encoding="utf-8").replace("\\\n", " ").splitlines():
         if re.search(r"--agent claude\b|orchestration worker-start\b", line) and "--terminal" not in line:
             starts += 1
             check("%s: --model sonnet on %s" % (md.relative_to(ROOT), line.strip()),
@@ -407,7 +407,7 @@ check("found skill start commands to scan", starts > 0)
 print("skill subagent starts with no role file name the worker model")
 loose = 0
 for md in sorted((ROOT / "skills").glob("*/SKILL.md")):
-    for para in re.split(r"\n\s*\n", md.read_text()):
+    for para in re.split(r"\n\s*\n", md.read_text(encoding="utf-8")):
         flat = " ".join(para.split())
         if re.search(r"`general-purpose` helper|research`? subagents?\b", flat):
             loose += 1
@@ -421,6 +421,7 @@ check("found subagent starts with no role file", loose > 0)
 print("hooks read their input as UTF-8")
 text_reads = stdin_check.text_reads(ROOT)
 check("no hook reads sys.stdin as text", not text_reads, "use hook_io.read_input(): " + ", ".join(text_reads))
+check(*source_utf8.result(ROOT))
 
 print("AGENTS.md is a copy of CLAUDE.md")
 pair = [ROOT / "CLAUDE.md", ROOT / "AGENTS.md"]
@@ -439,11 +440,11 @@ check("AGENTS.md equals CLAUDE.md",
 # without bumping, because that branch also equals the tag. The question is
 # different on a branch than on the trunk, so ask it separately.
 print("plugin version")
-version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
+version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
 
 
 def run(*args):
-    return subprocess.run(args, cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(args, cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace").stdout.strip()
 
 
 tag = run("git", "describe", "--tags", "--abbrev=0")
@@ -454,8 +455,7 @@ if trunk and head and trunk != head:
     # on a branch: the version has to move, or the change is uninstallable
     before = run("git", "show", "%s:.claude-plugin/plugin.json" % trunk)
     base = json.loads(before)["version"] if before else ""
-    label, ok = version_check.branch_version_check(version, base)
-    check(label, ok)
+    check(*version_check.branch_version_check(version, base))
 elif tag:
     # on the trunk: equal to the last tag is the released state, behind it is not
     check("version %s is at or ahead of last tag %s" % (version, tag),

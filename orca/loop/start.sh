@@ -40,6 +40,7 @@
 # (3 tries) if not. Exit 3 means the worker started but its brief is still unsent.
 # A computer that does not answer gets a WARNING line from live_clash.py and the start goes on. When it is the
 #   --on computer, nothing starts there and the exit is 1, a failed start.
+# An antigravity start runs agy/probe.py first. A failed check exits 1. With --on no check can run, and it exits 15.
 # Without --on, live_limit.py exits 12 at the limit on agents in work, before any lock or branch.
 # Without --on, start_queue.py exits 13 when this start must wait, after the lock and clash checks. It leaves no lock or branch.
 # A ticket start needs a Loop 1 PASS on the ticket (tools/loop1_verdict.py); SKIP_LOOP1_GATE=1 skips it. Not for --pr, pr-<n>.
@@ -284,6 +285,19 @@ print("\n".join(d["flags"]))
 ROLE_FLAGS=(); { read -r b_agent b_model b_effort b_escalated b_failover_won b_rounds b_esc_pr b_label
   while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done; } <<<"$flags_out"
 [ ${#ROLE_FLAGS[@]} -gt 0 ] || fail "empty model flags for $ROLE"
+# An antigravity worker starts only when the installed agy setup passes its self-check, before any branch or workspace.
+if [ "$b_agent" = antigravity ]; then
+  [ -z "$ON" ] || { echo "no agy self-check can run on $ON, so no antigravity worker starts there (no worker started)"; exit 15; }
+  why=$(python3 -I "$LOOP/../../agy/probe.py" 2>&1) || {
+    help="A Claude model can do this work. Ask the owner first: the change applies to every start on this computer."
+    m=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["reviewer_pairing"]["non_claude_family"]["model"])' "$LOOP/../../tools/models.json")
+    [ "$ROLE" != reviewer ] || help="$help"$'\n'"For a reviewer, run these in $(cd "$LOOP/../.." && pwd):
+  1. python3 tools/yw_models.py show (note the reviewer setting)
+  2. python3 tools/yw_models.py set reviewer claude $m - terminal --no-automations
+  3. After the start: python3 tools/yw_models.py reset reviewer --no-automations
+Reset goes back to the preset, so set an earlier reviewer setting again."
+    fail "$why (no worker started)"$'\n'"$help"; }
+fi
 [ "$ROLE" = worker ] && SPEC="$SPEC"$'\n\n'"Builder: $b_agent / $b_model / $b_effort"
 if [ -n "${TK:-}" ]; then
   # The ticket's linked branch (the hold), or a new one. Orca gives a taken name a suffix and starts it

@@ -99,9 +99,14 @@ def latest_verdict_is_pass(reviews, trusted_logins=TRUSTED_REVIEWER_LOGINS):
 
 def _run_gh_json(cmd, timeout=30):
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        # Strict: this text decides a result. A bad byte raises on Linux and macOS; on Windows the stream is None.
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+    except UnicodeDecodeError as exc:
+        raise RoundLookupError("%s gave output that is not UTF-8: %s" % (" ".join(cmd[:4]), exc))
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RoundLookupError("%s failed: %s" % (" ".join(cmd[:4]), exc))
+    if proc.stdout is None or proc.stderr is None:
+        raise RoundLookupError("%s gave output that is not UTF-8" % " ".join(cmd[:4]))
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()[:200]
         raise RoundLookupError("%s failed: %s" % (" ".join(cmd[:4]), detail or "exit %d" % proc.returncode))
@@ -185,4 +190,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text that was read is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())
