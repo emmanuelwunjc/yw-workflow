@@ -3,10 +3,13 @@
 
 The writer puts `size-exemption: <path> | <reason>` in the pull request text. A
 path counts only when the head of the pull request is the head of the event, and
-the newest verdict (tools/review_verdict.py) is a PASS at that head whose text
-holds the identical line. Lines in code fences or HTML comments do not count. A
-GitHub answer that fails or cannot be read gives no path.
-Test: python3 tools/test_check_module_size.py
+the newest verdict (tools/review_verdict.py) is a PASS at that head that holds
+the identical line directly below its verdict row. Blank rows are permitted
+there, and the first other row ends the list. Lines of the pull request text in
+code fences or HTML comments do not count. A GitHub answer that fails or cannot
+be read gives no path.
+Tests: python3 tools/test_check_module_size.py
+       python3 hooks/tests/size-exemption-reject-selftest.py
 """
 from pathlib import Path
 import re
@@ -26,6 +29,17 @@ def _lines(text):
     return {m.group(0): (m.group("path"), m.group("reason")) for m in map(LINE.match, shown) if m}
 
 
+def _accepted(body):
+    """Return the exemption rows directly below the verdict row; blank rows do not end them."""
+    rows = set()
+    for row in (body or "").replace("\r\n", "\n").split("\n")[1:]:
+        if LINE.match(row):
+            rows.add(row)
+        elif row.strip(" \t"):
+            break
+    return rows
+
+
 def exempt_paths(repo, pr, head):
     """Return {path: reason} for the accepted lines; the keys are the exempt paths."""
     try:
@@ -42,7 +56,7 @@ def exempt_paths(repo, pr, head):
         if (verdict is None or review_verdict.first_line(verdict) != "PASS"
                 or verdict["commit_id"] != head):
             return {}
-        accepted = _lines(verdict["body"])
+        accepted = _accepted(verdict["body"])
         return dict(asked[line] for line in asked if line in accepted)
     except (review_verdict.Refuse, AttributeError, KeyError, TypeError, ValueError) as exc:
         print("size exemption: cannot read GitHub: %s" % exc, file=sys.stderr)

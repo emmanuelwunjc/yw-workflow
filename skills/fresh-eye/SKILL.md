@@ -337,6 +337,8 @@ or the fifth fix-and-re-review cycle:
 
     <ONE OR TWO WORD DECISION>
 
+    <only with accepted size-exemption lines: each one copied exactly, on its own row>
+
     ## Executive TL;DR
     <2-4 sentences, framed around the use / the case, not the implementation.
     Say what a person trying to do a real thing would have experienced, not
@@ -518,7 +520,7 @@ function, or line number, it belongs in Agent-facing specifics instead.
         1.41.0) and has no language part is exempt.
 
     - **File size in a pull request:** Joined lines or removed comments whose only effect is a shorter file are a `BLOCK`. When the repo has no CI size check, the reviewer runs it: `python3 <plugin root>/tools/check_module_size.py --repo-root <review tree> --base <merge base>`. A refusal is a finding.
-    - Size exemption: when the pull request text has a `size-exemption:` line, accept it only for a small repair with a true reason. To accept, copy the line exactly into the body of your `PASS` review. The size check refuses until that review is posted, and this alone is no finding. With no CI size check, state "accepted" or "rejected" for the line in your report.
+    - Size exemption: when the pull request text has a `size-exemption:` line, accept it only for a small repair with a true reason. To accept, copy the line exactly into your `PASS` review, directly below the verdict row. Put all accepted lines there, before other text. To reject, use `BLOCK`, or do not copy the line. Do not put the line on a row of its own, also not below a quote or a list. Say why in the report. The size check refuses until a PASS review with the line is posted, and this alone is no finding. With no CI size check, state "accepted" or "rejected" for the line in your report.
 
     Start with one decision line: BLOCK n if you found a blocking finding,
     else REVIEW n if a call only a person can make is open, else PASS.

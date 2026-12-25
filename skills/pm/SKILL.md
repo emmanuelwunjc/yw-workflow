@@ -257,7 +257,7 @@ A round has the one reviewer from step 2. The round is one entry on the
 `Rounds:` line, as `ship-loop` step 6 says.
 
 - **File size in a pull request:** Joined lines or removed comments whose only effect is a shorter file are a `BLOCK`. When the repo has no CI size check, the reviewer runs it: `python3 <plugin root>/tools/check_module_size.py --repo-root <review tree> --base <merge base>`. A refusal is a finding.
-- Size exemption: when the pull request text has a `size-exemption:` line, accept it only for a small repair with a true reason. To accept, copy the line exactly into the body of your `PASS` review. The size check refuses until that review is posted, and this alone is no finding. With no CI size check, state "accepted" or "rejected" for the line in your report.
+- Size exemption: when the pull request text has a `size-exemption:` line, accept it only for a small repair with a true reason. To accept, copy the line exactly into your `PASS` review, directly below the verdict row. Put all accepted lines there, before other text. To reject, use `BLOCK`, or do not copy the line. Do not put the line on a row of its own, also not below a quote or a list. Say why in the report. The size check refuses until a PASS review with the line is posted, and this alone is no finding. With no CI size check, state "accepted" or "rejected" for the line in your report.
 
 Who does what at the end:
 
