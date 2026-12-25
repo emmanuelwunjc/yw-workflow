@@ -22,7 +22,7 @@ import handrail_config  # noqa: E402
 import install  # noqa: E402
 import rules  # noqa: E402
 from agy_isolated_checks import isolated_checks  # noqa: E402
-from fork_run import background, forker  # noqa: E402
+from fork_run import background, call_main, forker  # noqa: E402
 from bot_handover_testkit import NEW_CHAT_MATCH_CASES, NEW_CHAT_NOMATCH_CASES  # noqa: E402
 
 with tempfile.TemporaryDirectory() as tmp_str:
@@ -204,7 +204,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
             sys.argv, sys.stdin = ["hook.py", mode], io.TextIOWrapper(io.BytesIO(stdin_text.encode("utf-8")), "utf-8")
             try:
                 with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-                    adapter.main()
+                    call_main(adapter)
             finally:
                 os.environ.clear()
                 os.environ.update(saved_env)

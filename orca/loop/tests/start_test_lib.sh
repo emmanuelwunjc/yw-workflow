@@ -44,6 +44,7 @@ mkdir -p "$HOME"
 fake_agy() {
   local d=$HOME/.gemini/config/plugins/yw-harness answer="echo '{\"decision\": \"deny\", \"reason\": \"yw-probe\"}'"
   [ "${1:-pass}" = pass ] || answer='echo fake-guard-error >&2'
+  [ "${1:-pass}" != pass ] || answer="if [ -f hook.py ]; then echo '{\"decision\": \"deny\", \"reason\": \"the agy guard adapter gave no answer: run agy/probe.py\"}'; else $answer; fi"
   mkdir -p "$d"
   jq -n --arg c "echo x >> \"\$T/probes\"; $answer" \
     '{"yw-guards": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": $c}]}]}}' > "$d/hooks.json"

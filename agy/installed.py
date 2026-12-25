@@ -13,9 +13,11 @@ from pathlib import Path
 
 CACHE_PARTS = (".claude", "plugins", "cache")  # where Claude Code unpacks plugins
 HOOK_KEY = "yw-guards"
-COPIED = ("yw_shell.py", "hook.py")  # installed as they are in agy/; hook.py imports the first one
+COPIED = ("yw_shell.py", "tool_calls.py", "repo_root.py", "context_hook.py", "hook.py")  # installed as in agy/; hook.py imports the others
 CMD_START = ".\\hook.cmd "  # the Windows command; hook.cmd names the interpreter
 CMD_END = ' "%~dp0hook.py" %*'
+# The answer of mode `pre` when hook.py gives none. No character in it is read by cmd.exe or sh.
+NO_ANSWER = json.dumps({"decision": "deny", "reason": "the agy guard adapter gave no answer: run agy/probe.py"})
 
 
 def hook_spec(python, windows=os.name == "nt"):
@@ -23,7 +25,10 @@ def hook_spec(python, windows=os.name == "nt"):
     start = CMD_START if windows else f"{shlex.quote(python)} ./hook.py "
 
     def command(mode, timeout):
-        return {"type": "command", "command": start + mode, "timeout": timeout}
+        text = start + mode
+        if mode == "pre":
+            text += f" || echo {NO_ANSWER}" if windows else f" || echo {shlex.quote(NO_ANSWER)}"
+        return {"type": "command", "command": text, "timeout": timeout}
 
     return {
         "SessionStart": [command("session-start", 15)],
@@ -42,7 +47,16 @@ def uses_hook_cmd(spec):
 def hook_cmd_text(python):
     """The hook.cmd that starts hook.py with `python` on Windows."""
     quoted = python.replace("%", "%%")  # cmd.exe reads %% as one %
-    return f'@echo off\nsetlocal DisableDelayedExpansion\n"{quoted}"{CMD_END}\n'
+    return "\n".join((
+        "@echo off",
+        "setlocal DisableDelayedExpansion",
+        f'"{quoted}"{CMD_END}',
+        "if %errorlevel% equ 0 exit /b 0",  # `neq 0` also holds for a negative status
+        'if not "%~1"=="pre" exit /b %errorlevel%',
+        f"echo {NO_ANSWER}",
+        "exit /b 0",
+        "",
+    ))
 
 
 def _cmd_python(plugin_dir):

@@ -29,7 +29,7 @@ AGY = TMP / "agy" / "hook.py"  # a copy beside its own paths.json, as an install
 WORD = "\U0001f389\u00e9\u4e2d\u2019"
 PLAIN = "a"
 # These give a notice: for them, to act is to say something.
-NOTICE = ("agy-repo-bridge.py", "bot-handover.py", "context-handoff.py", "handoff-freshness.py")
+NOTICE = ("agy-repo-bridge.py", "bot-handover.py", "context-handoff.py", "handoff-freshness.py", "module-size.py")
 ORCA = TMP / "orca"  # a fake CLI, for the hooks that ask Orca
 SESSIONS = itertools.count()
 FAILS = []
@@ -65,6 +65,8 @@ def setup():
     git("add", "a.py")
     git("commit", "-q", "-m", "work")
     put(REPO / ".env", "A=1\n")
+    put(REPO / "big.py", "x = 1\n" * 401)  # module-size.py counts the saved file
+    put(REPO / "small.py", "x = 1\n")
     put(HOME / ".handrail.toml",
         '[rules]\nslack_language = true\n[orca_bot]\nboss_bot = "chief"\n')
     for folder, name in ((BOT, "helper"), (CHIEF, "chief")):
@@ -83,7 +85,8 @@ def setup():
                                      json.dumps({"result": {"items": [item], "nextCursor": None}})))
     ORCA.chmod(0o755)
     put(TMP / "bin" / "gh", "#!/bin/sh\nexit 1\n").chmod(0o755)
-    put(AGY.parent / "yw_shell.py", (ROOT / "agy" / "yw_shell.py").read_text(encoding="utf-8"))
+    for name in ("yw_shell.py", "tool_calls.py", "repo_root.py", "context_hook.py"):
+        put(AGY.parent / name, (ROOT / "agy" / name).read_text(encoding="utf-8"))
     put(AGY, (ROOT / "agy" / "hook.py").read_text(encoding="utf-8"))
     put(AGY.parent / "paths.json", json.dumps({
         "hooks": str(HOOKS), "claude_hooks_dir": str(TMP / "none"), "english_only": None,
@@ -151,8 +154,10 @@ def rows():
                         content="/* %s */ @media (prefers-color-scheme: dark) {}" % w),
          lambda w: tool("Write", file_path=str(REPO / "a.css"), content="/* %s */" % w)),
         ("module-size.py", (),
-         lambda w: tool("Write", file_path=str(REPO / "big.py"), content=("# %s\n" % w) * 2000),
-         lambda w: tool("Write", file_path=str(REPO / "small.py"), content="# %s\n" % w)),
+         lambda w: dict(tool("Write", file_path=str(REPO / "big.py"), content=w),
+                        hook_event_name="PostToolUse"),
+         lambda w: dict(tool("Write", file_path=str(REPO / "small.py"), content=w),
+                        hook_event_name="PostToolUse")),
         ("memory-write-guard.py", (),
          lambda w: tool("Write", BOT, file_path=str(BOT / "MEMORY.md"), content=w),
          lambda w: tool("Write", BOT, file_path=str(BOT / "notes.md"), content=w)),

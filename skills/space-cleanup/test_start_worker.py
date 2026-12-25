@@ -123,7 +123,8 @@ def run_antigravity_cases(case):
     real = case.command
 
     def install(answer):
-        command = f"echo x >> '{probes}'; echo '{answer}'"
+        fixed = '{"decision": "deny", "reason": "the agy guard adapter gave no answer: run agy/probe.py"}'  # what a command gives when probe.py adds a failing hook.py
+        command = f"echo x >> '{probes}'; if [ -f hook.py ]; then echo '{fixed}'; else echo '{answer}'; fi"
         hooks = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]}
         (plugin / "hooks.json").write_text(json.dumps({"yw-guards": hooks}))
 

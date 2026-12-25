@@ -5,11 +5,14 @@ usage: python3 agy/probe.py [--plugin-dir <folder>]   (default: plugin_dir of ag
 
 Runs the PreToolUse command of the installed hooks.json, in the plugin folder, with one shell call, `echo yw-probe`.
 The payload names a scratch git repo whose one repo hook denies with the reason `yw-probe`. Nothing runs the call.
-Exit 0 only when the answer is that deny. Else exit 1, and the answer is printed.
+Then runs the same command in a copy of the plugin folder whose hook.py ends with status 1, and
+needs the fixed answer of the command.
+Exit 0 only when both answers are as expected. Else exit 1, and the answer is printed.
 """
 import argparse
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -21,7 +24,7 @@ sys.dont_write_bytecode = True
 if str(HERE) not in sys.path:  # `python3 -I` leaves the script folder out
     sys.path.insert(0, str(HERE))
 
-from installed import HOOK_KEY  # noqa: E402
+from installed import HOOK_KEY, NO_ANSWER  # noqa: E402
 
 TIME_LIMIT_SECONDS = 30
 END_LIMIT_SECONDS = 5  # to collect a process after the kill
@@ -93,14 +96,26 @@ def failure(plugin_dir):
             make_repo(repo)
             payload = {"conversationId": CONVERSATION, "cwd": str(repo),
                        "toolCall": {"name": "run_command", "args": {"CommandLine": f"echo {MARK}", "Cwd": str(repo)}}}
-            status, out, err = run_command(command, plugin_dir, payload)
+            why = unexpected(command, plugin_dir, payload, MARK)
+            if why:
+                return why
+            broken = repo / "plugin"
+            shutil.copytree(plugin_dir, broken)
+            (broken / "hook.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+            why = unexpected(command, broken, payload, json.loads(NO_ANSWER)["reason"])
+            return why and f"with a hook.py that ends with status 1, no fixed answer: {why}"
     except subprocess.TimeoutExpired:
         return f"`{command}` did not end within the time limit of {TIME_LIMIT_SECONDS} seconds"
     except (OSError, subprocess.SubprocessError) as why:
         return f"the check could not run `{command}`: {why}"
+
+
+def unexpected(command, folder, payload, reason):
+    """Why `command`, run in `folder`, gives no deny with `reason`. None when it does."""
+    status, out, err = run_command(command, folder, payload)
     try:
         answer = json.loads(out)
-        if status == 0 and answer["decision"] == "deny" and answer["reason"] == MARK:
+        if status == 0 and answer["decision"] == "deny" and answer["reason"] == reason:
             return None
     except (ValueError, KeyError, TypeError):
         pass

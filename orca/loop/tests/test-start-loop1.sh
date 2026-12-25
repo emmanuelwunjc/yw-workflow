@@ -33,7 +33,7 @@ echo "fix #652" > "$T/spec"
 export T PATH="$T/bin:$PATH" HOME="$T/user-home" USERPROFILE="$T/user-home" SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=1
 mkdir -p "$HOME/.gemini/config/plugins/yw-harness"
 # A fake installed agy plugin that passes the self-check: the reviewer start below picks antigravity.
-jq -n --arg c 'echo "{\"decision\": \"deny\", \"reason\": \"yw-probe\"}"' \
+jq -n --arg c 'if [ -f hook.py ]; then echo "{\"decision\": \"deny\", \"reason\": \"the agy guard adapter gave no answer: run agy/probe.py\"}"; else echo "{\"decision\": \"deny\", \"reason\": \"yw-probe\"}"; fi' \
   '{"yw-guards": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": $c}]}]}}' \
   > "$HOME/.gemini/config/plugins/yw-harness/hooks.json"
 export BOT_HOME=$T/home; mkdir -p "$BOT_HOME"

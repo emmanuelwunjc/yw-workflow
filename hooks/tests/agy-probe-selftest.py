@@ -41,6 +41,8 @@ def good_plugin(plugin):
     """The adapter of this repo, installed with the guards of this repo."""
     set_command(plugin, hook_spec(sys.executable)["PreToolUse"][0]["hooks"][0]["command"])
     (plugin / "yw_shell.py").write_bytes((ROOT / "agy" / "yw_shell.py").read_bytes())
+    (plugin / "tool_calls.py").write_bytes((ROOT / "agy" / "tool_calls.py").read_bytes())
+    (plugin / "repo_root.py").write_bytes((ROOT / "agy" / "repo_root.py").read_bytes())
     (plugin / "hook.py").write_bytes((ROOT / "agy" / "hook.py").read_bytes())
     (plugin / "paths.json").write_text(json.dumps({"hooks": str(ROOT / "hooks")}), encoding="utf-8")
 
@@ -91,6 +93,15 @@ def probe_cases(tmp, env):
     (bot / "bot.json").write_text("{}", encoding="utf-8")
     done = probe(dict(env, BOT_HOME=str(bot)), "--plugin-dir", str(good), cwd=bot)
     check("a good setup, run from a bot home: exit 0", done.returncode == 0, done.stdout + done.stderr)
+
+    plain = tmp / "plain"
+    good_plugin(plain)
+    set_command(plain, f"{shlex.quote(sys.executable)} ./hook.py pre")
+    done = probe(env, "--plugin-dir", str(plain))
+    check("a command with no fixed answer: exit 1", done.returncode == 1 and "fixed answer" in done.stdout,
+          done.stdout + done.stderr)
+    check("the check leaves the installed hook.py as it is",
+          (plain / "hook.py").read_bytes() == (ROOT / "agy" / "hook.py").read_bytes())
 
     default = Path(env["HOME"]) / ".gemini" / "config" / "plugins" / "yw-harness"
     good_plugin(default)

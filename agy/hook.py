@@ -22,16 +22,23 @@ sys.path.insert(0, str(HERE))
 try:
     from yw_shell import decided as _decided, git_shell  # noqa: E402
     MODULE_FAULT = None
-except Exception as why:  # pre denies each call and names the file
+except BaseException as why:  # an exit too: pre denies each call and names the file
     MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'yw_shell.py'}: {why}"
-# Keys of an edit call that hold the text being replaced.
-OLD_KEYS = {"Target", "TargetContent"}
-# Keys that hold no new text.
-SKIP_KEYS = {"Path", "TargetFile", "AbsolutePath", "toolSummary", "toolAction"}
-PURE_WRITE_TOOLS = {"write_file", "write_to_file"}
-EDIT_TOOLS = {"edit_file", "replace_file_content", "multi_replace_file_content", "sed_file"}
-NOTEBOOK_TOOLS = {"notebook_edit"}
-SHELL_TOOLS = {"run_command": "CommandLine", "send_command_input": "Input"}
+try:
+    from tool_calls import _is_agy_model_rule_call, claude_calls  # noqa: E402
+except BaseException as why:
+    MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'tool_calls.py'}: {why}"
+try:
+    from repo_root import workspace_root  # noqa: E402
+except BaseException as why:
+    MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'repo_root.py'}: {why}"
+try:
+    from context_hook import _run_context_hook  # noqa: E402
+except BaseException as why:  # only the two invocation modes call it; each one prints this
+    CONTEXT_FAULT = f"cannot load {HERE / 'context_hook.py'}: {why}"
+
+    def _run_context_hook(*args, **kwargs):
+        raise RuntimeError(CONTEXT_FAULT)
 MAX_RULE_BYTES = 24000
 
 
@@ -58,124 +65,6 @@ def load_config():
     return out
 
 
-def strings(value, keys):
-    """Yield every string under a dict key accepted by `keys`, at any depth."""
-    if isinstance(value, dict):
-        for k, v in value.items():
-            if isinstance(v, str):
-                if keys(k):
-                    yield v
-            else:
-                yield from strings(v, keys)
-    elif isinstance(value, list):
-        for item in value:
-            yield from strings(item, keys)
-
-
-def workspace_root(cwd):
-    """Resolve the git repo root or nearest workspace root, never returning HOME."""
-    if not cwd or not os.path.isdir(cwd):
-        return None
-    home = Path.home().resolve()
-    start = Path(cwd).resolve()
-    if start == home:
-        return None
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
-        )
-        if done.returncode == 0 and done.stdout.strip():
-            root = Path(done.stdout.strip()).resolve()
-            return None if root == home else root
-    except (OSError, subprocess.SubprocessError):
-        pass
-    cur = start
-    while cur != cur.parent and cur != home:
-        if (
-            (cur / ".claude" / "settings.json").is_file()
-            or (cur / "CLAUDE.md").is_file()
-            or (cur / "bot.json").is_file()
-        ):
-            return cur
-        cur = cur.parent
-    return None
-
-
-def claude_calls(data):
-    """Map one agy tool call to Claude-shaped PreToolUse/PostToolUse payloads."""
-    call = data.get("toolCall") or {}
-    name, args = call.get("name", ""), call.get("args") or {}
-    cwd = args.get("Cwd") or data.get("cwd") or os.getcwd()
-    base = {"session_id": data.get("conversationId", "nosession"), "cwd": cwd}
-    if isinstance(data.get("transcriptPath"), str) and data["transcriptPath"]:
-        base["transcript_path"] = data["transcriptPath"]
-    agent_id = data.get("agent_id") or data.get("agentId")
-    if agent_id:
-        base["agent_id"] = agent_id
-    if name in SHELL_TOOLS:
-        command = str(args.get(SHELL_TOOLS[name]) or "")
-        return [dict(base, tool_name="Bash", tool_input={"command": command})]
-    if name == "manage_task" and args.get("Action") == "send_input":
-        command = str(args.get("Input") or "")
-        return [dict(base, tool_name="Bash", tool_input={"command": command})]
-    if name == "run_workflow":
-        script = str(args.get("Script") or "")
-        if not script:
-            return []
-        wf_path = os.path.join(cwd, "workflow_script.py")
-        return [
-            dict(base, tool_name="Edit", tool_input={
-                "file_path": wf_path, "old_string": "", "new_string": script,
-            }),
-            dict(base, tool_name="Bash", tool_input={"command": script}, _from_workflow=True),
-        ]
-    if name in PURE_WRITE_TOOLS:
-        path = args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or name
-        if "Content" in args:
-            new = str(args.get("Content") or "")
-        elif "CodeContent" in args:
-            new = str(args.get("CodeContent") or "")
-        else:
-            new = "\n".join(strings(args, lambda k: k not in OLD_KEYS | SKIP_KEYS))
-        return [dict(base, tool_name="Write", tool_input={
-            "file_path": path, "content": new, "append": bool(args.get("Append")),
-        })]
-    if name in EDIT_TOOLS:
-        path = args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or name
-        if name == "edit_file":
-            raw_edits = args.get("Edits")
-            if isinstance(raw_edits, list) and raw_edits:
-                edits = [{"old_string": str(e.get("Target") or ""), "new_string": str(e.get("Replacement") or ""), "replace_all": True} for e in raw_edits if isinstance(e, dict)]
-                return [dict(base, tool_name="Edit", tool_input={"file_path": path, "old_string": "\n".join(e["old_string"] for e in edits), "new_string": "\n".join(e["new_string"] for e in edits), "edits": edits})]
-            return [dict(base, tool_name="Edit", tool_input={"file_path": path, "old_string": str(args.get("Target") or ""), "new_string": str(args.get("Replacement") or ""), "replace_all": True})]
-        if name == "replace_file_content":
-            return [dict(base, tool_name="Edit", tool_input={"file_path": path, "old_string": str(args.get("TargetContent") or ""), "new_string": str(args.get("ReplacementContent") or ""), "replace_all": bool(args.get("AllowMultiple"))})]
-        if name == "multi_replace_file_content":
-            chunks = args.get("ReplacementChunks")
-            if isinstance(chunks, list) and chunks:
-                edits = [{"old_string": str(c.get("TargetContent") or ""), "new_string": str(c.get("ReplacementContent") or ""), "replace_all": bool(c.get("AllowMultiple"))} for c in chunks if isinstance(c, dict)]
-                return [dict(base, tool_name="Edit", tool_input={"file_path": path, "old_string": "\n".join(e["old_string"] for e in edits), "new_string": "\n".join(e["new_string"] for e in edits), "edits": edits})]
-        new = "\n".join(strings(args, lambda k: k not in OLD_KEYS | SKIP_KEYS))
-        old = "\n".join(strings(args, lambda k: k in OLD_KEYS))
-        return [dict(base, tool_name="Edit", tool_input={"file_path": path, "old_string": old, "new_string": new})]
-    if name in NOTEBOOK_TOOLS:
-        path = args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or name
-        new = "\n".join(strings(args, lambda k: k not in OLD_KEYS | SKIP_KEYS))
-        return [dict(base, tool_name="NotebookEdit", tool_input={
-            "notebook_path": path, "file_path": path, "new_source": new,
-        })]
-    if name == "invoke_subagent":
-        return [dict(base, tool_name="Agent", tool_input={
-            "subagent_type": args.get("TypeName", ""),
-            "model": args.get("Model", ""),
-            "prompt": args.get("Prompt", ""),
-        })]
-    if name.startswith("mcp__"):
-        return [dict(base, tool_name=name, tool_input=args)]
-    return []
-
-
 def _clean_payload(payload):
     return {k: v for k, v in payload.items() if not k.startswith("_")}
 
@@ -190,7 +79,7 @@ def _parse_pre_output(script_name, done):
         return None, None
     parsed = json.loads(done.stdout)
     out = parsed.get("hookSpecificOutput") or {}
-    if out.get("permissionDecision") == "deny":
+    if str(out.get("permissionDecision")).lower() == "deny":
         return out.get("permissionDecisionReason") or f"{script_name} blocked this call", None
     msg = parsed.get("systemMessage")
     return None, (str(msg) if msg else None)
@@ -258,22 +147,6 @@ def _run_repo_command(cmd_template, root, payload, fail_closed=False):
     return None, None
 
 
-def _is_agy_model_rule_call(data):
-    """True when an agy tool call is governed by hooks/model-rule.py."""
-    call = data.get("toolCall")
-    if not isinstance(call, dict):
-        return False
-    name = call.get("name", "")
-    args = call.get("args") or {}
-    if not isinstance(args, dict):
-        return False
-    if name in ("run_command", "send_command_input", "invoke_subagent"):
-        return True
-    if name == "manage_task" and args.get("Action") == "send_input":
-        return True
-    return False
-
-
 def run_agy_model_rule(script, data):
     """Run hooks/model-rule.py --agy on a native agy payload; return deny reason or None."""
     call = data.get("toolCall") or {}
@@ -294,7 +167,7 @@ def run_agy_model_rule(script, data):
     parsed = json.loads(out)
     if not isinstance(parsed, dict):
         raise RuntimeError(f"{script.name} returned non-object JSON")
-    if parsed.get("decision") == "deny":
+    if str(parsed.get("decision")).lower() == "deny":
         return parsed.get("reason") or f"{script.name} blocked this call"
     return None
 
@@ -357,7 +230,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
         if p.get("english_only") and _rule_enabled(hc, policy, "english_only", True):
             guards.append(p["english_only"])
         if hooks_dir:
-            for opt, key in (("pii-env-guard.py", "pii_env_guard"), ("module-size.py", "module_size"), ("light-mode-only.py", "light_mode_only"), ("memory-write-guard.py", "memory_write_guard")):
+            for opt, key in (("pii-env-guard.py", "pii_env_guard"), ("light-mode-only.py", "light_mode_only"), ("memory-write-guard.py", "memory_write_guard")):
                 if _rule_enabled(hc, policy, key, True):
                     add_optional(hooks_dir / opt)
     elif tool == "Bash":
@@ -489,7 +362,7 @@ def pre(data):
                         print(f"[hook warning] {warning}", file=sys.stderr)
                     if reason:
                         return {"decision": "deny", "reason": reason}
-    except Exception as err:  # fail closed: an unchecked write must not pass
+    except BaseException as err:  # fail closed, on an exit too: an unchecked write must not pass
         return {"decision": "deny",
                 "reason": f"BLOCKED: the agy guard adapter failed: {err}"}
     return None
@@ -524,7 +397,12 @@ def post(data):
                         print(f"agy post hook failed ({cmd}): {err}", file=sys.stderr)
     except Exception as err:
         print(f"agy post hook adapter failed: {err}", file=sys.stderr)
-    return {}
+    try:
+        from context_hook import file_size_answer  # here: a load fault stops no other mode
+        return file_size_answer(data, load_config().get("hooks"))
+    except BaseException as err:  # an exit too: post still gives an answer
+        print(f"agy post file size notice failed: {err}", file=sys.stderr)
+        return {}
 
 
 def _read_jsonl(path):
@@ -689,26 +567,6 @@ def _context_env(p):
     if cfg_path:
         env["YW_AGY_HARNESS_CONFIG"] = str(cfg_path)
     return env
-
-
-def _run_context_hook(script, payload, cwd, env_extra=None):
-    """Run context-handoff.py or bot-handover.py; return additionalContext or None."""
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    if env_extra:
-        env.update(env_extra)
-    done = subprocess.run(
-        [sys.executable, str(script)], input=json.dumps(payload),
-        capture_output=True, encoding="utf-8", errors="replace", cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=15, env=env,
-    )
-    out = done.stdout.strip()
-    if not out:
-        return None
-    try:
-        parsed = json.loads(out)
-    except ValueError:
-        return None
-    ctx = (parsed.get("hookSpecificOutput") or {}).get("additionalContext")
-    return str(ctx) if ctx else None
 
 
 def _is_turn_start(data):
@@ -1196,8 +1054,10 @@ def main():
     if mode == "pre":
         result = pre(data) if data is not None else {
             "decision": "deny", "reason": "BLOCKED: the agy hook payload is not JSON."}
-        if result:
-            print(json.dumps(result))
+        if result and sys.stdout:
+            sys.stdout.write(json.dumps(result) + "\n")  # the last thing written, in one write
+            sys.stdout.flush()
+        os._exit(0)  # nothing later may change the status, or the command adds its own answer
     elif mode == "post":
         print(json.dumps(post(data or {})))
     elif mode == "session-start":
@@ -1217,9 +1077,12 @@ def main():
             print(f"agy stop guard failed: {err}", file=sys.stderr)
         print(json.dumps(result or {"decision": ""}))
     else:
-        sys.exit("usage: hook.py {session-start|pre|post|pre-invocation|post-invocation|stop}")
+        print("usage: hook.py {session-start|pre|post|pre-invocation|post-invocation|stop}", file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == "__main__":
+    if sys.stderr is None:  # print(file=None) would write into the answer
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     main()
