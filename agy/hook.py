@@ -25,7 +25,7 @@ try:
 except BaseException as why:  # an exit too: pre denies each call and names the file
     MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'yw_shell.py'}: {why}"
 try:
-    from tool_calls import claude_calls  # noqa: E402
+    from tool_calls import _is_agy_model_rule_call, claude_calls  # noqa: E402
 except BaseException as why:
     MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'tool_calls.py'}: {why}"
 try:
@@ -147,22 +147,6 @@ def _run_repo_command(cmd_template, root, payload, fail_closed=False):
     return None, None
 
 
-def _is_agy_model_rule_call(data):
-    """True when an agy tool call is governed by hooks/model-rule.py."""
-    call = data.get("toolCall")
-    if not isinstance(call, dict):
-        return False
-    name = call.get("name", "")
-    args = call.get("args") or {}
-    if not isinstance(args, dict):
-        return False
-    if name in ("run_command", "send_command_input", "invoke_subagent"):
-        return True
-    if name == "manage_task" and args.get("Action") == "send_input":
-        return True
-    return False
-
-
 def run_agy_model_rule(script, data):
     """Run hooks/model-rule.py --agy on a native agy payload; return deny reason or None."""
     call = data.get("toolCall") or {}
@@ -246,7 +230,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
         if p.get("english_only") and _rule_enabled(hc, policy, "english_only", True):
             guards.append(p["english_only"])
         if hooks_dir:
-            for opt, key in (("pii-env-guard.py", "pii_env_guard"), ("module-size.py", "module_size"), ("light-mode-only.py", "light_mode_only"), ("memory-write-guard.py", "memory_write_guard")):
+            for opt, key in (("pii-env-guard.py", "pii_env_guard"), ("light-mode-only.py", "light_mode_only"), ("memory-write-guard.py", "memory_write_guard")):
                 if _rule_enabled(hc, policy, key, True):
                     add_optional(hooks_dir / opt)
     elif tool == "Bash":
@@ -413,7 +397,12 @@ def post(data):
                         print(f"agy post hook failed ({cmd}): {err}", file=sys.stderr)
     except Exception as err:
         print(f"agy post hook adapter failed: {err}", file=sys.stderr)
-    return {}
+    try:
+        from context_hook import file_size_answer  # here: a load fault stops no other mode
+        return file_size_answer(data, load_config().get("hooks"))
+    except BaseException as err:  # an exit too: post still gives an answer
+        print(f"agy post file size notice failed: {err}", file=sys.stderr)
+        return {}
 
 
 def _read_jsonl(path):

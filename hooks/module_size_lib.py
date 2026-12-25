@@ -26,6 +26,14 @@ _FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 _LIMIT_RE = re.compile(r"\bModule\s+size\s+limit\s*:\s*(\d+)\s*lines?\b", re.IGNORECASE)
 
 
+# The last sentences of each refusal.
+REFUSAL_END = (
+    "If your task creates this file or changes the structure of this code, split the file by responsibility. "
+    "If it does not, stop: name the file and its line counts in your report. Do not join lines. "
+    "Do not remove comments or blank lines. Do not write the file in another form."
+)
+
+
 class ModuleSizeConfigError(Exception):
     """Raised when repo module-size config has conflicting or invalid strict state."""
 
@@ -257,7 +265,6 @@ def evaluate_change(
     """Evaluate a code-module size change against hard_ceiling, split_trigger, and legacy_exempt."""
     cfg = config or ModuleSizeConfig()
     exempt = cfg.is_exempt(rel_path) if legacy_exempt_override is None else bool(legacy_exempt_override)
-    guidance = "Split unrelated responsibilities into cohesive single-responsibility helper modules rather than growing a large file."
 
     def decide(allowed: bool, action: str, message: str) -> SizeDecision:
         return SizeDecision(
@@ -270,11 +277,11 @@ def evaluate_change(
             return decide(True, "warn", f"Module size warning: `{rel_path}` is {new_lines} lines (split trigger: {cfg.split_trigger}, hard ceiling: {cfg.hard_ceiling}). Consider splitting before crossing {cfg.hard_ceiling} lines.")
         return decide(True, "allow", "")
     if is_new:
-        return decide(False, "block", f"BLOCKED: new code module `{rel_path}` has {new_lines} lines, exceeding the hard ceiling of {cfg.hard_ceiling} lines. {guidance}")
+        return decide(False, "block", f"BLOCKED: new code module `{rel_path}` has {new_lines} lines, exceeding the hard ceiling of {cfg.hard_ceiling} lines. {REFUSAL_END}")
     if exempt:
         if new_lines <= old_lines:
             return decide(True, "warn", f"Module size notice: legacy-exempt `{rel_path}` is {new_lines} lines (was {old_lines}, ceiling {cfg.hard_ceiling}; neutral/shrinking edit allowed).")
-        return decide(False, "block", f"BLOCKED: legacy-exempt oversized module `{rel_path}` would grow from {old_lines} to {new_lines} lines (hard ceiling: {cfg.hard_ceiling}). Legacy-exempt files may stay neutral or shrink, never grow. {guidance}")
+        return decide(False, "block", f"BLOCKED: legacy-exempt oversized module `{rel_path}` would grow from {old_lines} to {new_lines} lines (hard ceiling: {cfg.hard_ceiling}). Legacy-exempt files may stay neutral or shrink, never grow. {REFUSAL_END}")
     if new_lines < old_lines:
         return decide(True, "warn", f"Module size notice: oversized `{rel_path}` shrank from {old_lines} to {new_lines} lines (hard ceiling: {cfg.hard_ceiling}; continue splitting).")
-    return decide(False, "block", f"BLOCKED: `{rel_path}` would be {new_lines} lines (was {old_lines}, hard ceiling: {cfg.hard_ceiling}). Non-exempt modules above {cfg.hard_ceiling} lines may only shrink. {guidance}")
+    return decide(False, "block", f"BLOCKED: `{rel_path}` would be {new_lines} lines (was {old_lines}, hard ceiling: {cfg.hard_ceiling}). Non-exempt modules above {cfg.hard_ceiling} lines may only shrink. {REFUSAL_END}")

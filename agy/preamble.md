@@ -16,7 +16,7 @@ the yw-workflow repo.
   `no-ai-attribution`, `git-safety-guard`, `branch-name-guard`, `no-email-send`,
   `require-code-review`, `loop1-plan-guard`, `slack-language`, `github-pause`, `zsh-trap-guard`,
   `tmp-body-guard`, `issue-template-guard`, `pr-template-guard`,
-  `model-rule`, `pii-env-guard`, `light-mode-only`, and `module-size` when present, repo `.claude/settings.json`
+  `model-rule`, `pii-env-guard`, and `light-mode-only` when present, the `module-size` notice after a save, repo `.claude/settings.json`
   hooks, `context-handoff`, `bot-handover`, `bot-delegation-guard`, `memory-write-guard`,
   `bot-relay-sync-guard`, and Stop guards (`bot-needs-you-guard`, `claude-md-guard`,
   `orca-final-language`, `issue-first-guard`, `handoff-freshness`, and
