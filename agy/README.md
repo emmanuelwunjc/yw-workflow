@@ -127,6 +127,30 @@ The `PreToolUse` command in `hooks.json` ends with `|| echo` and this answer.
 On Windows, `hook.cmd` prints it too. The commands of the other modes have no
 fixed answer.
 
+## The time limit of mode `pre`
+
+Mode `pre` answers before the `PreToolUse` timeout of `hooks.json` runs out.
+`TOTAL_SECONDS` in `yw_shell.py` holds its total limit. The time counts from
+the start of `hook.py`. At the limit, the adapter writes this kind of answer,
+ends each guard that still runs, and exits 0:
+
+```json
+{"decision": "deny", "reason": "BLOCKED: the agy guard adapter reached its time limit of 45 s. Do not repeat the call more than one time, then stop and report it."}
+```
+
+One guard also has its own limit, and at that limit the adapter denies the call:
+
+- Linux and macOS: each guard runs in its own process group. The adapter ends
+  that group only.
+- Windows: the adapter and its guards are in one job object. The answer can
+  wait until the total limit. After the answer, the adapter ends all processes
+  of the job. When it cannot make the job object, it denies each tool call.
+
+A call that ends in time leaves each process alone. In mode `pre`, printed text
+goes to stderr, so that stdout holds the one answer.
+
+The self-test is `./hooks/tests/agy-time-limit-selftest.py`.
+
 ## Self-check
 
 ```bash

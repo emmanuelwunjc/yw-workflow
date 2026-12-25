@@ -1,4 +1,5 @@
 """How hook.py starts other programs: Git for Windows for the shell, and one reading of the answer.
+Also the total time limit of mode `pre`, and the end of the processes that are still running then.
 
 --apply copies this file beside hook.py. Stdlib only and no side effects on import.
 """
@@ -6,8 +7,96 @@ import json
 import locale
 import os
 import shutil
+import signal
 import subprocess
+import sys
+import threading
 from pathlib import Path
+
+TOTAL_SECONDS = 45  # all of mode `pre`: at least 10 s below its PreToolUse timeout in installed.hook_spec
+
+_armed = False  # True after start_limit(): this process is one run of mode `pre`
+_out = None  # its stdout, kept for the one answer
+_job = None  # Windows: (kernel32, the job object that holds this process and all that it starts)
+_guard_timed_out = False  # a guard reached its own limit
+_answering = threading.Lock()  # who writes the one answer. Never released: the process ends
+_starting = threading.Lock()  # a guard is started and recorded in one step
+_groups = set()  # Linux and macOS: the process group of each guard that runs now
+
+
+def _join_job():
+    """Windows: put this process in a new job object, which each child joins too. Returns a fault text or None."""
+    global _job
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateJobObjectW.restype = kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        job = kernel.CreateJobObjectW(None, None)  # no flags: a usual end leaves each process alone
+        if job and kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess()):
+            _job = (kernel, job)
+            return None
+        why = f"error {ctypes.get_last_error()}"
+    except (ImportError, OSError, AttributeError) as err:
+        why = str(err)
+    return f"BLOCKED: the agy guard adapter cannot make the job object that ends its guards: {why}"
+
+
+def _end_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:  # the group is gone
+        pass
+
+
+def _time_is_up():
+    """The timer thread: write the one deny, end what still runs, and end this process with status 0."""
+    _answering.acquire()  # held by the usual end: then the process is gone before this returns
+    try:
+        reason = (f"BLOCKED: the agy guard adapter reached its time limit of {TOTAL_SECONDS} s. "
+                  "Do not repeat the call more than one time, then stop and report it.")
+        if _out:
+            _out.write(json.dumps({"decision": "deny", "reason": reason}) + "\n")
+            _out.flush()
+    finally:
+        try:
+            _starting.acquire(timeout=1)  # no guard starts from here
+            for pid in list(_groups):
+                _end_group(pid)
+            if _job:
+                _job[0].TerminateJobObject(_job[1], 0)  # ends this process too
+        finally:
+            os._exit(0)
+
+
+def start_limit():
+    """Start the total time of mode `pre`. Text that is printed goes to stderr from here. Returns a fault text or None."""
+    global _armed, _out
+    _armed, _out, sys.stdout = True, sys.stdout, sys.stderr
+    timer = threading.Timer(TOTAL_SECONDS, _time_is_up)
+    timer.daemon = True
+    timer.start()
+    return _join_job()
+
+
+def answer_stream():
+    """Where the one answer goes. While a time limit runs, the timer can write no answer after this."""
+    if not _armed:
+        return sys.stdout
+    _answering.acquire()
+    return _out
+
+
+def end_run():
+    """After the answer. Windows: a guard that reached its own limit can have left processes in the job."""
+    if _job and _guard_timed_out:
+        _job[0].TerminateJobObject(_job[1], 0)  # status 0, as the usual end
 
 
 def git_shell(name, windows=os.name == "nt", git=None):
@@ -24,10 +113,39 @@ def git_shell(name, windows=os.name == "nt", git=None):
     raise FileNotFoundError(f"no Git Bash was found: no bin\\{name}.exe in the folder of git ({git or 'not on PATH'})")
 
 
+def guard_run(plain, argv, *, input=None, timeout=None, **kw):
+    """`plain(argv, ...)`, which is subprocess.run. While a time limit runs on Linux and macOS, each guard
+    gets its own process group, so that its own limit and the total one end all of it."""
+    global _guard_timed_out
+    try:
+        if not _armed or os.name == "nt":  # Windows: the job object holds each process
+            return plain(argv, input=input, timeout=timeout, **kw)
+        return _run_in_group(argv, input, timeout, **kw)
+    except subprocess.TimeoutExpired:
+        _guard_timed_out = True
+        raise
+
+
+def _run_in_group(argv, input, timeout, capture_output, **kw):
+    pipe = subprocess.PIPE
+    with _starting:
+        process = subprocess.Popen(argv, stdin=pipe, stdout=pipe, stderr=pipe, start_new_session=True, **kw)
+        _groups.add(process.pid)
+    try:
+        out, err = process.communicate(input, timeout=timeout)
+    except BaseException:
+        _end_group(process.pid)  # this guard only
+        process.wait()
+        raise
+    finally:
+        _groups.discard(process.pid)
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+
 def decided(argv, payload, windows=os.name == "nt", **kw):  # a decision is read as UTF-8, else as the encoding of the computer
     if windows and payload.get("tool_name") == "Bash":  # agy runs its commands in PowerShell on Windows
         payload = dict(payload, command_shell="powershell")
-    done = subprocess.run(argv, input=json.dumps(payload).encode("utf-8"), capture_output=True, **kw)
+    done = guard_run(subprocess.run, argv, input=json.dumps(payload).encode("utf-8"), capture_output=True, **kw)
     for name, raw in (("stdout", done.stdout), ("stderr", done.stderr)):
         try:
             text = raw.decode("utf-8")
@@ -35,3 +153,23 @@ def decided(argv, payload, windows=os.name == "nt", **kw):  # a decision is read
             text = raw.decode(locale.getpreferredencoding(False), errors="replace")
         setattr(done, name, text.replace("\r\n", "\n").replace("\r", "\n"))
     return done
+
+
+def clean_payload(payload):
+    return {k: v for k, v in payload.items() if not k.startswith("_")}
+
+
+def parse_pre_output(script_name, done):
+    """Interpret a Claude PreToolUse hook's exit code and stdout."""
+    if done.returncode == 2:
+        return done.stderr.strip() or f"{script_name} blocked this call", None
+    if done.returncode != 0:
+        raise RuntimeError(f"{script_name} exited {done.returncode}: {done.stderr[-300:]}")
+    if not done.stdout.strip():
+        return None, None
+    parsed = json.loads(done.stdout)
+    out = parsed.get("hookSpecificOutput") or {}
+    if str(out.get("permissionDecision")).lower() == "deny":
+        return out.get("permissionDecisionReason") or f"{script_name} blocked this call", None
+    msg = parsed.get("systemMessage")
+    return None, (str(msg) if msg else None)

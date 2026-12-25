@@ -19,9 +19,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True  # no __pycache__ in the plugin folder
 sys.path.insert(0, str(HERE))
-try:
-    from yw_shell import decided as _decided, git_shell  # noqa: E402
-    MODULE_FAULT = None
+_answer_stream, _end_run = lambda: sys.stdout, lambda: None  # for a yw_shell.py that does not load
+try:  # first of its own modules: the total time of mode `pre` counts from here
+    from yw_shell import answer_stream as _answer_stream, end_run as _end_run, start_limit  # noqa: E402
+    MODULE_FAULT = start_limit() if __name__ == "__main__" and sys.argv[1:2] == ["pre"] else None
+    from yw_shell import clean_payload as _clean_payload, parse_pre_output as _parse_pre_output  # noqa: E402
+    from yw_shell import decided as _decided, git_shell, guard_run as _guard_run  # noqa: E402
 except BaseException as why:  # an exit too: pre denies each call and names the file
     MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'yw_shell.py'}: {why}"
 try:
@@ -63,26 +66,6 @@ def load_config():
         else:
             out[k] = Path(env_val if env_val is not None else str(v)).expanduser()
     return out
-
-
-def _clean_payload(payload):
-    return {k: v for k, v in payload.items() if not k.startswith("_")}
-
-
-def _parse_pre_output(script_name, done):
-    """Interpret a Claude PreToolUse hook's exit code and stdout."""
-    if done.returncode == 2:
-        return done.stderr.strip() or f"{script_name} blocked this call", None
-    if done.returncode != 0:
-        raise RuntimeError(f"{script_name} exited {done.returncode}: {done.stderr[-300:]}")
-    if not done.stdout.strip():
-        return None, None
-    parsed = json.loads(done.stdout)
-    out = parsed.get("hookSpecificOutput") or {}
-    if str(out.get("permissionDecision")).lower() == "deny":
-        return out.get("permissionDecisionReason") or f"{script_name} blocked this call", None
-    msg = parsed.get("systemMessage")
-    return None, (str(msg) if msg else None)
 
 
 def run_guard(script, payload, env_extra=None):
@@ -154,8 +137,8 @@ def run_agy_model_rule(script, data):
     raw_cwd = args.get("Cwd") or data.get("cwd") or ""
     cwd = raw_cwd if isinstance(raw_cwd, str) and os.path.isdir(raw_cwd) else None
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    done = subprocess.run(
-        [sys.executable, str(script), "--agy"],
+    done = _guard_run(
+        subprocess.run, [sys.executable, str(script), "--agy"],
         input=json.dumps(data),
         capture_output=True, encoding="utf-8", errors="replace", cwd=cwd, timeout=45, env=env,
     )
@@ -1054,9 +1037,11 @@ def main():
     if mode == "pre":
         result = pre(data) if data is not None else {
             "decision": "deny", "reason": "BLOCKED: the agy hook payload is not JSON."}
-        if result and sys.stdout:
-            sys.stdout.write(json.dumps(result) + "\n")  # the last thing written, in one write
-            sys.stdout.flush()
+        out = _answer_stream()  # held from here: the time limit adds no second answer
+        if result and out:
+            out.write(json.dumps(result) + "\n")  # the last thing written, in one write
+            out.flush()
+        _end_run()
         os._exit(0)  # nothing later may change the status, or the command adds its own answer
     elif mode == "post":
         print(json.dumps(post(data or {})))
