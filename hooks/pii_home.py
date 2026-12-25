@@ -16,7 +16,8 @@ import re
 import shlex
 from collections import Counter
 
-from pii_words import _skip_options, _strip_prefixes
+from pii_shell import _shell_lines_without_heredocs, _split_pipelines
+from pii_words import _skip_options, _strip_prefixes, _words_of
 
 CATEGORY = "home_path"
 # User names that stand for no person.
@@ -36,6 +37,11 @@ ENV_ADVICE = (
     "environment variables at runtime, and keep only placeholder values in .env.example."
 )
 HOME_ADVICE = " In text for GitHub, write ~ in place of the home folder."
+QUOTED_ADVICE = (
+    " A gh write in this command can be text inside quotes. The guard cannot tell such"
+    " text from a command that runs. Write each path in this command relative to the"
+    " working folder."
+)
 
 # /Users/<name>/ and /home/<name>/ (also behind a drive such as /c or /mnt/c),
 # C:\Users\<name>\ and C:/Users/<name>/. Only a Windows form has a name with a space.
@@ -88,6 +94,26 @@ def is_gh_write(words):
         return False
     j = _skip_options(words, i + 1, GH_OPTS_WITH_VALUE)
     return j < len(words) and words[j] in GH_WRITES
+
+
+def runs_gh_write(parts):
+    """True when a part is a `gh` write. `parts` come from the splitter that reads quotes."""
+    return any(is_gh_write([w.strip("()") for w in _words_of(p.strip().lstrip("("))])
+               for p in parts)
+
+
+def home_advice(payload):
+    """The advice for a home folder path refusal. An error here never stops the refusal."""
+    try:
+        shell = payload.get("tool_name") == "Bash"
+        command = payload["tool_input"].get("command") if shell else None
+        if not command:  # QUOTED_ADVICE speaks about a command
+            return HOME_ADVICE
+        shell_text = _shell_lines_without_heredocs(str(command))[0]
+        parts = _split_pipelines(shell_text, split_commands=True)
+        return HOME_ADVICE if runs_gh_write(parts) else QUOTED_ADVICE
+    except Exception:
+        return HOME_ADVICE
 
 
 def _tokens(shell_text):
@@ -156,14 +182,17 @@ def command_hits(command, shell_text, allow_regexes=()):
     return [(CATEGORY, name) for name in sent.elements()]
 
 
-def deny(categories, citation=""):
-    """Print the PreToolUse deny. It names the categories and no matched value."""
+def deny(categories, citation="", payload=None):
+    """Print the PreToolUse deny. It names the categories and no matched value.
+
+    `payload` selects the home path advice. The refusal does not depend on the selection.
+    """
     labels = list(dict.fromkeys(CATEGORY_LABELS.get(c, c) for c in categories))
     reason = "Blocked by pii-env-guard: matched categories: " + ", ".join(labels) + "."
     if set(categories) - {CATEGORY}:
         reason += ENV_ADVICE
     if CATEGORY in categories:
-        reason += HOME_ADVICE
+        reason += home_advice(payload)
     if citation:
         reason += " " + citation
     print(json.dumps({
