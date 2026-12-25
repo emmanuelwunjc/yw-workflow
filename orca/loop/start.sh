@@ -1,6 +1,7 @@
 #!/bin/bash
-# usage: start.sh [--project <name>] [--on <env>] [--name <workspace>] [--pr <n>] [--lock-key <key>] [--over <n>]... <item-number|-> <spec-file> [<ticket> <lane> | pr-<n>]
+# usage: start.sh [--project <name>] [--on <env>] [--name <workspace>] [--pr <n>] [--lock-key <key>] [--over <n>]... [--title <text>] <item-number|-> <spec-file> [<ticket> <lane> | pr-<n>]
 #   (DRY=1: command only)
+# The task title starts with a department word, e.g. "[Build] ..." (task_title.py). "--title <text>" gives it.
 # "--name <workspace>" names the new workspace. Without it the name is loop-<tag>-<time>-<pid>.
 # "--on <env>" starts the worker on that paired Orca server (`orca host list`), with one
 #   `worker-start --on` call that also makes the workspace. The Run and the lock stay here. Orca takes no
@@ -45,13 +46,15 @@
 # Test: bash test-start.sh (a fake gh and orca, no network).
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
 [ "$ALL_PROJECTS" = 0 ] || { echo "start.sh takes one project"; exit 2; }
-PR_FIX= ON= NAME= LOCK_KEY= POS=() OVER=()
+PR_FIX= ON= NAME= LOCK_KEY= TITLE= POS=() OVER=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --pr) [ $# -ge 2 ] || { echo "--pr needs a PR number" >&2; exit 2; }; PR_FIX=$2; shift 2 ;;
     --pr=*) PR_FIX=${1#*=}; shift ;;
     --lock-key) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--lock-key needs a key" >&2; exit 2; }; LOCK_KEY=$2; shift 2 ;;
     --lock-key=*) LOCK_KEY=${1#*=}; [ -n "$LOCK_KEY" ] || { echo "--lock-key needs a key" >&2; exit 2; }; shift ;;
+    --title) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--title needs a text" >&2; exit 2; }; TITLE=$2; shift 2 ;;
+    --title=*) TITLE=${1#*=}; shift ;;
     --on|--name) [ $# -ge 2 ] && [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "$1 needs a name (letters, digits, . _ -)" >&2; exit 2; }
       if [ "$1" = --on ]; then ON=$2; else NAME=$2; fi; shift 2 ;;
     --on=*|--name=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
@@ -251,6 +254,9 @@ fail() {
 tag=${TK:-${PRN:+pr$PRN}}; wpath= how= held=; [ -z "$tag" ] && [ -n "$PR_FIX" ] && tag="pr$PR_FIX"
 [ -z "$tag" ] && [ -n "$LOCK_KEY" ] && tag=$(printf '%s' "$LOCK_KEY" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//;s/-$//')
 ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
+# A title never stops a start.
+TT=(); t=$(python3 -I "$LOOP/task_title.py" make --role "$ROLE" --spec-file "$2" --title="$TITLE" --ticket="${TK:-}" --repo="$R" --pr="${PRN:-$PR_FIX}") \
+  && [ -n "$t" ] && TT=(--task-title "$t") || echo "WARNING: no task title, the worker starts without one" >&2
 mkdir -p "$LOCKS"
 # One process: pool sequence number (else ticket or pid), then flags. Line 1: the pick. Then a flag per line.
 FLAGS_ARGS=(--project "$PROJECT"); [ "$ROLE" != worker ] || [ -z "$PR_FIX${TK:-}" ] || FLAGS_ARGS+=(${PR_FIX:+--pr "$PR_FIX"} ${TK:+--ticket "$TK"} --repo "$R")
@@ -308,7 +314,7 @@ if [ -n "$ON" ]; then
     if [ "${ROLE_FLAGS[i]}" = --surface ]; then i=$((i + 1)); else RFLAGS+=("${ROLE_FLAGS[i]}"); fi
   done
   out=$(orca orchestration worker-start --on "$ON" --worktree new-top-level --repo "$REPO" --name "$NAME" \
-    "${RFLAGS[@]}" --spec "$SPEC" 2>&1) || fail "worker-start on $ON failed, lock dropped. Check $ON for a worker in $NAME: $out"
+    "${RFLAGS[@]}" ${TT[@]+"${TT[@]}"} --spec "$SPEC" 2>&1) || fail "worker-start on $ON failed, lock dropped. Check $ON for a worker in $NAME: $out"
   echo "$out" | grep -o 'dispatchId=[^ ]*' || echo "$out"
   # Orca gives a taken name a suffix, so print the name in the receipt. A path can hold spaces: the text
   # ends at the next key= part or at the end of the line.
@@ -337,7 +343,7 @@ if [ "$wbranch" = "-" ] && [ -d "$wpath" ]; then wbranch=$(git -C "$wpath" rev-p
 # Owner rule 2026-12-01: every agent is a CLI terminal. A handle that is no term_ handle (e.g. a chat
 # session id) is no terminal, whatever kind it says.
 [[ "$term" == term_* ]] || fail "worktree create opened no agent terminal (handle ${term:--}) in $wpath, no worker started: $cr"
-out=$(orca orchestration worker-start "${ITEM[@]}" --terminal "$term" --spec "$SPEC" 2>&1)
+out=$(orca orchestration worker-start "${ITEM[@]}" --terminal "$term" ${TT[@]+"${TT[@]}"} --spec "$SPEC" 2>&1)
 ws=$(echo "$out" | grep -o 'workspace=[^ ]*' | sed 's/.*:://')
 [ -n "$ws" ] || fail "worker-start failed, $wpath removed, lock dropped: $out"
 echo "$out" | grep -o 'dispatchId=[^ ]*'; echo "workspace=$ws"

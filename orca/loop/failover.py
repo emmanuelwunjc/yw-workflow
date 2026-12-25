@@ -168,14 +168,15 @@ def brief(term):
     return "unsent" if prompts[-1][1:].strip() else "sent"
 
 
-def relaunch(path, flags, spec, item):
+def relaunch(path, flags, spec, item, title=""):
     res = orca("agent", "launch", "--worktree", f"path:{path}", *flags)
     outcome = (res.get("launch") or res).get("outcome") or {}
     term = outcome.get("handle") or ""
     if outcome.get("kind") != "terminal" or not term.startswith("term_"):
         raise Fail(f"agent launch opened no agent terminal (outcome {outcome}); resume spec stays at {spec}")
     cmd = ["orca", "orchestration", "worker-start", "--terminal", term, "--spec-file", spec]
-    out = run(cmd + (["--item", str(item)] if item else []))
+    cmd += ["--item", str(item)] if item else []
+    out = run(cmd + (["--task-title", title] if title else []))
     did = re.search(r"dispatchId=(\S+)", out.stdout + out.stderr)
     if out.returncode or not did:
         raise Fail(f"worker-start failed in {path}: {(out.stdout + out.stderr).strip()[-300:]}")
@@ -277,7 +278,12 @@ def main(argv):
         if old_term.startswith("term_"):
             orca("terminal", "close", "--terminal", old_term, check=False)
         print(f"settled {dispatch or '(no dispatch)'}, closed {old_term or '(no terminal)'}")
-        term, did = relaunch(wpath, flags, spec, args.item)
+        title = ""
+        try:  # A title never stops a restart.
+            title = task_title.resumed(role, old.get("taskTitle"))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            task_title.warn(f"the worker starts without one: {exc}")
+        term, did = relaunch(wpath, flags, spec, args.item, title)
         print(f"dispatchId={did}\nterminal={term}")
         if run([sys.executable, "-I", os.path.join(D, "close_done.py"), "start", did, term]).returncode:
             print(f"close: no watcher for {term}, close it by hand after worker_done")

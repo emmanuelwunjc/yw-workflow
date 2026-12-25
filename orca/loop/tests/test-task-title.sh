@@ -79,4 +79,51 @@ sys.exit(1 if bad else 0)
 PY
 then fail=1; fi
 
+# start.sh, local and --on.
+use_recording_orca
+mv "$T/bin/gh" "$T/bin/gh.base"
+wbin gh <<'GH'
+#!/bin/bash
+case " $* " in
+  *" issue view "*" --json title "*) [ -f "$T/title-json" ] || exit 1; cat "$T/title-json" ;;
+  *) exec "$T/bin/gh.base" "$@" ;;
+esac
+GH
+python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
+rm -f "$T/comments" "$T/start-fails"
+echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"EG377": "rid-eg"}}}}' > "$T/on.json"
+printf 'Review PR 12 of the example. Read the diff.\n' > "$T/review.txt"
+echo '{"title":"feat(loop): [QA] write the word on a new worker"}' > "$T/title-json"
+title() { grep -A1 -x -- --task-title "$T/start-args" 2>/dev/null | tail -1; }
+start() { # $1 = the loop folder, rest = start.sh arguments
+  local loop=$1; shift; rm -rf "$T/locks" "$T/start-args"
+  PROJECTS_JSON=$T/on.json START_LOCKS="$T/locks" bash "$loop/start.sh" "$@" > "$T/out" 2> "$T/err"
+}
+warned() { grep -q "$1" "$T/err" && echo warned || echo silent; }
+for on in "" "--on EG377"; do
+  start "$HERE" $on 7 "$T/spec" 652 652
+  check "ticket start ${on:-local}" "$(title)" "[Build] Write the word on a (#652)"
+  start "$HERE" $on - "$T/review.txt" pr-12
+  check "reviewer start ${on:-local}" "$(title)" "[Review] Review PR 12 of the example"
+done
+start "$HERE" --title "[QA] Test the export" 7 "$T/spec" 652 652
+check "--title on a ticket start" "$(title)" "[QA] Test the export (#652)"
+start "$HERE" --title="Test the export" - "$T/review.txt"
+check "--title= without a word" "$(title):$(warned 'no department word')" "[Build] Test the export:warned"
+rm "$T/title-json"
+start "$HERE" 7 "$T/spec" 652 652
+check "a failed issue read still starts" "$(title):$(warned 'could not read the title')" "[Build] Fix (#652):warned"
+
+# A copy of the plugin, to change the words file.
+mkdir -p "$T/copy/orca" && cp -R "$HERE/../../tools" "$HERE/../../skills" "$HERE/../../hooks" "$T/copy/" && cp -R "$HERE" "$T/copy/orca/loop"
+jq '.words += ["Design"]' "$HERE/task_titles.json" > "$T/copy/orca/loop/task_titles.json"
+start "$T/copy/orca/loop" --title "[Design] Draw the new page" - "$T/review.txt"
+check "a word added to the file is accepted" "$(title):$(warned 'unknown word')" "[Design] Draw the new page:silent"
+echo '{' > "$T/copy/orca/loop/task_titles.json"
+start "$T/copy/orca/loop" 7 "$T/spec" 652 652
+check "a bad words file starts with no title and a warning" \
+  "$([ -f "$T/start-args" ] && echo started):$(title):$(warned 'no task title')" "started::warned"
+
+check "no copy of the old pattern in the readers" \
+  "$(cat "$HERE"/{slots,patrol_check,patrol_quota}.py | grep -c 'adversarial review')" 0
 exit $fail

@@ -3,7 +3,7 @@ name: orca-bot
 description: The general rules every Orca bot follows (which language goes where, how to hand work to workers, when an item is Needs you or Waiting, the boss-bot convention, how a bot home is laid out), plus a setup step that points a bot's home at them. Use when a bot loads it at the start of a session, when the owner says "set up the bot", "orca-bot setup <name>", or "add the bot rules", or right after `orca bot create`.
 origin: authored
 tags: [orca, bots, setup, language, workers]
-version: 1.6.0
+version: 1.7.0
 ---
 
 # Orca bot
@@ -76,14 +76,14 @@ the wrong language on 2026-11-23. The card was added on 2026-12-14
 - **Send every edit to a worker.** That includes a small edit in the bot's own
   `skills/` folder. The bot does reads, status and digests itself. Its context
   is for coordinating. Source: owner, 2026-11-23.
-- **Plain titles.** A task title and an item title say in plain words what the
-  agent does, e.g. `Checks two licenses for the example project`. A ticket
-  code, part or round number is never the main words. It can stand at the end,
-  in parentheses, e.g. `Checks only the fix (#12, round 2)`, never `#12 round 2`.
-  A bot that works on something has one item `In progress` for that work, with
-  such a title. A bot that does no work has none. Rule 5 decides which bot
-  holds the item. An item for a ticket links the issue URL.
-  Source: issue #892, 2026-12-24.
+- **Plain titles.** A task title and an item title say in plain words what the agent does, e.g. `Checks two licenses for the example project`.
+  A ticket code, part or round number is never the main words. It can stand at the end, in parentheses, never as `#12 round 2`.
+  A task title starts with a department word: `[Word] Title`, e.g. `[QA] Check the example project licenses`, `[Review] Check the fix (#12, round 2)`.
+  `[` is the first character, no space is inside the brackets, and one space follows. It has 4 to 7 words and at most 60 characters,
+  with `[Word]` and `(#12)` counted. The words are in `orca/loop/task_titles.json` of this plugin. An item title gets no `[Word]`.
+  A bot that works on something has one item `In progress` for that work, with such a title. A bot that does no work has none.
+  Rule 5 decides which bot holds the item. An item for a ticket links the issue URL.
+  Source: issues #892 and #926, 2026-12-24.
 - **Follow the 3-tier delegation thresholds (`bot-delegation-guard.py`).**
   - **Bot main session:** Orchestration dispatch, memory and item management,
     owner and Slack replies, and at most 2 quick direct `~/code/*` lookups per

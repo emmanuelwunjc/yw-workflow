@@ -21,7 +21,7 @@ import glob, json, os, re, subprocess, sys, time
 # and the reviewer specs write it. A worker started a minute ago can count twice: it errs low.
 D = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, D)
-import projects, task_title  # noqa: E401,E402
+import projects  # noqa: E402
 
 NAME, ARGS = projects.from_argv(sys.argv[1:])
 WS = projects.project(NAME)["ws_root"].rstrip("/") + "/"
@@ -47,6 +47,7 @@ def title(a):
 
 
 def live(worktrees, taken):
+    import task_title  # late, as patrol_quota: a lone copy of this file must print its hint
     names = []
     for w in worktrees:
         path, branch = w.get("path") or "", (w.get("branch") or "").removeprefix("refs/heads/")
