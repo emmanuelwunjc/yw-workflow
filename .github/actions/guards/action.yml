@@ -158,7 +158,7 @@ runs:
         python3 "$YW_TOOLS/check_module_size.py" --base "$BASE_SHA" --files-from "$YW_TMP/yw-changed.txt" \
           --pr "$PR" --repo "$GITHUB_REPOSITORY" --reviewed-head "$HEAD_SHA"
 
-    # Loop 1: a PR with 25+ changed code lines closes a ticket whose plan passed.
+    # Loop 1: a large PR (tools/pr_files.py) closes a ticket whose plan passed.
     - name: loop1-gate
       shell: bash
       env:

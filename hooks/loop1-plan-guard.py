@@ -6,7 +6,8 @@ verdict is not a PASS from the Reviewer app, as tools/loop1_verdict.py decides:
   - gh issue develop <n>                       (--list and --help are read-only)
   - git checkout -b/-B, git switch -c/-C, git worktree add -b/-B, orca worktree create
     when the branch or worktree name carries a ticket number
-  - gh pr create with >= 25 changed code lines, which must close a passing ticket
+  - gh pr create with 25+ changed lines outside Markdown, or with a changed file that has
+    no line number (tools/pr_files.py), which must close a passing ticket
 Docs and review branches (docs/handoff-*, chore/*-plan*, plan-*, grill-* ...) are exempt.
 `check-pr <pr> [-R owner/repo]` runs the pull request rule in CI, and fails closed.
 The PR label `human_bypass` skips this rule (never Loop 2) when HUMAN_BYPASS_OWNER names
@@ -43,8 +44,7 @@ lv = _load("loop1_verdict", VERDICT)
 no_close = _load("no_close_needs_owner", HERE / "no-close-needs-owner.py")
 
 MIN_LINES = 25
-CODE_SUFFIXES = (".py", ".pyi", ".yml", ".yaml", ".toml", ".cfg", ".sh", ".bash", ".zsh", ".ts", ".tsx",
-                 ".js", ".jsx", ".mjs", ".cjs", ".css", ".scss", ".html", ".svelte", ".vue", ".go", ".rs", ".sql")
+LARGE = "%d or more changed lines outside prose, or a changed file with no line number," % MIN_LINES
 EXEMPT = ("docs/handoff-*", "chore/*-plan*", "chore/*-review*", "chore/*-audit*", "chore/*-grill*",
           "review-*", "plan-*", "audit-*", "grill-*")
 DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
@@ -83,12 +83,22 @@ def verify(repo, n):
         return "ticket #%s in %s: GitHub sent data the check cannot read: %r" % (n, repo, e)
 
 
-def code_lines(rows):
-    return sum(n for name, n in rows if name.lower().endswith(CODE_SUFFIXES))
+class NoSizeRule(Exception):
+    """tools/pr_files.py cannot be loaded or used. No label clears this in CI."""
+
+
+def small(use):
+    """True when use(rule), a count of the rule in tools/pr_files.py, is below the limit.
+    The file is loaded here, so a fault in it stops the size checks and no other rule."""
+    try:
+        count = use(_load("pr_files", VERDICT.parent / "pr_files.py"))
+        return isinstance(count, int) and count < MIN_LINES
+    except Exception as e:
+        raise NoSizeRule("the size rule in tools/pr_files.py cannot be used (%r). Repair the plugin install" % e)
 
 
 def diff_rows(cwd, base):
-    """(path, changed lines) per file of `git diff <base>...HEAD`, or None when git cannot say.
+    """(names, changed lines) per file of `git diff <base>...HEAD`, or None when git cannot say.
     Counts against origin/<base> first, then the local <base>. The hook does not fetch, so
     origin/<base> can be older than GitHub's base: a branch made from the newer commits counts
     too many lines, and one that deletes or rewrites them can count too few."""
@@ -98,8 +108,8 @@ def diff_rows(cwd, base):
             fields, rows = iter(p.stdout.split("\0")), []
             for field in fields:
                 if len(r := field.split("\t", 2)) == 3:
-                    name = r[2] or (next(fields), next(fields))[1]  # a rename or copy: old name, new name
-                    rows.append((name, int(r[0]) + int(r[1]) if r[0].isdigit() and r[1].isdigit() else 0))
+                    names = (r[2],) if r[2] else (next(fields), next(fields))  # a rename or copy: old name, new name
+                    rows.append((names, int(r[0]) + int(r[1]) if r[0].isdigit() and r[1].isdigit() else 0))
             return rows
     return None
 
@@ -111,13 +121,14 @@ def default_base(cwd):
 
 
 def pr_gate(repo, body, error):
-    """The reason a PR of >= 25 code lines may not open, or None."""
+    """The reason a PR of 25+ changed lines outside prose, or with a changed file that
+    has no line number, may not open, or None."""
     if error or not (body or "").strip():
-        return "a PR with %d or more code lines needs a readable body that closes a reviewed ticket (%s)" % (
-            MIN_LINES, error or "the body is empty")
+        return "a PR with %s needs a readable body that closes a reviewed ticket (%s)" % (
+            LARGE, error or "the body is empty")
     refs = no_close.find_close_refs(body, repo or "")
     if not refs:
-        return "a PR with %d or more code lines must close a ticket (e.g. `Closes #5`) that passed Loop 1" % MIN_LINES
+        return "a PR with %s must close a ticket (e.g. `Closes #5`) that passed Loop 1" % LARGE
     return next((m for m in (verify(r, n) for r, n in refs) if m), None)
 
 
@@ -126,23 +137,29 @@ def pr_create_gate(call):
     rows = diff_rows(cwd, call.base or default_base(cwd))
     if rows is None:
         return "cannot read `git diff --numstat` for the PR in %s, so its size is unknown" % cwd
-    if code_lines(rows) < MIN_LINES:
-        return None
+    try:
+        if small(lambda rule: rule.review_lines(rows)):
+            return None
+    except NoSizeRule as e:
+        return str(e)
     why = pr_gate(normalize_repo(call.target_repo) or origin_repo(cwd), call.body, call.error)
     return why and why + " (if the count looks too high, run git fetch origin and try again)"
 
 
 def ci_check(pr, repo):
-    """The reason PR `pr` fails the rule, or None. Reads GitHub only."""
+    """The reason PR `pr` fails the rule, or None. Reads GitHub only. Raises NoSizeRule."""
     try:
         body = (lv.api("repos/%s/pulls/%s" % (repo, pr)) or {}).get("body")
         files = [f for page in lv.api("repos/%s/pulls/%s/files" % (repo, pr), paginate=True) for f in page]
         if not files:
             return "PR %s lists 0 files, so its size is unknown" % pr
-        rows = [(f["filename"], f.get("changes", f.get("additions", 0) + f.get("deletions", 0))) for f in files]
+        rows = [(f, f.get("changes", f.get("additions", 0) + f.get("deletions", 0))) for f in files]
+        if not all("filename" in f for f in files):
+            return "cannot read PR %s: a row of its file list has no filename" % pr
     except (lv.Refuse, KeyError, TypeError, ValueError, AttributeError) as e:
         return "cannot read PR %s: %s" % (pr, e)
-    return None if code_lines(rows) < MIN_LINES else pr_gate(repo, body, None)
+    size_is_small = small(lambda rule: rule.review_lines([(rule.api_names(f), n) for f, n in rows]))
+    return None if size_is_small else pr_gate(repo, body, None)
 
 
 def branch_names(args, cwd):
@@ -273,7 +290,11 @@ def ci(argv):
         print("usage: loop1-plan-guard.py check-pr <pr> [-R <owner/repo>]", file=sys.stderr)
         return 2
     repo = normalize_repo(argv[2] if len(argv) == 3 else os.environ.get("GH_REPO")) or origin_repo(os.getcwd())
-    why = ci_check(argv[0], repo) if repo else "cannot tell which repository to check (pass -R or set GH_REPO)"
+    try:
+        why = ci_check(argv[0], repo) if repo else "cannot tell which repository to check (pass -R or set GH_REPO)"
+    except NoSizeRule as e:  # before the bypass: the label clears a result of the rule, not a lost rule
+        print("Blocked: %s" % e)
+        return 1
     if why and repo:
         ok, note = bypass(argv[0], repo, os.environ.get("HUMAN_BYPASS_OWNER", "").strip())
         if note:

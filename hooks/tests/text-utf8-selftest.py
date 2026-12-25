@@ -241,7 +241,8 @@ def path_names():
     git(repo, "mv", "old.py", NAME + "-moved.py")
     commit(repo, {"kept.py": "a\nb\nc\nd\ne\n", NAME + "-copy.py": "a\nb\nc\nd\n"})
     rows = probe("print(json.dumps(sorted(load('hooks/loop1-plan-guard.py').diff_rows(sys.argv[2], 'main'))))", repo)
-    want = [[name, 1] for name in odd] + [["kept.py", 1], [NAME + "-moved.py", 0], [NAME + "-copy.py", 0]]
+    want = [[[name], 1] for name in odd] + [[["kept.py"], 1], [["old.py", NAME + "-moved.py"], 0],
+                                            [["kept.py", NAME + "-copy.py"], 0]]
     check("diff_rows: each name, a rename and a copy", rows, sorted(want))
 
     warn = ("os.chdir(sys.argv[2]); m = load('hooks/handoff-freshness.py'); m.MIN_COMMITS = 1\n"
