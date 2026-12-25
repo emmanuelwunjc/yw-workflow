@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hook_io  # noqa: E402
 import handrail_config  # noqa: E402
+from bot_delegation_agy import is_agy_subagent  # noqa: E402
 
 RULE = "bot_relay_sync_guard"
 DEADLINE = 5.0
@@ -245,7 +246,9 @@ def evaluate(payload, cwd=None, run=subprocess.run):
     command = command_of(payload) if isinstance(payload, dict) else ""
     if ("orchestration" not in command or any(payload.get(k) for k in SUBAGENT_KEYS)
             or os.environ.get("ORCA_TASK_ID")
-            or os.environ.get("ORCA_TERMINAL_ID", "").startswith("term_")):
+            or os.environ.get("ORCA_TERMINAL_ID", "").startswith("term_")
+            or is_agy_subagent(payload, str(payload.get("session_id")
+                                            or payload.get("conversationId") or "").strip())):
         return None
     base = cwd or payload.get("cwd") or os.getcwd()
     relays = find_relays(command, base)

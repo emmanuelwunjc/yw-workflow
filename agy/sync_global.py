@@ -12,7 +12,7 @@ except ImportError:  # Python < 3.11
     tomllib = None
 
 import rules as rules_mod
-from installed import HOOK_KEY, hook_spec, kept_python
+from installed import HOOK_KEY, holds, hook_spec, installed_files, kept_python, plugin_files, put_exact
 from sync_optional import (
     filter_rules_conf_optional,
     parse_english_only_spec,
@@ -1024,23 +1024,20 @@ def plan_global(
 
     desired_hooks_doc = dict(cur_plugin_hooks) if cur_plugin_hooks is not None else {}
     # A working Python 3 already named there is kept, so a sync by another python3 is no drift.
-    spec = hook_spec(kept_python((cur_plugin_hooks or {}).get(HOOK_KEY)) or sys.executable)
+    python = kept_python((cur_plugin_hooks or {}).get(HOOK_KEY), plugin_dir) or sys.executable
+    spec = hook_spec(python)
     desired_hooks_doc[HOOK_KEY] = spec
     desired_plugin_meta = {"name": plugin_dir.name}
-    desired_hook_py = (HERE / "hook.py").read_text(encoding="utf-8")
+    desired_files = plugin_files(HERE, python, spec)
 
     desired_plugin_bundle = {
         "plugin.json": desired_plugin_meta,
         "hooks.json:yw-guards": spec,
         "paths.json": desired_paths_json,
-        "hook.py": desired_hook_py,
+        **desired_files,
     }
-    existing_hook_py = (
-        (plugin_dir / "hook.py").read_text(encoding="utf-8")
-        if (plugin_dir / "hook.py").is_file()
-        else None
-    )
-    if existing_hook_py is None and cur_plugin_hooks is None:
+    existing_files = installed_files(plugin_dir, desired_files)
+    if "hook.py" not in existing_files and cur_plugin_hooks is None:
         agy_plugin_hash = None
         same_plugin = False
     else:
@@ -1048,7 +1045,8 @@ def plan_global(
             "plugin.json": cur_plugin_meta,
             "hooks.json:yw-guards": (cur_plugin_hooks or {}).get(HOOK_KEY),
             "paths.json": cur_plugin_paths,
-            "hook.py": existing_hook_py,
+            "hook.py": None,
+            **existing_files,
         }
         agy_plugin_hash = sha256_json(existing_plugin_bundle)
         same_plugin = existing_plugin_bundle == desired_plugin_bundle
@@ -1062,6 +1060,8 @@ def plan_global(
         base_plugin.get("agy_hash"),
         semantic_equal=same_plugin,
     )
+    if same_plugin and not all(holds(plugin_dir / name, text) for name, text in desired_files.items()):
+        cls_plugin, same_plugin = "ff_cc_to_agy", False  # the same text with other line ends
     if resolve == "prefer-cc" and not same_plugin:
         cls_plugin = "ff_cc_to_agy"  # also after a plain --apply saved a hand edit as the baseline
     if cls_plugin == "in_sync":
@@ -1079,7 +1079,7 @@ def plan_global(
             "plugin_meta": desired_plugin_meta,
             "hooks_doc": desired_hooks_doc,
             "paths_json": desired_paths_json,
-            "hook_py": desired_hook_py,
+            "files": desired_files,
             "state_val": {"cc_hash": cc_plugin_hash, "agy_hash": cc_plugin_hash},
         })
     elif cls_plugin == "ff_agy_to_cc" or (cls_plugin == "conflict" and resolve == "prefer-agy"):
@@ -1490,13 +1490,13 @@ def apply_global_plan(plan, state, conf):
             applied.append(f"symlinked {link} -> {op['target']}")
         elif kind == "install_plugin":
             pdir = op["plugin_dir"]
-            for fname, text in (
+            for fname, text in (  # hooks.json last: it names files that must be there
                 ("plugin.json", dump_json(op["plugin_meta"])),
-                ("hooks.json", dump_json(op["hooks_doc"])),
+                *op["files"].items(),
                 ("paths.json", dump_json(op["paths_json"])),
-                ("hook.py", op["hook_py"]),
+                ("hooks.json", dump_json(op["hooks_doc"])),
             ):
-                changed, bak = put_file(pdir / fname, text)
+                changed, bak = put_exact(pdir / fname, text, backup_once)
                 if changed:
                     applied.append(f"wrote {pdir / fname}" + (f" (backup {bak.name})" if bak else ""))
             units_state["global:plugin"] = op["state_val"]

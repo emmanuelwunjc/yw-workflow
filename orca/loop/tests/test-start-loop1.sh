@@ -31,7 +31,11 @@ ORCA
 chmod +x "$T/bin/"*
 echo "fix #652" > "$T/spec"
 export T PATH="$T/bin:$PATH" HOME="$T/user-home" USERPROFILE="$T/user-home" SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=1
-mkdir -p "$HOME"
+mkdir -p "$HOME/.gemini/config/plugins/yw-harness"
+# A fake installed agy plugin that passes the self-check: the reviewer start below picks antigravity.
+jq -n --arg c 'echo "{\"decision\": \"deny\", \"reason\": \"yw-probe\"}"' \
+  '{"yw-guards": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": $c}]}]}}' \
+  > "$HOME/.gemini/config/plugins/yw-harness/hooks.json"
 export BOT_HOME=$T/home; mkdir -p "$BOT_HOME"
 echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha"}}}' > "$T/projects.json"
 export PROJECTS_JSON=$T/projects.json

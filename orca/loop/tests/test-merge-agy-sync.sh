@@ -135,6 +135,12 @@ FAKE_SYNC_FAIL_ON="--apply --scope global" FAKE_SYNC_RC=2 \
   run_case "global apply fails (exit 2): exits 10" 10 "AGY_SYNC_FAILED: global apply failed (exit 2); fix and rerun agy/sync.py --apply --scope global"
 [ "$(wc -l < "$T/sync.log" | tr -d ' ')" = 1 ] || { echo "FAIL continued after global apply failure"; fail=1; }
 
+# Exit 4 of sync.py is "applied, but the self-check failed": merge.sh stops there too.
+rm -f "$T/sync.log"
+FAKE_SYNC_FAIL_ON="--apply --scope global" FAKE_SYNC_RC=4 \
+  run_case "global apply fails its self-check (exit 4): exits 10" 10 "AGY_SYNC_FAILED: global apply failed (exit 4); fix and rerun agy/sync.py --apply --scope global"
+[ "$(wc -l < "$T/sync.log" | tr -d ' ')" = 1 ] || { echo "FAIL went on after a failed self-check"; fail=1; }
+
 FAKE_SYNC_FAIL_ON="--check --scope global" FAKE_SYNC_RC=1 \
   run_case "global check fails (exit 1): exits 10" 10 "AGY_SYNC_FAILED: global check failed (exit 1); fix and rerun agy/sync.py --apply --scope global"
 

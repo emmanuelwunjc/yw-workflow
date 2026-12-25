@@ -78,6 +78,7 @@ def reason_of(result):
 def hook_cases(tmp, home, env):
     plugin = tmp / "plugin"
     plugin.mkdir()
+    (plugin / "yw_shell.py").write_bytes((ROOT / "agy" / "yw_shell.py").read_bytes())
     (plugin / "hook.py").write_text(HOOK_SRC.read_text(encoding="utf-8"), encoding="utf-8")
     paths = {"hooks": str(ROOT / "hooks"), "claude_hooks_dir": str(tmp / "no-claude-hooks"),
              "state": str(tmp / "state")}

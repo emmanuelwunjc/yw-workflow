@@ -10,8 +10,10 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -39,6 +41,7 @@ def load(name, path):
 
 agy = load("agy_hook", ROOT / "agy" / "hook.py")
 needs_guard = load("bot_needs_you_guard", HOOKS / NEEDS)
+relay_guard = load("bot_relay_sync_guard", HOOKS / RELAY)
 
 
 def wired(event, tool=None):
@@ -148,6 +151,47 @@ class AgyStopTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.assertIsNone(self.stop("sub-%d" % number, **extra))
                 self.assertEqual(self.sent[-1][key], value)
+
+
+class RelayAgySubagentTests(unittest.TestCase):
+    """The relay guard reads the agy database: the input carries no id field."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(os.path.realpath(tmp.name))
+        env = mock.patch.dict(os.environ, {
+            "HOME": str(root), "USERPROFILE": str(root), "YW_BOSS_BOT": "boss",
+            "ANTIGRAVITY_APP_DATA_DIR": str(root),
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        for key in ("ORCA_TERMINAL_ID", "ORCA_TASK_ID", "ORCA_CLI_COMMAND"):
+            os.environ.pop(key, None)
+        self.home = root / "boss"
+        self.home.mkdir()
+        (self.home / "SOUL.md").write_text("soul\n", encoding="utf-8")
+        db = sqlite3.connect(root / "conversation_summaries.db")
+        db.execute("CREATE TABLE conversation_summaries "
+                   "(conversation_id TEXT, parent_conversation_id TEXT, nesting_depth INT)")
+        db.executemany("INSERT INTO conversation_summaries VALUES (?, ?, ?)",
+                       [("main-1", "", 0), ("sub-1", "main-1", 1)])
+        db.commit()
+        db.close()
+
+    def send(self, session):
+        items = [{"number": 3, "status": "needs_you", "title": "t"}]
+        done = types.SimpleNamespace(returncode=0,
+                                     stdout=json.dumps({"result": {"items": items}}))
+        payload = {"session_id": session, "cwd": str(self.home), "tool_name": "Bash",
+                   "tool_input": {"command": "orca orchestration send --to bot:peer --subject s"}}
+        return relay_guard.evaluate(payload, run=lambda *a, **k: done)
+
+    def test_subagent_send_is_allowed(self):
+        self.assertIsNone(self.send("sub-1"))
+
+    def test_main_session_send_is_checked(self):
+        self.assertIn("item 3", self.send("main-1") or "")
 
 
 if __name__ == "__main__":
