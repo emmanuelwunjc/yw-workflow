@@ -162,6 +162,78 @@ Two companion guard scripts live in `hooks/` for non-plugin callers rather than 
 - **no-email-send.py** (`agy` PreToolUse via `agy/hook.py` and `agy/sync_global.py`): blocks MCP mail send tools, Gmail SMTP hosts, and Gmail send commands in Bash (`gws gmail +reply`, `messages/send`) while allowing drafts, searches, and reads. Honors `[rules] no_email_send` in `.handrail.toml` (only `~/.handrail.toml` can switch it off).
 - **no-close-needs-owner.py** (`.github/actions/guards/`): blocks PR bodies that use GitHub auto-closing keywords (`close`, `fix`, `resolve`) against tickets carrying `needs-owner`, `wayfinder:grilling` or `needs-plan-review`.
 
+## A guard that gives no answer
+
+Three guards have a time limit and a failure rule on each `PreToolUse` entry in
+`hooks/hooks.json`: `"timeout"` and `"onFailure": "block"`. When one of them
+gives no answer, Claude Code refuses the call.
+
+| Guard | Time limit |
+|---|---|
+| `git-safety-guard.sh` | 60 seconds |
+| `pii-env-guard.py` | 60 seconds |
+| `require-code-review.py` | 120 seconds (one step can take 90 seconds) |
+
+A guard decides with exit code 0 or 2. Each of these is a failure:
+
+- The guard cannot start (e.g. its file or `python3` is not there).
+- The guard ends with another exit code (e.g. a crash).
+- The guard passes its time limit.
+- The guard prints JSON that Claude Code cannot read.
+
+Limits:
+
+- The setting needs Claude Code 2.1.295 or later. Check with `claude --version`.
+- It covers these three guards only. The other hooks do not change.
+- A guard with an `if` filter starts only for a command that matches the filter.
+- A merge command can pass 120 seconds when GitHub is slow. It is then refused.
+- agy does not read these two values. agy keeps its own limits.
+
+### Each call is refused
+
+A guard that cannot run refuses each call that it checks. For
+`pii-env-guard.py`, that is each shell call and each file edit. Do the repair in
+a terminal, not in Claude Code.
+
+1. Turn the plugin off. No guard of this plugin runs until step 4.
+
+   ```bash
+   claude plugin disable yw-workflow@yw-workflow
+   ```
+
+2. Find the cause. These two programs must answer:
+
+   ```bash
+   python3 --version
+   jq --version
+   ```
+
+3. Get the newest plugin:
+
+   ```bash
+   claude plugin marketplace update yw-workflow
+   claude plugin update yw-workflow@yw-workflow
+   ```
+
+   When the version is the same and a file is damaged, install it again:
+
+   ```bash
+   claude plugin uninstall yw-workflow@yw-workflow
+   claude plugin install yw-workflow@yw-workflow
+   ```
+
+4. Turn the plugin on, then start new sessions.
+
+   ```bash
+   claude plugin enable yw-workflow@yw-workflow
+   ```
+
+### A session that is older than an update
+
+An update can remove the plugin folder that an older session uses. The guards of
+that session then cannot start, so each call they check is refused. Start a new
+session.
+
 ## Windows
 
 This section covers `git-safety-guard.sh` under Git Bash and the four blocking
