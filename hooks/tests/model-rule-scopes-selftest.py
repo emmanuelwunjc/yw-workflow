@@ -60,6 +60,36 @@ def init_git(path, origin=None):
         subprocess.run(["git", "remote", "add", "origin", origin], cwd=str(path), check=True)
 
 
+def lookup_cases(check, tmp):
+    """Which settings files the loader reads. Each case is its own process, with its own HOME."""
+    code = ("import json,sys; sys.path.insert(0,%r); import yw_models_scopes as s\n"
+            "for _ in range(3): got={k: p.get('repo') for k, p in s._load_projects_entries()}\n"
+            "print(json.dumps(got))") % str(ROOT / "tools")
+
+    def put(folder, repo):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "projects.json").write_text(json.dumps({"projects": {"demo": {"repo": repo}}}), encoding="utf-8")
+        return folder
+
+    def load(**extra):
+        env = {k: v for k, v in os.environ.items() if k not in ("PROJECTS_JSON", "BOT_HOME", "ORCA_BOTS_DIR")}
+        env.update(HOME=str(tmp), USERPROFILE=str(tmp), **{k: str(v) for k, v in extra.items()})
+        p = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+        return json.loads(p.stdout or "null"), p.stderr.splitlines()
+
+    check("no settings file: nothing from the public sample", load() == ({}, []), load())
+    put(tmp / ".orca" / "bots" / "b", "o/bot")
+    check("no BOT_HOME: the entry of a bot file", load() == ({"demo": "o/bot"}, []), load())
+    own = put(tmp / "own", "o/own")
+    check("BOT_HOME wins over another bot file", load(BOT_HOME=own) == ({"demo": "o/own"}, []), load(BOT_HOME=own))
+    moved = put(tmp / "moved" / "c", "o/moved").parent
+    check("ORCA_BOTS_DIR moves the folder", load(ORCA_BOTS_DIR=moved) == ({"demo": "o/moved"}, []))
+    got, err = load(PROJECTS_JSON=tmp / "none.json", BOT_HOME=own)
+    check("missing PROJECTS_JSON: no entry, one stderr line", got == {} and len(err) == 1 and "none.json" in err[0], err)
+    (tmp / "bad.json").write_text("{", encoding="utf-8")
+    check("bad JSON stays silent", load(PROJECTS_JSON=tmp / "bad.json") == ({}, []))
+
+
 def main():
     failures, passed = [], 0
 
@@ -307,7 +337,12 @@ def main():
                   and len(yw_models.load_state(home).get("scoped_overrides") or []) == 5)
 
             # 4. start_worker.py pass-through
+            lookup_cases(check, Path(tmp, "lookup"))
             state_file.write_text(json.dumps(state_cfg), encoding="utf-8")
+            env["PROJECTS_JSON"] = str(Path(tmp, "none.json"))  # this command loads the entries more than once
+            rc, _, err = run_hook(f"orca agent launch --repo sample-web {CL_SONNET}")
+            check("missing PROJECTS_JSON: the hook works, one line", rc == ALLOW and err.count("none.json") == 1, (rc, err))
+            env["PROJECTS_JSON"] = str(proj_json)
             sw = subprocess.run([
                 sys.executable, START_WORKER, "--eg377",
                 "orca", "orchestration", "worker-start", "--on", "RemoteHost", "--repo", "example-org/sample-web",

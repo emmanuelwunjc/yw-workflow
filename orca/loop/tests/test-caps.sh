@@ -243,7 +243,23 @@ lone_show=$(PROJECTS_JSON="$T/lone.json" python3 -I "$T/lone/projects.py" show 2
 check "standalone projects.py copy exits 2 cleanly on show without caps.py" "$?" "2"
 has "$lone_show" "cannot load caps module" "standalone missing caps message"
 
-# 9. Stock macOS /usr/bin/python3 compatibility check (when present)
+# 9. The sample beside the scripts is never read or written. A copy of the loop folder
+# keeps the real sample safe from a script that would write it.
+mkdir -p "$T/loop" "$T/own/bot1"
+cp "$D/projects.py" "$D/caps.py" "$D/cap_presets.json" "$T/loop/"
+printf '%s\n' '{"live_agent_cap": 2, "projects": {"alpha": {"worker_cap": 2, "pr_cap": 2}}}' > "$T/loop/projects.json"
+cp "$T/loop/projects.json" "$T/own/bot1/projects.json"
+cp "$T/loop/projects.json" "$T/sample.orig"
+python3 -I "$T/loop/projects.py" set --live-agent-cap 16 --no-automations --scan-root "$T/scan" >/dev/null 2>&1
+check "set of a top-level cap with no settings file exits 2" "$?" "2"
+cmp -s "$T/loop/projects.json" "$T/sample.orig" && cmp -s "$T/own/bot1/projects.json" "$T/sample.orig"
+check "set with no settings file writes no file" "$?" "0"
+out_own=$(python3 -I "$T/loop/projects.py" set --project alpha --workers 3 --bots-dir "$T/own" --dry-run --no-automations --scan-root "$T/scan" 2>&1)
+has "$out_own" "Would update $T/own/bot1/projects.json" "set --project names the private copy"
+out_list=$(python3 -I "$T/loop/projects.py" show --bots-dir "$T/own" 2>&1)
+check "show does not list the sample" "$(grep -c "$T/loop/projects.json" <<<"$out_list")" "0"
+
+# 10. Stock macOS /usr/bin/python3 compatibility check (when present)
 if [ -x /usr/bin/python3 ]; then
   out_sys=$(/usr/bin/python3 -I "$D/projects.py" show --file "$T/global.json" --json 2>&1)
   check "/usr/bin/python3 projects.py show exits 0" "$?" "0"

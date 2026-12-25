@@ -31,9 +31,11 @@ check "no usage: exit 2" "$(P | tail -1)" "exit 2"
 check "one project and none named: that one" "$(PROJECTS_JSON=$T/one.json P name)" "$(printf 'alpha\nexit 0')"
 check "one project, empty name in get: that one" "$(PROJECTS_JSON=$T/one.json P get '' repo)" "$(printf 'o/alpha\nexit 0')"
 check "a missing file: exit 2" "$(PROJECTS_JSON=$T/none.json P list | tail -1)" "exit 2"
-# Which file: PROJECTS_JSON, else $BOT_HOME/projects.json, else the sample beside the script.
+# Which file: PROJECTS_JSON, else $BOT_HOME/projects.json, else none: the sample is never read.
 mkdir "$T/home" && cp "$T/one.json" "$T/home/projects.json"
 check "BOT_HOME/projects.json when PROJECTS_JSON is unset" "$(unset PROJECTS_JSON; BOT_HOME=$T/home P list)" "$(printf 'alpha\nexit 0')"
-check "the sample beside the script when neither is set" "$(unset PROJECTS_JSON; BOT_HOME=$T/nohome P list)" "$(printf 'twenty\nexit 0')"
+none="projects: no settings file was read: set PROJECTS_JSON or BOT_HOME. Use no default cap."
+check "no file in BOT_HOME: exit 2, not the sample" "$(unset PROJECTS_JSON; BOT_HOME=$T/nohome P list)" "$(printf '%s\nexit 2' "$none")"
+check "BOT_HOME unset: the same" "$(unset PROJECTS_JSON BOT_HOME; P get example worker_cap)" "$(printf '%s\nexit 2' "$none")"
 [ $fail = 0 ] && echo "test-projects ok"
 exit $fail

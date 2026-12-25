@@ -6,12 +6,13 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import yw_models_pairing
 import yw_models_pool
 
-ROOT = Path(__file__).resolve().parent.parent
+_told_missing = False
 RULE_KEYS = frozenset({"id", "note", "match", "roles", "until"})
 MATCH_KEYS = frozenset({"repo", "cwd_prefix", "worktree_prefix", "project"})
 SUPPORTED_ROLES = ("cli", "orchestrator", "plan", "grill", "worker", "reviewer")
@@ -118,15 +119,24 @@ def _git_worktree_root(path):
     return cur if os.path.dirname(cur) != cur else path
 
 def _load_projects_entries():
+    """(name, entry) from PROJECTS_JSON, else $BOT_HOME and then the bot files. The first name wins."""
+    global _told_missing
     env_pj = os.environ.get("PROJECTS_JSON")
-    paths = [Path(env_pj)] if env_pj else (
-        ([Path(os.environ["BOT_HOME"]) / "projects.json"] if os.environ.get("BOT_HOME") else [])
-        + [ROOT / "orca" / "loop" / "projects.json"]
-    )
+    if env_pj:
+        paths = [Path(env_pj)]
+    else:
+        home = os.environ.get("BOT_HOME")
+        bots = Path(os.path.expanduser(os.environ.get("ORCA_BOTS_DIR") or "~/.orca/bots"))
+        paths = ([Path(home) / "projects.json"] if home else []) + sorted(bots.glob("*/projects.json"))
     seen = set()
     for path in paths:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if env_pj and not _told_missing:  # one line in each process: a hook loads more than once
+                _told_missing = True
+                print("yw-models: PROJECTS_JSON names a missing file: %s" % path, file=sys.stderr)
+            continue
         except Exception:
             continue
         if isinstance(data, dict) and isinstance(data.get("projects"), dict):
