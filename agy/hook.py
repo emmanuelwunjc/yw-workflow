@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE))
 try:
     from yw_shell import decided as _decided, git_shell  # noqa: E402
     MODULE_FAULT = None
-except Exception as why:  # pre denies each call and names the file
+except BaseException as why:  # an exit too: pre denies each call and names the file
     MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'yw_shell.py'}: {why}"
 # Keys of an edit call that hold the text being replaced.
 OLD_KEYS = {"Target", "TargetContent"}
@@ -92,11 +92,7 @@ def workspace_root(cwd):
         pass
     cur = start
     while cur != cur.parent and cur != home:
-        if (
-            (cur / ".claude" / "settings.json").is_file()
-            or (cur / "CLAUDE.md").is_file()
-            or (cur / "bot.json").is_file()
-        ):
+        if any((cur / name).is_file() for name in (".claude/settings.json", "CLAUDE.md", "bot.json")):
             return cur
         cur = cur.parent
     return None
@@ -125,9 +121,7 @@ def claude_calls(data):
             return []
         wf_path = os.path.join(cwd, "workflow_script.py")
         return [
-            dict(base, tool_name="Edit", tool_input={
-                "file_path": wf_path, "old_string": "", "new_string": script,
-            }),
+            dict(base, tool_name="Edit", tool_input={"file_path": wf_path, "old_string": "", "new_string": script}),
             dict(base, tool_name="Bash", tool_input={"command": script}, _from_workflow=True),
         ]
     if name in PURE_WRITE_TOOLS:
@@ -190,7 +184,7 @@ def _parse_pre_output(script_name, done):
         return None, None
     parsed = json.loads(done.stdout)
     out = parsed.get("hookSpecificOutput") or {}
-    if out.get("permissionDecision") == "deny":
+    if str(out.get("permissionDecision")).lower() == "deny":
         return out.get("permissionDecisionReason") or f"{script_name} blocked this call", None
     msg = parsed.get("systemMessage")
     return None, (str(msg) if msg else None)
@@ -294,7 +288,7 @@ def run_agy_model_rule(script, data):
     parsed = json.loads(out)
     if not isinstance(parsed, dict):
         raise RuntimeError(f"{script.name} returned non-object JSON")
-    if parsed.get("decision") == "deny":
+    if str(parsed.get("decision")).lower() == "deny":
         return parsed.get("reason") or f"{script.name} blocked this call"
     return None
 
@@ -489,7 +483,7 @@ def pre(data):
                         print(f"[hook warning] {warning}", file=sys.stderr)
                     if reason:
                         return {"decision": "deny", "reason": reason}
-    except Exception as err:  # fail closed: an unchecked write must not pass
+    except BaseException as err:  # fail closed, on an exit too: an unchecked write must not pass
         return {"decision": "deny",
                 "reason": f"BLOCKED: the agy guard adapter failed: {err}"}
     return None
@@ -1196,8 +1190,10 @@ def main():
     if mode == "pre":
         result = pre(data) if data is not None else {
             "decision": "deny", "reason": "BLOCKED: the agy hook payload is not JSON."}
-        if result:
-            print(json.dumps(result))
+        if result and sys.stdout:
+            sys.stdout.write(json.dumps(result) + "\n")  # the last thing written, in one write
+            sys.stdout.flush()
+        os._exit(0)  # nothing later may change the status, or the command adds its own answer
     elif mode == "post":
         print(json.dumps(post(data or {})))
     elif mode == "session-start":
@@ -1217,9 +1213,12 @@ def main():
             print(f"agy stop guard failed: {err}", file=sys.stderr)
         print(json.dumps(result or {"decision": ""}))
     else:
-        sys.exit("usage: hook.py {session-start|pre|post|pre-invocation|post-invocation|stop}")
+        print("usage: hook.py {session-start|pre|post|pre-invocation|post-invocation|stop}", file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == "__main__":
+    if sys.stderr is None:  # print(file=None) would write into the answer
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     main()

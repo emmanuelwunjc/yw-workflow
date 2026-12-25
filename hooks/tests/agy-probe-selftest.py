@@ -92,6 +92,15 @@ def probe_cases(tmp, env):
     done = probe(dict(env, BOT_HOME=str(bot)), "--plugin-dir", str(good), cwd=bot)
     check("a good setup, run from a bot home: exit 0", done.returncode == 0, done.stdout + done.stderr)
 
+    plain = tmp / "plain"
+    good_plugin(plain)
+    set_command(plain, f"{shlex.quote(sys.executable)} ./hook.py pre")
+    done = probe(env, "--plugin-dir", str(plain))
+    check("a command with no fixed answer: exit 1", done.returncode == 1 and "fixed answer" in done.stdout,
+          done.stdout + done.stderr)
+    check("the check leaves the installed hook.py as it is",
+          (plain / "hook.py").read_bytes() == (ROOT / "agy" / "hook.py").read_bytes())
+
     default = Path(env["HOME"]) / ".gemini" / "config" / "plugins" / "yw-harness"
     good_plugin(default)
     done = probe(env)

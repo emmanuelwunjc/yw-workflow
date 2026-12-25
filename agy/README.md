@@ -101,6 +101,10 @@ is `.\hook.cmd <mode>`. The file names the interpreter:
 @echo off
 setlocal DisableDelayedExpansion
 "C:\path to\python.exe" "%~dp0hook.py" %*
+if %errorlevel% equ 0 exit /b 0
+if not "%~1"=="pre" exit /b %errorlevel%
+echo {"decision": "deny", "reason": "the agy guard adapter gave no answer: run agy/probe.py"}
+exit /b 0
 ```
 
 To use another Python, change the quoted path in that line. Write each `%` of
@@ -109,6 +113,19 @@ the path as `%%`, and save the file as UTF-8. The next `--apply` keeps the path.
 The `.sh` guards and the repo hooks run in the `bash` and `sh` of Git for
 Windows, found from the place of `git.exe`. With no Git Bash, a tool call that
 needs one is denied.
+
+## The fixed answer
+
+In mode `pre`, the installed command prints one JSON object and exits 0. When
+`hook.py` does not end with status 0, the command itself prints this answer:
+
+```json
+{"decision": "deny", "reason": "the agy guard adapter gave no answer: run agy/probe.py"}
+```
+
+The `PreToolUse` command in `hooks.json` ends with `|| echo` and this answer.
+On Windows, `hook.cmd` prints it too. The commands of the other modes have no
+fixed answer.
 
 ## Self-check
 
@@ -119,9 +136,11 @@ python3 agy/probe.py [--plugin-dir <folder>]
 It asks the installed setup one test question. It runs the `PreToolUse` command
 of the installed `hooks.json` with one shell call, `echo yw-probe`, on a scratch
 git repo outside the home folder. The one hook of that repo denies it with the
-reason `yw-probe`. Nothing runs the call. Exit `0` means that exactly this deny
-came back. Else it exits `1` and prints what it got, also when the command does
-not end within 30 seconds. The default folder is `plugin_dir` of `harness.json`.
+reason `yw-probe`. Nothing runs the call. It then runs the same command in a
+scratch copy of the plugin folder, with a `hook.py` that ends with status 1, and
+needs the [fixed answer](#the-fixed-answer). Exit `0` means that both answers
+came back. Else it exits `1` and prints what it got, also when a run does not
+end within 30 seconds. The default folder is `plugin_dir` of `harness.json`.
 
 The check runs at two places:
 

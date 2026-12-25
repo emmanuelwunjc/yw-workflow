@@ -3,11 +3,13 @@
 
 Checks the hook command and hook.cmd that are written for Windows, the shell that
 runs the .sh guards and repo hooks, and the line ends of the installed files.
-On Windows it also runs each written command with cmd.exe. Each case uses a fake
-HOME and temporary folders. No agy session and no network.
+It runs the written command with sh, on Windows with cmd.exe, and checks that
+each end of it gives an answer in mode pre. Each case uses a fake HOME and
+temporary folders. No agy session and no network.
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,7 +25,7 @@ SETLOCAL = "setlocal DisableDelayedExpansion"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "agy"))
 import installed  # noqa: E402
-from installed import differing_files, hook_cmd_text, hook_spec, kept_python  # noqa: E402
+from installed import NO_ANSWER, differing_files, hook_cmd_text, hook_spec, kept_python  # noqa: E402
 
 FAILS = []
 
@@ -43,30 +45,45 @@ def for_windows(python):
     return hook_spec(python, windows=True)
 
 
+ODD_NAME = "100% x (a&b^!)"  # space, brackets, `&`, `%`, `^` and `!`
+
+
 def odd_python(tmp):
-    """A Python 3 whose path holds a backslash and `%`."""
+    """A Python 3 whose path holds ODD_NAME, elsewhere also a backslash."""
     if WINDOWS:
         import _winapi
-        _winapi.CreateJunction(sys.base_prefix, str(tmp / "100% x"))
-        return str(tmp / "100% x" / "python.exe")
-    link = tmp / "a\\b 100% python"
+        _winapi.CreateJunction(sys.base_prefix, str(tmp / ODD_NAME))
+        return str(tmp / ODD_NAME / "python.exe")
+    link = tmp / f"a\\b {ODD_NAME} python"
     link.symlink_to(sys.executable)
     return str(link)
 
 
 def check_hook_command(tmp):
+    answer = json.loads(NO_ANSWER)
+    check("the fixed answer is a deny that names the adapter and probe.py",
+          sorted(answer) == ["decision", "reason"] and answer["decision"] == "deny"
+          and "the agy guard adapter gave no answer" in answer["reason"]
+          and "run agy/probe.py" in answer["reason"], NO_ANSWER)
+    check("the fixed answer is ASCII with no character that a shell reads",
+          NO_ANSWER.isascii() and not set(NO_ANSWER) & set("&|<>^()%!'\\$`\r\n"), NO_ANSWER)
     got = commands(for_windows(sys.executable))
-    check("Windows: each command is .\\hook.cmd <mode>",
-          got == {event: f".\\hook.cmd {mode}" for event, mode in MODES.items()}, got)
+    wanted = {event: f".\\hook.cmd {mode}" for event, mode in MODES.items()}
+    wanted["PreToolUse"] += f" || echo {NO_ANSWER}"
+    check("Windows: each command is .\\hook.cmd <mode>, and pre has the fixed answer", got == wanted, got)
     got = commands(hook_spec("/opt/py thon", windows=False))
-    check("elsewhere: each command names the interpreter",
-          got == {event: f"'/opt/py thon' ./hook.py {mode}" for event, mode in MODES.items()}, got)
+    wanted = {event: f"'/opt/py thon' ./hook.py {mode}" for event, mode in MODES.items()}
+    wanted["PreToolUse"] += f" || echo '{NO_ANSWER}'"
+    check("elsewhere: each command names the interpreter, and pre has the fixed answer", got == wanted, got)
     check("the default follows the computer", hook_spec("p") == hook_spec("p", windows=WINDOWS))
 
     text = hook_cmd_text("C:\\A 100%\\python.exe")
     lines = text.split("\n")
     run = '"C:\\A 100%%\\python.exe" "%~dp0hook.py" %*'
-    check("hook.cmd: quoted interpreter, doubled %, arguments", lines == ["@echo off", SETLOCAL, run, ""], lines)
+    end = ["if %errorlevel% equ 0 exit /b 0", 'if not "%~1"=="pre" exit /b %errorlevel%',
+           f"echo {NO_ANSWER}", "exit /b 0"]
+    check("hook.cmd: quoted interpreter, doubled %, arguments, then the exit status",
+          lines == ["@echo off", SETLOCAL, run, *end, ""], lines)
     check("hook.cmd: setlocal comes before the interpreter", text.index(SETLOCAL) < text.index("python.exe"))
 
     python, plugin = odd_python(tmp), tmp / "kept"
@@ -115,6 +132,192 @@ def check_module_load(tmp):
         except (ValueError, KeyError, TypeError):
             ok = False
         check(f"yw_shell.py {label}: the call is denied", ok, (done.returncode, done.stdout, done.stderr[-200:]))
+
+
+def shell_run(command, folder, payload=b"", env=None):
+    """`command` as agy runs a hook: cmd.exe on Windows, else sh."""
+    args = f"cmd.exe /d /c {command}" if WINDOWS else ["sh", "-c", command]
+    return subprocess.run(args, cwd=folder, env=env, input=payload, capture_output=True, timeout=60)
+
+
+def one_answer(out):
+    """The JSON object that stdout holds, or None when it holds no single object."""
+    try:
+        answer = json.loads(out)
+    except ValueError:
+        return None
+    return answer if isinstance(answer, dict) else None
+
+
+def write_setup(plugin, python, hooks):
+    """The installed files for `python`, in the form of this computer."""
+    plugin.mkdir()
+    spec = hook_spec(python)
+    for name, data in installed.plugin_files(ROOT / "agy", python, spec).items():
+        (plugin / name).write_bytes(data.encode("utf-8"))
+    (plugin / "paths.json").write_text(json.dumps({"hooks": str(hooks)}), encoding="utf-8")
+    return commands(spec)
+
+
+def shell_call(repo):
+    return json.dumps({"conversationId": "t", "cwd": str(repo), "toolCall": {
+        "name": "run_command", "args": {"CommandLine": "echo hello", "Cwd": str(repo)}}}).encode("utf-8")
+
+
+def make_repo(repo, command):
+    """A git repo whose one PreToolUse repo hook runs `command`."""
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, timeout=60)
+    (repo / ".claude").mkdir()
+    hook = {"type": "command", "command": command}
+    (repo / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}), encoding="utf-8")
+    return shell_call(repo)
+
+
+def says(**answer):
+    return f"echo {shlex.quote(json.dumps(answer))}"
+
+
+def decides(decision):
+    return says(hookSpecificOutput={"permissionDecision": decision, "permissionDecisionReason": "yw-test"})
+
+
+def quiet_guards(hooks):
+    """The two guards that hook.py starts for every shell call, each one passing."""
+    hooks.mkdir(parents=True, exist_ok=True)
+    (hooks / "no-ai-attribution.py").write_text("", encoding="utf-8")
+    (hooks / "git-safety-guard.sh").write_text("exit 0\n", encoding="utf-8")
+
+
+def check_each_end(tmp, python):
+    """The written command: the usual answers, then each way to end with no answer."""
+    hooks = tmp / "quiet-hooks"
+    quiet_guards(hooks)
+    env = dict(os.environ, HOME=str(tmp), USERPROFILE=str(tmp))
+    allow = make_repo(tmp / "allow", "exit 0")
+    deny = make_repo(tmp / "deny", "echo yw-test >&2; exit 2")
+    plugin = tmp / "usual"
+    command = write_setup(plugin, python, hooks)["PreToolUse"]
+    done = shell_run(command, plugin, allow, env)
+    check("a usual allow: no bytes, status 0", (done.returncode, done.stdout) == (0, b""), (done.stdout, done.stderr))
+    done = shell_run(command, plugin, deny, env)
+    usual = (json.dumps({"decision": "deny", "reason": "yw-test"}) + os.linesep).encode("utf-8")
+    check("a usual deny: the same bytes, status 0", (done.returncode, done.stdout) == (0, usual),
+          (done.returncode, done.stdout, done.stderr))
+
+    def fixed(label, name, python=python, change=lambda plugin: None):
+        plugin = tmp / name
+        command = write_setup(plugin, python, hooks)["PreToolUse"]
+        change(plugin)
+        done = shell_run(command, plugin, allow, env)
+        check(f"{label}: the fixed answer, status 0",
+              done.returncode == 0 and one_answer(done.stdout) == json.loads(NO_ANSWER),
+              (done.returncode, done.stdout, done.stderr[-300:]))
+
+    def adapter(code):
+        return lambda plugin: (plugin / "hook.py").write_text(code, encoding="utf-8")
+
+    fixed("no hook.py", "no-adapter", change=lambda plugin: (plugin / "hook.py").unlink())
+    fixed("no interpreter", "no-python", python=str(tmp / "nowhere" / "python"))
+    fixed("hook.py ends with status 1", "status-1", change=adapter("raise SystemExit(1)\n"))
+    fixed("hook.py ends with a negative status", "negative", change=adapter("import os\nos._exit(-1)\n"))
+    if WINDOWS:
+        fixed("no hook.cmd", "no-cmd", change=lambda plugin: (plugin / "hook.cmd").unlink())
+
+    plugin = tmp / "other-modes"
+    write_setup(plugin, python, hooks)
+    (plugin / "hook.py").write_text("raise SystemExit(5)\n", encoding="utf-8")
+    for event, command in commands(hook_spec(python)).items():
+        if event != "PreToolUse":
+            done = shell_run(command, plugin, b"{}", env)
+            check(f"{event}: the status of the interpreter stays", (done.returncode, done.stdout) == (5, b""),
+                  (done.returncode, done.stdout))
+
+
+def check_adapter_faults(tmp):
+    """hook.py itself answers deny when something in mode pre raises or exits."""
+    repo = tmp / "fault-repo"
+    deny = make_repo(repo, "echo yw-test >&2; exit 2")
+    env = dict(os.environ, HOME=str(tmp), USERPROFILE=str(tmp))
+
+    def adapter(name, module=None, guards=None):
+        folder = tmp / name / "plugin"
+        hooks, tools = tmp / name / "hooks", tmp / name / "tools"
+        for path in (folder, tools):
+            path.mkdir(parents=True)
+        quiet_guards(hooks)
+        for file in installed.COPIED:
+            (folder / file).write_bytes((ROOT / "agy" / file).read_bytes())
+        (folder / "paths.json").write_text(json.dumps({"hooks": str(hooks)}), encoding="utf-8")
+        if module is not None:
+            (folder / "yw_shell.py").write_text(module, encoding="utf-8")
+        for file, code in (guards or {}).items():
+            (tmp / name / file).write_text(code, encoding="utf-8")
+        return folder / "hook.py"
+
+    def run(hook, payload=deny, before="", mode="pre"):
+        start = f"import runpy, sys; {before}sys.argv = [{str(hook)!r}, {mode!r}]; " \
+                f"runpy.run_path({str(hook)!r}, run_name='__main__')"
+        return subprocess.run([sys.executable, "-c", start], input=payload, capture_output=True, env=env, timeout=60)
+
+    def denied(label, hook, payload=deny):
+        done = run(hook, payload)
+        answer = one_answer(done.stdout)
+        check(f"{label}: deny", done.returncode == 0 and bool(answer) and answer.get("decision") == "deny",
+              (done.returncode, done.stdout, done.stderr[-300:]))
+
+    shell = "def git_shell(name):\n    return name\n\n\ndef decided(*args, **kwargs):\n    "
+    handrail = "DEFAULTS = {}\n"
+    denied("yw_shell.py exits at import", adapter("exit-shell", module="import sys\nsys.exit()\n"))
+    denied("handrail_config.py exits at import",
+           adapter("exit-config", guards={"hooks/handrail_config.py": "raise SystemExit(0)\n"}))
+    denied("local_review.py exits at import", adapter("exit-review", guards={
+        "hooks/handrail_config.py": handrail + "def load(cwd=None):\n    return None\n",
+        "tools/local_review.py": "raise SystemExit(0)\n"}))
+    denied("a function raises SystemExit", adapter("call-exit", module=shell + "raise SystemExit(0)\n"))
+    denied("a function raises an error", adapter("call-error", module=shell + "raise RuntimeError('yw')\n"))
+    denied("a function raises a BaseException", adapter("call-base", module=shell + "raise KeyboardInterrupt\n"))
+
+    hook = adapter("usual")
+    done = run(hook, before="sys.stderr = None; ")
+    check("no stderr: the usual deny", done.returncode == 0 and one_answer(done.stdout)
+          == {"decision": "deny", "reason": "yw-test"}, (done.returncode, done.stdout))
+    warns = make_repo(tmp / "warns", says(systemMessage="yw-warning"))
+    done = run(hook, warns, before="sys.stderr = None; ")
+    check("no stderr: a warning stays out of the answer", (done.returncode, done.stdout) == (0, b""),
+          (done.returncode, done.stdout))
+    done = run(hook, before="sys.stdout = None; ")
+    check("no stdout: status 0 and no error", (done.returncode, done.stderr) == (0, b""),
+          (done.returncode, done.stderr[-300:]))
+    done = run(hook, mode="bogus")
+    check("an unknown mode: status 2 and no stdout", (done.returncode, done.stdout) == (2, b""),
+          (done.returncode, done.stdout, done.stderr))
+
+    for number, decision in enumerate(("deny", "DENY", "Deny", "dEnY")):
+        denied(f"a repo hook says {decision}", hook, make_repo(tmp / f"case-{number}", decides(decision)))
+        rule = adapter(f"rule-{number}", guards={
+            "hooks/model-rule.py": f"print('{{\"decision\": \"{decision}\", \"reason\": \"yw\"}}')\n"})
+        denied(f"model-rule.py says {decision}", rule, shell_call(tmp))
+
+
+def check_update(env, plugin, sync, python):
+    """--apply over the setup of 1.41.36 keeps its interpreter."""
+    old = hook_spec(python)
+    start = ".\\hook.cmd " if WINDOWS else f"{shlex.quote(python)} ./hook.py "
+    old["PreToolUse"][0]["hooks"][0]["command"] = start + "pre"
+    (plugin / "hooks.json").write_text(json.dumps({installed.HOOK_KEY: old}, indent=2), encoding="utf-8")
+    if WINDOWS:
+        quoted = python.replace("%", "%%")
+        (plugin / "hook.cmd").write_bytes(
+            f'@echo off\n{SETLOCAL}\n"{quoted}" "%~dp0hook.py" %*\n'.encode("utf-8"))
+    check("the interpreter of the old form is read", kept_python(old, plugin) == python, kept_python(old, plugin))
+    done = sync("--apply", "--resolve", "prefer-cc")
+    spec = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))[installed.HOOK_KEY]
+    check("apply over 1.41.36 keeps the interpreter",
+          done.returncode == 0 and spec == hook_spec(python) and kept_python(spec, plugin) == python,
+          (done.returncode, done.stdout, done.stderr, spec))
+    sync("--apply")
+    check("a second apply shows no drift", not differing_files(plugin, ROOT), differing_files(plugin, ROOT))
 
 
 def fake_home(home):
@@ -211,9 +414,15 @@ def main():
         env, plugin, sync = check_installed(tmp)
         if WINDOWS:
             check_cmd_runs(env, plugin, sync)
+        else:
+            print("skip: the cmd.exe checks need Windows")
+        python = str(tmp / ODD_NAME / "python.exe") if WINDOWS else str(tmp / f"a\\b {ODD_NAME} python")
+        check_each_end(tmp, python)
+        check_adapter_faults(tmp)
+        check_update(env, plugin, sync, python)
         check_windows_files(plugin)
         if WINDOWS:  # remove the junction itself, never what it points to
-            os.rmdir(tmp / "100% x")
+            os.rmdir(tmp / ODD_NAME)
     print(f"{len(FAILS)} failure(s)" if FAILS else "all checks passed")
     return 1 if FAILS else 0
 
