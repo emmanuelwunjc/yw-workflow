@@ -16,6 +16,7 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 TOOL = HERE / "review_verdict.py"
 sys.path.insert(0, str(HERE))
+import review_verdict  # noqa: E402
 from review_verdict import REVIEWER_LOGIN  # noqa: E402
 REPO = "o/r"
 PR = "7"
@@ -29,7 +30,9 @@ if args[:1] != ["api"] or path not in data:
     sys.stderr.write("fake gh: HTTP 404: %s\n" % " ".join(args))
     sys.exit(1)
 value = data[path]
-print(json.dumps([value] if "--slurp" in args else value))
+# Raw UTF-8 bytes, as gh writes them: \u escapes or the locale encoding would hide a decode fault.
+out = json.dumps([value] if "--slurp" in args else value, ensure_ascii=False)
+sys.stdout.buffer.write(out.encode("utf-8"))
 '''
 
 
@@ -142,7 +145,11 @@ CASES = [
 ]
 
 
-def run(data, extra=()):
+# A locale that cannot decode UTF-8, with the two Python ways around it off (#931).
+C_LOCALE = {"LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
+
+
+def run(data, extra=(), env_extra=()):
     with tempfile.TemporaryDirectory() as t:
         gh = pathlib.Path(t) / "gh"
         gh.write_text(FAKE_GH)
@@ -150,9 +157,37 @@ def run(data, extra=()):
         (pathlib.Path(t) / "data.json").write_text(json.dumps(data))
         env = dict(os.environ, PATH=t + os.pathsep + os.environ["PATH"],
                    FAKE_GH_DATA=str(pathlib.Path(t) / "data.json"))
+        env.update(env_extra)
         p = subprocess.run([sys.executable, str(TOOL), PR, "-R", REPO, *extra],
                            capture_output=True, text=True, env=env)
         return p.returncode, p.stdout + p.stderr
+
+
+def unreadable_cases():
+    """gh output that is not UTF-8, as subprocess.run reports it: it raises on Linux
+    and macOS, and on Windows leaves the stream that failed as None."""
+    def raises(cmd, **kw):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    def gives(rc, out, err):
+        return lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, out, err)
+
+    return [("a decode error", raises), ("stdout of None", gives(0, None, "")),
+            ("stderr of None", gives(1, "", None))]
+
+
+def refusal(stand_in):
+    real = subprocess.run
+    subprocess.run = stand_in
+    try:
+        review_verdict.api("repos/o/r")
+    except review_verdict.Refuse as e:
+        return str(e)
+    except Exception as e:  # any other exception is the fault under test
+        return "raised %r" % e
+    finally:
+        subprocess.run = real
+    return "no exception"
 
 
 def main():
@@ -161,6 +196,17 @@ def main():
         rc, out = run(data, *extra)
         ok = rc == want_rc and want_text in out
         print(("ok   " if ok else "FAIL ") + name + ("" if ok else " (exit %d): %s" % (rc, out.strip())))
+        fail |= not ok
+    rc, out = run(gh_data([review("PASS\n\n\u25a0 \u4e2d\u6587", "h1", 1)],
+                          files_at={"h1": one_file(10)}), env_extra=C_LOCALE)
+    ok = rc == 0 and "h1" in out
+    print(("ok   " if ok else "FAIL ") + "non-ASCII PASS in the C locale" +
+          ("" if ok else " (exit %d): %s" % (rc, out.strip())))
+    fail |= not ok
+    for name, stand_in in unreadable_cases():
+        got = refusal(stand_in)
+        ok = "not UTF-8" in got
+        print(("ok   " if ok else "FAIL ") + "%s: api refuses" % name + ("" if ok else ": %s" % got))
         fail |= not ok
     # Bad arguments: a usage line and exit 2.
     for args in ([], [PR, "-R", REPO, "--head", ""], [PR, "-R", REPO, "--hed", "h0"],
