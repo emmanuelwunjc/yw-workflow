@@ -19,12 +19,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOKS = ROOT / "hooks"
-TMP = Path(os.path.realpath(tempfile.mkdtemp(prefix="hook-input-utf8-")))
+FOLDER = tempfile.TemporaryDirectory(prefix="hook-input-utf8-")
+TMP = Path(os.path.realpath(FOLDER.name))
 HOME, REPO = TMP / "home", TMP / "repo"
 BOT = HOME / ".orca" / "bots" / "helper"
 CHIEF = TMP / "chief"
 AGY = TMP / "agy" / "hook.py"  # a copy beside its own paths.json, as an install has it
-WORDS = ("\u2019", "\u00e9", "\u4e2d", "\U0001f389")
+# One string holds all the test characters. Keep this order.
+WORD = "\U0001f389\u00e9\u4e2d\u2019"
 PLAIN = "a"
 # These give a notice: for them, to act is to say something.
 NOTICE = ("agy-repo-bridge.py", "bot-handover.py", "context-handoff.py", "handoff-freshness.py")
@@ -95,7 +97,7 @@ def environment():
     env.update(HOME=str(HOME), USERPROFILE=str(HOME), PYTHONIOENCODING="gbk:surrogateescape",
                PYTHONDONTWRITEBYTECODE="1", YW_HARNESS_STATE_DIR=str(TMP / "state"),
                YW_ISSUE_TEMPLATE_NO_REMOTE="1", YW_PR_TEMPLATE_NO_REMOTE="1",
-               ORCA_CLI_COMMAND=str(ORCA), GH_HOST="invalid.invalid", GH_TOKEN="x",
+               ORCA_CLI_COMMAND=str(ORCA), TMPDIR=str(TMP), GH_HOST="invalid.invalid", GH_TOKEN="x",
                PATH=str(TMP / "bin") + os.pathsep + env.get("PATH", ""))
     return env
 
@@ -218,11 +220,10 @@ def cases():
     for hook, args, acts, leaves in rows():
         for kind, make, want in (("acts", acts, True), ("leaves", leaves, False)):
             yield "%s %s plain" % (hook, kind), want, (hook, args, make(PLAIN), True, None)
-            for word, escaped in itertools.product(WORDS, (False, True)):
-                label = "%s %s U+%04X %s" % (Path(hook).name, kind, ord(word),
-                                             "escaped" if escaped else "raw")
-                yield label, want, (hook, args, make(PLAIN), escaped, word)
-                yield label + " in place", want, (hook, args, make(word), escaped, None)
+            for escaped in (False, True):
+                label = "%s %s %s" % (Path(hook).name, kind, "escaped" if escaped else "raw")
+                yield label, want, (hook, args, make(PLAIN), escaped, WORD)
+                yield label + " in place", want, (hook, args, make(WORD), escaped, None)
 
 
 def check_the_repo_check():
@@ -244,14 +245,15 @@ def check_the_repo_check():
 
 
 def main():
-    setup()
-    table = list(cases())
-    with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
-        list(pool.map(check, table))
-    try:
-        check_the_repo_check()
-    except FileNotFoundError as err:
-        FAILS.append("tools/stdin_check.py is missing: %s" % err)
+    with FOLDER:
+        setup()
+        table = list(cases())
+        with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+            list(pool.map(check, table))
+        try:
+            check_the_repo_check()
+        except FileNotFoundError as err:
+            FAILS.append("tools/stdin_check.py is missing: %s" % err)
     for line in sorted(FAILS):
         print("FAIL " + line)
     print("%d cases, %d failed" % (len(table), len(FAILS)))
