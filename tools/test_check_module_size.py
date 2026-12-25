@@ -27,6 +27,12 @@ def _run_check(repo, *args):
         capture_output=True, text=True,
     )
 
+REFUSAL_END = (
+    "If your task creates this file or changes the structure of this code, split the file by responsibility. "
+    "If it does not, stop: name the file and its line counts in your report. Do not join lines. "
+    "Do not remove comments or blank lines. Do not write the file in another form."
+)
+
 
 class CheckModuleSizeTests(unittest.TestCase):
     def setUp(self):
@@ -89,6 +95,7 @@ class CheckModuleSizeTests(unittest.TestCase):
         res_new = _run_check(self.repo, "--base", self.base_sha)
         self.assertNotEqual(res_new.returncode, 0)
         self.assertIn("too_big.py", res_new.stderr)
+        self._each_refusal_ends_with_the_fixed_text(res_new.stderr, 1)
 
         # Reset and test legacy_exempt growth + non-exempt neutral
         _git(self.repo, "reset", "--hard", self.base_sha)
@@ -100,6 +107,13 @@ class CheckModuleSizeTests(unittest.TestCase):
         self.assertNotEqual(res_grow.returncode, 0)
         self.assertIn("legacy.py", res_grow.stderr)
         self.assertIn("oversized.py", res_grow.stderr)
+        self._each_refusal_ends_with_the_fixed_text(res_grow.stderr, 2)
+
+    def _each_refusal_ends_with_the_fixed_text(self, stderr, count):
+        refusals = [line for line in stderr.splitlines() if line.startswith("BLOCKED:")]
+        self.assertEqual(len(refusals), count, stderr)
+        for line in refusals:
+            self.assertTrue(line.endswith(REFUSAL_END), line)
 
     def test_nul_delimited_rename_with_spaces(self):
         old_p = self.repo / "dir with spaces" / "old name.py"
