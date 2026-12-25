@@ -190,6 +190,38 @@ def main():
         check("sequential agy then anthropic does not loop and keeps reviewer override",
               second_ba is None and st_ba["overrides"]["reviewer"] == rev_ba, st_ba)
 
+        # 8. A reviewer pool in state on a worker failover (#827)
+        mixed = [dict(pair_non_claude, weight=1), dict(pair_claude, weight=1)]
+
+        def pooled(entries):
+            return {"preset": "claude", "role_pools": {"reviewer": [dict(e) for e in entries]}}
+
+        def no_reviewer_override(st):
+            return "reviewer" not in st.get("overrides", {})
+
+        st_mix = pooled(mixed)
+        yw_models.apply_failover(cat, st_mix, "worker", quota="anthropic")
+        check("mixed reviewer pool keeps the entries off the used-up quota and gets no override",
+              st_mix.get("role_pools") == {"reviewer": mixed[1:]} and no_reviewer_override(st_mix), st_mix)
+        st_off = pooled(mixed[1:])
+        yw_models.apply_failover(cat, st_off, "worker", quota="anthropic")
+        check("antigravity-only reviewer pool stays unchanged",
+              st_off.get("role_pools") == {"reviewer": mixed[1:]} and no_reviewer_override(st_off), st_off)
+        st_on = pooled(mixed[:1])
+        yw_models.apply_failover(cat, st_on, "worker", quota="anthropic")
+        check("claude-only reviewer pool is removed and the reviewer is overridden",
+              "role_pools" not in st_on and not no_reviewer_override(st_on), st_on)
+
+        for label, start in (("mixed", mixed), ("antigravity-only", mixed[1:])):
+            for quota in ("anthropic", None):
+                st_all = pooled(start)
+                yw_models.apply_failover_all(cat, st_all, quota=quota)
+                first = no_reviewer_override(st_all)
+                yw_models.apply_failover_all(cat, st_all, quota=quota)
+                check("failover all twice, quota %s, leaves the %s pool off the used-up quota" % (quota, label),
+                      first and no_reviewer_override(st_all)
+                      and st_all.get("role_pools") == {"reviewer": mixed[1:]}, st_all)
+
     if failures:
         sys.stderr.write("\n".join(failures) + "\n")
         return 1

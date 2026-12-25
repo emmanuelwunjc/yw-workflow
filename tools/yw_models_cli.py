@@ -493,28 +493,22 @@ def cmd_failover(args):
         if role != "all" and role not in catalog["roles"]:
             sys.exit("unknown role: %s (expected one of: %s)" % (role, ", ".join(catalog["roles"])))
         state = _load_mutable_state(catalog, effective)
-        if role == "all":
-            changed = yw_models.apply_failover_all(catalog, state, quota=quota)
-            if not changed:
+        changed = yw_models.yw_models_pool.apply_failover_changes(
+            catalog, state, role, yw_models.resolve, yw_models.validate_role, quota=quota)
+        if not changed:
+            if role == "all":
                 print("Failover all: nothing to change.")
                 return 0
-            if not dry_run:
+            if yw_models.clear_pool_override(state, role) and not dry_run:
                 yw_models.save_state(state)
-            prefix = "[dry-run] Would run " if dry_run else ""
-            for rname, spec in changed.items():
-                print("%sFailover %s -> %s." % (prefix, rname, yw_models.format_short(spec)))
-            updated_eff = yw_models.resolve(catalog, state)
-        else:
-            spec = yw_models.apply_failover(catalog, state, role, quota=quota)
-            if spec is None:
-                if yw_models.clear_pool_override(state, role) and not dry_run:
-                    yw_models.save_state(state)
-                print("Failover %s: already on %s, nothing to change." % (role, effective["roles"][role]["agent"]))
-                return 0
-            if not dry_run:
-                yw_models.save_state(state)
-            print("%sFailover %s -> %s." % ("[dry-run] Would run " if dry_run else "", role, yw_models.format_short(spec)))
-            updated_eff = yw_models.resolve(catalog, state)
+            print("Failover %s: already on %s, nothing to change." % (role, effective["roles"][role]["agent"]))
+            return 0
+        if not dry_run:
+            yw_models.save_state(state)
+        prefix = "[dry-run] Would run " if dry_run else ""
+        for rname, spec in changed.items():
+            print("%sFailover %s -> %s." % (prefix, rname, yw_models.format_short(spec)))
+        updated_eff = yw_models.resolve(catalog, state)
     if role == "all":
         cli_rc = _report_cli_sync(updated_eff, dry_run=dry_run)
         auto_rc, bots = _report_automations(updated_eff, dry_run=dry_run) if apply_auto else (0, None)
