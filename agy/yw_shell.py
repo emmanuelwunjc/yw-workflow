@@ -1,5 +1,6 @@
 """How hook.py starts other programs: Git for Windows for the shell, and one reading of the answer.
-Also the total time limit of mode `pre`, and the end of the processes that are still running then.
+Also the total time limit of mode `pre`, and the end of each running guard then: its process group on
+Linux and macOS, each process of the job object on Windows.
 
 --apply copies this file beside hook.py. Stdlib only and no side effects on import.
 """
@@ -22,6 +23,7 @@ _guard_timed_out = False  # a guard reached its own limit
 _answering = threading.Lock()  # who writes the one answer. Never released: the process ends
 _starting = threading.Lock()  # a guard is started and recorded in one step
 _groups = set()  # Linux and macOS: the process group of each guard that runs now
+_signal = None  # a signal that arrived while a guard was started: it ends the adapter after the record
 
 
 def _join_job():
@@ -55,8 +57,24 @@ def _end_group(pid):
         pass
 
 
+def _end_by(signum):
+    """End the group of each running guard, then end this process by `signum`."""
+    for pid in list(_groups):
+        _end_group(pid)
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
+def _on_signal(signum, frame):
+    global _signal
+    if _starting.locked():  # a guard is not recorded yet: _run_in_group ends the adapter after it
+        _signal = signum
+    else:
+        _end_by(signum)
+
+
 def _time_is_up():
-    """The timer thread: write the one deny, end what still runs, and end this process with status 0."""
+    """The timer thread: write the one deny, end each running guard, and end this process with status 0."""
     _answering.acquire()  # held by the usual end: then the process is gone before this returns
     try:
         reason = (f"BLOCKED: the agy guard adapter reached its time limit of {TOTAL_SECONDS} s. "
@@ -82,6 +100,10 @@ def start_limit():
     timer = threading.Timer(TOTAL_SECONDS, _time_is_up)
     timer.daemon = True
     timer.start()
+    if os.name != "nt":  # each guard has its own session, so a signal to the adapter does not reach it
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            if signal.getsignal(signum) != signal.SIG_IGN:  # an ignored signal stays ignored
+                signal.signal(signum, _on_signal)
     return _join_job()
 
 
@@ -115,7 +137,7 @@ def git_shell(name, windows=os.name == "nt", git=None):
 
 def guard_run(plain, argv, *, input=None, timeout=None, **kw):
     """`plain(argv, ...)`, which is subprocess.run. While a time limit runs on Linux and macOS, each guard
-    gets its own process group, so that its own limit and the total one end all of it."""
+    gets its own process group, which its own limit and the total one end."""
     global _guard_timed_out
     try:
         if not _armed or os.name == "nt":  # Windows: the job object holds each process
@@ -131,10 +153,12 @@ def _run_in_group(argv, input, timeout, capture_output, **kw):
     with _starting:
         process = subprocess.Popen(argv, stdin=pipe, stdout=pipe, stderr=pipe, start_new_session=True, **kw)
         _groups.add(process.pid)
+    if _signal:
+        _end_by(_signal)
     try:
         out, err = process.communicate(input, timeout=timeout)
     except BaseException:
-        _end_group(process.pid)  # this guard only
+        _end_group(process.pid)  # the group of this guard only
         process.wait()
         raise
     finally:

@@ -132,7 +132,8 @@ fixed answer.
 Mode `pre` answers before the `PreToolUse` timeout of `hooks.json` runs out.
 `TOTAL_SECONDS` in `yw_shell.py` holds its total limit. The time counts from
 the start of `hook.py`. At the limit, the adapter writes this kind of answer,
-ends each guard that still runs, and exits 0:
+ends each running guard, and exits 0. It ends the process group of each running
+guard on Linux and macOS, and each process in the job object on Windows:
 
 ```json
 {"decision": "deny", "reason": "BLOCKED: the agy guard adapter reached its time limit of 45 s. Do not repeat the call more than one time, then stop and report it."}
@@ -146,6 +147,10 @@ One guard also has its own limit, and at that limit the adapter denies the call:
   wait until the total limit. After the answer, the adapter ends all processes
   of the job. When it cannot make the job object, it denies each tool call.
 
+On Linux and macOS, a SIGTERM, SIGINT or SIGHUP to the adapter also ends the
+process group of each running guard. The adapter then ends by that signal. A
+signal that the adapter ignores stays ignored.
+
 A call that ends in time leaves each process alone. In mode `pre`, printed text
 goes to stderr, so that stdout holds the one answer.
 
@@ -154,7 +159,7 @@ The self-test is `./hooks/tests/agy-time-limit-selftest.py`.
 ## Self-check
 
 ```bash
-python3 agy/probe.py [--plugin-dir <folder>]
+python3 agy/probe.py [--plugin-dir <folder>] [--token <text>]
 ```
 
 It asks the installed setup one test question. It runs the `PreToolUse` command
@@ -175,6 +180,16 @@ The check runs at two places:
   (`3`) and a run that a conflict stops (`2`) run no check.
 - A worker start with agent `antigravity` runs it first (`orca/loop/start.sh`,
   `skills/space-cleanup/start_worker.py`). A failed check starts nothing.
+- A start of such a worker on another computer runs it there in place of here:
+  `python3 agy/probe_remote.py --on <environment>`.
+
+The remote run needs one clone of this repo on that computer, known to its Orca.
+It opens a terminal in that clone and runs `probe.py --token <random>`, which
+adds the line `yw-probe-result <passed or failed> <version> <sha256 of the
+token>`. It reads that line, closes the terminal, and keeps no record. It exits
+`1` with the reason when the check failed, no line came within 90 seconds, the
+hash is incorrect, the clone is older than the first version with `--token`, the
+computer does not answer, or it has no clone or more than one.
 
 ## What each file does
 
@@ -191,6 +206,7 @@ The check runs at two places:
 | `repo_root.py` | Installed beside `hook.py`: finds the folder whose repo hooks apply to a call. When it does not load, `hook.py` denies each tool call and names the file |
 | `context_hook.py` | Installed beside `hook.py`: the call of one hook whose text goes to the model. The PreInvocation and PostInvocation modes call it for the context hooks, and `post` for the file size notice |
 | `probe.py` | The self-check of the installed setup |
+| `probe_remote.py` | Runs `probe.py` on a paired computer and reads its result |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
 | `sync_optional.py` | Optional user-local file handling (`english_only`, optional rule sources, drop ownership, marker protection) |

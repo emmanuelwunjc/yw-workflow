@@ -138,6 +138,10 @@ runs:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         # github.base_ref is empty on pull_request_review.
         BASE_REF: ${{ github.base_ref || github.event.pull_request.base.ref }}
+        # For a size exemption, which the check reads from the pull request.
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         if [ ! -s "$YW_TMP/yw-changed.txt" ]; then
@@ -151,7 +155,8 @@ runs:
         if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
           git fetch --no-tags --depth=1 origin "$BASE_SHA" || git fetch --no-tags --depth=20 origin "$BASE_REF"
         fi
-        python3 "$YW_TOOLS/check_module_size.py" --base "$BASE_SHA" --files-from "$YW_TMP/yw-changed.txt"
+        python3 "$YW_TOOLS/check_module_size.py" --base "$BASE_SHA" --files-from "$YW_TMP/yw-changed.txt" \
+          --pr "$PR" --repo "$GITHUB_REPOSITORY" --reviewed-head "$HEAD_SHA"
 
     # Loop 1: a PR with 25+ changed code lines closes a ticket whose plan passed.
     - name: loop1-gate

@@ -3,12 +3,15 @@
 
 Each case runs a copy of the adapter in its own process, with short limits set in
 that process. A slow guard writes one file when it starts and one when it ends.
-The second file must never appear: the adapter ended the guard before that. Each
+The second file must never appear: the adapter ended the guard before that. A
+slow shell guard also writes the ID of its `sleep` child, which must be gone when
+the adapter has ended. Each
 case uses a fake HOME and temporary folders. No agy session and no network.
 """
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -58,7 +61,9 @@ class Case:
                 f"open({self.mark('ended' + tag)!r}, 'w').close()\n")
 
     def shell_sleeper(self, tag="", seconds=SLEEP):
-        return f"echo x > '{self.mark('started' + tag)}'; sleep {seconds}; echo x > '{self.mark('ended' + tag)}'"
+        pid = self.mark('pid' + tag)  # of the `sleep` child. Git Bash has its own IDs: /proc gives the one of Windows
+        return (f"sleep {seconds} & cat /proc/$!/winpid > '{pid}' 2>/dev/null || echo $! > '{pid}'; "
+                f"echo x > '{self.mark('started' + tag)}'; wait $!; echo x > '{self.mark('ended' + tag)}'")
 
     def guard(self, name, code):
         (self.hooks / name).write_bytes(code.encode("utf-8"))
@@ -68,16 +73,21 @@ class Case:
         with (self.plugin / name).open("a", encoding="utf-8", newline="\n") as fh:
             fh.write("\n" + code)
 
-    def run(self, total=TOTAL, before="", repo_command="exit 0"):
-        """Mode pre on one shell call: (status, stdout, stderr, seconds)."""
+    def command(self, total=TOTAL, before="", repo_command="exit 0"):
+        """Mode pre on one shell call: (argv, payload, environment)."""
         payload = make_repo(self.folder / "repo", repo_command)
         hook = str(self.plugin / "hook.py")
         start = ("import runpy, sys; sys.dont_write_bytecode = True; "
                  f"sys.path.insert(0, {str(self.plugin)!r}); import yw_shell; yw_shell.TOTAL_SECONDS = {total}\n"
                  f"{before}\nsys.argv = [{hook!r}, 'pre']; runpy.run_path({hook!r}, run_name='__main__')")
         env = dict(os.environ, HOME=str(self.folder), USERPROFILE=str(self.folder))
+        return [sys.executable, "-c", start], payload, env
+
+    def run(self, **kw):
+        """Run it: (status, stdout, stderr, seconds)."""
+        argv, payload, env = self.command(**kw)
         self.began = began = time.monotonic()
-        done = subprocess.run([sys.executable, "-c", start], input=payload, capture_output=True, env=env, timeout=90)
+        done = subprocess.run(argv, input=payload, capture_output=True, env=env, timeout=90)
         return done.returncode, done.stdout, done.stderr, time.monotonic() - began
 
 
@@ -101,12 +111,32 @@ def names_the_limit(out, seconds):
             and "Do not repeat the call more than one time, then stop and report it." in reason)
 
 
+def alive(pid):
+    if not WINDOWS:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    code = ctypes.c_ulong()
+    running = bool(handle) and bool(kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)))
+    if handle:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+    return running and code.value == 259  # STILL_ACTIVE
+
+
 def none_lives_on(case, tags=("",)):
-    """Wait past the end of each sleeper: each one started, and none reached its end."""
+    """Right after the adapter: no `sleep` child runs. Then, past the end of each sleeper: none reached it."""
+    time.sleep(0.5)
+    sleeping = [int(f.read_text()) for f in case.folder.glob("pid*") if alive(int(f.read_text()))]
     time.sleep(max(0, case.began + SLEEP + 2 - time.monotonic()))
     started = [t for t in tags if (case.folder / f"started{t}").exists()]
     ended = [t for t in tags if (case.folder / f"ended{t}").exists()]
-    return started == list(tags) and not ended, (started, ended)
+    return started == list(tags) and not ended and not sleeping, (started, ended, sleeping)
 
 
 def at_total_limit(label, case, tags=("",), **kw):
@@ -198,6 +228,27 @@ def other_guard_lives(tmp):
     check("one guard of two is at its limit: a process of the other guard lives on", (case.folder / "left").exists())
 
 
+def by_signal(tmp):
+    """Linux and macOS: a signal to the adapter ends a running guard, then the adapter by the same signal."""
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        case = Case(tmp, name)
+        case.guard("git-safety-guard.sh", case.shell_sleeper() + "\n")
+        usual = "signal.default_int_handler" if name == "SIGINT" else "signal.SIG_DFL"  # a runner can ignore one
+        argv, payload, env = case.command(total=LONG, before=f"import signal; signal.signal(signal.{name}, {usual})")
+        case.began = time.monotonic()
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=env) as adapter:
+            adapter.stdin.write(payload)
+            adapter.stdin.close()
+            while not (case.folder / "started").exists() and time.monotonic() < case.began + LONG:
+                time.sleep(0.05)
+            adapter.send_signal(getattr(signal, name))
+            status, out, err = adapter.wait(timeout=30), adapter.stdout.read(), adapter.stderr.read()
+        check(f"{name}: the adapter ends by it, with no answer", (status, out) == (-getattr(signal, name), b""),
+              (status, out, err[-400:]))
+        check(f"{name}: the guard and its child are gone", *none_lives_on(case))
+
+
 def usual_end(tmp):
     case = Case(tmp, "usual")
     left_behind(case, "left")
@@ -230,10 +281,13 @@ def no_job(tmp):
 def own_process():
     """This process: a load of hook.py starts nothing, and the self-test leaves nothing behind."""
     stdout = sys.stdout
+    names = [n for n in ("SIGTERM", "SIGINT", "SIGHUP") if hasattr(signal, n)]
+    handlers = [signal.getsignal(getattr(signal, n)) for n in names]
     spec = importlib.util.spec_from_file_location("agy_time_hook", ROOT / "agy" / "hook.py")
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
     shell = sys.modules.get("yw_shell")
     check("a load of hook.py changes no stdout", sys.stdout is stdout)
+    check("no signal handler is left", [signal.getsignal(getattr(signal, n)) for n in names] == handlers)
     check("no timer and no other thread is left", threading.active_count() == 1, threading.enumerate())
     check("no time limit and no job object in this process",
           shell is not None and getattr(shell, "_armed", None) is False and getattr(shell, "_job", 0) is None)
@@ -247,7 +301,7 @@ def main():
     check("the total limit is at least 10 s below the PreToolUse timeout",
           total is not None and total + 10 <= tool_limit, (total, tool_limit))
     cases = [shell_guard, repo_hook, model_rule, python_child, shell_child, in_a_row, own_import, own_function,
-             one_guard_limit, usual_end, printing, no_job] + ([] if WINDOWS else [other_guard_lives])
+             one_guard_limit, usual_end, printing, no_job] + ([] if WINDOWS else [other_guard_lives, by_signal])
     with tempfile.TemporaryDirectory(prefix="yw-time-", ignore_cleanup_errors=True) as tmp:
         def one(case):
             try:

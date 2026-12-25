@@ -162,6 +162,78 @@ Two companion guard scripts live in `hooks/` for non-plugin callers rather than 
 - **no-email-send.py** (`agy` PreToolUse via `agy/hook.py` and `agy/sync_global.py`): blocks MCP mail send tools, Gmail SMTP hosts, and Gmail send commands in Bash (`gws gmail +reply`, `messages/send`) while allowing drafts, searches, and reads. Honors `[rules] no_email_send` in `.handrail.toml` (only `~/.handrail.toml` can switch it off).
 - **no-close-needs-owner.py** (`.github/actions/guards/`): blocks PR bodies that use GitHub auto-closing keywords (`close`, `fix`, `resolve`) against tickets carrying `needs-owner`, `wayfinder:grilling` or `needs-plan-review`.
 
+## A guard that gives no answer
+
+Three guards have a time limit and a failure rule on each `PreToolUse` entry in
+`hooks/hooks.json`: `"timeout"` and `"onFailure": "block"`. When one of them
+gives no answer, Claude Code refuses the call.
+
+| Guard | Time limit |
+|---|---|
+| `git-safety-guard.sh` | 60 seconds |
+| `pii-env-guard.py` | 60 seconds |
+| `require-code-review.py` | 120 seconds (one step can take 90 seconds) |
+
+A guard decides with exit code 0 or 2. Each of these is a failure:
+
+- The guard cannot start (e.g. its file or `python3` is not there).
+- The guard ends with another exit code (e.g. a crash).
+- The guard passes its time limit.
+- The guard prints JSON that Claude Code cannot read.
+
+Limits:
+
+- The setting needs Claude Code 2.1.295 or later. Check with `claude --version`.
+- It covers these three guards only. The other hooks do not change.
+- A guard with an `if` filter starts only for a command that matches the filter.
+- A merge command can pass 120 seconds when GitHub is slow. It is then refused.
+- agy does not read these two values. agy keeps its own limits.
+
+### Each call is refused
+
+A guard that cannot run refuses each call that it checks. For
+`pii-env-guard.py`, that is each shell call and each file edit. Do the repair in
+a terminal, not in Claude Code.
+
+1. Turn the plugin off. No guard of this plugin runs until step 4.
+
+   ```bash
+   claude plugin disable yw-workflow@yw-workflow
+   ```
+
+2. Find the cause. These two programs must answer:
+
+   ```bash
+   python3 --version
+   jq --version
+   ```
+
+3. Get the newest plugin:
+
+   ```bash
+   claude plugin marketplace update yw-workflow
+   claude plugin update yw-workflow@yw-workflow
+   ```
+
+   When the version is the same and a file is damaged, install it again:
+
+   ```bash
+   claude plugin uninstall yw-workflow@yw-workflow
+   claude plugin install yw-workflow@yw-workflow
+   ```
+
+4. Turn the plugin on, then start new sessions.
+
+   ```bash
+   claude plugin enable yw-workflow@yw-workflow
+   ```
+
+### A session that is older than an update
+
+An update can remove the plugin folder that an older session uses. The guards of
+that session then cannot start, so each call they check is refused. Start a new
+session.
+
 ## Windows
 
 This section covers `git-safety-guard.sh` under Git Bash and the four blocking
@@ -311,7 +383,27 @@ not overwrite each other's file lists.
 | `no-close-needs-owner` | the PR body (outside fenced code blocks and inline code) and each closed ticket's labels via the GitHub API | a GitHub auto-closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) targeting `#n`, `owner/repo#n`, or an issue URL whose ticket carries `needs-owner`, `wayfinder:grilling` or `needs-plan-review` (write `Refs #n` instead), or a failed issue lookup |
 | `loop1-gate` | the PR body, the PR's changed files, and each closed ticket's labels and comments, via `hooks/loop1-plan-guard.py check-pr` | a PR with 25+ changed code lines that closes no ticket, or closes a ticket that carries `needs-plan-review` or whose newest plan verdict is not `PASS` from `yiming-reviewer[bot]`, or an unreadable answer |
 | `review-gate` | the PR's changed files (paginated `gh api`, matched on lowercased suffixes) and `tools/review_verdict.py` | a 25+ line code diff with no `COMMENTED` review whose first line is `PASS` from `yiming-reviewer[bot]` on the current PR head diff. An approval, `CHANGES_REQUESTED`, `BLOCK`, `REVIEW`, a PASS from the author or a stale head diff fails. So does an unreadable answer (`unknown`), which the local hook only warns about |
-| `module-size` | changed code files compared against the PR base commit via `tools/check_module_size.py` (with NUL-delimited rename detection and shallow-clone base fetch) | a new code file above `hard_ceiling`, a non-exempt edit pushing above or staying neutral/growing above `hard_ceiling`, a `legacy_exempt` file growing above `hard_ceiling`, conflicting doc limits, or a missing base commit |
+| `module-size` | changed code files compared against the PR base commit via `tools/check_module_size.py` (with NUL-delimited rename detection and shallow-clone base fetch) | a new code file above `hard_ceiling`, a non-exempt edit pushing above or staying neutral/growing above `hard_ceiling`, a `legacy_exempt` file growing above `hard_ceiling`, conflicting doc limits, or a missing base commit. A reviewer can lift some of these refusals: see "Size exemption" below |
+
+#### Size exemption
+
+A small repair in a file that is already too long can pass `module-size`.
+
+1. The writer adds this line to the pull request text: `size-exemption: <path> | <reason>`. One line covers one file.
+2. The reviewer accepts it: they copy the same line into the body of their `PASS` review.
+3. That review starts a new `guards` run, and `tools/size_exemption.py` reads the two texts.
+
+The line counts when all of these are true:
+
+- The newest verdict is a `PASS` from the Reviewer app (`yiming-reviewer[bot]`) at the head commit. A newer `BLOCK` or `REVIEW` ends it, and so does a new push.
+- The pull request head is the head of the event that started the run.
+- The two lines are identical. CRLF and LF are equal. The path is an exact name, with no pattern match.
+- The line is outside code fences and HTML comments.
+- The file is a code file that had more lines than the limit on the base commit of the pull request event. A new file and a file that crosses the limit in this pull request cannot get an exemption.
+
+An accepted file prints `size exemption accepted: <path> | <reason>`. Each other refused file still fails the step. A GitHub call that fails or cannot be read accepts nothing and prints the cause. The step calls GitHub only when a refusal is for a file that can use an exemption.
+
+The workflow needs `pull_request` with the `edited` type, `pull_request_review`, and `pull-requests: read`, as `guards.yml` above has them. With no Reviewer app, no exemption is valid. A pull request with an exemption line needs a review by the Reviewer app, also when it changes fewer than 25 lines. A repository that uses the action with `@main` gets this rule at the merge; with a pinned tag, it gets it when the tag moves.
 
 #### Owner bypass of Loop 1
 

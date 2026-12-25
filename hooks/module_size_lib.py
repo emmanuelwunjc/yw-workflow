@@ -32,6 +32,14 @@ REFUSAL_END = (
     "If it does not, stop: name the file and its line counts in your report. Do not join lines. "
     "Do not remove comments or blank lines. Do not write the file in another form."
 )
+# In its place for a file that had more lines than the limit on the base commit:
+# only such a file can get an exemption (tools/size_exemption.py).
+EXEMPTION_END = (
+    "If your task changes the structure of this code, split the file by responsibility. "
+    "If it does not, add this line to the pull request text: `size-exemption: <path> | <reason>`. "
+    "Only the reviewer can accept it. Do not join lines. Do not remove comments or blank lines. "
+    "Do not write the file in another form."
+)
 
 
 class ModuleSizeConfigError(Exception):
@@ -67,6 +75,7 @@ class SizeDecision:
     hard_ceiling: int
     split_trigger: int
     legacy_exempt: bool
+    can_exempt: bool = False  # a refusal that a reviewer can lift
 
 
 def normalize_rel_path(path_str: str) -> str:
@@ -266,10 +275,14 @@ def evaluate_change(
     cfg = config or ModuleSizeConfig()
     exempt = cfg.is_exempt(rel_path) if legacy_exempt_override is None else bool(legacy_exempt_override)
 
+    can_exempt = not is_new and old_lines > cfg.hard_ceiling
+    end = EXEMPTION_END if can_exempt else REFUSAL_END
+
     def decide(allowed: bool, action: str, message: str) -> SizeDecision:
         return SizeDecision(
             allowed=allowed, action=action, message=message, old_lines=0 if is_new else old_lines,
             new_lines=new_lines, hard_ceiling=cfg.hard_ceiling, split_trigger=cfg.split_trigger, legacy_exempt=exempt,
+            can_exempt=can_exempt and not allowed,
         )
 
     if new_lines <= cfg.hard_ceiling:
@@ -281,7 +294,7 @@ def evaluate_change(
     if exempt:
         if new_lines <= old_lines:
             return decide(True, "warn", f"Module size notice: legacy-exempt `{rel_path}` is {new_lines} lines (was {old_lines}, ceiling {cfg.hard_ceiling}; neutral/shrinking edit allowed).")
-        return decide(False, "block", f"BLOCKED: legacy-exempt oversized module `{rel_path}` would grow from {old_lines} to {new_lines} lines (hard ceiling: {cfg.hard_ceiling}). Legacy-exempt files may stay neutral or shrink, never grow. {REFUSAL_END}")
+        return decide(False, "block", f"BLOCKED: legacy-exempt oversized module `{rel_path}` would grow from {old_lines} to {new_lines} lines (hard ceiling: {cfg.hard_ceiling}). Legacy-exempt files may stay neutral or shrink, never grow. {end}")
     if new_lines < old_lines:
         return decide(True, "warn", f"Module size notice: oversized `{rel_path}` shrank from {old_lines} to {new_lines} lines (hard ceiling: {cfg.hard_ceiling}; continue splitting).")
-    return decide(False, "block", f"BLOCKED: `{rel_path}` would be {new_lines} lines (was {old_lines}, hard ceiling: {cfg.hard_ceiling}). Non-exempt modules above {cfg.hard_ceiling} lines may only shrink. {REFUSAL_END}")
+    return decide(False, "block", f"BLOCKED: `{rel_path}` would be {new_lines} lines (was {old_lines}, hard ceiling: {cfg.hard_ceiling}). Non-exempt modules above {cfg.hard_ceiling} lines may only shrink. {end}")
