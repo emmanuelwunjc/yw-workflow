@@ -8,6 +8,7 @@ import sys
 HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
 sys.path.insert(0, str(HOOKS_DIR))
 import module_size_lib  # noqa: E402
+import size_exemption  # noqa: E402
 
 
 def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -69,7 +70,10 @@ def check_module_sizes(
     head: str = "HEAD",
     files: list = None,
 ) -> tuple:
-    """Return (errors, warnings, checked_count) for changed code files against base."""
+    """Return (errors, warnings, checked_count) for changed code files against base.
+
+    Each error is (path, message, whether a reviewer can lift it).
+    """
     verify = _run_git(repo_root, "cat-file", "-e", f"{base}^{{commit}}")
     if verify.returncode != 0:
         raise RuntimeError(
@@ -127,7 +131,7 @@ def check_module_sizes(
             legacy_exempt_override=exempt,
         )
         if not decision.allowed:
-            errors.append(decision.message)
+            errors.append((rel_path, decision.message, decision.can_exempt))
         elif decision.action == "warn" and decision.message:
             warnings.append(decision.message)
 
@@ -140,6 +144,9 @@ def parse_args(argv=None):
     parser.add_argument("--head", default="HEAD", help="Head commit/ref (default: HEAD)")
     parser.add_argument("--files-from", default="", help="Newline-delimited changed file list")
     parser.add_argument("--repo-root", default="", help="Repository root path")
+    parser.add_argument("--pr", default="", help="Pull request number, to read a size exemption")
+    parser.add_argument("--repo", default="", help="owner/name of the pull request's repository")
+    parser.add_argument("--reviewed-head", default="", help="Head commit of the pull request event")
     parser.add_argument("paths", nargs="*", help="Optional explicit repo-relative paths")
     return parser.parse_args(argv)
 
@@ -173,8 +180,18 @@ def main(argv=None) -> int:
 
     for warn in warnings:
         print(warn)
-    if errors:
-        for err in errors:
+    accepted = {}
+    asked = args.pr and args.repo and args.reviewed_head
+    if asked and any(can_exempt for _, _, can_exempt in errors):
+        accepted = size_exemption.exempt_paths(args.repo, args.pr, args.reviewed_head)
+    refused = []
+    for path, message, can_exempt in errors:
+        if can_exempt and path in accepted:
+            print(f"size exemption accepted: {path} | {accepted[path]}")
+        else:
+            refused.append(message)
+    if refused:
+        for err in refused:
             print(err, file=sys.stderr)
         return 1
     print(f"module-size: {checked} code file(s) checked, all within policy")
