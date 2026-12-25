@@ -1,0 +1,8 @@
+{
+  "words": ["Build", "Review", "QA", "Security", "Release", "Cloud", "Communication", "Intake"],
+  "worker": "Build",
+  "reviewer": "Review",
+  "min_words": 4,
+  "max_words": 7,
+  "max_chars": 60
+}

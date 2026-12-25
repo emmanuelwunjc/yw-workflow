@@ -16,6 +16,8 @@ import re
 import subprocess
 import time
 
+import task_title
+
 LOOSE_RE = re.compile(
     r"usage limit|hit your .{0,16}limit|out of (?:extra )?usage|(?:5-hour|weekly|session) limit|limit (?:reached|will reset)|third-party quota|model quota|quota (?:limit )?(?:reached|exhausted)|out of (?:agy )?quota|reached your .{0,16}quota",
     re.I,
@@ -37,7 +39,6 @@ AGY_QUOTA_BANNER_RE = re.compile(
 NOISE_RE = re.compile(
     r"^\s*(?:[+@#/|*>$-]|\d+\s*[:|\u2192\t]|\d+\s{2,}|(?:diff|index|ok|not ok|PASS|FAIL|assert|def|class|import)\b)"
     r"|[\"`{};=]|\.(?:py|sh|md|json|ts|js|txt|log)\b|\bgrep\b|\btest_\w+")
-REVIEW_RE = re.compile(r"^(review of pr|fix round)|adversarial review|\breviewer\b", re.I)
 REVIEW_PR_RE = re.compile(r"\b(?:review(?: of)?|fix round of) pr #?(\d+)\b", re.I)
 FRAME = "\u2502\u2503\u2551\u2570\u256f\u256d\u256e\u2500 "
 TAIL_LINES = 20
@@ -172,7 +173,7 @@ def scan(worktrees, timeout_secs=None):
                 title = _text(a.get("taskTitle")) or _text(a.get("prompt"))
                 is_review = bool(re.match(r"review\b", disp, re.I)
                                  or branch.split("/")[-1].startswith("review")
-                                 or REVIEW_RE.search(title))
+                                 or task_title.is_review(title))
                 pr_num = _pr_num(w)
                 if pr_num is None and is_review:
                     m_pr = REVIEW_PR_RE.search(f"{disp}\n{title}")
