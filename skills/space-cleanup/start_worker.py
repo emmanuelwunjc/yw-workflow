@@ -14,9 +14,11 @@ below holds a start back when EG377 does not answer (owner, 2026-12-24). `--heav
 work is heavy. Before each --mac run, live_limit.py applies the limit on agents in work (exit 12). After it,
 start_queue.py can make the start wait (exit 13): a --mac command that runs start.sh asks there itself, and gets
 YW_REMOTE_FAILED=1 when the --eg377 computer did not answer or the start there failed.
-An antigravity worker starts only on this computer. A --mac command with `--agent antigravity` first runs the agy self-check
-(agy/probe.py), and a failed check starts nothing. No check can run on the --on computer, so an --eg377 command with
-`--agent antigravity` does not run, and one that ends with 15 (start.sh: no check there) counts as not tried. Exit code: that of the last command (or 10/11 on clash/verification failure). 2: nothing was started.
+An antigravity worker starts only after the agy self-check. A --mac command with `--agent antigravity` first runs it here
+(agy/probe.py), and a failed check starts nothing. An --eg377 command with `--agent antigravity` first runs it there
+(agy/probe_remote.py). After a failed check that command does not run, and one that ends with 15 (start.sh: the check
+there failed) counts as not tried. Exit code: that of the last command (or 10/11 on clash/verification failure).
+2: nothing was started.
 """
 import json
 import os
@@ -30,12 +32,15 @@ import cleanup
 import live_limit
 import start_queue
 
+sys.path.insert(0, str(cleanup.HERE.parents[1] / "agy"))
+import probe_remote  # noqa: E402
+
 RULE = cleanup.HERE.parents[1] / "hooks" / "model-rule.py"
 LIVE_CLASH = Path(__file__).resolve().parents[2] / "orca" / "loop" / "live_clash.py"
 PLAN_GUARD = cleanup.HERE.parents[1] / "hooks" / "loop1-plan-guard.py"
 VERDICT = cleanup.HERE.parents[1] / "tools" / "loop1_verdict.py"
 PROBE = cleanup.HERE.parents[1] / "agy" / "probe.py"
-NO_CHECK = 15  # start.sh: the worker would be antigravity, and no self-check can run on the --on computer
+NO_CHECK = 15  # start.sh: the worker would be antigravity, and the self-check on the --on computer failed
 
 
 def refused(command, repo=""):
@@ -92,6 +97,21 @@ def probe_refused():
     """Why no antigravity worker may start on this computer, or None. Asks agy/probe.py."""
     out = subprocess.run([sys.executable, str(PROBE)], capture_output=True, encoding="utf-8", errors="replace")
     return f"{(out.stdout + out.stderr).strip()} (no worker started)" if out.returncode else None
+
+
+def remote_probe_passed(name):
+    """Ask agy/probe_remote.py about computer `name`. Its reason goes to stderr."""
+    out = subprocess.run([sys.executable, probe_remote.__file__, "--on", name],
+                         capture_output=True, encoding="utf-8", errors="replace")
+    if out.returncode:
+        print((out.stdout + out.stderr).strip(), file=sys.stderr)
+    return not out.returncode
+
+
+def start_limit(command, cfg):
+    """The time limit of the start on the --on computer. start.sh can run the self-check inside it."""
+    check = probe_remote.TIME_LIMIT_SECONDS + probe_remote.CLOSE_LIMIT_SECONDS
+    return cfg["eg377_start_timeout_seconds"] + check * any(os.path.basename(a) == "start.sh" for a in command)
 
 
 def check_live_clash(ticket, lock_key, repo, eg377):
@@ -206,7 +226,7 @@ def main(argv):
     script = any(os.path.basename(a) == "start.sh" for a in mac)
     wait = {"repo": opts["--repo"], "ticket": opts["--ticket"] if opts["--repo"] else "", "lock_key": opts["--lock-key"]}
     name = flag_values(eg377, "--on")[-1]
-    if silent and not antigravity(eg377):
+    if silent:
         target = " ".join(x for x in (opts["--ticket"] and f"#{opts['--ticket'].lstrip('#')}",
                                       opts["--lock-key"] and f"lock:{opts['--lock-key']}") if x)
         note = f"{name} does not answer. Live workers there are not checked for {target}. No start there."
@@ -214,17 +234,17 @@ def main(argv):
         log_start(cfg, name, "skipped", note)
     elif opts["--heavy"] or not mac_has_room(cfg):
         sys.stdout.flush()
-        code, failure = NO_CHECK if antigravity(eg377) else None, None
+        code, failure = NO_CHECK if antigravity(eg377) and not remote_probe_passed(name) else None, None
         if code is None:
             try:
-                code = run_limited(eg377, cfg["eg377_start_timeout_seconds"], cfg["kill_grace_seconds"])
+                code = run_limited(eg377, start_limit(eg377, cfg), cfg["kill_grace_seconds"])
                 if code in (10, 11):
                     return code
                 failure = f"exit {code}" if code else None
             except (OSError, subprocess.TimeoutExpired) as why:
                 failure = str(why).split("]")[-1] if isinstance(why, OSError) else "timed out"
         if code == NO_CHECK:
-            note = f"An antigravity worker needs the agy self-check, and no agy self-check can run on {name}. No start there."
+            note = f"The agy self-check did not pass, so no antigravity worker starts on {name}."
             print(note, file=sys.stderr)
             log_start(cfg, name, "skipped", note)
         elif not failure:
@@ -254,7 +274,7 @@ def main(argv):
         return code
     why = None
     if antigravity(mac):
-        why = "no agy self-check can run on the --on computer (no worker started)" if flag_values(mac, "--on") else probe_refused()
+        why = "a --mac command with --on runs no agy self-check (no worker started)" if flag_values(mac, "--on") else probe_refused()
     if why:
         print(why, file=sys.stderr)
         return 2

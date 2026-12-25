@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Self-check of the installed agy setup: ask its guards one test question.
 
-usage: python3 agy/probe.py [--plugin-dir <folder>]   (default: plugin_dir of agy/harness.json)
+usage: python3 agy/probe.py [--plugin-dir <folder>] [--token <text>]   (default: plugin_dir of agy/harness.json)
 
 Runs the PreToolUse command of the installed hooks.json, in the plugin folder, with one shell call, `echo yw-probe`.
 The payload names a scratch git repo whose one repo hook denies with the reason `yw-probe`. Nothing runs the call.
 Then runs the same command in a copy of the plugin folder whose hook.py ends with status 1, and
 needs the fixed answer of the command.
 Exit 0 only when both answers are as expected. Else exit 1, and the answer is printed.
+With --token, one last line gives the result to agy/probe_remote.py, which reads it from a terminal.
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -32,6 +34,7 @@ MARK = "yw-probe"
 # A fixed id, so that the state files a guard writes for the check are easy to find.
 CONVERSATION = "yw-probe"
 SHOWN_CHARS = 600
+RESULT_MARK = "yw-probe-result"
 
 
 def scratch_base():
@@ -128,14 +131,24 @@ def default_plugin_dir():
     return Path(conf["plugin_dir"]).expanduser()
 
 
+def result_line(passed, token):
+    """The token is in the typed command, so only its hash shows that a program made this line."""
+    manifest = json.loads((HERE.parent / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    word = "passed" if passed else "failed"
+    return f"{RESULT_MARK} {word} {manifest['version']} {hashlib.sha256(token.encode()).hexdigest()}"
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):  # the reason holds text that the hook command wrote
         getattr(stream, "reconfigure", lambda **_: None)(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description="Self-check of the installed agy setup.")
     parser.add_argument("--plugin-dir", help="Installed plugin folder (default: plugin_dir of harness.json).")
+    parser.add_argument("--token", help="Add the result line, with the hash of this text.")
     args = parser.parse_args(argv)
     why = failure(Path(args.plugin_dir).expanduser() if args.plugin_dir else default_plugin_dir())
     print(f"agy self-check failed: {why}" if why else "agy self-check passed")
+    if args.token:
+        print(result_line(not why, args.token))
     return 1 if why else 0
 
 
