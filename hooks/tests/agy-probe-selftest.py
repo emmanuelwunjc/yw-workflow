@@ -13,7 +13,8 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from agy_plain_copy import ROOT
+
 PROBE = ROOT / "agy" / "probe.py"
 SYNC = ROOT / "agy" / "sync.py"
 sys.dont_write_bytecode = True
