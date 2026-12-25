@@ -17,6 +17,14 @@ set -uo pipefail
 # A closed stdin is opened on /dev/null, so it reads as empty input.
 { : 3<&0; } 2>/dev/null || exec </dev/null
 input="$(cat)"
+
+# An early end, before jq and python3 start: the command can be read, and no part of
+# the input holds git in any letter case. Other input goes on to the checks below.
+# grep checks the command: a Bash pattern takes minutes for a long one.
+if [[ "$input" != *[Gg][Ii][Tt]* && "$input" != *'\u'* ]] && printf '%s' "$input" |
+  LC_ALL=C grep -qzE '^[[:space:]]*\{.*"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*".*\}[[:space:]]*$' 2>/dev/null; then
+  exit 0
+fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="${GIT_SAFETY_PYTHON:-python3}"
 
@@ -45,8 +53,9 @@ refuse_unread() {
     exit 0
   fi
   # Only the command field counts. `grep -q` would stop early and break the pipe.
-  if printf '%s' "$input" | LC_ALL=C grep -oE '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' |
-    grep -E 'git.*(commit|push)' >/dev/null; then
+  local field
+  field="$(printf '%s' "$input" | LC_ALL=C grep -oE '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"')"
+  if [[ "$field" == *[Gg][Ii][Tt]* && ( "$field" == *push* || "$field" == *commit* ) ]]; then
     echo "git-safety-guard: cannot read this call ($1 failed), so commit and push are blocked. Check that jq and python3 run in this shell." >&2
     exit 2
   fi
@@ -73,7 +82,8 @@ fields="$(printf '%s' "$input" | jq -rs '
 # A jq that exits 0 with nothing or broken text has not read the call either.
 [[ "$fields" == cmd=*event_cwd=* ]] && eval "$fields" || refuse_unread jq
 [ -z "$cmd" ] && exit 0
-case "$cmd" in *git*) ;; *) exit 0 ;; esac
+# The computer can find a program by a name in another letter case.
+case "$cmd" in *[Gg][Ii][Tt]*) ;; *) exit 0 ;; esac
 
 start_dir="${event_cwd:-$PWD}"
 marker="${TMPDIR:-/tmp}/claude-git-status-seen-${sid}"
@@ -220,7 +230,7 @@ if [ "$action" = "deny" ]; then
   deny "$reason"
 fi
 # No plan means the push rule did not run.
-if [ -z "$action" ] && [[ "$cmd" == *git*push* ]]; then
+if [ -z "$action" ] && [[ "$cmd" == *push* ]]; then
   deny "git-safety-guard: cannot check where this push goes, so it is refused. Check that python3 and jq run in this shell."
 fi
 

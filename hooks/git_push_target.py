@@ -19,7 +19,9 @@ _LONG = ("all branches mirror delete tags follow-tags dry-run porcelain force fo
          "repo set-upstream thin receive-pack exec quiet verbose progress prune atomic signed push-option "
          "recurse-submodules verify ipv4 ipv6").split()
 _LONG_VALUE = {"push-option", "receive-pack", "exec", "repo", "recurse-submodules"}
-CONFIG_KEY = re.compile(r"^(?:push|remote|branch|url|alias|include|includeif)\.", re.IGNORECASE)
+CONFIG_KEY = re.compile(r"^(?:(?:push|remote|branch|url|alias|include|includeif)\.|submodule\.recurse(?:$|=))",
+                        re.IGNORECASE)
+_OFF = ("false", "no", "off", "0")
 
 _PERMITTED = ("Push a work branch and open a pull request. For a test, one thing is permitted: a push, "
               "as a command on its own, to a repository inside the temp folder.")
@@ -47,10 +49,9 @@ def dynamic(parts: list) -> bool:
 
 
 def name_of(word: str) -> str:
-    name = os.path.basename(word)
-    if hook_io.WINDOWS:
-        name = name.lower().removesuffix(".exe")
-    return name
+    # Windows and macOS find a program in any letter case. On Linux this only refuses more.
+    name = os.path.basename(word).lower()
+    return name.removesuffix(".exe") if hook_io.WINDOWS else name
 
 
 def git(folder: str, cvals: list, *args: str) -> tuple[int, str]:
@@ -60,11 +61,14 @@ def git(folder: str, cvals: list, *args: str) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
-def read_config(cache: dict, folder: str, cvals: list) -> dict:
-    """The git settings of `folder` with the permitted `-c` values. `cache` keeps them for one command."""
-    key = (folder, tuple(cvals))
+def read_config(cache: dict, folder: str, cvals: list, where: tuple = ()) -> dict:
+    """The git settings of `folder` with the permitted `-c` values. `cache` keeps them for one command.
+
+    `where` holds the `--git-dir` of a command that names one.
+    """
+    key = (folder, tuple(cvals), where)
     if key not in cache:
-        code, out = git(folder, cvals, "config", "--list", "-z")
+        code, out = git(folder, cvals, *where, "config", "--list", "-z")
         if code:
             raise unclear("the git settings cannot be read")
         found = cache[key] = {}
@@ -76,7 +80,7 @@ def read_config(cache: dict, folder: str, cvals: list) -> dict:
 
 def push(scan, folder: str, args: list, cvals: list, assigns: list) -> None:
     """Refuse one `git push` in `folder` when it changes main. `scan` holds what the command did before it."""
-    flags, positional, plain_end = set(), [], False
+    flags, positional, plain_end, recurse = set(), [], False, None
     words = iter(args)
     for parts in words:
         word = text_of(parts)
@@ -87,14 +91,19 @@ def push(scan, folder: str, args: list, cvals: list, assigns: list) -> None:
         elif word == "--":
             plain_end = True
         elif word.startswith("--"):
-            flag, equals, _ = word[2:].partition("=")
-            if not flag.startswith("no-"):
+            flag, equals, value = word[2:].partition("=")
+            if flag.startswith("no-"):
+                if len(flag) > 5 and "recurse-submodules".startswith(flag[3:]):
+                    recurse = "no"
+            else:
                 hits = [flag] if flag in _LONG else [f for f in _LONG if f.startswith(flag)]
                 if len(hits) != 1:
                     raise unclear(f"the option --{flag} is not known")
                 flags.add(hits[0])
                 if hits[0] in _LONG_VALUE and not equals:
-                    next(words, None)
+                    value = text_of(next(words, []))
+                if hits[0] == "recurse-submodules":
+                    recurse = value
         else:
             for pos, letter in enumerate(word[1:], 1):
                 if letter == "o":
@@ -132,6 +141,9 @@ def push(scan, folder: str, args: list, cvals: list, assigns: list) -> None:
         name = next(filter(None, (one(f"branch.{current}.pushremote"), one("remote.pushdefault"),
                                   one(f"branch.{current}.remote"))), "origin")
     cfg = read_config(scan.configs, folder, cvals)
+    if not specs and _pushes_submodules(folder, recurse, cfg):
+        raise unclear("it can also push submodules, and their branches are not checked: "
+                      "add --no-recurse-submodules")
     configured = cfg.get(f"remote.{name}.push", [])
     targets = set()
     if flags & {"all", "mirror", "branches"}:
@@ -188,6 +200,19 @@ def push(scan, folder: str, args: list, cvals: list, assigns: list) -> None:
     if not scan.alone or assigns or not _local(folder, remote, name, args, flags, cvals, cfg):
         raise changes(hit[0], " and its push address is not a repository in the temp folder, "
                                "or the push is not a command on its own")
+
+
+def _pushes_submodules(folder: str, asked: str | None, cfg: dict) -> bool:
+    """True when a push that names no branch also pushes submodules. `asked` is what --recurse-submodules says."""
+    if asked is None:
+        whole = (cfg.get("submodule.recurse") or ["false"])[-1].lower()
+        mode = (cfg.get("push.recursesubmodules") or ["no"])[-1].lower()
+        if mode not in ("on-demand", "only") and whole in _OFF:
+            return False
+    elif asked in (*_OFF, "check"):
+        return False
+    code, out = git(folder, [], "rev-parse", "--show-toplevel")
+    return code == 0 and os.path.isfile(os.path.join(out.strip(), ".gitmodules"))
 
 
 def _target(text: str, parts: list, head, mapped) -> str | None:
@@ -278,7 +303,7 @@ def _local(folder: str, remote, name: str | None, args: list, flags: set, cvals:
     """True when each real push address of this push is a repository in a temp folder."""
     if name is None or (remote is not None and dynamic(remote)) or any(dynamic(w) for w in args):
         return False
-    if flags & {"receive-pack", "exec"} or not all(CONFIG_KEY.match(v) for v in cvals):
+    if flags & {"receive-pack", "exec"} or not all(CONFIG_KEY.match(v) and not v.lower().startswith("sub") for v in cvals):
         return False
     if any(text_of(w).startswith("--recurse-submodules") for w in args) or f"remote.{name}.receivepack" in cfg:
         return False

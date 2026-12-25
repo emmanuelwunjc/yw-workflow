@@ -11,7 +11,8 @@ import os, re
 
 import hook_io
 from git_push_target import CONFIG_KEY, MAIN, Refused, changes, dynamic, git, name_of, push, read_config, text_of, unclear
-from git_safety_path import _ASSIGN_RE, _SHELLS, _read_cmdsub, _reads_stdin, _resolve_path, _tokenize, _walk_commands
+from git_safety_path import (_ASSIGN_RE, _SHELLS, _read_cmdsub, _reads_stdin, _resolve_path, _strip_prefix, _tokenize,
+                             _walk_commands)
 
 _SHELL_NAMES = _SHELLS | {"pwsh", "powershell", "cmd"}
 # Programs that only read their arguments: a `git` word there starts nothing.
@@ -22,6 +23,8 @@ _BUILTIN = set("add am apply bisect blame branch cat-file check-ignore cherry-pi
                "rebase reflog remote reset restore rev-list rev-parse revert rm show show-ref stash status "
                "switch checkout tag version help config symbolic-ref worktree update-ref".split())
 _PUSH_TEXT = re.compile(r"git\b.*\bpush\b", re.DOTALL | re.IGNORECASE)
+# The `env` options that make a command from one text.
+_SPLIT = re.compile(r"--s|-[i0v]*S")
 _QUOTED_BODY = re.compile(r"""<<-?[ \t]*(['"])([\w.-]+)\1.*?\n[ \t]*\2(?![\w.-])""", re.DOTALL)
 
 
@@ -34,6 +37,7 @@ class Scan:
         self.set_up = False  # an earlier part changes the push settings
         self.env = False  # an earlier part exports a GIT_ variable
         self.alone = False
+        self.git_dir = None  # the words of an exported GIT_DIR
         self.configs = {}
 
     def holds_push(self) -> bool:
@@ -43,8 +47,9 @@ class Scan:
         """Check each command in shell text."""
         if depth > 5:
             raise unclear("too many levels of aliases or shells")
+        bodies = []
         try:
-            tokens, complex_hd, unterminated = _tokenize(text)
+            tokens, complex_hd, unterminated = _tokenize(text, bodies)
         except ValueError:
             if re.search(r"\bpush\b", text):
                 raise unclear("the text cannot be read")
@@ -54,8 +59,15 @@ class Scan:
             result = _walk_commands(tokens, base, complex_hd, segments)
             if (unterminated or result["action"] == "deny") and re.search(r"\bpush\b", text):
                 raise unclear(result.get("reason") or "a here-document has no end")
-        if complex_hd and self.holds_push():
+        # A here-document that only `cat` reads inside another command, e.g. a commit message, is text.
+        text_only = bodies and depth > 0 and all(text_of(typed[0]) == "cat" for typed, *_ in segments)
+        if complex_hd and not text_only and self.holds_push():
             raise unclear("a here-document runs commands")
+        for inner in (found for body in bodies for found in _substitutions(body)):
+            # The folder of a here-document is not followed, so a push inside one is refused.
+            if _PUSH_TEXT.search(inner):
+                raise unclear("a here-document runs commands")
+            self.text(inner, dirs, depth + 1)
         if depth == 0:
             self.alone = _one_push(tokens)
         for words, rest, cmd_dirs, err in segments:
@@ -65,6 +77,8 @@ class Scan:
                 self.text(inner, cmd_dirs, depth + 1)
             before = words[:len(words) - len(rest)]
             names = [text_of(w) for w in before if _ASSIGN_RE.match(text_of(w))]
+            if _env_splits([text_of(w) for w in words]) and self.holds_push():
+                raise unclear("env -S makes a command from a text")
             self.command(rest, cmd_dirs, err, names, depth)
 
     def command(self, words: list, dirs: list, err: str | None, assigns: list, depth: int) -> None:
@@ -83,8 +97,15 @@ class Scan:
             if any(dynamic(w) for w in script) and self.holds_push():
                 raise unclear(f"{name} runs text from a variable")
             self.text(" ".join(map(text_of, script)), dirs, depth + 1)
+        elif name in ("source", ".") and (not args or text_of(args[0]).startswith("/dev/")):
+            # With no file name here, the text that runs is not a file that the guard can see.
+            if self.holds_push():
+                raise unclear(f"{name} reads its commands from another command")
         elif name in ("export", "declare", "typeset"):
             self.env = self.env or any(text_of(w).startswith("GIT_") for w in args)
+            for parts in args:
+                if text_of(parts).startswith("GIT_DIR="):
+                    self.git_dir = _strip_prefix(parts, len("GIT_DIR="))
         elif name == "gh":
             if [text_of(w) for w in args[:2]] == ["pr", "checkout"]:
                 self.branch = dict.fromkeys(dirs or [self.start])
@@ -111,11 +132,13 @@ class Scan:
                         raise unclear("a shell runs text from a variable")
                 self.text(" ".join(map(text_of, script)), dirs, depth + 1)
                 return
-        if _reads_stdin(args) and self.holds_push():
+        prints = args and all(text_of(a) in ("--version", "--help") for a in args)  # it reads no commands
+        if _reads_stdin(args) and not prints and self.holds_push():
             raise unclear("a shell reads its commands from a pipe or a here-document")
 
     def git(self, args: list, dirs: list, err: str | None, assigns: list, depth: int) -> None:
-        cvals, hidden, i = [], None, 0
+        cvals, hidden, i, env_keys = [], None, 0, []
+        git_dir = next(([(None, a[len("GIT_DIR="):])] for a in assigns if a.startswith("GIT_DIR=")), self.git_dir)
         while i < len(args) and text_of(args[i]).startswith("-"):
             flag, value = text_of(args[i]), args[i + 1] if i + 1 < len(args) else []
             if flag.startswith("-C"):
@@ -130,6 +153,13 @@ class Scan:
                     hidden = "-c includes a settings file"
                 i += 2
             else:
+                if flag == "--git-dir":
+                    git_dir = value
+                elif flag.startswith("--git-dir="):
+                    git_dir = _strip_prefix(args[i], len("--git-dir="))
+                if flag.startswith("--config-env"):
+                    setting = flag.partition("=")[2] if "=" in flag else text_of(value)
+                    env_keys.append(setting.rpartition("=")[0].lower())
                 if flag.startswith(("--git-dir", "--work-tree", "--namespace", "--config-env")):
                     hidden = f"git {flag.split('=')[0]} is used"
                 i += 2 if flag in ("--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix") else 1
@@ -169,7 +199,9 @@ class Scan:
         elif self.settings_change(sub, words):
             self.set_up = True
         elif sub not in _BUILTIN:
-            self.alias(sub, rest, dirs, cvals, hidden, assigns, depth)
+            if any(k == f"alias.{sub.lower()}" or k.startswith("include") for k in env_keys):
+                raise unclear(f"a variable defines git {sub}")
+            self.alias(sub, rest, dirs, cvals, hidden, git_dir, assigns, depth)
 
     @staticmethod
     def settings_change(sub: str, words: list) -> bool:
@@ -189,19 +221,28 @@ class Scan:
             return
         new = next((words[i + 1] for i, w in enumerate(words[:-1]) if w in ("-b", "-B", "-c", "-C", "--orphan")), None)
         plain = [w for w in words if not w.startswith("-")]
+        only_name = all(w in plain or w in ("-q", "--quiet") for w in words)
         for folder in dirs:
             if new and "$" not in new:
                 self.branch[folder] = new
-            elif len(plain) == 1 and words == plain and git(folder, [], "show-ref", "--verify", "-q",
+            elif len(plain) == 1 and only_name and git(folder, [], "show-ref", "--verify", "-q",
                                                             f"refs/heads/{plain[0]}")[0] == 0:
                 self.branch[folder] = plain[0]
             elif not (sub == "checkout" and plain and os.path.exists(os.path.join(folder, plain[-1]))):
                 self.branch[folder] = None
 
     def alias(self, sub: str, rest: list, dirs: list, cvals: list, hidden: str | None,
-              assigns: list, depth: int) -> None:
+              git_dir: list | None, assigns: list, depth: int) -> None:
         for folder in dirs:
-            value = (read_config(self.configs, folder, cvals).get(f"alias.{sub.lower()}") or [None])[-1]
+            where = ()
+            if git_dir is not None:
+                found, err = _resolve_path(git_dir, [folder])
+                if err:
+                    if sub in git(folder, [], "--list-cmds=main,others")[1].split():
+                        continue  # no alias can replace a command of git
+                    raise unclear(f"git {sub} can be an alias of a repository that cannot be read")
+                where = (f"--git-dir={found[0]}",)
+            value = (read_config(self.configs, folder, cvals, where).get(f"alias.{sub.lower()}") or [None])[-1]
             if value is None:
                 if self.set_up and self.holds_push():
                     raise unclear(f"an earlier part of the command can define git {sub}")
@@ -210,7 +251,9 @@ class Scan:
                 raise unclear(hidden)
             if value.startswith("!"):
                 quoted = ["'" + text_of(w).replace("'", "'\\''") + "'" for w in rest]
+                outer_dir, self.git_dir = self.git_dir, git_dir  # git gives the alias its GIT_DIR
                 self.text(" ".join([value[1:], *quoted]), [folder], depth + 1)
+                self.git_dir = outer_dir
                 continue
             try:
                 tokens = _tokenize(value)[0]
@@ -218,9 +261,24 @@ class Scan:
                 if "push" in value:
                     raise unclear(f"the alias {sub} cannot be read")
                 continue
-            outer = [[(None, w)] for v in cvals for w in ("-c", v)]
+            outer = [[(None, w)] for v in cvals for w in ("-c", v)] + [[("'", w)] for w in where]
             expanded = outer + [w for kind, w in tokens if kind == "word"] + rest
             self.git(expanded, [folder], None, assigns, depth + 1)
+
+def _env_splits(words: list) -> bool:
+    """True when `env` gets -S in this command."""
+    if not words or name_of(words[0]) in _INERT:
+        return False
+    args = iter(next((words[i + 1:] for i, w in enumerate(words) if name_of(w) == "env"), []))
+    for w in args:
+        if _SPLIT.match(w):
+            return True
+        if w in ("-u", "-C", "--unset", "--chdir"):
+            next(args, None)
+        elif not (w.startswith("-") or "=" in w):
+            break
+    return False
+
 
 def _substitutions(piece: str):
     """The text inside each `$(...)` and pair of backticks."""
@@ -258,7 +316,7 @@ def _one_push(tokens: list) -> bool:
 
 def check(cmd: str, cwd: str) -> str | None:
     """The reason to refuse `cmd`, run in `cwd`, or None."""
-    if "git" not in cmd:
+    if "git" not in cmd.lower():
         return None
     start = os.path.normpath(cwd)
     try:

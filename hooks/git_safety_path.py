@@ -29,7 +29,7 @@ _dup = lambda st: (list(st[0]), st[1], list(st[2]))
 _deny = lambda why: {"action": "deny", "reason": f"CLAUDE.md: cannot verify target repo before git commit/push ({why}). Use an explicit literal path: git -C <literal path> ..."}
 
 
-def _consume_heredocs(text: str, i: int, pending: list) -> tuple[int, bool, bool]:
+def _consume_heredocs(text: str, i: int, pending: list, bodies: list) -> tuple[int, bool, bool]:
     n, chd = len(text), False
     for delim, stabs, quoted in pending:
         pos, bstart, closed = i, i, False
@@ -40,7 +40,10 @@ def _consume_heredocs(text: str, i: int, pending: list) -> tuple[int, bool, bool
             if nl == -1: break
             pos = nl + 1
         if not closed: return i, chd, True
-        chd = chd or (not quoted and ("$(" in text[bstart:pos] or "`" in text[bstart:pos]) and "git" in text[bstart:pos])
+        runs = not quoted and ("$(" in text[bstart:pos] or "`" in text[bstart:pos])
+        if runs:
+            bodies.append(text[bstart:pos])
+        chd = chd or (runs and "git" in text[bstart:pos])
     pending.clear()
     return i, chd, False
 
@@ -81,8 +84,12 @@ def _read_word(text: str, i: int) -> tuple[list, bool, int]:
     flush()
     return parts, qd, i
 
-def _tokenize(text: str) -> tuple[list, bool, bool]:
-    """Tokenize shell text into words and operators, dropping fd-redir digits."""
+def _tokenize(text: str, bodies: list | None = None) -> tuple[list, bool, bool]:
+    """Tokenize shell text into words and operators, dropping fd-redir digits.
+
+    `bodies` gets the text of each here-document that runs a substitution.
+    """
+    bodies = [] if bodies is None else bodies
     toks, pending, exp_d, stabs, chd, i, n = [], [], False, False, False, 0, len(text)
     while i < n:
         if text[i] in " \t\r" or text.startswith("\\\n", i):
@@ -96,7 +103,7 @@ def _tokenize(text: str) -> tuple[list, bool, bool]:
             if op in ("<<", "<<-"):
                 exp_d, stabs = True, (op == "<<-")
             elif op == "\n" and pending:
-                i, c2, unterm = _consume_heredocs(text, i, pending); chd = chd or c2
+                i, c2, unterm = _consume_heredocs(text, i, pending, bodies); chd = chd or c2
                 if unterm:
                     return toks, chd, True
         else:

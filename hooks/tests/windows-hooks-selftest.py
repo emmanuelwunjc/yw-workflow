@@ -232,6 +232,6 @@ with tempfile.TemporaryDirectory() as tmp:
 
 handlers = [h for group in json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
             for h in group["hooks"] if "git-safety-guard.sh" in h["command"]]
-check(any(h.get("if") == "Bash(*git*)" for h in handlers), "hooks.json runs the guard if Bash(*git*)")
+check(any("if" not in h for h in handlers), "hooks.json runs the guard for each Bash command")
 print(f"RESULT: {len(FAILED)} failed")
 raise SystemExit(1 if FAILED else 0)

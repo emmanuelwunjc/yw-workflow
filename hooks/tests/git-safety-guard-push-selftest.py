@@ -12,85 +12,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 from guard_harness import BASH, FAILED, GUARD, POOL, ROOT, check, drain, git, later
-
-WINDOWS = os.name == "nt"
-
-
-def outside_temp():
-    """A folder to work in that no temp folder of the computer holds."""
-    temps = [os.path.realpath(tempfile.gettempdir()), os.path.realpath("/tmp")]
-    for base in (Path.home(), ROOT):
-        real = os.path.normcase(os.path.realpath(base))
-        if not any(real.startswith(os.path.normcase(t) + os.sep) for t in temps):
-            return str(base)
-    sys.exit("RESULT: 1 failed (no folder outside temp)")
-
-
-def posix(path):
-    return str(path).replace("\\", "/")
-
-
-def link(target, at):
-    if WINDOWS:
-        import _winapi
-        _winapi.CreateJunction(str(target), str(at))
-    else:
-        os.symlink(target, at, target_is_directory=True)
-
-
-def run(command, cwd, tool="Bash", event_cwd=None, **env):
-    """(exit code, output) of the guard for one command."""
-    base = {k: v for k, v in os.environ.items() if k not in ("YW_HOOK_WINDOWS", "OSTYPE")}
-    base.update(HOME=str(HOME), USERPROFILE=str(HOME), TMPDIR=str(TEMP), TEMP=str(TEMP), TMP=str(TEMP))
-    base.update(env)
-    event = {"tool_name": tool, "session_id": "t", "cwd": str(event_cwd or cwd), "tool_input": {"command": command}}
-    done = subprocess.run([BASH, str(GUARD)], input=json.dumps(event), env=base, cwd=cwd,
-                          capture_output=True, encoding="utf-8", timeout=60)
-    return done.returncode, done.stdout
-
-
-def expect(want, command, cwd, label="", **kw):
-    def judge(got):
-        code, out = got
-        verdict = "refused" if code == 2 or '"deny"' in out else "permitted" if code == 0 else f"exit {code}"
-        return verdict == want, f"{want} on {Path(cwd).name}: {command!r}{label} (got {verdict})"
-    later(judge, run, command, cwd, **kw)
-
-
-def refused(cwd, *commands, **kw):
-    for command in commands:
-        expect("refused", command, cwd, **kw)
-
-
-def permitted(cwd, *commands, **kw):
-    for command in commands:
-        expect("permitted", command, cwd, **kw)
-
-
-def repo(path, branch="main", url=None, **settings):
-    git("init", "-q", "-b", branch, str(path))
-    git("-C", str(path), "commit", "-q", "--allow-empty", "-m", "i")
-    if url:
-        git("-C", str(path), "config", "remote.origin.url", url)
-        git("-C", str(path), "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
-    for key, value in settings.items():
-        git("-C", str(path), "config", key.replace("__", "."), value)
-    return path
-
-
-def bare(path):
-    git("init", "-q", "--bare", "-b", "main", str(path))
-    return path
-
-
-def upstream(path, branch, merge="main"):
-    git("-C", str(path), "config", f"branch.{branch}.remote", "origin")
-    git("-C", str(path), "config", f"branch.{branch}.merge", f"refs/heads/{merge}")
+from push_harness import (NET, WINDOWS, bare, link, outside_temp, permitted, posix, refused, repo, run, upstream,
+                          use_folders)
 
 
 with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-selftest-") as tmp:
@@ -98,7 +25,7 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-selftest-") a
     TEMP, HOME, OTHER, ELSE = (top / n for n in ("tmp", "home", "tmp-other", "elsewhere"))
     for folder in (TEMP, HOME, OTHER, ELSE):
         folder.mkdir()
-    NET = "https://example.invalid/o/r.git"
+    use_folders(HOME, TEMP)
     near, far, beside = bare(TEMP / "near.git"), bare(ELSE / "far.git"), bare(OTHER / "o.git")
 
     # A network push address. `main` has an upstream, `topic` follows main.
@@ -308,7 +235,8 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-selftest-") a
                 (copy / module).write_text("raise SystemExit(1)\n", encoding="utf-8")
             else:
                 (copy / module).unlink(missing_ok=True)
-            for command, want in (("git push origin feat/x", True), ("git status", False)):
+            for command, want in (("git push origin feat/x", True), ('P=push; git "$P" origin main', True),
+                                  ("git status", False)):
                 event = json.dumps({"tool_name": "Bash", "cwd": str(feat), "tool_input": {"command": command}})
                 done = subprocess.run([BASH, str(copy / GUARD.name)], input=event, cwd=feat, capture_output=True,
                                       encoding="utf-8", timeout=60)
@@ -319,7 +247,9 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-selftest-") a
     groups = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     for tool in ("Bash", "PowerShell"):
         entries = [h for g in groups if g["matcher"] == tool for h in g["hooks"] if h["command"].endswith("/" + GUARD.name)]
-        check([h.get("if") for h in entries] == [f"{tool}(*git*)"], f"{tool} has one start entry, {tool}(*git*)")
+        # The Bash tool compares the letter case of `if`, so its entry has none.
+        wanted = [None] if tool == "Bash" else ["PowerShell(*git*)"]
+        check([h.get("if") for h in entries] == wanted, f"the {tool} start filter is {wanted}")
         check(all(h.get("timeout") == 60 and h.get("onFailure") == "block" for h in entries),
               f"the {tool} entry keeps its time limit and failure rule")
 

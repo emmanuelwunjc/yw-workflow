@@ -51,7 +51,6 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "Bash(*git*)",
             "timeout": 60,
             "onFailure": "block"
           },
