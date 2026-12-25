@@ -28,6 +28,8 @@ FAKE_GH = r"""#!/usr/bin/env python3
 import json, os, subprocess, sys
 a = sys.argv[1:]
 body = json.load(open(os.environ["FAKE_GH_FIXTURES"])).get(a[1], {"fail": "HTTP 404"})
+if a[1].endswith("/files") and "per_page=100" not in a:
+    sys.exit("the file list is asked with the default page size")
 how = body if isinstance(body, dict) else {}
 if "fail" in how:
     sys.stderr.write(how["fail"] + "\n")
@@ -65,9 +67,37 @@ def moved(*old_files):
 
 OLD = {"filename": "src/app.py", "status": "modified", "patch": "@@ -1 +1 @@\n+x"}
 
+def listed(count, reviews):
+    """A file list of `count` rows, none of them code."""
+    rows = [{"filename": "docs/%d.md" % n, "additions": 1, "deletions": 0} for n in range(count)]
+    return world(reviews, **{PULL + "/files": rows})
+
+
+def unlisted(how, reviews):
+    """A file list call that gives no list."""
+    return world(reviews, **{PULL + "/files": how})
+
+
+def uncompared(old):
+    """A PASS at an older commit, with `old` as the answer for its comparison."""
+    api = moved(OLD)
+    api["repos/own/repo/compare/main...h0"] = old
+    return api
+
+
 ROWS = {
     "ok": [
         ("PASS at the head", world([review("PASS")])),
+        ("2999 files", listed(2999, [])),
+        ("3000 files, PASS at the head", listed(3000, [review("PASS")])),
+        ("file list at the time limit, PASS at the head",
+         unlisted({"raise": "timeout"}, [review("PASS")])),
+        ("older PASS, the same change",
+         uncompared({"files": [dict(OLD, patch="@@ -1 +1 @@\n+y")]})),
+    ],
+    "incomplete": [
+        ("3000 files", listed(3000, [])),
+        ("file list at the time limit", unlisted({"raise": "timeout"}, [])),
     ],
     "unreviewed": [
         ("no verdict", world([])),
@@ -80,6 +110,10 @@ ROWS = {
         ("the change moved", moved(OLD)),
         ("the file list may be cut short", moved(*[OLD] * 300)),
         ("no patch", moved({"filename": "a\ncannot read"})),
+        ("no patch, row 2", moved({"filename": "a\nnot mergeable: gh api x failed"})),
+        ("comparison 404", world([review("PASS", commit="h0")])),
+        ("comparison 502", uncompared({"fail": "HTTP 502"})),
+        ("comparison with no file list", uncompared({})),
         ("not UTF-8", world({"raise": "decode"})),
     ],
     "unknown": [
@@ -89,12 +123,15 @@ ROWS = {
         ("not JSON", world({"raw": "<html>"})),
         ("gh cannot start", world({"raise": "missing"})),
         ("time limit", world({"raise": "timeout"})),
+        ("file list call failed", unlisted({"fail": "HTTP 502"}, [])),
     ],
 }
 # kind: (hook exit, CI exit, text in the hook message, text in the CI message)
 WANT = {
     "ok": (0, 0, "", ""),
     "unreviewed": (2, 1, "review check refuses it", "review check refuses it"),
+    "incomplete": (2, 1, "has a file list that is not complete",
+                   "has a file list that is not complete"),
     "unknown": (0, 1, "review gate warning", "whether it was reviewed is unknown"),
 }
 MERGE = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr merge 7 -R own/repo"}})
@@ -140,6 +177,24 @@ try:
     # Real processes and pipes, so the forms of the tool and of the hook agree.
     for kind, row in (("unreviewed", ROWS["unreviewed"][2]), ("unknown", ROWS["unknown"][0])):
         judge("real CLI, " + row[0], kind, row[1], real)
+
+    # The hook loads tools/pr_files.py from its own plugin. Without it, no merge passes.
+    skip = shutil.ignore_patterns("tests", "__pycache__")
+    for label, damage in (
+            ("pr_files missing", pathlib.Path.unlink),
+            ("pr_files broken",
+             lambda f: f.write_text("raise ImportError('broken')\n", encoding="utf-8"))):
+        plugin = tmp / label
+        for part in ("hooks", "tools"):
+            shutil.copytree(HOOK.parent.parent / part, plugin / part, ignore=skip)
+        damage(plugin / "tools" / "pr_files.py")
+        fixture.write_text(json.dumps(world([review("PASS")])), encoding="utf-8")
+        for argv, stdin, child_env, want_code, want_text in (
+                ((), MERGE, env, 2, "cannot be loaded"), (("check-pr", "7"), "", ci_env, 1, "")):
+            out = subprocess.run([sys.executable, str(plugin / "hooks" / HOOK.name), *argv],
+                                 input=stdin, cwd=tmp, env=child_env, capture_output=True,
+                                 encoding="utf-8", timeout=60)
+            expect(label + " " + " ".join(argv), out.returncode, out.stderr, want_code, want_text)
 
     # The hook never gives the tool bad arguments, so exit 2 is stood in for.
     gate = load("gate_usage", HOOK)
