@@ -97,3 +97,19 @@ def claude_calls(data):
     if name.startswith("mcp__"):
         return [dict(base, tool_name=name, tool_input=args)]
     return []
+
+
+def _is_agy_model_rule_call(data):
+    """True when an agy tool call is governed by hooks/model-rule.py."""
+    call = data.get("toolCall")
+    if not isinstance(call, dict):
+        return False
+    name = call.get("name", "")
+    args = call.get("args") or {}
+    if not isinstance(args, dict):
+        return False
+    if name in ("run_command", "send_command_input", "invoke_subagent"):
+        return True
+    if name == "manage_task" and args.get("Action") == "send_input":
+        return True
+    return False

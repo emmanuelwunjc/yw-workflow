@@ -165,7 +165,7 @@ The check runs at two places:
 | `yw_shell.py` | Installed before `hook.py`, beside it: which shell to start, and how to read the answer of a guard. When it does not load, `hook.py` denies each tool call and names the file |
 | `tool_calls.py` | Installed beside `hook.py`: turns one `agy` tool call into the payloads for the guards. When it does not load, `hook.py` denies each tool call and names the file |
 | `repo_root.py` | Installed beside `hook.py`: finds the folder whose repo hooks apply to a call. When it does not load, `hook.py` denies each tool call and names the file |
-| `context_hook.py` | Installed beside `hook.py`: the call of one context hook. Only the PreInvocation and PostInvocation modes load it |
+| `context_hook.py` | Installed beside `hook.py`: the call of one hook whose text goes to the model. The PreInvocation and PostInvocation modes call it for the context hooks, and `post` for the file size notice |
 | `probe.py` | The self-check of the installed setup |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
