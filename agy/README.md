@@ -108,9 +108,9 @@ The check runs at two places:
 
 - `--apply` of the `global` scope (also with `--scope all`) runs it after all
   files and the sync state are written. A failed check exits `4`, "applied, but
-  the self-check failed", and the written files stay. With `--fast-forward-only`
-  this exit is `4` also when conflicts remain. `--check`, `--dry-run`, a refused
-  run (`3`) and a run that a conflict stops (`2`) run no check.
+  the self-check failed", and the written files stay. Conflicts give exit `2`,
+  also when the self-check does not pass. `--check`, `--dry-run`, a refused run
+  (`3`) and a run that a conflict stops (`2`) run no check.
 - A worker start with agent `antigravity` runs it first (`orca/loop/start.sh`,
   `skills/space-cleanup/start_worker.py`). A failed check starts nothing.
 

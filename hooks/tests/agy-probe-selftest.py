@@ -194,6 +194,15 @@ def sync_cases(tmp, env):
     done = sync(good_conf, "--apply", "--resolve", "prefer-cc")
     check("sync --apply with a good setup: exit 0", done.returncode == 0, done.stdout + done.stderr)
 
+    # A conflict: the same rules changed on the two sides.
+    rules = sorted((home / ".gemini" / "config" / "rules").glob("yw-owner-*.md"))[0]
+    rules.write_text(rules.read_text(encoding="utf-8") + "- A rule from the agy side.\n", encoding="utf-8")
+    (home / "CLAUDE.md").write_text("# Rules\n- Keep commits very small.\n", encoding="utf-8")
+    done = sync(bad_conf, "--apply", "--fast-forward-only")
+    check("conflicts give exit 2, also when the self-check does not pass",
+          done.returncode == 2 and "the self-check failed" in done.stderr,
+          f"{done.returncode} {done.stdout}{done.stderr}")
+
 
 def main():
     if os.name == "nt":

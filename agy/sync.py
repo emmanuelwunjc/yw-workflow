@@ -16,7 +16,8 @@ Exit codes:
   3  Validation error (malformed JSON, missing configured path, or --apply from a
      plugin cache copy or a linked worktree; zero writes)
   4  Applied, but the self-check failed (--apply of the global scope runs agy/probe.py
-     after its writes; the written files stay)
+     after its writes; the written files stay). Conflicts give exit 2, also when the
+     self-check does not pass
 """
 import argparse
 import json
@@ -274,10 +275,11 @@ def run(argv=None):
             check_failed = probe.failure(expand_path(conf["plugin_dir"]))
 
     if check_failed:
-        exit_code = 4
         print(f"applied, but the self-check failed: {check_failed}", file=sys.stderr)
-    elif has_conflict:
+    if has_conflict:
         exit_code = 2
+    elif check_failed:
+        exit_code = 4
     elif mode != "apply" and has_drift:
         exit_code = 1
     else:
