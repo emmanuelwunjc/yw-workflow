@@ -30,6 +30,7 @@ import yw_models  # noqa: E402
 
 ASK_SH = os.path.join(REPO_ROOT, "skills", "needs-you", "ask.sh")
 AGENT_CANNOT = "orca bot has no edit CLI; Home Chat settings require the Orca UI"
+MAX_OWED_ALERTS = 50  # queued alerts kept while item writes fail
 
 
 def _utc_iso():
@@ -196,6 +197,20 @@ def _handled_and_queued_chats(state, queue):
     return tmp["handled_chats"]
 
 
+def _limit_owed_alerts(queue):
+    """Remove the oldest entries over the limit. Keep each chat alert and the newest entry."""
+    excess = max(0, len(queue) - MAX_OWED_ALERTS)
+    drop = [i for i, entry in enumerate(queue[:-1]) if not entry.get("chat_hits")][:excess]
+    for i in drop:
+        print(f"OWED_ALERT_REMOVED text={json.dumps(queue[i]['comment'], ensure_ascii=False)}")
+    if drop:
+        print(f"OWED_ALERTS_TRIMMED removed={len(drop)}")
+    kept = [entry for i, entry in enumerate(queue) if i not in drop]
+    if len(kept) > MAX_OWED_ALERTS:
+        print(f"OWED_ALERTS_OVER_LIMIT length={len(kept)} limit={MAX_OWED_ALERTS}")
+    return kept
+
+
 def _flush_owed_alerts(state, queue, state_path, for_bot, timeout_secs, now):
     """Write queued alerts oldest-first, removing only entries written. Return True on full flush."""
     alert_item, alerted_bots = state.get("alert_item"), list(state.get("alerted_bots") or [])
@@ -228,7 +243,7 @@ def _flush_owed_alerts(state, queue, state_path, for_bot, timeout_secs, now):
             add_proc = _run_cmd(add_cmd, timeout_secs)
             if add_proc.returncode != 0:
                 print(f"Warning: orca bot item add failed: {(add_proc.stderr or add_proc.stdout).strip()}", file=sys.stderr)
-                state["owed_alerts"] = queue[idx:]
+                state["owed_alerts"] = _limit_owed_alerts(queue[idx:])
                 quota_watchdog.save_state(state_path, state)
                 return False
             alert_item = _extract_item_number(add_proc.stdout)
@@ -238,7 +253,7 @@ def _flush_owed_alerts(state, queue, state_path, for_bot, timeout_secs, now):
             _set_needs_you(alert_item, comment, ask, options, timeout_secs)
         except RuntimeError as exc:
             print(f"Warning: {exc}", file=sys.stderr)
-            state["owed_alerts"] = queue[idx:]
+            state["owed_alerts"] = _limit_owed_alerts(queue[idx:])
             print(f"ALERT_FAILED item #{alert_item}")
             quota_watchdog.save_state(state_path, state)
             return False
