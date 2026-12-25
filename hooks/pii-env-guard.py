@@ -19,6 +19,9 @@ Blocks newly added content containing:
      *_PASSWORD keys) outside untracked .env / .env.local files. Allows
      placeholder values and $VAR / ${VAR} / ${{...}} expansions.
 
+  6. Home folder paths with a user name, in GitHub write commands only
+     (hooks/pii_home.py).
+
 Diff-aware on Edit: compares matches in new_string against old_string so
 leaving or removing existing lines passes.
 
@@ -59,20 +62,12 @@ try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
     handrail_config = None
+import pii_home
 from pii_words import _skip_options, _strip_prefixes, _unescaped_user, _words_of
 
 RULE = "pii_env_guard"
 READ_LIMIT = 1_000_000
 SCRATCH_DIRS = (Path("/tmp"), Path("/private/tmp"), *__import__("hook_io").scratch_dirs())
-
-CATEGORY_LABELS = {
-    "email_address": "real email address",
-    "gcp_billing_id": "GCP billing account ID",
-    "gcp_service_account": "concrete GCP service account address",
-    "private_key_or_token": "private key header or API token",
-    "hardcoded_env_assignment": "hardcoded sensitive environment variable assignment",
-    "env_file_commit": "staging or committing a local .env file",
-}
 
 ALLOWED_EMAIL_DOMAINS = {
     "example.com", "example.edu", "example.org", "example.net",
@@ -1188,7 +1183,7 @@ def _check_bash(command, cwd, allow_regexes=()):
             bases.append(alt)
 
     hits = []
-    has_git_or_gh_write = False
+    has_git_or_gh_write = has_gh_text = False
     msg_file_candidates = []
 
     for seg in segments:
@@ -1204,26 +1199,33 @@ def _check_bash(command, cwd, allow_regexes=()):
                 has_git_or_gh_write = True
                 roots = bases + [base / Path(__import__("hook_io").native_path(d)).expanduser() for d in git_dirs]
                 for name in _message_files(seg, words):
-                    msg_file_candidates.append((name, roots))
+                    msg_file_candidates.append((name, roots, False))
             continue
-        if _gh_is_write(words):
+        is_gh_text = pii_home.is_gh_write(words)
+        has_gh_text = has_gh_text or is_gh_text
+        if _gh_is_write(words) or is_gh_text:
             has_git_or_gh_write = True
             for name in _message_files(seg, words):
-                msg_file_candidates.append((name, bases))
+                msg_file_candidates.append((name, bases, is_gh_text))
 
     if has_git_or_gh_write:
         hits.extend(find_matches(command, allow_regexes))
+        if has_gh_text:
+            hits.extend(pii_home.command_hits(command, shell_text, allow_regexes))
         seen_files = set()
-        for name, roots in msg_file_candidates:
+        for name, roots, is_gh_text in msg_file_candidates:
             p = Path(__import__("hook_io").native_path(name)).expanduser()
             candidates = [p] if p.is_absolute() else [r / p for r in roots]
             for full in candidates:
-                key = str(full)
+                key = (str(full), is_gh_text)
                 if key in seen_files:
                     continue
                 if full.is_file():
                     seen_files.add(key)
-                    hits.extend(find_matches(_read_text_file(full), allow_regexes))
+                    text = _read_text_file(full)
+                    hits.extend(find_matches(text, allow_regexes))
+                    if is_gh_text:
+                        hits.extend(pii_home.text_hits(text, allow_regexes))
                     break
         return hits
 
@@ -1312,30 +1314,6 @@ def _load_policy(cwd):
     return enabled, _compile_allow_patterns(raw_allow), cfg.citation()
 
 
-def _deny(categories, citation=""):
-    ordered = []
-    for cat in categories:
-        label = CATEGORY_LABELS.get(cat, cat)
-        if label not in ordered:
-            ordered.append(label)
-    reason = (
-        "Blocked by pii-env-guard: matched categories: "
-        + ", ".join(ordered)
-        + ". Put real values in a gitignored .env or .env.local file, "
-        "read them from environment variables at runtime, and keep only "
-        "placeholder values in .env.example."
-    )
-    if citation:
-        reason += " " + citation
-    print(json.dumps({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    }))
-
-
 def main():
     payload = hook_io.event_or_exit(__file__)
     if payload.get("tool_name") not in ("Write", "Edit", "NotebookEdit", "Bash"):
@@ -1357,7 +1335,7 @@ def main():
         if not hits:
             sys.exit(0)
 
-    _deny([cat for cat, _ in hits], citation=citation)
+    pii_home.deny([cat for cat, _ in hits], citation=citation)
     sys.exit(0)
 
 
