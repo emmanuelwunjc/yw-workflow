@@ -3,10 +3,12 @@
 
 Each case uses a fake HOME and a fake plugin folder. No agy session and no network.
 """
+import hashlib
 import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,8 @@ from agy_plain_copy import ROOT
 
 PROBE = ROOT / "agy" / "probe.py"
 SYNC = ROOT / "agy" / "sync.py"
+REMOTE = ROOT / "agy" / "probe_remote.py"
+FAKE_ORCA = ROOT / "hooks" / "tests" / "fake_remote_orca.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "agy"))
 from installed import HOOK_KEY, hook_spec  # noqa: E402
@@ -162,6 +166,91 @@ time.sleep(60)
     check("no child process stays", not alive(child), child)
 
 
+def token_cases(tmp, env):
+    """--token adds the result line that a caller on another computer reads."""
+    version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    digest = hashlib.sha256(b"abc123").hexdigest()
+    good_plugin(tmp / "token")
+    for word, folder, status in (("passed", tmp / "token", 0), ("failed", tmp / "nothing", 1)):
+        done = probe(env, "--plugin-dir", str(folder), "--token", "abc123")
+        last = done.stdout.strip().splitlines()[-1]
+        check(f"--token, a check that {word}: the result line is last",
+              (done.returncode, last) == (status, f"yw-probe-result {word} {version} {digest}"),
+              done.stdout + done.stderr)
+
+
+def remote_cases(tmp, env):
+    """agy/probe_remote.py with a fake orca on PATH."""
+    bin_dir, log = tmp / "bin", tmp / "remote"
+    bin_dir.mkdir()
+    orca = bin_dir / "orca"
+    orca.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(FAKE_ORCA))} "$@"\n',
+                    encoding="utf-8")
+    orca.chmod(0o755)
+    env = dict(env, PATH=f"{bin_dir}{os.pathsep}{env['PATH']}", FAKE_LOG=str(log))
+    short = (f"import sys; sys.path.insert(0, {str(ROOT / 'agy')!r}); sys.dont_write_bytecode = True; "
+             f"import probe_remote; probe_remote.TIME_LIMIT_SECONDS = 3; "
+             f"sys.exit(probe_remote.main(['--on', 'PC2']))")
+
+    def fresh():
+        shutil.rmtree(log, ignore_errors=True)
+        log.mkdir()
+
+    def calls(verb=""):
+        path = log / "remote.log"
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        return [line for line in lines if line.startswith(verb)]
+
+    def run(mode, short_limit=False, **extra):
+        fresh()
+        command = [sys.executable, "-c", short] if short_limit else [sys.executable, "-I", str(REMOTE), "--on", "PC2"]
+        return subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace",
+                              env=dict(env, FAKE_REMOTE=mode, **extra), timeout=120)
+
+    done = run("pass")
+    check("remote: a passed check exits 0", done.returncode == 0, done.stdout + done.stderr)
+    create = calls("terminal create")
+    check("remote: one terminal, in the clone, that runs probe.py with a token",
+          len(create) == 1 and "--environment PC2 --worktree path:/clone/yw-workflow " in create[0]
+          and "--command python3 agy/probe.py --token " in create[0] and "--shell" not in create[0], create)
+    check("remote: the terminal is closed", len(calls("terminal close")) == 1, calls())
+    first = create[0]
+    run("pass")
+    check("remote: the token is new for each run", calls("terminal create")[0] != first, first)
+
+    done = run("pass", FAKE_CLONE="C:/code/yw-workflow")
+    create = calls("terminal create")
+    check("remote: a Windows clone gets cmd.exe and python",
+          done.returncode == 0 and "--shell cmd.exe" in create[0] and "--command python agy/probe.py " in create[0],
+          create)
+
+    done = run("split")
+    check("remote: a broken result line is read as one line", done.returncode == 0, done.stdout + done.stderr)
+
+    for mode, reason, opened in (("failed", "fake-guard-error", 1), ("noline", "no result line", 1),
+                                 ("badhash", "hash", 1), ("old", "version 1.0.0", 1),
+                                 ("silent", "does not answer", 0), ("noclone", "0 clones", 0),
+                                 ("twoclones", "2 clones", 0)):
+        done = run(mode, short_limit=mode == "noline")
+        check(f"remote {mode}: exit 1 with the reason", done.returncode == 1 and reason in done.stdout,
+              done.stdout + done.stderr)
+        check(f"remote {mode}: terminals opened and closed",
+              (len(calls("terminal create")), len(calls("terminal close"))) == (opened, opened), calls())
+
+    for mode, wait_for in (("noline", "terminal read"), ("slowcreate", "terminal create")):
+        fresh()
+        proc = subprocess.Popen([sys.executable, "-I", str(REMOTE), "--on", "PC2"], env=dict(env, FAKE_REMOTE=mode),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        for _ in range(200):
+            if calls(wait_for):
+                break
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGTERM)
+        out = proc.communicate(timeout=30)[0]
+        check(f"remote: TERM during `{wait_for}` closes the terminal and does not pass",
+              proc.returncode != 0 and len(calls("terminal close")) == 1, f"{proc.returncode} {calls()} {out}")
+
+
 def end_case():
     """end_tree also waits, so the killed process is collected when it returns."""
     import probe as module
@@ -226,6 +315,8 @@ def main():
         home.mkdir()
         env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
         probe_cases(tmp, env)
+        token_cases(tmp, env)
+        remote_cases(tmp, env)
         end_case()
         sync_cases(tmp, env)
     print(f"{len(FAILS)} failure(s)")
