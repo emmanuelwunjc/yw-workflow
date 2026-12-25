@@ -617,11 +617,7 @@ def main() -> None:
             sys.exit(1)
         sys.exit(check_pr(sys.argv[2]))
 
-    raw = hook_io.read_input()
-    try:
-        event = json.loads(raw)
-    except Exception:
-        sys.exit(0)
+    event = hook_io.event_or_exit(__file__)
 
     if event.get("tool_name") != "Bash":
         sys.exit(0)

@@ -310,12 +310,7 @@ def evaluate(payload, cwd=None):
 
 
 def main():
-    try:
-        payload = json.loads(hook_io.read_input())
-    except ValueError:
-        reason = "memory-write-guard: the hook input is unreadable, so the write is refused."
-    else:
-        reason = evaluate(payload)
+    reason = evaluate(hook_io.event_or_exit(__file__))
     if reason:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",

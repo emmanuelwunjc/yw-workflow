@@ -646,10 +646,7 @@ def _enabled():
 
 
 def main():
-    try:
-        payload = json.loads(hook_io.read_input())
-    except (json.JSONDecodeError, ValueError):
-        sys.exit(0)
+    payload = hook_io.event_or_exit(__file__)
     if payload.get("tool_name") != "Bash":
         sys.exit(0)
     cmd = (payload.get("tool_input") or {}).get("command") or ""

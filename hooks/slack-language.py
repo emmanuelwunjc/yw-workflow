@@ -38,7 +38,6 @@ Settings in `.handrail.toml`: `[rules] slack_language = true` turns it on.
 `[slack_language] disallowed` maps a script name to [first, last] code point
 ranges. Self-test: slack-language-selftest.py.
 """
-import json
 import re
 import shlex
 import sys
@@ -275,10 +274,7 @@ def settings(cwd):
 
 
 def main():
-    try:
-        payload = json.loads(hook_io.read_input())
-    except (json.JSONDecodeError, ValueError):
-        sys.exit(0)
+    payload = hook_io.event_or_exit(__file__)
     if payload.get("tool_name") != "Bash":
         sys.exit(0)
     command = payload.get("tool_input", {}).get("command", "")

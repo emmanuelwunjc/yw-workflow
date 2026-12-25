@@ -283,7 +283,8 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0)
         self.assertEqual(json.loads(done.stdout)["decision"], "block")
         done = cli(b"\xff not json")
-        self.assertEqual((done.returncode, done.stdout), (0, b""))
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(list(json.loads(done.stdout)), ["systemMessage"])
 
 
 if __name__ == "__main__":

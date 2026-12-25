@@ -293,12 +293,7 @@ def _deny(hits, citation: str):
 
 
 def main():
-    try:
-        payload = json.loads(hook_io.read_input())
-    except (ValueError, json.JSONDecodeError):
-        sys.exit(0)
-    if not isinstance(payload, dict):
-        sys.exit(0)
+    payload = hook_io.event_or_exit(__file__)
     tool = payload.get("tool_name")
     if tool not in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         sys.exit(0)
