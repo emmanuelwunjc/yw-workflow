@@ -214,7 +214,9 @@ def due(cfg):
 
 
 def ready(cfg):
-    return bool(due(cfg)) and room(settings(cfg))
+    cfg = settings(cfg)
+    again = time.time() - cfg.get("queue_resend_hours", 0) * 3600  # a failed send does not wake a run again before this
+    return any((n.get("failed") or 0) < again for n in due(cfg)) and room(cfg)
 
 
 def message(cfg, note):

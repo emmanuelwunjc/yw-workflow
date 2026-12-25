@@ -40,7 +40,7 @@
 # A computer that does not answer gets a WARNING line from live_clash.py and the start goes on. When it is the
 #   --on computer, nothing starts there and the exit is 1, a failed start.
 # Without --on, live_limit.py exits 12 at the limit on agents in work, before any lock or branch.
-# Without --on, start_queue.py exits 13 when this start must wait, before any lock or branch (skill space-cleanup).
+# Without --on, start_queue.py exits 13 when this start must wait, after the lock and clash checks. It leaves no lock or branch.
 # A ticket start needs a Loop 1 PASS on the ticket (tools/loop1_verdict.py); SKIP_LOOP1_GATE=1 skips it. Not for --pr, pr-<n>.
 # Test: bash test-start.sh (a fake gh and orca, no network).
 LOOP=$(cd "$(dirname "$0")" && pwd); . "$LOOP/project.sh" "$@"; set -- ${ARGS[@]+"${ARGS[@]}"}
@@ -98,8 +98,6 @@ SPEC="$(cat "$2"; sed -e "s#~/.orca/bots/<bot>#$BOT_HOME#g" "$LOOP/worker-rules.
 ITEM=(--item "$1"); [ "$1" = - ] && ITEM=()
 # The limit on agents in work (skill space-cleanup). --on adds no agent here. Only exit 12 stops, and never a DRY run.
 if [ -z "$ON" ]; then lim=0; python3 -I "$LOOP/../../skills/space-cleanup/live_limit.py" --repo "$R" || lim=$?; [ "$lim:$DRY" != 12: ] || exit 12; fi
-QUEUE="$LOOP/../../skills/space-cleanup/start_queue.py"; QK=(--repo "$R" --ticket "${3:-}" --pr "$PR_FIX" --spec "$2" --lock-key "$LOCK_KEY" --bot-home "$BOT_HOME")
-if [ -z "$ON$DRY" ]; then q=0; python3 -I "$QUEUE" check "${QK[@]}" || q=$?; [ "$q" != 13 ] || exit 13; fi
 if [ -n "$DRY" ]; then echo "worker-start ${ITEM[*]} (spec $(echo "$SPEC" | wc -l) lines)"; exit 0; fi
 
 # A repo id is local to one Orca server, so a start on <env> needs that server's own id.
@@ -219,6 +217,9 @@ if [ -n "${TK:-}" ] || [ -n "$PR_FIX" ] || [ -n "$LOCK_KEY" ]; then
     14) echo "${TK:+#$TK: }$ON does not answer, so live workers there are not checked and none starts there (no worker started)"; exit 1 ;;
     *) echo "live_clash failed (exit $lc_rc, no worker started)" >&2; exit 11 ;; esac
 fi
+# The wait queue comes last, so a refused start keeps no note. The EXIT trap drops the lock on a wait.
+QUEUE="$LOOP/../../skills/space-cleanup/start_queue.py"; QK=(--repo "$R" --ticket "${3:-}" --pr "$PR_FIX" --spec "$2" --lock-key "$LOCK_KEY" --bot-home "$BOT_HOME")
+if [ -z "$ON" ]; then q=0; python3 -I "$QUEUE" check "${QK[@]}" || q=$?; [ "$q" != 13 ] || exit 13; fi
 
 # Every worker runs as a CLI terminal using the active preset from tools/yw_models.py.
 # worker-start --agent opens a chat (structworker_*, pty:no) and has no --surface flag. So: make the

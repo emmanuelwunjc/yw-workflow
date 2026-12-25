@@ -282,6 +282,10 @@ class Notice(Base):
         self.waiting(*TICKET)
         self.settings(queue_load_per_core=NORMAL)
         self.assertEqual(self.run_py("cleanup.py", "--precheck")[0], 0, "a due note and room")
+        path = next((self.root / "state" / "queue").glob("*.json"))
+        for age, code, why in ((60, 1, "a failed send waits"), (5 * 3600, 0, "and is then tried again")):
+            path.write_text(json.dumps({**json.loads(path.read_text()), "failed": time.time() - age}))
+            self.assertEqual(self.run_py("cleanup.py", "--precheck")[0], code, why)
         self.settings(queue_load_per_core=HIGH)
         self.assertEqual(self.run_py("cleanup.py", "--precheck")[0], 1, "no room")
 

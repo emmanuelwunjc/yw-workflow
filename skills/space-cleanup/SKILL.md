@@ -94,7 +94,7 @@ A start on this computer waits when all of these are so, in this order:
 4. The second computer does not answer.
 5. The start has a key: a PR with its spec file, a ticket with its repo, or a lock key. Else there is a warning.
 
-The start then exits 13, and no worker starts. It keeps a note in `<state_dir>/queue/`. The note holds no command. Space cleanup sends the bot one `Room now` message for each run, to the oldest note first. A note whose message failed goes behind the others. The bot does its normal start. A caller that is not a bot (no `bot.json`) gets `REFUSED` and must start again later.
+The start then exits 13, and no worker starts. It keeps a note in `<state_dir>/queue/`. The note holds no command. Space cleanup sends the bot one `Room now` message for each run, to the oldest note first. A note whose message failed goes behind the others, and only that note does not start a run for `queue_resend_hours`. The bot does its normal start. A caller that is not a bot (no `bot.json`) gets `REFUSED` and must start again later.
 
 - Give the helper `--ticket` with `--repo`, or `--lock-key`. With no key, a command that is not `start.sh` never waits.
 - Give a review or fix start through the helper a lock key of its own. A note with a ticket key goes away when any worker is live on that ticket.
