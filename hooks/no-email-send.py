@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hook_io  # noqa: E402
 try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
@@ -84,7 +85,7 @@ def blocked_segment(command):
 def main():
     cwd = None
     try:
-        data = json.load(sys.stdin)
+        data = json.loads(hook_io.read_input())
         if not isinstance(data, dict):
             raise ValueError("payload must be a JSON object")
         cwd = data.get("cwd") or None

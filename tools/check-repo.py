@@ -424,6 +424,13 @@ check("found subagent starts with no role file", loose > 0)
 # 4e. agy reads AGENTS.md and Claude Code reads CLAUDE.md. A copy, because a
 # symlink checks out as a text file holding only "CLAUDE.md" when git has
 # core.symlinks=false (seen on Windows, 2026-12-07), and git status stays clean.
+print("hooks read their input as UTF-8")
+spec = importlib.util.spec_from_file_location("stdin_check", ROOT / "tools" / "stdin_check.py")
+stdin_check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stdin_check)
+text_reads = stdin_check.text_reads(ROOT)
+check("no hook reads sys.stdin as text", not text_reads, "use hook_io.read_input(): " + ", ".join(text_reads))
+
 print("AGENTS.md is a copy of CLAUDE.md")
 pair = [ROOT / "CLAUDE.md", ROOT / "AGENTS.md"]
 check("AGENTS.md equals CLAUDE.md",

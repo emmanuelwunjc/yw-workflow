@@ -602,7 +602,7 @@ def run_plugin_copy_hook(repo_files, tracked, setup_plugin, event="SessionStart"
         hooks = pathlib.Path(tmp, "plugin", "hooks")
         hooks.mkdir(parents=True)
         for name in ("handoff-freshness.py", "handoff_shape.py", "handoff_touch.py",
-                     "handoff_merge.py", "handoff_sent.py"):
+                     "handoff_merge.py", "handoff_sent.py", "hook_io.py"):
             shutil.copy(pathlib.Path(HOOK).with_name(name), hooks / name)
         skill_path = pathlib.Path(tmp, "plugin", "skills", "handoff", "SKILL.md")
         skill_path.parent.mkdir(parents=True)

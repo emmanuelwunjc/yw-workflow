@@ -15,6 +15,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hook_io  # noqa: E402
+
 BLOCKING_LABELS = ("needs-owner", "wayfinder:grilling", "needs-plan-review")
 
 # GitHub auto-closing keywords: close/closes/closed, fix/fixes/fixed,
@@ -143,7 +146,7 @@ def _read_body(args) -> str:
     path = args.body_file or args.file
     if path:
         if path == "-":
-            return sys.stdin.read()
+            return hook_io.read_input()
         return Path(path).read_text(encoding="utf-8", errors="replace")
     if "PR_BODY" in os.environ:
         return os.environ["PR_BODY"]

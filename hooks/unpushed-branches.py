@@ -142,7 +142,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.stdin.read()
+        sys.stdin.buffer.read()  # drained, never decoded
         main()
     except Exception as exc:  # noqa: BLE001 - any failure must show, never hide work
         print(FAILED % (str(exc) or type(exc).__name__))

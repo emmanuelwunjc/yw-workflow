@@ -36,6 +36,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hook_io  # noqa: E402
 try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
@@ -277,7 +278,7 @@ def main():
         sys.exit(1 if scan(sys.argv[2:]) else 0)
 
     try:
-        payload = json.load(sys.stdin)
+        payload = json.loads(hook_io.read_input())
     except (json.JSONDecodeError, ValueError):
         sys.exit(0)
 

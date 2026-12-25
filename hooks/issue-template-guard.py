@@ -7,6 +7,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hook_io  # noqa: E402
 import handrail_config
 import issue_cmd_parser
 import issue_template_lookup
@@ -18,7 +19,7 @@ _FAST_SUB = re.compile(r"\b(?:issue|api)\b")
 
 def main():
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(hook_io.read_input() or "{}")
     except ValueError:
         sys.exit(0)
     if payload.get("tool_name") != "Bash":
