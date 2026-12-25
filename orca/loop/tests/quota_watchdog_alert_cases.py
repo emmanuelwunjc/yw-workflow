@@ -2,6 +2,8 @@
 
 quota_watchdog_cases.py imports this module to register them. Python 3.9 stdlib only.
 """
+import json
+
 import quota_watchdog_harness as h
 
 ANTHROPIC_REVIEW = "Claude usage limit reached. Your limit will reset at 3am (America/New_York)."
@@ -218,3 +220,70 @@ def owed_queue_keeps_failing(w):
            [(w.count("- Gemini Bot:", part), w.count("- Claude Bot:", part)) for part in writes], flushed_state(w)),
           (0, BOTH_SENT, [(1, 0), (0, 1)], (False, ["Claude Bot", "Gemini Bot"], True, True)))
     check("16b: precheck returns HEALTHY after queued alerts flush", w.precheck()[:2], (1, "HEALTHY"))
+
+
+def seed_state(w, state):
+    (h.BOT_HOME / "logs" / "quota-watchdog-state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def old_entry(n, chat_hit=False):
+    entry = {"comment": f"old alert {n}\nsecond line", "pending_bots": ["Gemini Bot"]}
+    if chat_hit:
+        entry["chat_hits"] = [{"chat": f"old_{n}", "lastActivityAt": 1000 + n}]
+    return entry
+
+
+def queued_names(w):
+    """First line of each queued alert."""
+    return [e["comment"].splitlines()[0] for e in w.state().get("owed_alerts") or []]
+
+
+@h.case
+def legacy_owed_alert(w):
+    seed_state(w, {"owed_alert": {"comment": "legacy alert text", "pending_bots": ["Gemini Bot"]}})
+    hit_chat(w)
+    rc, out, _ = w.helper()
+    writes = ("\n" + w.log()).split("\nbot item set 501 ")[1:]
+    check("legacy owed_alert is written before the new alert and its key leaves the state",
+          (rc, sent_lines(out), [w.count("legacy alert text", part) > 0 for part in writes],
+           "owed_alert" in w.state()), (0, BOTH_SENT, [True, False], False))
+
+
+@h.case
+def owed_queue_limit(w):
+    seed_state(w, {"owed_alerts": [old_entry(n, chat_hit=n == 0) for n in range(53)]})
+    hit_chat(w)
+    rc, out, _ = w.helper(BOT_ITEM_ADD_FAIL="1")
+    names = queued_names(w)
+    check("a long queue keeps 50: the oldest chat entry, later entries, and the newest entry",
+          (rc, len(names), names[:2], names[-2:]),
+          (1, 50, ["old alert 0", "old alert 5"], ["old alert 52", "Quota watchdog triggered (0 terminal stop(s), 1 exhausted bot chat(s))."]))
+    check("the newest entry is the alert of this run", w.count("- Claude Bot:", owed_comment(w, -1)), 1)
+    check("one log line gives the number removed, and each removed text is logged",
+          (w.count("^OWED_ALERTS_TRIMMED removed=4$", out),
+           [w.count(f'^OWED_ALERT_REMOVED .*old alert {n}\\\\nsecond line', out) for n in range(1, 5)],
+           w.count("^OWED_ALERT_REMOVED ", out), w.count("^OWED_ALERTS_OVER_LIMIT ", out)),
+          (1, [1, 1, 1, 1], 4, 0))
+
+
+@h.case
+def owed_queue_all_chat_entries(w):
+    seed_state(w, {"owed_alerts": [old_entry(n, chat_hit=True) for n in range(50)]})
+    hit_chat(w)
+    rc, out, _ = w.helper(BOT_ITEM_SET_FAIL="1")
+    check("a queue of chat entries over the limit keeps them all and says so once",
+          (rc, len(queued_names(w)), w.count("^OWED_ALERTS_OVER_LIMIT length=51 limit=50$", out),
+           w.count("^OWED_ALERT_REMOVED ", out), w.count("^OWED_ALERTS_TRIMMED ", out)), (1, 51, 1, 0, 0))
+
+
+def owed_comment(w, index):
+    return (w.state().get("owed_alerts") or [{}])[index].get("comment") or ""
+
+
+@h.case
+def owed_entry_without_text(w):
+    seed_state(w, {"owed_alert": {"comment": 5}, "owed_alerts": [{"comment": ["not text"]}]})
+    hit_chat(w)
+    rc, out, _ = w.helper()
+    check("a queued entry whose comment is not text is left out, and the new alert is written",
+          (rc, sent_lines(out), "owed_alerts" in w.state()), (0, BOTH_SENT[1:], False))

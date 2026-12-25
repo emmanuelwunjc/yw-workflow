@@ -319,11 +319,8 @@ def owed_alerts_of(state):
     if not isinstance(state, dict):
         return []
     raw = state.get("owed_alerts")
-    queue = [item for item in raw if isinstance(item, dict) and item.get("comment")] if isinstance(raw, list) else []
-    legacy = state.get("owed_alert")
-    if isinstance(legacy, dict) and legacy.get("comment"):
-        queue = [legacy] + queue
-    return queue
+    queue = [state.get("owed_alert")] + (raw if isinstance(raw, list) else [])
+    return [e for e in queue if isinstance(e, dict) and isinstance(e.get("comment"), str) and e["comment"]]
 
 
 def format_hits(stops, chat_hits, owed_alerts=None):
