@@ -42,7 +42,7 @@ def parts(version):
 
 def git(clone, *args):
     out = subprocess.run(["git", "-C", str(clone), *args], capture_output=True,
-                         text=True, timeout=5, stdin=subprocess.DEVNULL)
+                         encoding="utf-8", errors="replace", timeout=5, stdin=subprocess.DEVNULL)
     return out.stdout if out.returncode == 0 else ""
 
 
@@ -58,16 +58,16 @@ def fetch_later(clone):
 
 def main():
     root = pathlib.Path(__file__).resolve().parent.parent
-    manifest = json.loads((root / MANIFEST).read_text())
+    manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
     plugin, installed = manifest["name"], manifest["version"]
     mkt = root.parent.parent.name
     config = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR")
                           or pathlib.Path.home() / ".claude").resolve()
     if root.parent.parent.parent != config / "plugins" / "cache":
         return
-    known = json.loads((config / "plugins" / "known_marketplaces.json").read_text())
+    known = json.loads((config / "plugins" / "known_marketplaces.json").read_text(encoding="utf-8"))
     clone = pathlib.Path(known[mkt]["installLocation"])
-    latest = [json.loads((clone / MANIFEST).read_text())["version"]]
+    latest = [json.loads((clone / MANIFEST).read_text(encoding="utf-8"))["version"]]
     remote = git(clone, "show", "origin/HEAD:" + MANIFEST)
     if remote:
         latest.append(json.loads(remote)["version"])
@@ -80,6 +80,7 @@ def main():
 if __name__ == "__main__":
     try:
         sys.stdin.buffer.read()  # drained, never decoded
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
         main()
     except Exception:  # noqa: BLE001 - a version check must never break session start
         pass

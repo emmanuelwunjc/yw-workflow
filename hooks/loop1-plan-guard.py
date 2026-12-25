@@ -84,7 +84,7 @@ def verify(repo, n):
 
 
 def code_lines(rows):
-    return sum(n for name, n in rows if name.lower().rstrip("}").endswith(CODE_SUFFIXES))
+    return sum(n for name, n in rows if name.lower().endswith(CODE_SUFFIXES))
 
 
 def diff_rows(cwd, base):
@@ -93,16 +93,20 @@ def diff_rows(cwd, base):
     origin/<base> can be older than GitHub's base: a branch made from the newer commits counts
     too many lines, and one that deletes or rewrites them can count too few."""
     for ref in ("refs/remotes/origin/" + base, base):
-        p = subprocess.run(["git", "-C", cwd, "diff", "--numstat", ref + "...HEAD"], capture_output=True, text=True)
+        p = subprocess.run(["git", "-C", cwd, "diff", "--numstat", "-z", ref + "...HEAD"], capture_output=True, encoding="utf-8", errors="replace")
         if p.returncode == 0:
-            rows = (ln.split("\t", 2) for ln in p.stdout.splitlines())
-            return [(r[2], int(r[0]) + int(r[1]) if r[0].isdigit() and r[1].isdigit() else 0) for r in rows if len(r) == 3]
+            fields, rows = iter(p.stdout.split("\0")), []
+            for field in fields:
+                if len(r := field.split("\t", 2)) == 3:
+                    name = r[2] or (next(fields), next(fields))[1]  # a rename or copy: old name, new name
+                    rows.append((name, int(r[0]) + int(r[1]) if r[0].isdigit() and r[1].isdigit() else 0))
+            return rows
     return None
 
 
 def default_base(cwd):
     p = subprocess.run(["git", "-C", cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-                       capture_output=True, text=True)
+                       capture_output=True, encoding="utf-8", errors="replace")
     return p.stdout.strip().removeprefix("origin/") if p.returncode == 0 and p.stdout.strip() else "main"
 
 
@@ -164,7 +168,7 @@ def branch_names(args, cwd):
 def orca_path(selector, cwd):
     try:
         res = subprocess.run(["orca", "repo", "show", "--repo", selector, "--json"], capture_output=True,
-                             text=True, timeout=5, cwd=cwd if os.path.isdir(cwd) else None)
+                             encoding="utf-8", errors="replace", timeout=5, cwd=cwd if os.path.isdir(cwd) else None)
         return json.loads(res.stdout)["result"]["repo"]["path"]
     except Exception:
         return ""

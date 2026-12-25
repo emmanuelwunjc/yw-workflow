@@ -39,7 +39,7 @@ def refused(command, repo=""):
     payload = {"tool_name": "Bash", "tool_input": {"command": shlex.join(command)}, "cwd": os.getcwd()}
     env = {**os.environ, **({"GH_REPO": repo} if repo else {})}
     for hook, failed in ((RULE, "the model rule hook failed"), (PLAN_GUARD, "the Loop 1 plan guard failed")):
-        out = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload), capture_output=True, text=True, env=env)
+        out = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload), capture_output=True, encoding="utf-8", errors="replace", env=env)
         if out.returncode:
             return out.stderr.strip() or failed
     return None
@@ -52,7 +52,7 @@ def loop1_refused(ticket, repo):
     if os.environ.get("SKIP_LOOP1_GATE") == "1":
         print(f"SKIP_LOOP1_GATE=1 skips the Loop 1 plan-review check for #{ticket}", file=sys.stderr)
         return None
-    out = subprocess.run([sys.executable, str(VERDICT), ticket.lstrip("#"), "-R", repo], capture_output=True, text=True)
+    out = subprocess.run([sys.executable, str(VERDICT), ticket.lstrip("#"), "-R", repo], capture_output=True, encoding="utf-8", errors="replace")
     return f"#{ticket}: Loop 1 is not PASS: {(out.stdout + out.stderr).strip()} (no worker started)" if out.returncode else None
 
 
@@ -245,4 +245,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # the messages hold text that this program read
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main(sys.argv[1:]))

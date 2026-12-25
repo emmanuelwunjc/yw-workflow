@@ -163,7 +163,7 @@ def ignored(top: str, paths: list[str]) -> set[str]:
     try:
         out = subprocess.run(["git", "-C", top, "check-ignore", "-z", "--stdin"],
                              input="\0".join(paths), capture_output=True,
-                             text=True, timeout=15)
+                             encoding="utf-8", errors="replace", timeout=15)
     except Exception as exc:
         raise RuntimeError(str(exc)) from exc
     if out.returncode not in (0, 1):  # 1: none of them is ignored

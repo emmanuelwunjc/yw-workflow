@@ -67,7 +67,7 @@ def origin_repo(cwd):
     try:
         done = subprocess.run(
             ["git", "-C", str(cwd), "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=3,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
         )
         return normalize_repo(done.stdout.strip()) if done.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):

@@ -31,6 +31,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hook_io  # noqa: E402,F401  (UTF-8 output)
 from handoff_touch import git  # noqa: E402
 
 # EdSim: 1000 PRs took about 1s, so a lower limit could mark every branch "PR unknown".
@@ -55,7 +56,7 @@ def pr_heads():
         out = subprocess.run(
             ["gh", "pr", "list", "--state", "all", "--limit", str(PR_LIMIT),
              "--json", "headRefName,headRefOid,state"],
-            capture_output=True, text=True, timeout=GH_TIMEOUT)
+            capture_output=True, encoding="utf-8", errors="replace", timeout=GH_TIMEOUT)
         if out.returncode != 0:
             return None
         heads = {}
