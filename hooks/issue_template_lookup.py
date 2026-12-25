@@ -52,12 +52,7 @@ def _origin_repo(cwd):
 
 
 def _projects_files():
-    repo_proj = Path(__file__).resolve().parent.parent / "orca" / "loop" / "projects.json"
-    files = [repo_proj]
-    bots_dir = Path(os.path.expanduser("~/.orca/bots"))
-    if bots_dir.is_dir():
-        files.extend(sorted(bots_dir.glob("*/projects.json")))
-    return files
+    return sorted(Path(os.path.expanduser("~/.orca/bots")).glob("*/projects.json"))
 
 
 def resolve_local_repo_root(target_repo, effective_cwd):

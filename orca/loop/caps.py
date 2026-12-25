@@ -71,8 +71,8 @@ def discover_files(file_arg, bots_dir_arg):
         if not os.path.isfile(target):
             raise CapsError(f"file not found: {target}")
         return [target]
-    candidates = [p for p in (os.path.join(HERE, "projects.json"), os.path.expanduser(os.environ.get("PROJECTS_JSON", "")))
-                  if p and os.path.isfile(p)]
+    env_pj = os.path.expanduser(os.environ.get("PROJECTS_JSON", ""))
+    candidates = [env_pj] if env_pj and os.path.isfile(env_pj) else []
     bots_dir = resolve_bots_dir(bots_dir_arg)
     if os.path.isdir(bots_dir):
         bot_files = glob.glob(os.path.join(bots_dir, "*", "projects.json"))
@@ -216,8 +216,8 @@ def _resolve_set_target(args):
         if not matches:
             raise CapsError(f"project {args.project!r} not found in scanned files")
         raise CapsError(f"project {args.project!r} found in multiple files ({', '.join(m[0] for m in matches)}); pass --file <path>")
-    env_pj = os.environ.get("PROJECTS_JSON", "")
-    target = os.path.expanduser(env_pj) if env_pj else os.path.join(HERE, "projects.json")
+    import projects  # which file the loop scripts read; exits 2 when there is none
+    target = os.path.expanduser(projects.path())
     return target, read_raw_json(target)
 
 

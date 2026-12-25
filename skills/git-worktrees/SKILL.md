@@ -48,7 +48,7 @@ in a dispatch note. Deleting the repo takes its worktrees with it.
 
 Concurrent worktrees follow the project `worker_cap` in `projects.json`
 (`orca/loop/projects.py get <project> worker_cap`, default `4` when
-unconfigured) before coordination costs exceed parallelism gains. The numbering
+the file has no entry, none when no settings file was read) before coordination costs exceed parallelism gains. The numbering
 makes exceeding `worker_cap` visible.
 
 Each implementer worktree (including `mattpocock-skills:implement-spec` if
