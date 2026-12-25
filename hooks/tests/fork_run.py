@@ -87,8 +87,9 @@ def forker(pycache):
     def run(cmd, **kw):
         if cmd[0] != sys.executable or not str(cmd[1]).endswith(".py"):
             return subprocess.run(cmd, **kw)
-        extra = set(kw) - {"input", "capture_output", "text", "cwd", "env", "timeout"}
-        assert not extra and kw.get("capture_output") and kw.get("text"), f"unsupported options: {kw}"
+        extra = set(kw) - {"input", "capture_output", "text", "encoding", "errors", "cwd", "env", "timeout"}
+        text = kw.get("text") or kw.get("encoding") == "utf-8"
+        assert not extra and kw.get("capture_output") and text, f"unsupported options: {kw}"
         with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             stdin.write((kw.get("input") or "").encode("utf-8"))
             stdin.seek(0)
@@ -104,6 +105,7 @@ def forker(pycache):
                 raise subprocess.TimeoutExpired(cmd, kw["timeout"])
             out.seek(0)
             err.seek(0)
-            return subprocess.CompletedProcess(cmd, code, out.read().decode("utf-8"), err.read().decode("utf-8"))
+            read = [f.read().decode("utf-8", kw.get("errors") or "strict") for f in (out, err)]
+            return subprocess.CompletedProcess(cmd, code, *read)
 
     return run

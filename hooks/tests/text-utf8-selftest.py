@@ -110,10 +110,11 @@ def reads_from_programs():
     git(repo, "switch", "-qc", "fix/" + NAME)
     check("hooks: a git call reads a branch name", probe(
         "print(json.dumps(load('hooks/branch-name-guard.py')._current_branch(sys.argv[2])))", repo), "fix/" + NAME)
-    fake("orca", json.dumps({"result": {"name": NAME}}, ensure_ascii=False))
-    check("agy: an orca call reads a name", probe(
-        "print(json.dumps(load('agy/sync_scopes.py')._run_orca_json(['x'], 'YW_UNSET')[0]))"),
-        {"result": {"name": NAME}})
+    if os.name != "nt":  # the fake programs are shell files
+        fake("orca", json.dumps({"result": {"name": NAME}}, ensure_ascii=False))
+        check("agy: an orca call reads a name", probe(
+            "print(json.dumps(load('agy/sync_scopes.py')._run_orca_json(['x'], 'YW_UNSET')[0]))"),
+            {"result": {"name": NAME}})
     guard = TMP / "guard.py"
     guard.write_text("import json, sys\nsys.stdout.buffer.write(json.dumps({'systemMessage': '\\u00e9\\u4e2d'},"
                      " ensure_ascii=False).encode('utf-8'))\n", encoding="utf-8")
@@ -192,6 +193,8 @@ def output():
     call = {"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git checkout -b Bad_" + NAME}}
     holds("branch-name-guard.py refusal",
           printed("hooks/branch-name-guard.py", cwd=repo, data=json.dumps(call)), "Bad_" + NAME)
+    if os.name == "nt":  # the fake gh is a shell file
+        return
     url = "https://example.invalid/" + NAME
     fake("gh", json.dumps({"labels": [], "body": "PASS", "id": 1, "html_url": url}, ensure_ascii=False))
     comments = json.dumps([[{"body": "BLOCK 1", "id": 1, "html_url": url}]], ensure_ascii=False)
