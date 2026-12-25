@@ -19,6 +19,7 @@ NOTICE = """File size: `{path}` has {n} lines. The warning starts above 350 line
 The change is saved. Do not undo it.
 If your task creates this file or changes the structure of this code, split the file by responsibility.
 If it does not, keep your change as you wrote it and continue. Name the file and its line count in your report.
+If the file had more than 400 lines before your change, add this line to the pull request text: `size-exemption: {path} | <reason>`. Only the reviewer can accept it.
 Do not join lines. Do not remove comments or blank lines. Do not write the file in another form."""
 
 
