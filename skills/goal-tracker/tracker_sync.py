@@ -549,7 +549,7 @@ def main():
                      "or --order, or --counts")
     repo = os.environ.get("GITHUB_REPOSITORY") or subprocess.run(
         ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
-        capture_output=True, text=True, check=True).stdout.strip()
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout.strip()
     try:
         if args.tracker:
             hand = [tracker_p3.enforce(gh, repo, number, apply=args.apply)
@@ -605,4 +605,6 @@ def main():
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main())

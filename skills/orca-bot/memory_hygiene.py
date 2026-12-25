@@ -278,4 +278,6 @@ def run_cli(argv):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(run_cli(sys.argv[1:]))

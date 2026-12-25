@@ -21,6 +21,7 @@ for arg in "$@"; do [ "$arg" != --all-projects ] || { echo "merge.sh takes one p
 CFG=$(python3 -I -c 'import shlex, sys
 sys.path.insert(0, sys.argv[1])
 import projects
+sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
 name, rest = projects.from_argv(sys.argv[2:])
 if "--project" in rest:
     print("--project needs a name", file=sys.stderr)

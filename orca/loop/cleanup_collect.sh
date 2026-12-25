@@ -35,12 +35,13 @@ cleanup_collect() {
 import datetime as d, json, os, sys
 from collections import Counter
 
+sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
 ledger, project, standalone, raw_root, map_path = sys.argv[1:]
 standalone = standalone == "1"
 
 last = {}
 try:
-    lines = open(ledger).read().splitlines()
+    lines = open(ledger, encoding="utf-8", errors="replace").read().splitlines()
 except FileNotFoundError:
     lines = []
 for line in lines:
@@ -53,7 +54,7 @@ for ws, (state, t) in sorted(last.items()):
     print(f"{ws}\t{state}\t{age}")
 
 root = raw_root.rstrip("/") or ("/" if raw_root else "")
-ps = json.load(sys.stdin)
+ps = json.load(sys.stdin.buffer)
 ps_paths = [w.get("path") for w in (ps.get("result") or {}).get("worktrees") or [] if w.get("path")]
 
 if not standalone:
@@ -74,7 +75,7 @@ else:
     paths = list(dict.fromkeys(p.rstrip("/") or "/" for p in ps_paths))
 
 counts = Counter(os.path.basename(p.rstrip("/")) or p for p in paths)
-with open(map_path, "w") as f:
+with open(map_path, "w", encoding="utf-8", errors="surrogateescape") as f:
     for p in paths:
         p = p.rstrip("/") or "/"
         base = os.path.basename(p) or p

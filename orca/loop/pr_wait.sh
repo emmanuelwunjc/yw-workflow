@@ -50,7 +50,8 @@ gh pr list -R $R --state open --limit 100 \
 orca worktree ps --since 1d --json > "$T/ps" || { echo "pr_wait: orca worktree ps failed" >&2; exit 1; }
 python3 -I - "$T/prs" "$T/ps" "${PR_WAIT_NOW:-}" "$R" "$IDLE_HOURS" <<'PY'
 import json, os, re, subprocess, sys, datetime
-prs, ps, now, repo = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3], sys.argv[4]
+prs, ps, now, repo = json.load(open(sys.argv[1], "rb")), json.load(open(sys.argv[2], "rb")), sys.argv[3], sys.argv[4]
+sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
 t = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
 now = t(now) if now else datetime.datetime.now(datetime.timezone.utc)
 IDLE = datetime.timedelta(hours=float(sys.argv[5]))
@@ -66,7 +67,7 @@ BLOCK = re.compile(r"\s*BLOCK\b")  # a review starts with its decision word: PAS
 def gh(path, jq):
     secs = int(os.environ["LOOP_CALL_SECS"])  # run-lock.sh sets it, default 300
     try:
-        out = subprocess.run(["gh", "api", f"repos/{repo}/compare/{path}", "--jq", jq], capture_output=True, text=True, timeout=secs)
+        out = subprocess.run(["gh", "api", f"repos/{repo}/compare/{path}", "--jq", jq], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=secs)
     except subprocess.TimeoutExpired:
         sys.exit(f"TIMEOUT after {secs}s: gh api compare {path}")
     if out.returncode:

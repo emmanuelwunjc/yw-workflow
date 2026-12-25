@@ -109,7 +109,7 @@ def derive_branch(title, labels, ticket=None, cfg=None):
 
 
 def _gh(*args, cwd=None):
-    res = subprocess.run(["gh", *args], capture_output=True, text=True, cwd=cwd)
+    res = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=cwd)
     if res.returncode:
         raise RuntimeError(f"gh {' '.join(args[:2])} failed: {res.stderr.strip()[:500]}")
     return res.stdout
@@ -185,7 +185,7 @@ def fetch_issue(repo, ticket):
     res = subprocess.run(
         ["gh", "issue", "view", str(ticket), "-R", repo, "--json", "labels,title"],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
     )
     if res.returncode != 0:
         raise RuntimeError(f"gh issue view #{ticket} failed: {res.stderr.strip()}")
@@ -232,4 +232,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     main()

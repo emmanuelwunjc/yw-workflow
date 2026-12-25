@@ -46,7 +46,7 @@ def _is_block_review(rev):
 def _gh_compare(repo, path, jq_expr, timeout_secs, err_cls):
     try:
         proc = subprocess.run(["gh", "api", f"repos/{repo}/compare/{path}", "--jq", jq_expr],
-                              capture_output=True, text=True, timeout=timeout_secs)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_secs)
     except FileNotFoundError as exc:
         raise err_cls(f"missing binary gh: {exc}")
     except subprocess.TimeoutExpired:
@@ -165,7 +165,7 @@ def _is_target_closed(kind, target_repo, num, open_prs, open_issues, default_rep
         return (res.get("state") or "").upper() == "CLOSED"
     try:
         proc = subprocess.run(["gh", "api", f"repos/{target_repo}/issues/{num}", "--jq", ".state"],
-                              capture_output=True, text=True, timeout=timeout_secs)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_secs)
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
         raise err_cls(f"gh api issue {num} failed: {exc}")
     if proc.returncode:

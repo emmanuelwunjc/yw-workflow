@@ -210,4 +210,6 @@ def print_fix(r, fix, project, region, app, label_gap, doc_gap):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main())

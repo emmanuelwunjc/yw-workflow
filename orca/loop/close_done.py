@@ -49,7 +49,7 @@ class Keep(Exception):
 def orca(*args, env=ENV, timeout=120):
     """One `orca ... --json` call. skills/space-cleanup imports this, so keep env and timeout open."""
     try:
-        out = subprocess.run(["orca", *args, "--json"], capture_output=True, text=True, env=env, timeout=timeout)
+        out = subprocess.run(["orca", *args, "--json"], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
         reply = json.loads(out.stdout)
         if out.returncode or reply.get("ok") is False:
             raise ValueError((out.stderr or out.stdout).strip()[-200:])
@@ -196,7 +196,7 @@ def look(path):
     before = None
     try:
         try:
-            raw = path.read_text()
+            raw = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return ""
         rec = json.loads(raw)
@@ -207,7 +207,7 @@ def look(path):
         orca("terminal", "close", "--terminal", rec["terminal"])
         log = home() / "logs" / "closed.tsv"
         log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("a") as f:
+        with log.open("a", encoding="utf-8") as f:
             f.write(f"{workspace}\t{kind}\n")
         line = f"CLOSED {dispatch} {rec['terminal']}"
     except (json.JSONDecodeError, UnicodeDecodeError) as why:
@@ -218,7 +218,7 @@ def look(path):
         line = f"WAIT {dispatch} {why!r}" if not isinstance(why, Wait) else f"WAIT {dispatch} {why}"
     if line.startswith("WAIT"):
         if rec != before and path.exists():
-            path.write_text(json.dumps(rec))
+            path.write_text(json.dumps(rec), encoding="utf-8")
     else:
         path.unlink(missing_ok=True)
     print(f"{datetime.datetime.now(datetime.timezone.utc):%FT%TZ} {line}", flush=True)
@@ -230,7 +230,7 @@ def watch(path):
     sink = sys.stdout
     while path.exists() and time.time() < end:
         # The log gets a line only when the reason changes.
-        sys.stdout = open(os.devnull, "w")
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
         try:
             line = look(path)
         finally:
@@ -266,10 +266,10 @@ def main(argv):
     records = home() / "closing"
     if argv[:1] == ["start"] and len(argv) == 3 and argv[2].startswith("term_"):
         records.mkdir(parents=True, exist_ok=True)
-        (records / argv[1]).write_text(json.dumps({"terminal": argv[2]}))
+        (records / argv[1]).write_text(json.dumps({"terminal": argv[2]}), encoding="utf-8")
         log = home() / "logs" / "close.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("a") as f:  # its own session, so it outlives the shell call of the sweep
+        with log.open("a", encoding="utf-8") as f:  # its own session, so it outlives the shell call of the sweep
             subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "watch", argv[1]],
                              stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
     elif argv[:1] == ["watch"] and len(argv) == 2:
@@ -282,4 +282,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     main(sys.argv[1:])

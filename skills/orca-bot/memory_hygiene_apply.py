@@ -84,7 +84,7 @@ def run_forget(orca_cmd, bot_name, fact):
     ]
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=FORGET_TIMEOUT,
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=FORGET_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise HygieneError(

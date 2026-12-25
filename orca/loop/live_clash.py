@@ -177,7 +177,7 @@ def inspect_host_scope(host_scope, env, seen, queue):
 def query_host(env, timeout):
     cmd = [shutil.which("orca") or "orca", "worktree", "ps", "--json", "--limit", "100000"] + ([] if env.lower() == "local" else ["--environment", env])
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, True, f"orca worktree ps on {env} failed: {exc}"
     if proc.returncode != 0:
@@ -276,4 +276,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main())

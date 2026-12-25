@@ -71,7 +71,7 @@ QUERY = """query($owner: String!, $name: String!, $endCursor: String) {
 
 
 def gh(*args):
-    out = subprocess.run(["gh", *args], capture_output=True, text=True)
+    out = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if out.returncode:
         raise SystemExit(f"free_tickets: gh {' '.join(args[:2])} failed: {out.stderr.strip()[:500]}")
     return json.loads(out.stdout)
@@ -192,4 +192,6 @@ def main():
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main())

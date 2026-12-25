@@ -80,7 +80,7 @@ done
 [ -z "$3" ] || [ -n "$4" ] || [[ "$3" =~ ^pr-[0-9]+$ ]] || { echo "a ticket needs its lane: start.sh <item> <spec> <ticket> <lane>"; exit 2; }
 # Every project key, one Python process, one per line. orca_repo_id (unless --on) and repo are required.
 CFG=$(python3 -I -c '
-import sys; sys.path.insert(0, sys.argv[1]); import projects; sys.stdout.reconfigure(newline="\n")
+import sys; sys.path.insert(0, sys.argv[1]); import projects; sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 name, on = sys.argv[2:4]; proj = projects.project(name)
 def need(key): return projects.show(projects.dig(proj, key, "project " + name)).replace("\n", " ")
 def opt(key, v=proj, unset=""):
@@ -108,7 +108,7 @@ if [ -n "$ON" ]; then
   [ -n "$rid" ] || rid=$(orca repo list --environment "$ON" --json 2>/dev/null | python3 -c '
 import sys, json
 want = "github.com/" + sys.argv[1].lower()
-ids = [r["id"] for r in json.load(sys.stdin)["result"]["repos"]
+ids = [r["id"] for r in json.load(sys.stdin.buffer)["result"]["repos"]
        if ((r.get("gitRemoteIdentity") or {}).get("canonicalKey") or "").lower() == want]
 print(ids[0] if len(ids) == 1 else "")' "$R" 2>/dev/null) || rid=
   [ -n "$rid" ] || { echo "no Orca repo id for $R on $ON: set orca_repo_ids.$ON of project $PROJECT in projects.json. \`orca repo list --environment $ON\` did not show exactly one repo of $R (no worker started)"; exit 2; }
@@ -170,8 +170,8 @@ elif [ -n "$3" ]; then
     done_after=$(python3 -c '
 import sys, re, datetime
 t, m = sys.argv[1], int(sys.argv[2])
-for line in sys.stdin:
-    ts, _, body = line.partition(" ")
+for line in sys.stdin.buffer:
+    ts, _, body = line.decode("utf-8", "replace").partition(" ")
     if re.match(rf"Ticket #{t}\b.*\bdone\b", body) and datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() > m:
         print(1); break' "$TK" "$m" <<<"$comments")
     if [ -n "$done_after" ] || [ $(( $(date +%s) - m )) -gt $(( LOCK_MIN * 60 )) ]; then
@@ -185,9 +185,11 @@ for line in sys.stdin:
   # A python3 or orca failure stops the start (fail closed).
   held=$(COMMENTS="$comments" python3 -c '
 import sys, json, re, os, subprocess, datetime, time
-t, mins, home = sys.argv[1], int(sys.argv[2]), os.path.expanduser(sys.argv[3])
+sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
+utf8 = lambda s: os.fsencode(s).decode("utf-8", "replace")  # argv and env hold UTF-8 bytes
+t, mins, home = sys.argv[1], int(sys.argv[2]), os.path.expanduser(utf8(sys.argv[3]))
 by = None
-for line in os.environ["COMMENTS"].splitlines():
+for line in utf8(os.environ["COMMENTS"]).splitlines():
     ts, _, body = line.partition(" ")
     if re.match(rf"Ticket #{t}\b.*\bworked by\b", body): by = (ts, body.strip())
     elif re.match(rf"Ticket #{t}\b.*\bdone\b", body): by = None
@@ -195,7 +197,7 @@ if not by:
     print("free"); sys.exit(0)
 if time.time() - datetime.datetime.fromisoformat(by[0].replace("Z", "+00:00")).timestamp() < mins * 60:
     print(f"lane says: {by[1]}"); sys.exit(0)
-ps = subprocess.run(["orca", "worktree", "ps", "--limit", "100000", "--json"], capture_output=True, text=True, timeout=20)
+ps = subprocess.run(["orca", "worktree", "ps", "--limit", "100000", "--json"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
 if ps.returncode != 0: raise SystemExit(1)
 agents = {}
 for w in json.loads(ps.stdout)["result"]["worktrees"]:
@@ -262,7 +264,7 @@ mkdir -p "$LOCKS"
 FLAGS_ARGS=(--project "$PROJECT"); [ "$ROLE" != worker ] || [ -z "$PR_FIX${TK:-}" ] || FLAGS_ARGS+=(${PR_FIX:+--pr "$PR_FIX"} ${TK:+--ticket "$TK"} --repo "$R")
 flags_out=$(python3 -I -c '
 import contextlib, io, json, os, runpy, sys
-tools, locks, role, seed = sys.argv[1:5]; sys.stdout.reconfigure(newline="\n")
+tools, locks, role, seed = sys.argv[1:5]; sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 try:
     import fcntl
     with open(os.path.join(locks, "pool-seq-" + role), "a+", encoding="utf-8") as f:
@@ -335,7 +337,8 @@ cr=$(orca worktree create --repo "$REPO" --name "$NAME" --branch "$branch" --no-
   "${ROLE_FLAGS[@]}" --json) || fail "worktree create failed, no worker started: $cr"
 read -r term wpath wbranch < <(python3 -c '
 import sys, json
-r = json.loads(sys.argv[1])["result"]; o = (r.get("launch") or {}).get("outcome") or {}
+import os; sys.stdout.reconfigure(encoding="utf-8")
+r = json.loads(os.fsencode(sys.argv[1]))["result"]; o = (r.get("launch") or {}).get("outcome") or {}
 b = (r["worktree"].get("branch") or "").removeprefix("refs/heads/")
 print(o.get("handle") if o.get("kind") == "terminal" else "-", r["worktree"]["path"], b or "-")' "$cr" 2>/dev/null)
 if [ "$wbranch" = "-" ] && [ -d "$wpath" ]; then wbranch=$(git -C "$wpath" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "-"); fi
@@ -358,7 +361,7 @@ did=$(echo "$out" | grep -o 'dispatchId=[^ ]*' | head -1); did=${did#dispatchId=
 # Text after it = unsent. A read with no rendered screen is "unknown": wait, send nothing.
 brief() { orca terminal read --terminal "$1" --screen --json 2>/dev/null | python3 -c '
 import sys, json, re
-try: t = json.load(sys.stdin)["result"]["terminal"]
+try: t = json.load(sys.stdin.buffer)["result"]["terminal"]
 except Exception: print("unknown"); sys.exit()
 p = [l for l in t.get("tail") or [] if l.startswith("\u276f") or l == ">" or l.startswith("> ")]
 # A menu line ("❯ 1. Yes" or "> 1. Yes") is no input box: Enter would pick that option.

@@ -134,7 +134,7 @@ def scan_stale_prompts(scan_root, bots_dir_arg, check_automations):
     if not check_automations:
         return hits
     try:
-        proc = subprocess.run(["orca", "automations", "list", "--json"], capture_output=True, text=True, timeout=15)
+        proc = subprocess.run(["orca", "automations", "list", "--json"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
         parsed = json.loads(proc.stdout) if proc.returncode == 0 else None
     except Exception:
         parsed = None
@@ -295,4 +295,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main())

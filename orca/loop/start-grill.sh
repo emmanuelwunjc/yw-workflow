@@ -47,14 +47,15 @@ ps_json=$(orca worktree ps --json --limit 100000)
 # Only grills of this project's Orca repo count: ticket numbers of two repos overlap.
 grills=$(python3 -c '
 import json, os, sys
-for w in json.load(sys.stdin)["result"]["worktrees"]:
+sys.stdout.reconfigure(encoding="utf-8")
+for w in json.load(sys.stdin.buffer)["result"]["worktrees"]:
     if w.get("repoId") == sys.argv[1] and os.path.basename(w.get("path") or "").startswith("grill-"):
         print(w["path"])' "$RID" <<<"$ps_json")
 existing=$(printf '%s\n' "$grills" | grep -E "/grill-$t(-|\$)" || true)
 [ -n "$existing" ] && { echo "refused: a grill workspace for #$t exists: $existing" >&2; exit 1; }
 
 issue_json=$(gh issue view "$t" -R $R --json labels,title)
-title=$(python3 -I -c 'import json, sys; print(json.loads(sys.argv[1]).get("title") or "")' "$issue_json")
+title=$(python3 -I -c 'import json, os, sys; sys.stdout.reconfigure(encoding="utf-8"); print(json.loads(os.fsencode(sys.argv[1])).get("title") or "")' "$issue_json")
 branch=$(python3 -I "$LOOP/branch_name.py" --ticket "$t" --issue-json "$issue_json")
 slug=$(printf '%s' "$title" | tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$//' | cut -d- -f1-5)
 name="grill-$t-$slug"
@@ -69,7 +70,8 @@ if [ $dry = 1 ]; then printf '%q ' "${cmd[@]}"; echo; exit 0; fi
 cr=$("${cmd[@]}")
 read -r term wpath < <(python3 -c '
 import json, sys
-r = json.loads(sys.argv[1])["result"]; w = r["worktree"]; o = (r.get("launch") or {}).get("outcome") or {}
+import os; sys.stdout.reconfigure(encoding="utf-8")
+r = json.loads(os.fsencode(sys.argv[1]))["result"]; w = r["worktree"]; o = (r.get("launch") or {}).get("outcome") or {}
 print(o.get("handle") or "-", w.get("path") or w["id"].split("::", 1)[1])' "$cr") \
   || { echo "could not read the worktree create output, no grill started (check orca worktree ps): $cr" >&2; exit 1; }
 if [[ "$term" != term_* ]]; then

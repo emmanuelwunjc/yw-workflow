@@ -67,6 +67,7 @@ import shlex, sys
 sys.path.insert(0, sys.argv[1])
 import projects
 
+sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
 name = sys.argv[2]
 proj = projects.project(name)
 

@@ -27,7 +27,7 @@ import yw_models_sync
 
 
 def _orca_json(*args):
-    done = subprocess.run(["orca", *args, "--json"], capture_output=True, text=True, timeout=30)
+    done = subprocess.run(["orca", *args, "--json"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
     try:
         parsed = json.loads(done.stdout)
     except ValueError:
@@ -87,7 +87,7 @@ def apply_automations(effective, dry_run=False):
             updated.append("%s (%s) -> %s" % (name, bot_name or "bot", label))
             continue
         try:
-            done = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             if done.returncode == 0:
                 updated.append("%s (%s) -> %s" % (name, bot_name or "bot", label))
             else:
@@ -901,4 +901,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main())

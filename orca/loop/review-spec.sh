@@ -63,12 +63,12 @@ for t in adversarial; do
   F=$D/reviewer-$t.txt
   BRANCH="$BRANCH" SHA="$SHA" BODY="$BODY" PR="$PR" FIRST="$FIRST" R="$R" PROJ="$PROJECT" GD="$GIT_DIR_" RULES="$RULES" MERGE="$MERGE" python3 -I -c '
 import os,sys
-e=os.environ
-s=open(sys.argv[1]).read()
+e={k: os.fsencode(v).decode("utf-8","replace") for k,v in os.environ.items()}  # env holds UTF-8 bytes
+s=open(sys.argv[1], encoding="utf-8").read()
 s=s.replace("<project>",e["PROJ"]).replace("<git_dir>",e["GD"]).replace("<repo>",e["R"]).replace("<review_rules>",e["RULES"])
 # The body goes in last: its text is data, so no later replace reads it.
 s=s.replace("<branch>",e["BRANCH"]).replace("<commit>",e["SHA"]).replace("<n>",e["PR"]).replace("<the ticket or PR body, pasted in>",e["BODY"])
-open(sys.argv[2],"w").write(e["FIRST"]+"\n"+s+(e["MERGE"]+"\n" if e["MERGE"] else ""))' "$F" "$OUT/$t.txt"
+open(sys.argv[2],"w",encoding="utf-8").write(e["FIRST"]+"\n"+s+(e["MERGE"]+"\n" if e["MERGE"] else ""))' "$F" "$OUT/$t.txt"
 done
 echo "$OUT"
 echo "start it with: bash $D/start.sh --project $PROJECT - $OUT/adversarial.txt pr-$PR (no item link, one reviewer per PR)"

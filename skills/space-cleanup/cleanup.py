@@ -31,7 +31,7 @@ nudged, log, not_failed, failed_removes = state_io.nudged, state_io.log, state_i
 
 
 def config():
-    return json.loads(Path(os.environ.get("SPACE_CLEANUP_CONFIG") or HERE / "config.json").read_text())
+    return json.loads(Path(os.environ.get("SPACE_CLEANUP_CONFIG") or HERE / "config.json").read_text(encoding="utf-8"))
 
 
 def snapshot():
@@ -179,7 +179,7 @@ class Run:
                 orca("orchestration", "send", "--to", address, "--type", "question",
                      "--subject", self.cfg["nudge_subject"],
                      "--body", self.cfg["nudge_body"].format(hours=hours), env=None)
-                with (state_dir(self.cfg) / "nudged.txt").open("a") as f:
+                with (state_dir(self.cfg) / "nudged.txt").open("a", encoding="utf-8") as f:
                     f.write(key + "\n")
                 return True, ""
             self.act("nudge", path, f"{address} quiet {hours}h", send)
@@ -282,4 +282,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     sys.exit(main(sys.argv[1:]))
