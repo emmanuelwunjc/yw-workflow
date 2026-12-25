@@ -73,7 +73,7 @@ so a sync by another `python3` is no drift. To change it on purpose, edit the
 path in each command of that file. On Windows, edit `hook.cmd` instead.
 
 At each Claude Code session start, `hooks/agy-repo-bridge.py` warns when the
-installed `hook.py`, `yw_shell.py`, `hooks.json` or `hook.cmd` differs from the
+installed `hook.py`, `yw_shell.py`, `tool_calls.py`, `context_hook.py`, `hooks.json` or `hook.cmd` differs from the
 running plugin, or the named Python does not start (it must be an absolute path or a bare name). It
 changes nothing. A missing agy install gives no warning. When the files match
 your clone, it says to update the plugin, or to pull a clone that is behind.
@@ -163,6 +163,8 @@ The check runs at two places:
 | `sync.py` | Unified bidirectional CLI entrypoint |
 | `installed.py` | Which copies of the repo may apply, the clone command, the hook spec, and the installed files |
 | `yw_shell.py` | Installed before `hook.py`, beside it: which shell to start, and how to read the answer of a guard. When it does not load, `hook.py` denies each tool call and names the file |
+| `tool_calls.py` | Installed beside `hook.py`: turns one `agy` tool call into the payloads for the guards. When it does not load, `hook.py` denies each tool call and names the file |
+| `context_hook.py` | Installed beside `hook.py`: the call of one context hook. Only the PreInvocation and PostInvocation modes load it |
 | `probe.py` | The self-check of the installed setup |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |

@@ -122,7 +122,8 @@ def check_module_load(tmp):
     for label, module in (("is missing", None), ("has a syntax error", "def ("), ("is empty", "")):
         folder = tmp / f"module {label}"
         folder.mkdir()
-        (folder / "hook.py").write_bytes((ROOT / "agy" / "hook.py").read_bytes())
+        for name in ("hook.py", "tool_calls.py"):
+            (folder / name).write_bytes((ROOT / "agy" / name).read_bytes())
         if module is not None:
             (folder / "yw_shell.py").write_text(module, encoding="utf-8")
         done = subprocess.run([sys.executable, str(folder / "hook.py"), "pre"], input=payload.encode("utf-8"),

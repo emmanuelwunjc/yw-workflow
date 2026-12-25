@@ -83,7 +83,8 @@ def setup():
                                      json.dumps({"result": {"items": [item], "nextCursor": None}})))
     ORCA.chmod(0o755)
     put(TMP / "bin" / "gh", "#!/bin/sh\nexit 1\n").chmod(0o755)
-    put(AGY.parent / "yw_shell.py", (ROOT / "agy" / "yw_shell.py").read_text(encoding="utf-8"))
+    for name in ("yw_shell.py", "tool_calls.py", "context_hook.py"):
+        put(AGY.parent / name, (ROOT / "agy" / name).read_text(encoding="utf-8"))
     put(AGY, (ROOT / "agy" / "hook.py").read_text(encoding="utf-8"))
     put(AGY.parent / "paths.json", json.dumps({
         "hooks": str(HOOKS), "claude_hooks_dir": str(TMP / "none"), "english_only": None,

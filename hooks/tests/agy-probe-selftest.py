@@ -41,6 +41,7 @@ def good_plugin(plugin):
     """The adapter of this repo, installed with the guards of this repo."""
     set_command(plugin, hook_spec(sys.executable)["PreToolUse"][0]["hooks"][0]["command"])
     (plugin / "yw_shell.py").write_bytes((ROOT / "agy" / "yw_shell.py").read_bytes())
+    (plugin / "tool_calls.py").write_bytes((ROOT / "agy" / "tool_calls.py").read_bytes())
     (plugin / "hook.py").write_bytes((ROOT / "agy" / "hook.py").read_bytes())
     (plugin / "paths.json").write_text(json.dumps({"hooks": str(ROOT / "hooks")}), encoding="utf-8")
 

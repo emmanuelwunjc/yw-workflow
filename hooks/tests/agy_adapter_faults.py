@@ -90,6 +90,9 @@ def check_adapter_faults(tmp, check):
     shell = "def git_shell(name):\n    return name\n\n\ndef decided(*args, **kwargs):\n    "
     handrail = "DEFAULTS = {}\n"
     denied("yw_shell.py exits at import", adapter("exit-shell", module="import sys\nsys.exit()\n"))
+    hook = adapter("exit-calls")
+    (hook.parent / "tool_calls.py").write_text("import sys\nsys.exit()\n", encoding="utf-8")
+    denied("tool_calls.py exits at import", hook)
     denied("handrail_config.py exits at import",
            adapter("exit-config", guards={"hooks/handrail_config.py": "raise SystemExit(0)\n"}))
     denied("local_review.py exits at import", adapter("exit-review", guards={
