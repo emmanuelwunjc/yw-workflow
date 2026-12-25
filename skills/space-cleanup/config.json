@@ -18,6 +18,7 @@
   "queue_remote_environment": "EG377",
   "queue_drain_max_age_minutes": 45,
   "queue_resend_hours": 4,
+  "queue_priority_labels": ["P0", "P1"],
   "kill_grace_seconds": 10,
   "ledger_max_bytes": 1000000,
   "pr_list_limit": 100000,
