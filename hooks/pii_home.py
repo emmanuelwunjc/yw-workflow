@@ -16,7 +16,7 @@ import re
 import shlex
 from collections import Counter
 
-from pii_words import _skip_options, _strip_prefixes
+from pii_words import _skip_options, _strip_prefixes, _words_of
 
 CATEGORY = "home_path"
 # User names that stand for no person.
@@ -36,6 +36,11 @@ ENV_ADVICE = (
     "environment variables at runtime, and keep only placeholder values in .env.example."
 )
 HOME_ADVICE = " In text for GitHub, write ~ in place of the home folder."
+QUOTED_ADVICE = (
+    " A gh write in this command can be text inside quotes. The guard cannot tell such"
+    " text from a command that runs. Write each path in this command relative to the"
+    " working folder."
+)
 
 # /Users/<name>/ and /home/<name>/ (also behind a drive such as /c or /mnt/c),
 # C:\Users\<name>\ and C:/Users/<name>/. Only a Windows form has a name with a space.
@@ -88,6 +93,12 @@ def is_gh_write(words):
         return False
     j = _skip_options(words, i + 1, GH_OPTS_WITH_VALUE)
     return j < len(words) and words[j] in GH_WRITES
+
+
+def runs_gh_write(parts):
+    """True when a part is a `gh` write. `parts` come from the splitter that reads quotes."""
+    return any(is_gh_write([w.strip("()") for w in _words_of(p.strip().lstrip("("))])
+               for p in parts)
 
 
 def _tokens(shell_text):
@@ -156,14 +167,17 @@ def command_hits(command, shell_text, allow_regexes=()):
     return [(CATEGORY, name) for name in sent.elements()]
 
 
-def deny(categories, citation=""):
-    """Print the PreToolUse deny. It names the categories and no matched value."""
+def deny(categories, citation="", parts=()):
+    """Print the PreToolUse deny. It names the categories and no matched value.
+
+    `parts` select the home path advice. They do not change what is refused.
+    """
     labels = list(dict.fromkeys(CATEGORY_LABELS.get(c, c) for c in categories))
     reason = "Blocked by pii-env-guard: matched categories: " + ", ".join(labels) + "."
     if set(categories) - {CATEGORY}:
         reason += ENV_ADVICE
     if CATEGORY in categories:
-        reason += HOME_ADVICE
+        reason += HOME_ADVICE if runs_gh_write(parts) else QUOTED_ADVICE
     if citation:
         reason += " " + citation
     print(json.dumps({

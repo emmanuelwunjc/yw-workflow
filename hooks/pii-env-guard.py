@@ -1335,7 +1335,7 @@ def main():
         if not hits:
             sys.exit(0)
 
-    pii_home.deny([cat for cat, _ in hits], citation=citation)
+    pii_home.deny([cat for cat, _ in hits], citation=citation, parts=_split_pipelines(_shell_lines_without_heredocs(str(payload["tool_input"].get("command") or ""))[0], split_commands=True))
     sys.exit(0)
 
 
