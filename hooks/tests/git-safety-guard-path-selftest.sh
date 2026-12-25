@@ -103,6 +103,38 @@ ok 'denied "$out"' 'earlier git -C main commit with later subshell and status is
 out="$(run_hook "cd \"$FEAT_SP\" && git commit -m \"\$(date)\"" "$MAIN_SP")"
 ok '! denied "$out"' 'cd feature && git commit with $(date) from main stays allowed'
 
+echo "=== #560: a shell that reads git text from a here-string or a pipe ==="
+# expect <deny|allow> <cwd> <command>...
+expect() {
+  local want="$1" cwd="$2" c got; shift 2
+  for c in "$@"; do
+    out="$(run_hook "$c" "$cwd")"
+    got=allow; denied "$out" && got=deny
+    ok '[ "$got" = "$want" ]' "$want: $c"
+  done
+}
+for s in bash sh zsh dash ksh; do
+  expect deny "$MAIN_SP" "$s <<< \"git commit -m x\""
+done
+expect deny "$MAIN_SP" 'echo "git commit -m x" | bash' 'echo "git commit -m x" |& bash -s' \
+  $'echo "git commit -m x" |\nbash' 'bash -eo pipefail <<< "git commit -m x"'
+expect allow "$MAIN_SP" 'bash x.sh <<< "git commit -m x"' 'echo "git commit" | bash x.sh' \
+  'echo "git commit" | grep commit' 'cat <<< "git commit -m x"' 'grep foo <<< "git commit"' \
+  'bash <<< "echo hi"; git status'
+expect deny "$FEAT_SP" "bash <<< \"git commit $nv -m x\""
+
+echo "=== #560: hooks.json starts the guard for a shell ==="
+for rule in bash sh zsh dash ksh eval; do
+  ok 'jq -e --arg r "Bash($rule *)" '\''[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | endswith("/git-safety-guard.sh")) | .if] | index($r) != null'\'' "$DIR/../hooks.json" >/dev/null' \
+    "hooks.json runs the guard if Bash($rule *)"
+done
+
+echo "=== #560: git commit -n is --no-verify ==="
+expect deny "$FEAT_SP" 'git commit -n -m x' 'git commit -nm x' 'git commit -an -m x' \
+  "git -C \"$WT_DIR\" commit -n -m x"
+expect allow "$FEAT_SP" 'git commit -m "-n"' 'git commit -mn' 'git commit -m x -- -n' \
+  'git commit --author "-n <n@example.com>" -m x' 'git log -n 1' 'git push -n'
+
 DASH_MAIN="$MAIN_SP/-dir"
 git init -q -b main "$DASH_MAIN"
 
