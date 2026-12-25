@@ -17,7 +17,7 @@ case "$1 $2" in
   "worktree ps") cat "$T/ps.json" ;;
   "terminal close") [ -e "$T/close-not-ok" ] && { echo '{"ok":false,"result":{}}'; exit 0; }
     [ -e "$T/close-exit-1" ] && { echo '{"ok":true,"result":{}}'; exit 1; }
-    echo "$4" >> "$T/closed"; echo '{"ok":true,"result":{}}' ;;
+    echo "$4" >> "$T/closed"; sleep "${CLOSE_SLEEP:-0}"; echo '{"ok":true,"result":{}}' ;;
 esac
 ORCA
 chmod +x "$T/bin/orca"
@@ -229,12 +229,13 @@ base; touch "$T/close-not-ok"; stays "close answers ok false" WAIT "terminal clo
 base; touch "$T/close-exit-1"; stays "close exits 1" WAIT "terminal close failed"
 
 # start: the record, then a background watcher that closes with no other call.
+# CLOSE_SLEEP holds the fake close open after its write, so a watcher that outlives its case shows.
 base; rm -r "$T/home"
-CLOSE_POLL_SECS=0.1 python3 -I "$HERE/close_done.py" start ctx_1 term_w
+CLOSE_SLEEP=0.5 CLOSE_POLL_SECS=0.1 python3 -I "$HERE/close_done.py" start ctx_1 term_w
 for _ in $(seq 500); do [ -e "$T/closed" ] && break; sleep 0.02; done
 check "start: the watcher closes by itself" "$(closed)" "term_w "
 base; rm -r "$T/home"; touch "$T/close-not-ok"
-CLOSE_POLL_SECS=0.1 python3 -c 'import os, signal, subprocess, sys
+CLOSE_SLEEP=0.5 CLOSE_POLL_SECS=0.1 python3 -c 'import os, signal, subprocess, sys
 p = subprocess.Popen([sys.executable, "-I", sys.argv[1], "start", "ctx_1", "term_w"], start_new_session=True); p.wait()
 try: os.killpg(p.pid, signal.SIGKILL)
 except (ProcessLookupError, PermissionError): pass' "$HERE/close_done.py"
@@ -281,7 +282,7 @@ check "standalone --bot-home pass: closed.tsv records path and kind" "$(cat "$T/
 
 # --bot-home works with start background watcher when BOT_HOME env is unset.
 base; rm -r "$T/home"
-CLOSE_POLL_SECS=0.1 env -u BOT_HOME -u PROJECTS_JSON PATH="$T/bin-sa:$PATH" python3 -I "$HERE/close_done.py" --bot-home "$T/home" start ctx_1 term_w
+CLOSE_SLEEP=0.5 CLOSE_POLL_SECS=0.1 env -u BOT_HOME -u PROJECTS_JSON PATH="$T/bin-sa:$PATH" python3 -I "$HERE/close_done.py" --bot-home "$T/home" start ctx_1 term_w
 for _ in $(seq 500); do [ -e "$T/closed" ] && break; sleep 0.02; done
 check "standalone --bot-home start: watcher closes without BOT_HOME env" "$(closed)" "term_w "
 
