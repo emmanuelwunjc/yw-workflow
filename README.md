@@ -147,8 +147,8 @@ Each hook exists because a rule broke and prose was not enough. The 26 hooks wir
 |---|---|---|
 | **git-safety-guard.sh** | PreToolUse, `git` | Blocks commits straight to `main`, hook bypasses, and each push that changes trunk, and warns on tree moves in a dirty working tree. |
 | **branch-name-guard.py** | PreToolUse | Blocks non-conforming branch names in `git checkout -b`, `git switch -c`, `git branch`, `git worktree add -b`, new `git push`, `gh issue develop`, and `orca worktree create` using `hooks/branch_names.json`. |
-| **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` when a PR changes 25+ lines outside Markdown (`.md`), or a file that has no line number (e.g. a binary file, or a rename with no edit), and has no review. Override: `export SKIP_REVIEW_GATE=1;` in front of the command. |
-| **loop1-plan-guard.py** | PreToolUse | Blocks starting a build on a ticket whose newest plan verdict is not a `PASS` from the Reviewer app, e.g. `gh issue develop 7` or `git checkout -b feat/7-add-new-thing`. Also blocks `gh pr create` that closes no passing ticket when the PR changes 25+ lines outside Markdown, or a file that has no line number. Docs and plan branches are exempt. Override: `export SKIP_LOOP1_GATE=1;` in front of the command. Switch: `[rules] loop1_plan_guard`. |
+| **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` when a PR changes 25+ lines outside [prose](#prose-and-pull-request-size), or a file that has no line number (e.g. a binary file, or a rename with no edit), and has no review. Override: `export SKIP_REVIEW_GATE=1;` in front of the command. |
+| **loop1-plan-guard.py** | PreToolUse | Blocks starting a build on a ticket whose newest plan verdict is not a `PASS` from the Reviewer app, e.g. `gh issue develop 7` or `git checkout -b feat/7-add-new-thing`. Also blocks `gh pr create` that closes no passing ticket when the PR changes 25+ lines outside [prose](#prose-and-pull-request-size), or a file that has no line number. Docs and plan branches are exempt. Override: `export SKIP_LOOP1_GATE=1;` in front of the command. Switch: `[rules] loop1_plan_guard`. |
 | **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs, and triage AI disclaimers out of published text and commit messages. Also blocks `@anthropic.com` co-author trailers and reads message files named after git/gh flags. CI also scans published text: see [CI guards](docs/HOOKS.md#ci-guards). |
 | **zsh-trap-guard.py** | PreToolUse | Blocks two zsh traps in Bash commands, e.g. `$s:refs` (write `${s}:refs`) and unquoted `for v in $VAR`. |
 | **tmp-body-guard.py** | PreToolUse | Blocks a `gh` or `git commit` body file at a fixed shared temp path, e.g. `/tmp/pr.md`. Use `mktemp`. |
@@ -175,6 +175,16 @@ Each hook exists because a rule broke and prose was not enough. The 26 hooks wir
 Two companion guard scripts sit alongside them in `hooks/` for non-plugin callers: `no-email-send.py` (invoked by `agy/hook.py` to block outbound email sends while allowing drafts) and `no-close-needs-owner.py` (invoked by `.github/actions/guards/` to block PR auto-closing keywords targeting `needs-owner`, `wayfinder:grilling` or `needs-plan-review` issues).
 
 Wire these hooks in one place only. Wiring a hook here and in `~/.claude/settings.json` fires it twice.
+
+### Prose and pull request size
+
+The review check and the plan check count each changed file except prose. Prose is a `.md` file that is not an agent instruction file. Three lists in `tools/pr_files.py` name the instruction files:
+
+- `INSTRUCTION_FILES`: `skill.md`, `claude.md`, `agents.md`, in any folder.
+- `INSTRUCTION_ROOT_DIRS`: `agents`, at the root of the repo only (`agents/builder.md` counts, `docs/agents/issue-tracker.md` is prose).
+- `INSTRUCTION_DOT_DIRS`: `.claude`, `.agents`, at any depth.
+
+A repo that pins `.github/actions/guards` to a tag or an older SHA keeps the prior rule in CI until its pin moves. Full rule: [`docs/HOOKS.md`](docs/HOOKS.md#the-size-of-a-pull-request).
 
 ## Model Presets & Role Agents
 

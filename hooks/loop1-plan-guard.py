@@ -6,7 +6,7 @@ verdict is not a PASS from the Reviewer app, as tools/loop1_verdict.py decides:
   - gh issue develop <n>                       (--list and --help are read-only)
   - git checkout -b/-B, git switch -c/-C, git worktree add -b/-B, orca worktree create
     when the branch or worktree name carries a ticket number
-  - gh pr create with 25+ changed lines outside Markdown, or with a changed file that has
+  - gh pr create with 25+ changed lines outside prose, or with a changed file that has
     no line number (tools/pr_files.py), which must close a passing ticket
 Docs and review branches (docs/handoff-*, chore/*-plan*, plan-*, grill-* ...) are exempt.
 `check-pr <pr> [-R owner/repo]` runs the pull request rule in CI, and fails closed.
