@@ -73,7 +73,7 @@ so a sync by another `python3` is no drift. To change it on purpose, edit the
 path in each command of that file. On Windows, edit `hook.cmd` instead.
 
 At each Claude Code session start, `hooks/agy-repo-bridge.py` warns when the
-installed `hook.py`, `yw_shell.py`, `hooks.json` or `hook.cmd` differs from the
+installed `hook.py`, `yw_shell.py`, `tool_calls.py`, `repo_root.py`, `context_hook.py`, `hooks.json` or `hook.cmd` differs from the
 running plugin, or the named Python does not start (it must be an absolute path or a bare name). It
 changes nothing. A missing agy install gives no warning. When the files match
 your clone, it says to update the plugin, or to pull a clone that is behind.
@@ -101,6 +101,10 @@ is `.\hook.cmd <mode>`. The file names the interpreter:
 @echo off
 setlocal DisableDelayedExpansion
 "C:\path to\python.exe" "%~dp0hook.py" %*
+if %errorlevel% equ 0 exit /b 0
+if not "%~1"=="pre" exit /b %errorlevel%
+echo {"decision": "deny", "reason": "the agy guard adapter gave no answer: run agy/probe.py"}
+exit /b 0
 ```
 
 To use another Python, change the quoted path in that line. Write each `%` of
@@ -109,6 +113,19 @@ the path as `%%`, and save the file as UTF-8. The next `--apply` keeps the path.
 The `.sh` guards and the repo hooks run in the `bash` and `sh` of Git for
 Windows, found from the place of `git.exe`. With no Git Bash, a tool call that
 needs one is denied.
+
+## The fixed answer
+
+In mode `pre`, the installed command prints one JSON object and exits 0. When
+`hook.py` does not end with status 0, the command itself prints this answer:
+
+```json
+{"decision": "deny", "reason": "the agy guard adapter gave no answer: run agy/probe.py"}
+```
+
+The `PreToolUse` command in `hooks.json` ends with `|| echo` and this answer.
+On Windows, `hook.cmd` prints it too. The commands of the other modes have no
+fixed answer.
 
 ## Self-check
 
@@ -119,9 +136,11 @@ python3 agy/probe.py [--plugin-dir <folder>]
 It asks the installed setup one test question. It runs the `PreToolUse` command
 of the installed `hooks.json` with one shell call, `echo yw-probe`, on a scratch
 git repo outside the home folder. The one hook of that repo denies it with the
-reason `yw-probe`. Nothing runs the call. Exit `0` means that exactly this deny
-came back. Else it exits `1` and prints what it got, also when the command does
-not end within 30 seconds. The default folder is `plugin_dir` of `harness.json`.
+reason `yw-probe`. Nothing runs the call. It then runs the same command in a
+scratch copy of the plugin folder, with a `hook.py` that ends with status 1, and
+needs the [fixed answer](#the-fixed-answer). Exit `0` means that both answers
+came back. Else it exits `1` and prints what it got, also when a run does not
+end within 30 seconds. The default folder is `plugin_dir` of `harness.json`.
 
 The check runs at two places:
 
@@ -144,6 +163,9 @@ The check runs at two places:
 | `sync.py` | Unified bidirectional CLI entrypoint |
 | `installed.py` | Which copies of the repo may apply, the clone command, the hook spec, and the installed files |
 | `yw_shell.py` | Installed before `hook.py`, beside it: which shell to start, and how to read the answer of a guard. When it does not load, `hook.py` denies each tool call and names the file |
+| `tool_calls.py` | Installed beside `hook.py`: turns one `agy` tool call into the payloads for the guards. When it does not load, `hook.py` denies each tool call and names the file |
+| `repo_root.py` | Installed beside `hook.py`: finds the folder whose repo hooks apply to a call. When it does not load, `hook.py` denies each tool call and names the file |
+| `context_hook.py` | Installed beside `hook.py`: the call of one context hook. Only the PreInvocation and PostInvocation modes load it |
 | `probe.py` | The self-check of the installed setup |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |

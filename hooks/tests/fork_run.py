@@ -14,6 +14,33 @@ from pathlib import Path
 
 ROOT = str(Path(__file__).resolve().parents[2])
 _CODE = {}
+PASSED = 3  # the status of a background check that reached its end; a silent `os._exit(0)` differs
+# Code under test ends the importing process with `os._exit(0)`: that must fail the run.
+_EXIT, _IMPORTER = os._exit, os.getpid()
+os._exit = lambda status: _EXIT(status or int(os.getpid() == _IMPORTER))
+
+
+class _Ended(BaseException):
+    """The `main()` that `call_main` runs called `os._exit(0)`."""
+
+
+def call_main(module):
+    """Run `module.main()` in this process. Mode pre of agy/hook.py ends with `os._exit(0)`."""
+    real, here = os._exit, os.getpid()
+
+    def end(status):
+        if os.getpid() != here:  # a guard that `forker` started
+            real(status)
+        assert status == 0, f"main() ended with status {status}"
+        raise _Ended
+
+    os._exit = end
+    try:
+        module.main()
+    except _Ended:
+        pass
+    finally:
+        os._exit = real
 
 
 def _code(path):
@@ -68,7 +95,7 @@ def background(check, *args):
         code = 1
         try:
             check(*args)
-            code = 0
+            code = PASSED
         except BaseException:
             traceback.print_exc()
         finally:
@@ -77,7 +104,7 @@ def background(check, *args):
             os._exit(code)
 
     def join():
-        assert os.waitpid(pid, 0)[1] == 0, f"background {check.__name__} failed, see its traceback above"
+        assert os.waitpid(pid, 0)[1] == PASSED << 8, f"background {check.__name__} failed, see its traceback above"
 
     return join
 
