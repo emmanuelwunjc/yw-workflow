@@ -256,6 +256,8 @@ has no entry, none when no file was read), per `git-worktrees`.
 A round has the one reviewer from step 2. The round is one entry on the
 `Rounds:` line, as `ship-loop` step 6 says.
 
+- **File size in a pull request:** Joined lines or removed comments whose only effect is a shorter file are a `BLOCK`. When the repo has no CI size check, the reviewer runs it: `python3 <plugin root>/tools/check_module_size.py --repo-root <review tree> --base <merge base>`. A refusal is a finding.
+
 Who does what at the end:
 
 | Step | Who |
