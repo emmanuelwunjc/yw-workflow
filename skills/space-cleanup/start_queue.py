@@ -228,8 +228,34 @@ def message(cfg, note):
     return "\n".join(lines + [waiting(cfg)])
 
 
+def _issue_labels(repo, ticket):
+    data = gh("issue", "view", str(ticket), "-R", repo, "--json", "labels")
+    return {lbl["name"] for lbl in (data.get("labels") or []) if isinstance(lbl, dict) and lbl.get("name")}
+
+
+def priority_rank(note, labels):
+    """Index in labels for a note, or len(labels) when unlabelled, without repo/ticket, or unreadable."""
+    repo, ticket, pr = note.get("repo"), note.get("ticket"), note.get("pr")
+    if not repo or (not pr and not ticket):
+        return len(labels)
+    try:
+        if pr:
+            refs = gh("pr", "view", pr, "-R", repo, "--json", "closingIssuesReferences").get("closingIssuesReferences") or []
+            names = set()
+            for ref in refs:
+                if ref.get("number"):
+                    home = ref.get("repository")
+                    names |= _issue_labels(f"{home['owner']['login']}/{home['name']}" if home else repo, ref["number"])
+        else:
+            names = _issue_labels(repo, ticket)
+    except Exception as why:
+        print(f"queue note {note['key']} priority not read: {why}", file=sys.stderr)
+        return len(labels)
+    return min((labels.index(name) for name in names if name in labels), default=len(labels))
+
+
 def notice(cfg):
-    """Drop what no longer waits, then send one message, for the oldest due note, so the load can settle.
+    """Drop what no longer waits, then send one message, for the highest-priority oldest due note, so the load can settle.
     A note whose message failed goes behind the others, so one bot that is gone does not stop the queue."""
     cfg = settings(cfg)
     if not cfg.get("queue_load_per_core", 0):
@@ -238,18 +264,26 @@ def notice(cfg):
         why = stale(cfg, note)
         if why and drop(cfg, note["key"]):
             print(f"QUEUE drop {note['key']}: {why}")
-    for note in sorted(due(cfg), key=lambda n: n.get("failed") or 0)[:1]:
-        if not room(cfg):
+    due_notes = due(cfg)
+    if not due_notes or not room(cfg):
+        return
+    labels = cfg.get("queue_priority_labels") or []
+    if labels and len(due_notes) >= 2:
+        order = sorted(due_notes, key=lambda n: (n.get("failed") or 0, priority_rank(n, labels), n.get("created") or 0))
+        if not room(cfg):  # the label reads take time, so the load can be high by now
             return
-        try:  # the sender is this session, so keep its Orca variables
-            orca("orchestration", "send", "--to", f"bot:{note['bot']}", "--type", "handoff",
-                 "--subject", f"Room now, start {note['key']}", "--body", message(cfg, note), env=None)
-        except Exception as why:
-            print(f"FAILED queue message {note['key']}: {why}")
-            save(cfg, {**note, "failed": time.time()})
-            return
-        save(cfg, {**note, "sent": time.time(), "failed": None})
-        print(f"QUEUE sent {note['key']} to {note['bot']}")
+    else:
+        order = sorted(due_notes, key=lambda n: n.get("failed") or 0)
+    note = order[0]
+    try:  # the sender is this session, so keep its Orca variables
+        orca("orchestration", "send", "--to", f"bot:{note['bot']}", "--type", "handoff",
+             "--subject", f"Room now, start {note['key']}", "--body", message(cfg, note), env=None)
+    except Exception as why:
+        print(f"FAILED queue message {note['key']}: {why}")
+        save(cfg, {**note, "failed": time.time()})
+        return
+    save(cfg, {**note, "sent": time.time(), "failed": None})
+    print(f"QUEUE sent {note['key']} to {note['bot']}")
 
 
 def main(argv):
