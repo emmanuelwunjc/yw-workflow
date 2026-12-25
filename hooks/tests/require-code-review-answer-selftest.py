@@ -141,6 +141,24 @@ try:
     for kind, row in (("unreviewed", ROWS["unreviewed"][2]), ("unknown", ROWS["unknown"][0])):
         judge("real CLI, " + row[0], kind, row[1], real)
 
+    # The hook loads tools/pr_files.py from its own plugin. Without it, no merge passes.
+    skip = shutil.ignore_patterns("tests", "__pycache__")
+    for label, damage in (
+            ("pr_files missing", pathlib.Path.unlink),
+            ("pr_files broken",
+             lambda f: f.write_text("raise ImportError('broken')\n", encoding="utf-8"))):
+        plugin = tmp / label
+        for part in ("hooks", "tools"):
+            shutil.copytree(HOOK.parent.parent / part, plugin / part, ignore=skip)
+        damage(plugin / "tools" / "pr_files.py")
+        fixture.write_text(json.dumps(world([review("PASS")])), encoding="utf-8")
+        for argv, stdin, child_env, want_code, want_text in (
+                ((), MERGE, env, 2, "cannot be loaded"), (("check-pr", "7"), "", ci_env, 1, "")):
+            out = subprocess.run([sys.executable, str(plugin / "hooks" / HOOK.name), *argv],
+                                 input=stdin, cwd=tmp, env=child_env, capture_output=True,
+                                 encoding="utf-8", timeout=60)
+            expect(label + " " + " ".join(argv), out.returncode, out.stderr, want_code, want_text)
+
     # The hook never gives the tool bad arguments, so exit 2 is stood in for.
     gate = load("gate_usage", HOOK)
     with mock.patch.object(gate, "code_lines_changed", return_value=36), \
