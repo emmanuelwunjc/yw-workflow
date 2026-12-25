@@ -81,7 +81,7 @@ def fetch_pr_files(repo: str, pr: str) -> str:
     if not pr.isdigit() or int(pr) <= 0:
         raise ValueError("invalid pull request number: %r" % (pr,))
     cmd = ["gh", "api", "--paginate", "repos/%s/pulls/%s/files" % (repo, pr)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
         raise RuntimeError(
@@ -120,7 +120,7 @@ def collect_changed_files(repo: str, pr: str, out_path: Path) -> int:
         )
         return 0
 
-    out_path.write_text("\n".join(kept) + "\n")
+    out_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
     print("changed files: %d (%d unfiltered)" % (len(kept), total))
     return 0
 
@@ -154,4 +154,6 @@ def main(argv: list = None) -> int:
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text that was read is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())

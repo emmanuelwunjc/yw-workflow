@@ -22,7 +22,7 @@ def _resolve_repo_root(raw_root: str) -> Path:
         return Path(raw_root).resolve()
     done = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
-        capture_output=True, text=True, errors="replace",
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if done.returncode != 0 or not done.stdout.strip():
         raise RuntimeError("not inside a git repository")
@@ -182,4 +182,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text that was read is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())

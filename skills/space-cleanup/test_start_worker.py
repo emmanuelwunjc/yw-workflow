@@ -65,6 +65,7 @@ def run_live_clash_suite(case):
         case.assertEqual(case.ledger(), "")
 
     run_late_worker_cases(case)
+    run_antigravity_cases(case)
     run_silent_computer_cases(case)
 
 
@@ -110,6 +111,72 @@ def run_late_worker_cases(case):
         code, started, out = run(late())
         case.assertEqual((code, started), (0, ["eg377", "mac"]), out)
         case.assertIn("no late worker check", out)
+
+
+def run_antigravity_cases(case):
+    """An antigravity command starts only on this computer, and only when the agy self-check passes there."""
+    plugin = case.root / ".gemini" / "config" / "plugins" / "yw-harness"
+    plugin.mkdir(parents=True)
+    probes, seen = case.fix / "probes", case.fix / "remote-failed"
+    agy = ["--agent", "antigravity"]
+    note = f"import os; open({str(seen)!r}, 'w').write(os.environ.get('YW_REMOTE_FAILED', 'unset'))"
+    real = case.command
+
+    def install(answer):
+        command = f"echo x >> '{probes}'; echo '{answer}'"
+        hooks = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]}
+        (plugin / "hooks.json").write_text(json.dumps({"yw-guards": hooks}))
+
+    def run(eg377=None, mac=agy, answer='{"decision": "deny", "reason": "yw-probe"}', **kw):
+        install(answer)
+        for path in (probes, seen):
+            path.unlink(missing_ok=True)
+        shutil.rmtree(case.root / "state", ignore_errors=True)
+        case.command = lambda where, then="": real(where, then) + mac if where == "mac" else real(where, then)
+        try:
+            return (*case.start(eg377, **kw), probes.exists())
+        finally:
+            del case.command
+
+    with case.subTest("a --mac antigravity command runs after the check"):
+        code, started, out, asked = run()
+        case.assertEqual((code, started, asked), (0, ["mac"], True), out)
+
+    for mac in (agy, ["--agent=antigravity"]):
+        with case.subTest("a failed check starts nothing", mac=mac):
+            code, started, out, asked = run(mac=mac, answer="")
+            case.assertEqual((code, started, asked), (2, [], True), out)
+            case.assertIn("agy self-check failed", out)
+
+    with case.subTest("a --mac antigravity command with --on does not run"):
+        code, started, out, asked = run(mac=[*agy, "--on", "EG377"])
+        case.assertEqual((code, started, asked), (2, [], False), out)
+
+    with case.subTest("a Claude command runs no check"):
+        code, started, out, asked = run(mac=["--agent", "claude"], answer="")
+        case.assertEqual((code, started, asked), (0, ["mac"], False), out)
+
+    for label, eg377, ran in (("a direct command", real("eg377") + agy, ["mac"]),
+                              ("a command that ends with 15", real("eg377", "sys.exit(15)"), ["eg377", "mac"])):
+        with case.subTest("not tried with --on", command=label):
+            code, started, out, asked = run(eg377, mac=[*agy, "-"], terminals=40)
+            case.assertEqual((code, started, asked), (0, ran, True), out)
+            case.assertIn("no agy self-check can run on EG377", out)
+            for text in ("start failed", "does not answer"):
+                case.assertNotIn(text, out + case.ledger())
+            case.assertIn("\tstart\tEG377\tskipped\t", case.ledger())
+
+    for label, eg377 in (("a direct command", real("eg377") + agy), ("a command that ends with 15", real("eg377", "sys.exit(15)"))):
+        with case.subTest("YW_REMOTE_FAILED is not set", command=label):
+            install("")
+            real_then = case.command
+            seen.unlink(missing_ok=True)
+            case.command = lambda where, then="": real_then(where, note if where == "mac" else then)
+            try:
+                code, started, out = case.start(eg377, terminals=40)
+            finally:
+                del case.command
+            case.assertEqual((code, seen.read_text()), (0, "unset"), out)
 
 
 def run_silent_computer_cases(case):

@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Self-check of the installed agy setup: ask its guards one test question.
+
+usage: python3 agy/probe.py [--plugin-dir <folder>]   (default: plugin_dir of agy/harness.json)
+
+Runs the PreToolUse command of the installed hooks.json, in the plugin folder, with one shell call, `echo yw-probe`.
+The payload names a scratch git repo whose one repo hook denies with the reason `yw-probe`. Nothing runs the call.
+Exit 0 only when the answer is that deny. Else exit 1, and the answer is printed.
+"""
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+if str(HERE) not in sys.path:  # `python3 -I` leaves the script folder out
+    sys.path.insert(0, str(HERE))
+
+from installed import HOOK_KEY  # noqa: E402
+
+TIME_LIMIT_SECONDS = 30
+END_LIMIT_SECONDS = 5  # to collect a process after the kill
+MARK = "yw-probe"
+# A fixed id, so that the state files a guard writes for the check are easy to find.
+CONVERSATION = "yw-probe"
+SHOWN_CHARS = 600
+
+
+def scratch_base():
+    """A temporary folder outside the home folder."""
+    home = Path.home().resolve()
+    for raw in (tempfile.gettempdir(), os.environ.get("PUBLIC"), os.environ.get("ProgramData"), "/tmp"):
+        if raw and os.path.isdir(raw) and os.access(raw, os.W_OK):
+            folder = Path(raw).resolve()
+            if folder != home and home not in folder.parents:
+                return folder
+    raise OSError("no writable temporary folder outside the home folder")
+
+
+def make_repo(repo):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, env=env, timeout=TIME_LIMIT_SECONDS)
+    hook = {"type": "command", "command": f"echo {MARK} >&2; exit 2"}
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}), encoding="utf-8")
+
+
+def end_tree(proc):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(timeout=END_LIMIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_command(command, folder, payload):
+    """(exit status, stdout, stderr) of `command` run as agy runs a hook. TimeoutExpired at the time limit."""
+    args = f"cmd.exe /d /c {command}" if os.name == "nt" else ["sh", "-c", command]
+    proc = subprocess.Popen(args, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = proc.communicate(json.dumps(payload).encode("utf-8"), timeout=TIME_LIMIT_SECONDS)
+    except BaseException:
+        end_tree(proc)
+        raise
+    return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def failure(plugin_dir):
+    """Why the setup installed in `plugin_dir` does not pass, or None."""
+    plugin_dir = Path(plugin_dir)
+    hooks_file = plugin_dir / "hooks.json"
+    try:
+        spec = json.loads(hooks_file.read_text(encoding="utf-8"))[HOOK_KEY]
+        command = spec["PreToolUse"][0]["hooks"][0]["command"]
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as why:
+        return f"no PreToolUse command can be read from {hooks_file}: {why!r}"
+    try:
+        with tempfile.TemporaryDirectory(prefix="yw-probe-", dir=scratch_base()) as scratch:
+            repo = Path(scratch)
+            make_repo(repo)
+            payload = {"conversationId": CONVERSATION, "cwd": str(repo),
+                       "toolCall": {"name": "run_command", "args": {"CommandLine": f"echo {MARK}", "Cwd": str(repo)}}}
+            status, out, err = run_command(command, plugin_dir, payload)
+    except subprocess.TimeoutExpired:
+        return f"`{command}` did not end within the time limit of {TIME_LIMIT_SECONDS} seconds"
+    except (OSError, subprocess.SubprocessError) as why:
+        return f"the check could not run `{command}`: {why}"
+    try:
+        answer = json.loads(out)
+        if status == 0 and answer["decision"] == "deny" and answer["reason"] == MARK:
+            return None
+    except (ValueError, KeyError, TypeError):
+        pass
+    return (f"`{command}` ended with status {status}, stdout {out.strip()[-SHOWN_CHARS:]!r}, "
+            f"stderr {err.strip()[-SHOWN_CHARS:]!r}")
+
+
+def default_plugin_dir():
+    conf = json.loads((HERE / "harness.json").read_text(encoding="utf-8"))
+    return Path(conf["plugin_dir"]).expanduser()
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):  # the reason holds text that the hook command wrote
+        getattr(stream, "reconfigure", lambda **_: None)(encoding="utf-8", errors="backslashreplace")
+    parser = argparse.ArgumentParser(description="Self-check of the installed agy setup.")
+    parser.add_argument("--plugin-dir", help="Installed plugin folder (default: plugin_dir of harness.json).")
+    args = parser.parse_args(argv)
+    why = failure(Path(args.plugin_dir).expanduser() if args.plugin_dir else default_plugin_dir())
+    print(f"agy self-check failed: {why}" if why else "agy self-check passed")
+    return 1 if why else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

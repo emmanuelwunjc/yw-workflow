@@ -88,6 +88,7 @@ def gh_graphql(query, variables=None):
         input=payload,
         capture_output=True,
         text=True,
+        encoding="utf-8", errors="replace",
     )
     if proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip()
@@ -265,4 +266,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # printed text that was read is UTF-8 on every computer
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     main()
