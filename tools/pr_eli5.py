@@ -37,6 +37,7 @@ def problems(body):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")  # it prints a line of the body
     body = os.environ.get("PR_BODY")
     if body is None:
         print("PR_BODY is not set, so there is no PR body to check")
