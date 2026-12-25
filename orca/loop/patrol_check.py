@@ -17,11 +17,10 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import patrol_gh, patrol_needs_you, patrol_quota  # noqa: E402
+import patrol_gh, patrol_needs_you, patrol_quota, task_title  # noqa: E402
 
 DEFAULT_HOLD_LABELS = {"on-hold", "deferred", "needs-owner", "needs-plan-review", "blocked"}
 REVIEW_PR_RE = re.compile(r"\b(?:review(?: of)?|fix round of) pr #?(\d+)\b", re.I)
-REVIEW_ROLE_RE = re.compile(r"^(review of pr|fix round)|adversarial review|\breviewer\b", re.I)
 PR_TEXT_RE = re.compile(r"\bPR\s*#?(\d+)\b", re.I)
 GH_URL_RE = re.compile(r"github\.com/([^/]+/[^/]+)/(issues|pull)/(\d+)")
 PR_REF_RE = re.compile(r"(?:pr:)?(?:([^#\s:]+)#|#?)(\d+)$")
@@ -142,12 +141,12 @@ def index_worktrees(worktrees):
                 rps = _rev_prs(a, disp)
                 idx["reviewing_prs"].update(rps)
                 idx["working_prs"].update(rps)
-            if not is_rev_ws and any(not REVIEW_ROLE_RE.search(a.get("taskTitle") or a.get("prompt") or "") for a in working):
+            if not is_rev_ws and any(not task_title.is_review(a.get("taskTitle") or a.get("prompt")) for a in working):
                 idx["live_non_review"].append((w, branch))
             continue
         for a in (x for x in agents if x.get("state") in ("idle", "done")):
             matched = _rev_prs(a, disp)
-            if linked_pr is not None and (is_rev_ws or REVIEW_ROLE_RE.search(a.get("taskTitle") or a.get("prompt") or "")):
+            if linked_pr is not None and (is_rev_ws or task_title.is_review(a.get("taskTitle") or a.get("prompt"))):
                 matched.add(linked_pr)
             for pnum in matched:
                 idx["idle_reviewers_by_pr"].setdefault(pnum, []).append((w, a))

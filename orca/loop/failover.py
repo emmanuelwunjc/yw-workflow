@@ -32,7 +32,7 @@ TOOLS = os.environ.get("FAILOVER_TOOLS") or os.path.join(D, "..", "..", "tools")
 for _p in (D, TOOLS):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-import patrol_quota  # noqa: E402
+import task_title  # noqa: E402
 import yw_models  # noqa: E402
 LOCK_SECS = 1800
 
@@ -168,14 +168,15 @@ def brief(term):
     return "unsent" if prompts[-1][1:].strip() else "sent"
 
 
-def relaunch(path, flags, spec, item):
+def relaunch(path, flags, spec, item, title=""):
     res = orca("agent", "launch", "--worktree", f"path:{path}", *flags)
     outcome = (res.get("launch") or res).get("outcome") or {}
     term = outcome.get("handle") or ""
     if outcome.get("kind") != "terminal" or not term.startswith("term_"):
         raise Fail(f"agent launch opened no agent terminal (outcome {outcome}); resume spec stays at {spec}")
     cmd = ["orca", "orchestration", "worker-start", "--terminal", term, "--spec-file", spec]
-    out = run(cmd + (["--item", str(item)] if item else []))
+    cmd += ["--item", str(item)] if item else []
+    out = run(cmd + (["--task-title", title] if title else []))
     did = re.search(r"dispatchId=(\S+)", out.stdout + out.stderr)
     if out.returncode or not did:
         raise Fail(f"worker-start failed in {path}: {(out.stdout + out.stderr).strip()[-300:]}")
@@ -204,9 +205,11 @@ def _resolve_role(role_arg, path, row, old):
     disp = row.get("displayName") or ""
     if re.match(r"review\b", disp, re.I):
         return "reviewer"
-    for text in (old.get("taskTitle"), old.get("prompt"), disp):
-        if text and patrol_quota.REVIEW_RE.search(str(text)):
-            return "reviewer"
+    said = task_title.is_review(old.get("taskTitle"))
+    if said is False:  # the worker word: the prompt and the name say nothing more
+        return "worker"
+    if said or any(task_title.is_review(t) for t in (old.get("prompt"), disp)):
+        return "reviewer"
     return "worker"
 
 
@@ -275,7 +278,12 @@ def main(argv):
         if old_term.startswith("term_"):
             orca("terminal", "close", "--terminal", old_term, check=False)
         print(f"settled {dispatch or '(no dispatch)'}, closed {old_term or '(no terminal)'}")
-        term, did = relaunch(wpath, flags, spec, args.item)
+        title = ""
+        try:  # A title never stops a restart.
+            title = task_title.resumed(role, old.get("taskTitle"))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            task_title.warn(f"the worker starts without one: {exc}")
+        term, did = relaunch(wpath, flags, spec, args.item, title)
         print(f"dispatchId={did}\nterminal={term}")
         if run([sys.executable, "-I", os.path.join(D, "close_done.py"), "start", did, term]).returncode:
             print(f"close: no watcher for {term}, close it by hand after worker_done")

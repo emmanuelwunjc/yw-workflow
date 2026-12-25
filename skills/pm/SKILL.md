@@ -3,7 +3,7 @@ name: pm
 description: The one chat the owner talks to. Status mode reports what changed, where it is heading, what it lacks and which tickets are taken, and first starts a worker on each free ticket, unless the work-in-progress limit is reached. It reads git, gh, docs/HANDOFF.md and the repo's free work check. Batch mode writes a spec per ticket, starts builder and reviewer agents, and loops to a clean review. It reports once per batch and never edits files itself. Batch mode wants Orca (the `orca` CLI) and falls back to the yw-workflow builder, reviewer and fixer subagents without it. Use when asked for project status, what happened, what to work on next, to "run these tickets", "run a batch", or "be the PM".
 origin: authored
 tags: [project-management, orchestration, orca, status, coordination]
-version: 1.2.0
+version: 1.3.0
 ---
 
 # PM
@@ -75,7 +75,7 @@ Leave out the branches of running workers. Running means started, with no
 `worker_done` on the Orca path, or no completion notice from the subagent on
 the fallback path. Look up the project `pr_cap` and `worker_cap` from
 `projects.json` (`python3 orca/loop/projects.py get <project> pr_cap` and
-`worker_cap`; fallback `4` applies only when no `projects.json` entry exists).
+`worker_cap`; fallback `4` only when the file has no entry, none when no file was read).
 Active reviews handled by an independent reviewer bot do not block new builders
 below `pr_cap`. When remaining unmerged branches reach `pr_cap`, start no new
 ticket; start a reviewer or fixer on one of them, and say so in the report.
@@ -202,7 +202,7 @@ builder workers:
 4. Remove `needs-plan-review` and dispatch in **waves**: look up the project
    `worker_cap` and `pr_cap` from `projects.json` (via
    `orca/loop/projects.py get <project> worker_cap` and `pr_cap`; default `4`
-   applies only when no `projects.json` entry exists), group approved tickets
+   applies only when the file has no entry, not when no file was read), group approved tickets
    with disjoint file boundaries into bounded parallel waves up to
    `worker_cap` (respecting `pr_cap` and `SLOTS`, where active reviews handled
    by an independent reviewer bot do not block new builders below `pr_cap`),
@@ -250,8 +250,8 @@ write the change, then fixes, then a new round at the fixed commit. Stop on a
 clean round, or at the four-round stop, as `ship-loop` step 6 defines
 them. Tickets that touch different
 files run in parallel, up to the project `worker_cap` from `projects.json`
-(`orca/loop/projects.py get <project> worker_cap`, fallback `4` only when no
-`projects.json` entry exists), per `git-worktrees`.
+(`orca/loop/projects.py get <project> worker_cap`, fallback `4` only when the file
+has no entry, none when no file was read), per `git-worktrees`.
 
 A round has the one reviewer from step 2. The round is one entry on the
 `Rounds:` line, as `ship-loop` step 6 says.
@@ -306,8 +306,8 @@ hooks.
    output starts with `term_` before running `orca orchestration worker-start --terminal <term_ handle>`.
    Never pass `--agent`, `--model`, or `--effort` alongside `--terminal`, and
    never call `worker-start` without `--terminal` (which `hooks/model-rule.py`
-   blocks). The quoted `'SPEC'` keeps every `$`, backtick and backslash of the
-   spec as written:
+   blocks). The title follows **Plain titles** in skill `orca-bot`. The quoted
+   `'SPEC'` keeps every `$`, backtick and backslash of the spec as written:
 
    ```bash
    yw-models flags worker
@@ -319,7 +319,7 @@ hooks.
 
    ```bash
    orca orchestration worker-start --terminal <term_ handle> \
-     --task-title "<what the worker does> (#<ticket>)" --spec-file - <<'SPEC'
+     --task-title "[<word>] <what the worker does> (#<ticket>)" --spec-file - <<'SPEC'
    <the spec from step 2 of batch mode>
    SPEC
    ```

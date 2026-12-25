@@ -266,6 +266,9 @@ class IssueTemplateGuardTests(unittest.TestCase):
             json.dumps({"projects": {"demo": {"repo": "acme/demo", "git_dir": str(self.repo)}}}),
             encoding="utf-8",
         )
+        with patch.dict(os.environ, self.env):  # bot files only, never the public sample
+            self.assertEqual(issue_template_lookup._projects_files(), [bots_dir / "projects.json"])
+            self.assertEqual(issue_template_lookup.resolve_local_repo_root("acme/demo", self.nonrepo), self.repo.resolve())
         # Cross-repo -R and gh api from non-repo cwd
         r = run_hook(
             'gh issue create -R acme/demo -l custom-exempt -b "## ELI5\nExempt."',

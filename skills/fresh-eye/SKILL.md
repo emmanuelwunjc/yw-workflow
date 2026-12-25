@@ -3,7 +3,7 @@ name: fresh-eye
 description: Dispatch an independent adversarial reviewer that did not write the code, in an isolated git worktree, to try to break a change rather than agree with it. Use before merging anything non-trivial, when asked for "a fresh eye", "a second opinion", "review this properly", "try to break this", or when you have just finished work and are about to call it done. Also use on the FIX for a previous review, because that is where the next defect usually is.
 origin: authored
 tags: [review, quality, adversarial, worktree]
-version: 1.15.0
+version: 1.16.0
 ---
 
 # Fresh eye
@@ -269,8 +269,8 @@ In Orca, the coordinator starts the reviewer as an Orca worker.
   then holds the prompt skeleton below, filled in.
 - **Worktree:** start the worker in a new worktree with a conforming `--branch`,
   e.g. `orca worktree create --name <name> --branch chore/12-review-pr-worktree --no-parent --agent claude --model sonnet --surface terminal --json`,
-  then `orca orchestration worker-start --terminal <term_ handle>` plus the
-  spec. Never the author's tree. The reviewer keeps a detached HEAD at the
+  then `orca orchestration worker-start --terminal <term_ handle> --task-title "[Review] <what it checks>"`
+  plus the spec (title: **Plain titles** in skill `orca-bot`). Never the author's tree. The reviewer keeps a detached HEAD at the
   commit under review (`git switch --detach <commit>`).
 - **Model:** a reviewer is a worker, so its terminal names `--model sonnet`
   (owner, 2026-12-02).

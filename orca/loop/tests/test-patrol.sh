@@ -70,6 +70,13 @@ out=$(run_precheck --project alpha); rc=$?
 check "REVIEWER_STALLED detected at 45m (default 30m)" "$rc:$(grep -c '^REVIEWER_STALLED item #30 PR #3:' <<<"$out")" "0:1"
 out_60=$(run_precheck --project alpha --review-stall-mins 60); rc_60=$?
 check "REVIEWER_STALLED skipped under --review-stall-mins 60" "$rc_60:$out_60" "1:HEALTHY"
+# The dispatch title alone says that the item waits on a reviewer: by the reviewer word, not by [Build].
+for word in Review:1 Build:0; do
+  reset_healthy
+  jq --arg t "[${word%:*}] Check the fix" '.result.items += [{"number": 30, "status": "waiting", "title": "wait rev", "wait": {"text": "waiting", "at": "2026-12-01T11:15:00Z"}, "links": [{"kind": "pr", "ref": "pr:o/alpha#3", "pr": {"number": 3, "state": "open"}}, {"kind": "dispatch", "state": "idle", "title": $t}]}]' "$T/items.json" > "$T/tmp" && mv "$T/tmp" "$T/items.json"
+  jq '. += [{"number": 3, "headRefName": "feat/p3", "headRefOid": "h3", "mergeable": "MERGEABLE", "updatedAt": "2026-12-01T11:50:00Z", "statusCheckRollup": [], "reviews": [], "isDraft": false}]' "$T/prs.json" > "$T/tmp" && mv "$T/tmp" "$T/prs.json"
+  check "a [${word%:*}] dispatch title and REVIEWER_STALLED" "$(run_precheck --project alpha | grep -c '^REVIEWER_STALLED item #30 PR #3:')" "${word#*:}"
+done
 
 # 7. STALE_WAIT + IDLE_QUEUE (cap suppression, planned ref filtering, parked/excluded PRs, snooze, cross-repo, slot counting)
 reset_healthy

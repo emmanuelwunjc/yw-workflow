@@ -3,8 +3,8 @@
 No loop script names a repo. Each one takes `--project <name>` and reads its
 settings through this file.
 
-Which file: PROJECTS_JSON, else $BOT_HOME/projects.json when it exists, else the
-sample projects.json beside this script.
+Which file: PROJECTS_JSON, else $BOT_HOME/projects.json when it exists, else none
+(exit 2). The sample projects.json beside this script shows the keys and is never read.
 
     python3 projects.py name [<project>]    the project to use: the one named, or the
                                             only one in the file. Exit 2 when the name
@@ -30,6 +30,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+NO_FILE = "no settings file was read: set PROJECTS_JSON or BOT_HOME. Use no default cap."
 
 
 def path():
@@ -38,7 +39,7 @@ def path():
     home = os.environ.get("BOT_HOME")
     if home and os.path.exists(os.path.join(home, "projects.json")):
         return os.path.join(home, "projects.json")
-    return os.path.join(HERE, "projects.json")
+    fail(NO_FILE)
 
 
 def fail(msg):
