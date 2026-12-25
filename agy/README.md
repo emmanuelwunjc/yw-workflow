@@ -91,6 +91,29 @@ Remove: delete `~/.gemini/config/plugins/yw-harness`,
 `~/.gemini/config/skills.json` and `~/.gemini/antigravity-cli/settings.json`
 from their `.bak-<date>` copies.
 
+## Self-check
+
+```bash
+python3 agy/probe.py [--plugin-dir <folder>]
+```
+
+It asks the installed setup one test question. It runs the `PreToolUse` command
+of the installed `hooks.json` with one shell call, `echo yw-probe`, on a scratch
+git repo outside the home folder. The one hook of that repo denies it with the
+reason `yw-probe`. Nothing runs the call. Exit `0` means that exactly this deny
+came back. Else it exits `1` and prints what it got, also when the command does
+not end within 30 seconds. The default folder is `plugin_dir` of `harness.json`.
+
+The check runs at two places:
+
+- `--apply` of the `global` scope (also with `--scope all`) runs it after all
+  files and the sync state are written. A failed check exits `4`, "applied, but
+  the self-check failed", and the written files stay. With `--fast-forward-only`
+  this exit is `4` also when conflicts remain. `--check`, `--dry-run`, a refused
+  run (`3`) and a run that a conflict stops (`2`) run no check.
+- A worker start with agent `antigravity` runs it first (`orca/loop/start.sh`,
+  `skills/space-cleanup/start_worker.py`). A failed check starts nothing.
+
 ## What each file does
 
 | File | Does |
@@ -101,6 +124,7 @@ from their `.bak-<date>` copies.
 | `hook.py` | Global `agy` lifecycle adapter (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) plus dynamic repo `.claude/settings.json` dispatch |
 | `sync.py` | Unified bidirectional CLI entrypoint |
 | `installed.py` | Which copies of the repo may apply, the clone command, and the hook spec |
+| `probe.py` | The self-check of the installed setup |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
 | `sync_optional.py` | Optional user-local file handling (`english_only`, optional rule sources, drop ownership, marker protection) |
@@ -115,6 +139,7 @@ Self-tests:
 ./hooks/tests/agy-junction-selftest.py
 ./hooks/tests/agy-sync-optional-selftest.py
 ./hooks/tests/agy-install-guard-selftest.py
+./hooks/tests/agy-probe-selftest.py
 ```
 
 ## Optional user-local files on secondary hosts

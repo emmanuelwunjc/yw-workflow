@@ -15,6 +15,8 @@ Exit codes:
   2  Conflict detected (refuses silent overwrite when --resolve abort)
   3  Validation error (malformed JSON, missing configured path, or --apply from a
      plugin cache copy or a linked worktree; zero writes)
+  4  Applied, but the self-check failed (--apply of the global scope runs agy/probe.py
+     after its writes; the written files stay)
 """
 import argparse
 import json
@@ -28,6 +30,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from installed import clone_command, disposable_copy  # noqa: E402
+import probe  # noqa: E402
 from sync_global import (  # noqa: E402
     DEFAULT_CORE_BOT_SKILLS,
     PROFILES,
@@ -248,6 +251,7 @@ def run(argv=None):
     has_conflict = any(u["status"] == "conflict" for u in all_units)
     has_drift = any(u["status"] == "drift" for u in all_units)
     applied = []
+    check_failed = None
 
     # Phase 2: apply validated operations.
     # Under --resolve abort (without --fast-forward-only), any conflict aborts
@@ -266,8 +270,13 @@ def run(argv=None):
         for u in all_units:
             if u["status"] == "drift" and u["scope"] in ("global", "bots"):
                 u["status"] = "applied"
+        if "global" in plans:  # last, so that a stop here loses nothing
+            check_failed = probe.failure(expand_path(conf["plugin_dir"]))
 
-    if has_conflict:
+    if check_failed:
+        exit_code = 4
+        print(f"applied, but the self-check failed: {check_failed}", file=sys.stderr)
+    elif has_conflict:
         exit_code = 2
     elif mode != "apply" and has_drift:
         exit_code = 1
@@ -284,6 +293,8 @@ def run(argv=None):
         "units": all_units,
         "applied": applied,
     }
+    if check_failed:
+        report["self_check"] = check_failed
     if bot_steps:
         report["bot_steps"] = bot_steps
     if args.as_json:
