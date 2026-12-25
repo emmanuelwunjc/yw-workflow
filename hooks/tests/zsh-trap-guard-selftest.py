@@ -55,6 +55,10 @@ CASES = [
 CASES += [("the :%s modifier" % x, BLOCK, "echo $s:%szz" % x, "${s}:")
           for x in "aAcehlPqQrstu&"]
 
+# agy on Windows: the adapter states the shell, outside the input of the tool
+POWERSHELL = ('$env:PATH = "x"', '$env:PYTHONPATH="scripts"', "$script:total = 1")
+MARK = {"command_shell": "powershell"}
+
 
 def run(payload, env=None):
     return subprocess.run([sys.executable, HOOK], input=payload, env=env,
@@ -70,6 +74,18 @@ def main():
             failures += 1
             print(f"FAIL want={want} got={got.returncode}  {name}  "
                   f"stderr={got.stderr.strip()!r}")
+    for command in POWERSHELL:
+        tool_input = {"command": command}
+        for name, want, payload in (
+                ("marked as PowerShell", ALLOW, dict(MARK, tool_input=tool_input)),
+                ("no mark", BLOCK, {"tool_input": tool_input}),
+                ("mark inside tool_input", BLOCK,
+                 {"tool_input": dict(tool_input, **MARK)})):
+            got = run(json.dumps(dict(payload, tool_name="Bash"))).returncode
+            if got != want:
+                failures += 1
+                print(f"FAIL want={want} got={got}  {name}: {command}")
+
     for name, payload in (("non-Bash tool",
                            json.dumps({"tool_name": "Read", "tool_input": {}})),
                           ("empty stdin", ""),
