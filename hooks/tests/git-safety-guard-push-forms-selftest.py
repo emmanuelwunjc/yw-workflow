@@ -87,6 +87,31 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-forms-") as t
     refused(quiet, "git switch -q main && git push -u origin HEAD", "git switch -q no-such && git push -u origin HEAD",
             "git switch -f topic && git push -u origin HEAD")
 
+    print("=== group 6: text of a here-document ===")
+
+    def doc(end="", head="cat <<EOF"):
+        """A substitution whose here-document holds a push of main and a harmless git substitution."""
+        return f"$({head}\ngit push origin main\nat $(git rev-parse HEAD)\nEOF\n{end})"
+
+    refused(feat, f'bash -c "{doc()}"', f'sh -c "{doc()}"', f'bash -lc "{doc()}"', f'ssh host "{doc()}"',
+            doc(), f'"{doc()}"', f'x={doc()}; $x', f'x="{doc()}"; sh -c "$x"', f'eval "{doc()}"',
+            f'x="{doc(head="cat > run.sh <<EOF")}"; sh run.sh', f'echo "{doc(head="cat <<EOF > run.sh")}" && sh run.sh',
+            'bash -c "cat > run.sh <<EOF\ngit push origin main\nat $(git rev-parse HEAD)\nEOF\nsh run.sh"',
+            'bash -c "cat > run.sh <<EOF\ngit push origin main\nat $(git rev-parse HEAD)\nEOF\n" && sh run.sh',
+            f'bash -c "{doc(head="cat - <<EOF")}"', f'git commit -m "{doc(head="cat - <<EOF")}"',
+            f'git commit -m "{doc(head="cat <<EOF | sh")}"', f'git commit -m "{doc("sh run.sh" + chr(10))}"',
+            f'git commit -m "{doc(head="cat <<EOF > run.sh")}" && sh run.sh', f'git commit -m "x" "{doc()}"',
+            f'git commit -F "{doc()}"', f'git -c alias.z=!sh z -m "{doc()}"', f'/tmp/git commit -m "{doc()}"',
+            f'env git commit -m "{doc()}"', f'gh alias set --body "{doc()}"', f'gh pr view 1 -t "{doc()}" | sh', f'sh -m "{doc()}"',
+            f'x="{doc()}" git commit -m "{doc()}"; $x')
+    text = "$(cat <<EOF\nat $(git rev-parse --short HEAD)\nEOF\n)"
+    then = "&& git push origin feat/x"
+    permitted(feat, f'git commit -m "{text}" {then}', f'git commit -am "{text}" {then}',
+              f'git commit --message "{text}" {then}', f'git commit --message="{text}" {then}',
+              f'git -C . commit -m "{text}" {then}', f'gh pr create --title t --body "{text}" {then}',
+              f'gh pr create -t "{text}" -b "{text}" {then}', f'gh issue create --body="{text}" {then}')
+    refused(feat, f'git commit -m "{doc()}" && git push origin main')
+
     print("=== with no answer, the word push alone refuses ===")
     no_jq = stand_in(top / "no-jq", "jq", "exit 1")
     broken = {"no python3": {"GIT_SAFETY_PYTHON": str(top / "no-such-python")},

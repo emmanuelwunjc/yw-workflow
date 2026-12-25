@@ -43,8 +43,8 @@ class Scan:
     def holds_push(self) -> bool:
         return bool(_PUSH_TEXT.search(self.whole))
 
-    def text(self, text: str, dirs: list, depth: int) -> None:
-        """Check each command in shell text."""
+    def text(self, text: str, dirs: list, depth: int, message: bool = False) -> None:
+        """Check each command in shell text. `message`: a command takes the output of this text as text."""
         if depth > 5:
             raise unclear("too many levels of aliases or shells")
         bodies = []
@@ -59,8 +59,8 @@ class Scan:
             result = _walk_commands(tokens, base, complex_hd, segments)
             if (unterminated or result["action"] == "deny") and re.search(r"\bpush\b", text):
                 raise unclear(result.get("reason") or "a here-document has no end")
-        # A here-document that only `cat` reads inside another command, e.g. a commit message, is text.
-        text_only = bodies and depth > 0 and all(text_of(typed[0]) == "cat" for typed, *_ in segments)
+        # A here-document is text only where the command takes text, and `cat` does no more than pass it on.
+        text_only = message and bodies and _only_cat(tokens)
         if complex_hd and not text_only and self.holds_push():
             raise unclear("a here-document runs commands")
         for inner in (found for body in bodies for found in _substitutions(body)):
@@ -73,8 +73,12 @@ class Scan:
         for words, rest, cmd_dirs, err in segments:
             # The text of one command without its single-quoted parts: the shell runs what is in it.
             line = " ".join("".join(piece for quote, piece in parts if quote != "'") for parts in words)
+            messages = _messages([text_of(w) for w in words])
             for inner in _substitutions(line):
-                self.text(inner, cmd_dirs, depth + 1)
+                message = inner in messages
+                if message:
+                    messages.remove(inner)  # the same text in another place is not a message
+                self.text(inner, cmd_dirs, depth + 1, message)
             before = words[:len(words) - len(rest)]
             names = [text_of(w) for w in before if _ASSIGN_RE.match(text_of(w))]
             if _env_splits([text_of(w) for w in words]) and self.holds_push():
@@ -264,6 +268,40 @@ class Scan:
             outer = [[(None, w)] for v in cvals for w in ("-c", v)] + [[("'", w)] for w in where]
             expanded = outer + [w for kind, w in tokens if kind == "word"] + rest
             self.git(expanded, [folder], None, assigns, depth + 1)
+
+def _messages(words: list) -> list:
+    """The substitutions that are the whole value of an option that takes text, of plain `git commit` or `gh`."""
+    if words[:1] == ["git"]:
+        i = 1
+        while words[i:i + 1] in (["-C"], ["-c"]):
+            i += 2
+        if words[i:i + 1] != ["commit"]:
+            return []
+        option = r"--message|-[aqsv]*m"
+    # Only the commands that write a title or a body: elsewhere -t is an output template.
+    elif (words[:1] == ["gh"] and words[1:2] in (["pr"], ["issue"], ["release"])
+          and words[2:3] in (["create"], ["edit"], ["comment"], ["merge"], ["review"])):
+        option = r"--body|--title|-b|-t"
+    else:
+        return []
+    found = []
+    for word, following in zip(words, words[1:] + [""]):
+        name, equals, value = word.partition("=")
+        if word == "--":
+            break
+        if not (equals and name.startswith("--")):
+            name, value = word, following
+        if re.fullmatch(option, name) and value.startswith("$(") and _read_cmdsub(value, 0) == len(value.rstrip()):
+            found.append(value.rstrip()[2:-1])
+    return found
+
+
+def _only_cat(tokens: list) -> bool:
+    """True when the text is `cat` and one here-document: no operand, redirect, pipe or other command."""
+    plain = [token for token in tokens if token != ("op", "\n")]
+    return (len(plain) == 3 and plain[0] == ("word", [(None, "cat")])
+            and plain[1] in (("op", "<<"), ("op", "<<-")) and plain[2][0] == "word")
+
 
 def _env_splits(words: list) -> bool:
     """True when `env` gets -S in this command."""
