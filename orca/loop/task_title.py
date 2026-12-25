@@ -21,8 +21,9 @@ TAG_RE = re.compile(r"^\[([^\[\]\s:]+)\]\s*")
 REVIEW_TEXT_RE = re.compile(r"^(review of pr|fix round)|adversarial review|\breviewer\b", re.I)
 TYPE_RE = re.compile(r"^[a-z]+(\([^)]*\))?!?:\s*")
 # What live_clash.py reads as a ticket, a PR or a lock.
-REF_RE = re.compile(r"\[lock:[^\]]*\]?|\bPR[\s_#-]*(\d+)\b|#(\d+)", re.I)
-OWN_SUFFIX_RE = re.compile(r"\s*\(#\d+\)$")
+REF_RE = re.compile(r"\[lock:[^\]]*\]?|(?<![\w.-])lock:\S+|\bPR[\s_#-]*(\d+)\b|#(\d+)", re.I)
+ROUND = r"(, round \d+)?\)"  # "(#12, round 2)", as the Plain titles rule shows it
+OWN_SUFFIX_RE = re.compile(r"\s*\(#\d+" + ROUND + "$")
 REVIEWED_RE = re.compile(r"\b(?:review|fix round) of pr #?(\d+)\b", re.I)
 RESUME = "Resume the stopped work"
 
@@ -84,7 +85,8 @@ def given(role_word, title, suffix=""):
     if not word:
         warn(f"no department word, [{role_word}] is added")
         word = role_word
-    out = f"[{word}] {rest}" + (f" {suffix}" if suffix and suffix not in rest else "")
+    has_it = suffix and re.search(re.escape(suffix[:-1]) + ROUND, rest)
+    out = f"[{word}] {rest}" + (f" {suffix}" if suffix and not has_it else "")
     check(out, word)
     return out
 
@@ -95,9 +97,12 @@ def made(word, text, own="", suffix="", issue=False):
     body = split(clean(text))[1]
     if issue:
         body = split(TYPE_RE.sub("", body))[1]
-    body = REF_RE.sub(lambda m: m[0] if own and own in (m[1], m[2]) else "", body)
-    body = clean(re.sub(r"[(\[][\s,;:#-]*[)\]]", "", body))
-    room = cfg["max_words"] - 1 - bool(suffix)
+    before = None
+    while body != before:  # a removal can join "PR" and a number: "PR (#3) 12"
+        before = body
+        body = REF_RE.sub(lambda m: m[0] if own and own in (m[1], m[2]) else "", body)
+        body = clean(re.sub(r"[(\[][\s,;:#-]*[)\]]", "", body))
+    room = cfg["max_words"] - 1 - len(suffix.split())
     chars = cfg["max_chars"] - len(f"[{word}] ") - (len(suffix) + 1 if suffix else 0)
     body = " ".join(body.split()[:room])[:max(chars, 0)].rstrip(" ,;:.-([")
     out = " ".join(x for x in (f"[{word}]", body[:1].upper() + body[1:], suffix) if x)
@@ -139,7 +144,10 @@ def make(role, spec_file, title="", ticket="", repo="", pr=""):
     cfg = settings()
     word, suffix = cfg[role], f"(#{ticket})" if ticket else ""
     if clean(title):
-        return given(word, title, suffix)
+        out = given(word, title, suffix)
+        if role == "reviewer" and is_review(out) is not True:
+            warn(f"{out!r} does not read as a review, so the patrol counts this reviewer as a builder")
+        return out
     if role == "reviewer":
         return made(word, re.split(r"(?<=[.!?])\s", first_line(spec_file))[0], own=pr)
     if ticket:

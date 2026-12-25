@@ -53,8 +53,8 @@ while [ $# -gt 0 ]; do
     --pr=*) PR_FIX=${1#*=}; shift ;;
     --lock-key) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--lock-key needs a key" >&2; exit 2; }; LOCK_KEY=$2; shift 2 ;;
     --lock-key=*) LOCK_KEY=${1#*=}; [ -n "$LOCK_KEY" ] || { echo "--lock-key needs a key" >&2; exit 2; }; shift ;;
-    --title) [ $# -ge 2 ] && [ -n "$2" ] || { echo "--title needs a text" >&2; exit 2; }; TITLE=$2; shift 2 ;;
-    --title=*) TITLE=${1#*=}; shift ;;
+    --title) [ $# -ge 2 ] || { echo "--title needs a text" >&2; exit 2; }; TITLE=$2; [ -n "$TITLE" ] || echo "WARNING: empty --title, one is made" >&2; shift 2 ;;
+    --title=*) TITLE=${1#*=}; [ -n "$TITLE" ] || echo "WARNING: empty --title, one is made" >&2; shift ;;
     --on|--name) [ $# -ge 2 ] && [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "$1 needs a name (letters, digits, . _ -)" >&2; exit 2; }
       if [ "$1" = --on ]; then ON=$2; else NAME=$2; fi; shift 2 ;;
     --on=*|--name=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;

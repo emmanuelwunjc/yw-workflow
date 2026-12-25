@@ -75,6 +75,12 @@ check("failover cuts a long old title", run(tt.resumed, "worker", "[Build] a b c
 check("failover keeps the reviewed PR", run(tt.resumed, "reviewer", "Review of PR 12.")[0], "[Review] Review of PR 12")
 check("failover, empty title", [run(tt.resumed, r, "")[0] for r in ("worker", "reviewer")],
       ["[Build] Resume the stopped work", "[Review] Resume the stopped work"])
+check("a ref that shows up after another goes, and a bare lock",
+      run(tt.made, "Build", "Fix see PR (#3) 12 lock:abc in the block:list")[0], "[Build] Fix see in the block:list")
+check("a restart leaves no broken bracket", run(tt.resumed, "worker", "[Build] Check the fix (#12, round 2)")[0],
+      "[Build] Check the fix (#12, round 2)")
+check("no second ticket number", run(tt.given, "Build", "[Build] Check the fix (#12, round 2)", "(#12)")[0],
+      "[Build] Check the fix (#12, round 2)")
 sys.exit(1 if bad else 0)
 PY
 then fail=1; fi
@@ -110,6 +116,13 @@ start "$HERE" --title "[QA] Test the export" 7 "$T/spec" 652 652
 check "--title on a ticket start" "$(title)" "[QA] Test the export (#652)"
 start "$HERE" --title="Test the export" - "$T/review.txt"
 check "--title= without a word" "$(title):$(warned 'no department word')" "[Build] Test the export:warned"
+for form in --title --title=; do
+  if [ "$form" = --title ]; then start "$HERE" --title "" 7 "$T/spec" 652 652; else start "$HERE" --title= 7 "$T/spec" 652 652; fi
+  check "an empty $form still starts, with a made title and a warning" \
+    "$(title):$(warned 'empty --title')" "[Build] Write the word on a (#652):warned"
+done
+start "$HERE" --title "[QA] Test the export" - "$T/spec" pr-12
+check "a reviewer title that does not read as review warns" "$(title):$(warned 'reviewer as a builder')" "[QA] Test the export:warned"
 rm "$T/title-json"
 start "$HERE" 7 "$T/spec" 652 652
 check "a failed issue read still starts" "$(title):$(warned 'could not read the title')" "[Build] Fix (#652):warned"
