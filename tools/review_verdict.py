@@ -27,6 +27,7 @@ The check passes when all hold:
      headers removed, so an update-branch merge of the base still matches.
   3. With --head, the PR head is that commit.
 Any API error, or a file whose patch GitHub left out, fails the check.
+The output is UTF-8. A character that UTF-8 cannot write shows as an escape.
 Test: python3 tools/test_review_verdict.py (a fake gh, no network).
 """
 import json
@@ -52,6 +53,8 @@ def api(path, paginate=False):
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
     except UnicodeDecodeError as e:
         raise Refuse("gh api %s gave output that is not UTF-8: %s" % (path, e))
+    except OSError as e:  # gh cannot start: the same kind as a failed call
+        raise Refuse("gh api %s failed: %s" % (path, e))
     if p.stdout is None or p.stderr is None:
         raise Refuse("gh api %s gave output that is not UTF-8" % path)
     if p.returncode != 0:
@@ -134,4 +137,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):  # only as a program: other modules import this one
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main(sys.argv[1:]))

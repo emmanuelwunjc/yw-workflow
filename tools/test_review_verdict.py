@@ -32,7 +32,8 @@ if args[:1] != ["api"] or path not in data:
 value = data[path]
 # Raw UTF-8 bytes, as gh writes them: \u escapes or the locale encoding would hide a decode fault.
 out = json.dumps([value] if "--slurp" in args else value, ensure_ascii=False)
-sys.stdout.buffer.write(out.encode("utf-8"))
+# A lone surrogate goes as the JSON escape that it came from.
+sys.stdout.buffer.write(out.encode("utf-8", "backslashreplace"))
 '''
 
 
@@ -159,8 +160,28 @@ def run(data, extra=(), env_extra=()):
                    FAKE_GH_DATA=str(pathlib.Path(t) / "data.json"))
         env.update(env_extra)
         p = subprocess.run([sys.executable, str(TOOL), PR, "-R", REPO, *extra],
-                           capture_output=True, text=True, env=env)
+                           capture_output=True, encoding="utf-8", errors="replace", env=env)
         return p.returncode, p.stdout + p.stderr
+
+
+# An output encoding of the computer that is not UTF-8.
+NOT_UTF8 = {"PYTHONIOENCODING": "cp936", "PYTHONUTF8": "0"}
+
+
+def output_cases():
+    """(name, data, exit, text the output must hold, extra arguments, extra variables)."""
+    def no_patch(name):
+        files = [{"filename": name, "status": "modified"}]
+        return gh_data([review("PASS", "r1", 1)], head="h2", files_at={"r1": files, "h2": files})
+
+    return [
+        ("the reason is UTF-8", no_patch("\u4e2d.bin"), 1, "no patch for \u4e2d.bin", (), NOT_UTF8),
+        ("a symbol that the encoding lacks", no_patch("\u2705.bin"), 1, "no patch for \u2705.bin", (), NOT_UTF8),
+        ("a line that cannot be written shows an escape", no_patch("a\ud800"), 1, "no patch for a\\ud800", (), {}),
+        ("the error message is UTF-8", no_patch("\u4e2d.bin"), 1, "no patch for \u4e2d.bin",
+         ("--head", "h2", "--passed", "r1"), NOT_UTF8),
+        ("gh cannot start", gh_data([]), 1, "/reviews failed", (), {"PATH": os.devnull}),
+    ]
 
 
 def unreadable_cases():
@@ -203,6 +224,11 @@ def main():
     print(("ok   " if ok else "FAIL ") + "non-ASCII PASS in the C locale" +
           ("" if ok else " (exit %d): %s" % (rc, out.strip())))
     fail |= not ok
+    for name, data, want_rc, want_text, extra, variables in output_cases():
+        rc, out = run(data, extra, variables)
+        ok = rc == want_rc and want_text in out and "Traceback" not in out
+        print(("ok   " if ok else "FAIL ") + name + ("" if ok else " (exit %d): %r" % (rc, out[-300:])))
+        fail |= not ok
     for name, stand_in in unreadable_cases():
         got = refusal(stand_in)
         ok = "not UTF-8" in got
