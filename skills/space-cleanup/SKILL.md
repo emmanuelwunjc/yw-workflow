@@ -53,7 +53,7 @@ When EG377 is offline, or its start fails or takes more than `eg377_start_timeou
 
 With `--ticket` or `--lock-key`, the helper first runs `orca/loop/live_clash.py`. Exit 10 (a live worker) or 11 (a list that cannot be read or trusted) starts nothing. A computer that does not answer is passed with a `WARNING` line. When it is the `--on` computer, the helper does not run that command: it logs the computer and the ticket or lock key, and starts on this Mac under the same limit. A live worker on the silent computer is not seen, so look there.
 
-An antigravity worker starts only on this computer. A `--mac` command with `--agent antigravity` first runs the agy self-check (`agy/probe.py`), and a failed check starts nothing. No check can run on the `--on` computer. So the helper does not run an `--eg377` command with `--agent antigravity`, and treats one that exits 15 (`start.sh`) the same way: it logs the skip and goes to the `--mac` command.
+An antigravity worker starts only after the agy self-check passes on its computer. A `--mac` command with `--agent antigravity` first runs it here (`agy/probe.py`), and a failed check starts nothing. An `--eg377` command with `--agent antigravity` first runs it there (`agy/probe_remote.py`). After a failed check the helper does not run that command, and it treats an `--eg377` command that exits 15 (`start.sh`, which runs the check itself) the same way: it logs the skip and goes to the `--mac` command. A `start.sh` command gets the time of the check on top of `eg377_start_timeout_seconds`.
 
 The second check uses `--ticket`, and `--lock-key` or else the `--name` of the EG377 command. With none of the three, there is no second check.
 
