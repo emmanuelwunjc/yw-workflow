@@ -65,7 +65,7 @@ with open('$T/state/ledger.tsv', 'rb') as f: out(f.read().decode('utf-8').split(
 # so it runs only with a HOME in the temporary folder and with the stand-in orca.
 if [ "$(command -v orca)" = "$T/bin/orca" ]; then
   mkdir -p "$T/yw/.claude"; echo '{}' > "$T/yw/.claude/settings.json"
-  got=$(HOME="$T/yw" "$ROOT/tools/yw-models" use claude 2>&1); rc=$?
+  got=$(HOME="$T/yw" USERPROFILE="$T/yw" "$ROOT/tools/yw-models" use claude 2>&1); rc=$?
   check "tools/yw-models: exit code of use" "0" "$rc"
   check "tools/yw-models: prints an automation name" "1" "$(printf '%s\n' "$got" | grep -c "^  + nightly-$WORD (bot-$WORD)")"
   check "tools/yw-models: the step after the names runs" "1" "$(printf '%s\n' "$got" | grep -c '^Orca bot settings')"
