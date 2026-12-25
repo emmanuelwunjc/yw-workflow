@@ -191,8 +191,8 @@ def check_installed_files(tmp):
             (*edit, False) for edit in other_breaks]:
         restore()
         damage()
-        if saved:
-            assert sync(PLAIN, env, "--apply").returncode == 0
+        if saved:  # apply keeps the edit, and its self-check does not pass an edited hooks.json: exit 4
+            assert sync(PLAIN, env, "--apply").returncode == (4 if name == "hooks.json" else 0), name
         before = snapshot(plugin)
         context, shown = session()
         assert context.count(LAG) == 1 and name in shown, f"{name}: {context!r}"

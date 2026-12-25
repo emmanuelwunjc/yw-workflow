@@ -109,8 +109,11 @@ warned() { grep -q "$1" "$T/err" && echo warned || echo silent; }
 for on in "" "--on EG377"; do
   start "$HERE" $on 7 "$T/spec" 652 652
   check "ticket start ${on:-local}" "$(title)" "[Build] Write the word on a (#652)"
+  # No antigravity worker starts with --on, so that reviewer is a Claude one.
+  [ -z "$on" ] || python3 "$HERE/../../tools/yw_models.py" set reviewer claude sonnet - terminal --no-automations >/dev/null
   start "$HERE" $on - "$T/review.txt" pr-12
   check "reviewer start ${on:-local}" "$(title)" "[Review] Review PR 12 of the example"
+  [ -z "$on" ] || python3 "$HERE/../../tools/yw_models.py" reset reviewer --no-automations >/dev/null
 done
 start "$HERE" --title "[QA] Test the export" 7 "$T/spec" 652 652
 check "--title on a ticket start" "$(title)" "[QA] Test the export (#652)"

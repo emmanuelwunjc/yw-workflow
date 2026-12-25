@@ -39,6 +39,16 @@ echo "fix #652" > "$T/spec"
 cp "$T/spec" "$T/adversarial.txt"  # the reviewer-start cases of several sections read it
 export T PATH="$T/bin:$PATH" HOME="$T/user-home" USERPROFILE="$T/user-home" SUBMIT_WAIT_SECS=0 SUBMIT_TRIES=0 CLOSE_POLL_SECS=1  # no brief retries outside submit(); a watcher that start.sh leaves ends with $T
 mkdir -p "$HOME"
+# A fake installed agy plugin. An antigravity start asks it before anything else (agy/probe.py). It passes, or
+# with "fake_agy fail" it gives no answer. Each question adds a line to $T/probes.
+fake_agy() {
+  local d=$HOME/.gemini/config/plugins/yw-harness answer="echo '{\"decision\": \"deny\", \"reason\": \"yw-probe\"}'"
+  [ "${1:-pass}" = pass ] || answer='echo fake-guard-error >&2'
+  mkdir -p "$d"
+  jq -n --arg c "echo x >> \"\$T/probes\"; $answer" \
+    '{"yw-guards": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": $c}]}]}}' > "$d/hooks.json"
+}
+fake_agy
 # A fake bot home and two fake projects. alpha has its own worker rules (a path under BOT_HOME).
 export BOT_HOME=$T/home; mkdir -p "$BOT_HOME"; echo "Alpha rule: read ALPHA.md first." > "$BOT_HOME/rules-alpha.txt"
 cat > "$T/projects.json" <<J
