@@ -89,6 +89,26 @@ for unk_model in ("unknown-agy-model", "gpt-x"):
     check("window(settings, %r) stays at 200k" % unk_model,
           _hook.window(_cfg, unk_model), 200_000)
 
+# --- Fable models have a 1M window (#963) ------------------------------------
+for fable_model in ("claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"):
+    check("window(DEFAULTS, %r) resolves to 1M" % fable_model,
+          _hook.window(_hook.DEFAULTS, fable_model), 1_000_000)
+for kept_model, kept_window in (("claude-opus-5-6", 1_000_000),
+                                ("claude-sonnet-5-6", 1_000_000),
+                                ("claude-haiku-4-5", 200_000),
+                                ("some-new-model", 200_000)):
+    check("window(DEFAULTS, %r) stays at %d" % (kept_model, kept_window),
+          _hook.window(_hook.DEFAULTS, kept_model), kept_window)
+check("user windows override for claude-fable wins over the 1M default",
+      _hook.window({"windows": {"claude-fable": 200_000}}, "claude-fable-5-2"),
+      200_000)
+e = Env()
+check("claude-fable-5-2: 299,999 is silent",
+      silent(e.at(299_999, model="claude-fable-5-2")), True)
+r = e.at(300_000, model="claude-fable-5-2")
+check("claude-fable-5-2: 300k winds down with ~300k",
+      warned(r) and "~300k" in context(r[1]), True)
+
 with isolated_agy_env():
     e = Env()
     custom_cat = e.tmp / "models.json"

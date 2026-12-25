@@ -23,7 +23,7 @@ MIN_WINDOW = 10000
 # module. The input self-test checks the two match.
 DEFAULTS = {"first_percent": 30, "step_percent": 10, "grace_minutes": 15,
             "windows": {"claude-opus": 1000000, "claude-sonnet": 1000000,
-                        "claude-haiku": 200000},
+                        "claude-fable": 1000000, "claude-haiku": 200000},
             "default_window": 200000}
 
 # Unlisted Antigravity / Gemini execution model prefixes that inherit
