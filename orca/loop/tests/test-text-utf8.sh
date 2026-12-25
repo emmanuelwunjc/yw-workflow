@@ -63,16 +63,21 @@ with open('$T/state/ledger.tsv', 'rb') as f: out(f.read().decode('utf-8').split(
 
 # The user command is a link to yw_models_cli.py. `use` writes settings under HOME and edits automations,
 # so it runs only with a HOME in the temporary folder and with the stand-in orca.
-if [ "$(command -v orca)" = "$T/bin/orca" ]; then
-  mkdir -p "$T/yw/.claude"; echo '{}' > "$T/yw/.claude/settings.json"
-  got=$(HOME="$T/yw" USERPROFILE="$T/yw" "$ROOT/tools/yw-models" use claude 2>&1); rc=$?
-  check "tools/yw-models: exit code of use" "0" "$rc"
-  check "tools/yw-models: prints an automation name" "1" "$(printf '%s\n' "$got" | grep -c "^  + nightly-$WORD (bot-$WORD)")"
-  check "tools/yw-models: the step after the names runs" "1" "$(printf '%s\n' "$got" | grep -c '^Orca bot settings')"
-  check "tools/yw-models: the stand-in got the edit" "a1" "$(cat "$T/bin/edited" 2>/dev/null)"
-else
-  check "the stand-in orca is first on PATH" "$T/bin/orca" "$(command -v orca)"
-fi
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) echo "skip tools/yw-models: no stand-in orca on Windows" ;;
+  *)
+    if [ "$(command -v orca)" = "$T/bin/orca" ]; then
+      mkdir -p "$T/yw/.claude"; echo '{}' > "$T/yw/.claude/settings.json"
+      got=$(HOME="$T/yw" USERPROFILE="$T/yw" "$ROOT/tools/yw-models" use claude 2>&1); rc=$?
+      check "tools/yw-models: exit code of use" "0" "$rc"
+      check "tools/yw-models: prints an automation name" "1" "$(printf '%s\n' "$got" | grep -c "^  + nightly-$WORD (bot-$WORD)")"
+      check "tools/yw-models: the step after the names runs" "1" "$(printf '%s\n' "$got" | grep -c '^Orca bot settings')"
+      check "tools/yw-models: the stand-in got the edit" "a1" "$(cat "$T/bin/edited" 2>/dev/null)"
+    else
+      check "the stand-in orca is first on PATH" "$T/bin/orca" "$(command -v orca)"
+    fi
+    ;;
+esac
 
 [ "$fails" = 0 ] && echo "PASS" || echo "$fails failed"
 [ "$fails" = 0 ]
