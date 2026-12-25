@@ -44,4 +44,31 @@ rm -f "$STATE/config.local.json"
 echo 'not json' > "$T/ps.json"
 # No ticket: live_clash.py refuses a ticket start on a list it cannot read.
 check "a broken count warns and starts" "$(run 7 "$T/spec"):$(called 'worktree create'):$(said 'is NOT checked')" "0:1:1"
+
+# The wait queue (skills/space-cleanup/start_queue.py): high load and a second computer that does not answer.
+echo '{"result":{"truncated":false,"worktrees":[]}}' > "$T/ps.json"
+python3 -c 'import json, sys; c = json.load(open(sys.argv[1])); c.update(queue_load_per_core=-1, state_dir=sys.argv[2]); json.dump(c, open(sys.argv[3], "w"))' \
+  "$HERE/../../skills/space-cleanup/config.json" "$STATE" "$T/queue.json"
+export SPACE_CLEANUP_CONFIG=$T/queue.json
+echo '{"name": "alpha-bot"}' > "$BOT_HOME/bot.json"
+date +%s > "$STATE/last_precheck"
+notes() { ls "$STATE/queue" 2>/dev/null | wc -l | tr -d ' '; }
+check "queue: exit 13" "$(YW_REMOTE_FAILED=1 run 7 "$T/spec" 652 652)" 13
+check "queue: no lock, no workspace, no branch" "$([ -e "$T/locks/652" ] && echo lock || echo none):$(called 'worktree create'):$(grep -c '^issue develop 652 ' "$T/gh-calls")" "none:0:0"
+check "queue: one note" "$(notes)" 1
+check "queue: DRY does not stop" "$(DRY=1 YW_REMOTE_FAILED=1 run 7 "$T/spec" 652 652)" 0
+check "queue: a fix start writes a PR note" "$(YW_REMOTE_FAILED=1 run --pr 9 7 "$T/spec" 652 652):$(notes):$(grep -l '"pr": "9"' "$STATE"/queue/*.json | wc -l | tr -d ' ')" "13:2:1"
+check "queue: a good --on start removes the note of its key" "$(run --on EG377 7 "$T/spec" 652 652):$(notes)" "0:1"
+check "queue: a good local start removes its note and makes a branch" "$(YW_WAIT_CHECKED=1 run --pr 9 7 "$T/spec" 652 652):$(notes):$(grep -c '^issue develop 652 ' "$T/gh-calls")" "0:0:1"
+
+# Two starts of one review on a busy computer: the lock of the first one answers, so no note starts a second.
+again() { PROJECTS_JSON=$T/on.json START_LOCKS="$T/locks" bash "$HERE/start.sh" - "$T/adversarial.txt" pr-9 > "$T/out" 2>&1; echo $?; }
+rm -rf "${T:?}/locks" "${T:?}/calls"
+check "twice: the first review starts" "$(YW_WAIT_CHECKED=1 again)" 0
+check "twice: the second one is locked and keeps no note" "$(YW_REMOTE_FAILED=1 again):$(said ': locked by '):$(notes)" "1:1:0"
+# What a bot does on "Room now", hours later: it starts each noted review again, and the lock is old by then.
+if [ "$(notes)" != 0 ]; then touch -t 202001010000 "$T/locks/pr-9-adversarial"; YW_WAIT_CHECKED=1 again >/dev/null; fi
+check "twice: one worker at the end" "$(called 'orchestration worker-start')" 1
+rm -rf "${T:?}/locks"
+check "twice: a wait with no first start leaves no lock" "$(YW_REMOTE_FAILED=1 again):$([ -e "$T/locks/pr-9-adversarial" ] && echo lock || echo none):$(notes)" "13:none:1"
 exit $fail

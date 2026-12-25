@@ -49,7 +49,7 @@ python3 <this folder>/start_worker.py \
   --mac <your start command for this Mac>
 ```
 
-When EG377 is offline, or its start fails or takes more than `eg377_start_timeout_seconds`, the helper checks once more for a late worker. It then starts the worker on the Mac, logs a line and never waits for EG377.
+When EG377 is offline, or its start fails or takes more than `eg377_start_timeout_seconds`, the helper checks once more for a late worker. It then starts the worker on the Mac and logs a line. It does not wait for EG377, but see "The wait queue" for a busy Mac.
 
 With `--ticket` or `--lock-key`, the helper first runs `orca/loop/live_clash.py`. Exit 10 (a live worker) or 11 (a list that cannot be read or trusted) starts nothing. A computer that does not answer is passed with a `WARNING` line. When it is the `--on` computer, the helper does not run that command: it logs the computer and the ticket or lock key, and starts on this Mac under the same limit. A live worker on the silent computer is not seen, so look there.
 
@@ -81,6 +81,30 @@ The check can take up to 2 minutes when `lsof` is slow.
 For heavy work (e.g. a worker that runs test suites), add `--heavy` before `--eg377`. The helper then tries EG377 first, also when the Mac has room. A failed EG377 start goes to the Mac under the same limit. The caller decides that the work is heavy. Nothing detects it.
 
 The model rule applies to both commands. A refused command starts nothing (exit 2).
+
+## The wait queue
+
+A new agent waits when the second computer (`queue_remote_environment`) does not answer and this computer is busy. `start_queue.py` holds the logic. The owner rule of 2026-12-24 replaces the earlier "start at once" rule for this case only.
+
+A start on this computer waits when all of these are so, in this order:
+
+1. The project is not in `exempt_projects`.
+2. Space cleanup is alive: its last precheck is newer than `queue_drain_max_age_minutes`. Else there is a warning and the start continues.
+3. The 5-minute load for each core is above `queue_load_per_core` (0 turns the queue off).
+4. The second computer does not answer.
+5. The start has a key: a PR with its spec file, a ticket with its repo, or a lock key. Else there is a warning.
+
+The start then exits 13, and no worker starts. It keeps a note in `<state_dir>/queue/`. The note holds no command. Space cleanup sends the bot one `Room now` message for each run, to the oldest note first. A note whose message failed goes behind the others, and only that note does not start a run for `queue_resend_hours`. The bot does its normal start. A caller that is not a bot (no `bot.json`) gets `REFUSED` and must start again later.
+
+- Give the helper `--ticket` with `--repo`, or `--lock-key`. With no key, a command that is not `start.sh` never waits.
+- Give a review or fix start through the helper a lock key of its own. A note with a ticket key goes away when any worker is live on that ticket.
+- A helper note with a ticket stays with an open PR, and a lock key that nobody uses stays too. Each gets a message every `queue_resend_hours` until you drop it.
+- A PR note goes away after a good start, a closed PR or `drop`.
+
+```bash
+python3 <this folder>/start_queue.py list
+python3 <this folder>/start_queue.py drop '<key>'
+```
 
 To run the check alone:
 
