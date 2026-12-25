@@ -517,6 +517,8 @@ function, or line number, it belongs in Agent-facing specifics instead.
         exempt. A plan that got its PASS before this rule (plugin version
         1.41.0) and has no language part is exempt.
 
+    - **File size in a pull request:** Joined lines or removed comments whose only effect is a shorter file are a `BLOCK`. When the repo has no CI size check, the reviewer runs it: `python3 <plugin root>/tools/check_module_size.py --repo-root <review tree> --base <merge base>`. A refusal is a finding.
+
     Start with one decision line: BLOCK n if you found a blocking finding,
     else REVIEW n if a call only a person can make is open, else PASS.
     n is the number of blocking findings.
