@@ -423,17 +423,17 @@ assert len(messages) >= 3400, len(messages)
 (fix / "prs.json").write_text(json.dumps(prs))
 print("\n".join(expected))
 PY
-scale_sec=$(FIX="$scale/fix" PROJECTS_JSON="$scale/projects.json" BOT_HOME="$scale/home" python3 - "$dir/status-sync.sh" "$scale/actual_set.txt" <<'PY'
-import subprocess, sys, time
+times=$(FIX="$scale/fix" PROJECTS_JSON="$scale/projects.json" BOT_HOME="$scale/home" python3 - "$dir/status-sync.sh" "$scale/actual_set.txt" <<'PY'
+import resource, subprocess, sys, time
 t0 = time.monotonic()
 res = subprocess.run(["bash", sys.argv[1]], capture_output=True, text=True, check=True)
 dt = time.monotonic() - t0
 sets = [ln for ln in res.stdout.splitlines() if ln.startswith("SET ")]
 open(sys.argv[2], "w").write("\n".join(sets) + ("\n" if sets else ""))
-print(f"{dt:.3f}")
+print(f"{sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2]):.3f} {dt:.3f}")  # user+system of bash and its children
 PY
 )
 diff -u "$scale/expect_set.txt" "$scale/actual_set.txt" || { echo "FAIL: scale parity diff"; exit 1; }
-python3 -c "import sys; dt = float(sys.argv[1]); assert dt < 5.0, f'scale run too slow: {dt}s'" "$scale_sec" || exit 1
+python3 -c "import sys; cpu, wall = map(float, sys.argv[1:]); assert cpu < 5.0, f'scale run too slow: processor {cpu}s, wall {wall}s'" $times || exit 1  # processor time: no wait for a core (#927); 0.8 s, 31 s with the #355 fault
 
-echo "PASS: $(grep -c . <<<"$expect") cases (scale 1500 ws in ${scale_sec}s)"
+echo "PASS: $(grep -c . <<<"$expect") cases (scale 1500 ws in ${times% *}s processor, ${times#* }s wall)"
