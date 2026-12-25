@@ -84,6 +84,8 @@ def _resolve(word, shell_vars, cwd):
     if not word or "$" in word or "`" in word:
         return None
     word = os.path.expanduser(word)
+    if os.path.sep == "\\":  # both slashes separate with these rules
+        word = word.replace("\\", "/")
     # One reading of a path with every set of path rules and Python version.
     if not word.startswith("/") and not os.path.isabs(word):
         if cwd is None:

@@ -32,6 +32,7 @@ CASES = [
     ("variable with a fixed path", BLOCK, 'f=/tmp/pr.md; gh pr create -F "$f"'),
     ("variable under TMPDIR", BLOCK, 'f="$TMPDIR/pr.md"\ngit commit -F "$f"'),
     ("cd then relative", BLOCK, "cd /tmp && gh pr create -F pr.md"),
+    ("cd then dot name", BLOCK, r"cd /tmp && gh pr create -F '.\pr.md'"),
     ("in a substitution", BLOCK, "url=$(gh pr create -F /tmp/pr.md)"),
     ("number is no random part", BLOCK, "gh pr create -F /tmp/pr-642.md"),
     ("word and number", BLOCK, "gh pr create -F /tmp/issue642.md"),
@@ -77,7 +78,7 @@ def bash(command):
 
 
 def other_path_rules():
-    """Run CASES again with the other path rules. Only for a child process:
+    """Run CASES again with the Windows path rules. Only for a child process:
     it changes os.path for the full process."""
     spec = importlib.util.spec_from_file_location("guard", HOOK)
     guard = importlib.util.module_from_spec(spec)
