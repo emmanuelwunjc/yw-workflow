@@ -14,7 +14,7 @@ case "$1 $2" in
     echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
   "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
   "terminal read") echo '{"result":{"terminal":{"source":"screen","tail":["\u276f"]}}}' ;;
-  "bot item") printf '%s\n' "$@" > "$T/link-args"; [ ! -f "$T/link-fails" ] || exit 1 ;;
+  "bot item") printf '%s\n' "$@" > "$T/link-args"; [ ! -f "$T/link-hangs" ] || exec sleep 10; [ ! -f "$T/link-fails" ] || exit 1 ;;
   "repo list") printf '%s\n' "$@" > "$T/list-args"; cat "$T/repos" ;;
   "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; [ ! -f "$T/hang" ] || { touch "$T/hanging"; exec sleep 30; }
     [ ! -f "$T/start-fails" ] || exit 1
@@ -23,7 +23,7 @@ esac
 ORCA
 rm -f "$T/comments" "$T/issue-body" "$T/start-fails" "$T/hang"
 python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
-echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"EG377": "rid-eg"}}}}' > "$T/on.json"
+echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"EG377": "rid-eg", "eg.lan": "rid-dot"}}}}' > "$T/on.json"
 echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha"}}}' > "$T/noid.json"
 repo() { echo "{\"id\":\"$1\",\"gitRemoteIdentity\":{\"canonicalKey\":\"github.com/$2\"}}"; }
 arg() { grep -A1 -x -- "$1" "$T/${2:-start-args}" 2>/dev/null | tail -1; }
@@ -41,6 +41,8 @@ check "a refused second start leaves the other run's lock" "$?:$(held)" "1:kept"
 check "--on: exit 0" "$(on on.json --on EG377 --name my-name 7 "$T/spec" 652 652)" 0
 check "--on reaches worker-start" "$(arg --on):$(arg --worktree):$(arg --name)" "EG377:new-top-level:my-name"
 check "--on: repo id from projects.json, with no listing" "$(arg --repo):$([ -f "$T/list-args" ] && echo listed || echo none)" "id:rid-eg:none"
+check "--on: a name with a dot is one key of orca_repo_ids" "$(on on.json --on eg.lan - "$T/spec"):$(arg --repo)" "0:id:rid-dot"
+on on.json --on EG377 --name my-name 7 "$T/spec" 652 652 >/dev/null
 check "--on: model flags, and no flag Orca refuses" "$(grep -cxE -- '--agent|--model' "$T/start-args"):$(grep -cxE -- '--surface|--item|--terminal' "$T/start-args")" "2:0"
 check "--on: no local workspace" "$([ -f "$T/create-args" ] && echo made || echo none)" none
 check "--on: links the item to the dispatch, keeps the lock" "$(tr '\n' ' ' < "$T/link-args"):$(held)" "bot item link 7 dispatch:d :kept"
@@ -48,6 +50,16 @@ touch "$T/link-fails"
 check "--on: a failed link warns, exit 0, keeps the lock" \
   "$(on on.json --on EG377 7 "$T/spec" 652 652):$(grep -c 'item 7 is not linked' "$T/out"):$(held)" "0:1:kept"
 rm -f "$T/link-fails"
+touch "$T/link-hangs"; t0=$SECONDS
+rc=$(LINK_TIMEOUT_SECS=1 on on.json --on EG377 7 "$T/spec" 652 652)
+check "--on: a link that hangs is cut off, warns, exit 0, keeps the lock" \
+  "$rc:$((SECONDS - t0 < 5)):$(grep -c 'item 7 is not linked' "$T/out"):$(held)" "0:1:1:kept"
+rm -f "$T/link-hangs"
+echo "taskId=t workspace=id::/w/y" > "$T/receipt"
+rc=$(on on.json --on EG377 7 "$T/spec" 652 652)
+check "--on: a receipt with no dispatch id names no command to run" \
+  "$rc:$(grep -c '^item 7 is not linked: no dispatch id in the start receipt, link the worker on EG377 by hand' "$T/out"):$(grep -c 'bot item link' "$T/out"):$([ -f "$T/link-args" ] && echo linked || echo none)" "0:1:0:none"
+rm -f "$T/receipt"
 check "--on with item -: no link" "$(on on.json --on EG377 - "$T/spec"):$([ -f "$T/link-args" ] && echo linked || echo none)" "0:none"
 
 echo "{\"result\":{\"repos\":[$(repo rid-other o/beta),$(repo rid-listed O/Alpha)]}}" > "$T/repos"
