@@ -258,7 +258,7 @@ def _is_git_tracked(path, cwd):
     try:
         done = subprocess.run(
             ["git", "-C", str(parent), "ls-files", "--error-unmatch", "--", full.name],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=5,
         )
         return done.returncode == 0
     except (OSError, subprocess.SubprocessError):

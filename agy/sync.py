@@ -141,6 +141,8 @@ def _parse_skills_csv(raw_csv, profile):
 
 
 def run(argv=None):
+    for stream in (sys.stdout, sys.stderr):  # the report holds names that this program read
+        getattr(stream, "reconfigure", lambda **_: None)(encoding="utf-8", errors="backslashreplace")
     args = parse_args(argv)
     mode = "apply" if args.apply else ("dry-run" if args.dry_run else "check")
     resolve = "abort" if args.fast_forward_only else args.resolve

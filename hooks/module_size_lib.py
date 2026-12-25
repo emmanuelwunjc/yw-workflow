@@ -222,7 +222,7 @@ def resolve_repo_root(target_path=None, cwd=None):
         try:
             done = subprocess.run(
                 ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-                capture_output=True, text=True, errors="replace", timeout=5,
+                capture_output=True, encoding="utf-8", errors="replace", timeout=5,
             )
             if done.returncode == 0 and done.stdout.strip():
                 return Path(done.stdout.strip()).resolve()

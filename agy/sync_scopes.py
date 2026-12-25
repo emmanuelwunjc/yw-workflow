@@ -54,7 +54,7 @@ def _run_orca_json(args, env_override_key):
     try:
         done = subprocess.run(
             ["orca"] + list(args) + ["--json"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=10,
         )
     except (OSError, subprocess.SubprocessError) as err:
         return None, str(err)

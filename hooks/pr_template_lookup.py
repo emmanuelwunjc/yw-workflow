@@ -145,7 +145,7 @@ def load_pr_templates_remote(target_repo):
                 "-f", f"owner={owner}",
                 "-f", f"name={repo}",
             ],
-            capture_output=True, text=True, timeout=4,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=4,
         )
     except (OSError, subprocess.SubprocessError):
         return {}

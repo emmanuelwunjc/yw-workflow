@@ -269,6 +269,7 @@ def write(conf):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")  # it prints paths
     config = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "harness.json"
     for path in write(json.loads(config.read_text(encoding="utf-8"))):
         print(f"{path} ({path.stat().st_size} bytes)")

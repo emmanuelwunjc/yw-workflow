@@ -100,7 +100,7 @@ def fetch_labels(repo: str, number: str) -> list:
         raise IssueLookupError("GH_REPO is missing or invalid (%r)" % repo)
     cmd = ["gh", "api", "repos/%s/issues/%s" % (repo, number), "--jq", "[.labels[].name]"]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+        proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=25)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise IssueLookupError(type(exc).__name__)
     if proc.returncode != 0:

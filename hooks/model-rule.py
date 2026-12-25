@@ -425,7 +425,7 @@ def lookup_bot_name(bot_id):
         return ""
     try:
         out = subprocess.run(["orca", "bot", "list", "--json"], capture_output=True,
-                             text=True, timeout=15, check=True).stdout
+                             encoding="utf-8", errors="replace", timeout=15, check=True).stdout
         for bot in json.loads(out)["result"]["bots"]:
             if bot.get("id") == bot_id or bot.get("name") == bot_id:
                 return bot.get("name") or ""
@@ -440,7 +440,7 @@ def lookup_bot_automation(ident, need_name=False):
         return True, "", "", False
     try:
         out = subprocess.run(["orca", "automations", "list", "--json"], capture_output=True,
-                             text=True, timeout=15, check=True).stdout
+                             encoding="utf-8", errors="replace", timeout=15, check=True).stdout
         for item in json.loads(out)["result"]["automations"]:
             if item["id"] == ident:
                 auto_name = item.get("name") or ""
