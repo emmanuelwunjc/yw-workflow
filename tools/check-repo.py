@@ -40,6 +40,8 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import json_dupes, stdin_check, ticket_parts, version_check  # noqa: E401,E402
 failures = []
 
 
@@ -307,10 +309,6 @@ check("marketplace.json states the right count, if it states one",
 # 1e. The issue template and ship-loop step 1 name the ticket parts twice, so
 # they drift apart unless something compares them (yw-workflow #130).
 print("ticket template agrees with ship-loop step 1")
-spec = importlib.util.spec_from_file_location(
-    "ticket_parts", ROOT / "tools" / "ticket_parts.py")
-ticket_parts = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ticket_parts)
 tmpl_path = ROOT / ticket_parts.TEMPLATE
 check(ticket_parts.TEMPLATE + " exists", tmpl_path.exists())
 part_problems = ticket_parts.problems(
@@ -328,10 +326,6 @@ for rel in (".claude-plugin/marketplace.json", ".claude-plugin/plugin.json",
         check(rel + " parses", True)
     except Exception as exc:  # noqa: BLE001 - report any parse failure the same way
         check(rel + " parses", False, str(exc))
-spec = importlib.util.spec_from_file_location(
-    "json_dupes", ROOT / "tools" / "json_dupes.py")
-json_dupes = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(json_dupes)
 try:
     dupes = json_dupes.duplicate_keys((ROOT / "hooks" / "hooks.json").read_text())
 except ValueError:
@@ -425,9 +419,6 @@ check("found subagent starts with no role file", loose > 0)
 # symlink checks out as a text file holding only "CLAUDE.md" when git has
 # core.symlinks=false (seen on Windows, 2026-12-07), and git status stays clean.
 print("hooks read their input as UTF-8")
-spec = importlib.util.spec_from_file_location("stdin_check", ROOT / "tools" / "stdin_check.py")
-stdin_check = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(stdin_check)
 text_reads = stdin_check.text_reads(ROOT)
 check("no hook reads sys.stdin as text", not text_reads, "use hook_io.read_input(): " + ", ".join(text_reads))
 
@@ -449,10 +440,6 @@ check("AGENTS.md equals CLAUDE.md",
 # different on a branch than on the trunk, so ask it separately.
 print("plugin version")
 version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
-spec = importlib.util.spec_from_file_location(
-    "version_check", ROOT / "tools" / "version_check.py")
-version_check = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(version_check)
 
 
 def run(*args):

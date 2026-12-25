@@ -29,8 +29,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DATA_FILE = HERE / "branch_names.json"
-sys.path.insert(0, str(HERE))
-import hook_io  # noqa: E402
+sys.path.insert(0, str(HERE)); import hook_io  # noqa: E402,E702
 try:
     import handrail_config
 except Exception:

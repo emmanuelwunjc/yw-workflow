@@ -54,8 +54,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hook_io  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent)); import hook_io  # noqa: E402,E702
 try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard

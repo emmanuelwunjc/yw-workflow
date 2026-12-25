@@ -58,8 +58,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "hooks"))
-sys.path.insert(0, str(ROOT / "tools"))
-import hook_io  # noqa: E402
+sys.path.insert(0, str(ROOT / "tools")); import hook_io  # noqa: E402,E702
 import handrail_config
 import yw_models
 try:

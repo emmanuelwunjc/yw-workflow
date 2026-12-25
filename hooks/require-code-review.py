@@ -53,8 +53,7 @@ import re
 import shlex
 import sys
 from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hook_io
-from hook_io import SHELL_PREFIXES
+import hook_io; from hook_io import SHELL_PREFIXES
 
 # Files whose change is behaviour, not prose. Matched on the lowercased path.
 CODE_SUFFIXES = (".py", ".pyi", ".yml", ".yaml", ".toml", ".cfg", ".sh", ".bash", ".zsh",
