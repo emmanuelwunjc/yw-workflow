@@ -51,56 +51,6 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "Bash(git *)",
-            "timeout": 60,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "Bash(git.exe *)",
-            "timeout": 60,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "Bash(bash *)",
-            "timeout": 60,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "Bash(sh *)",
-            "timeout": 60,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "Bash(zsh *)",
-            "timeout": 60,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "Bash(dash *)",
-            "timeout": 60,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "Bash(ksh *)",
-            "timeout": 60,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "Bash(eval *)",
             "timeout": 60,
             "onFailure": "block"
           },
@@ -158,14 +108,7 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "PowerShell(git *)",
-            "timeout": 60,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
-            "if": "PowerShell(git.exe *)",
+            "if": "PowerShell(*git*)",
             "timeout": 60,
             "onFailure": "block"
           },

@@ -130,7 +130,7 @@ plugin path only.
 
 | | | |
 |---|---|---|
-| **git-safety-guard.sh** | PreToolUse, `git *` and `git.exe *`, and for Bash also `bash *`, `sh *`, `zsh *`, `dash *`, `ksh *` and `eval *` | Blocks commits straight to `main`, hook bypasses (`git commit -n` is one), and force-pushes to trunk, and warns on tree moves in a dirty working tree. A shell with no script argument that gets git text from a here-string or a pipe is checked on the raw text. Known limits: a shell called by its full path (e.g. `/bin/bash`) does not match the filters. The effect of the filters comes from the Claude Code documents and was not tried in a live session. `-n` is not seen inside `bash -c`, `eval`, a here-string or piped text, or in a git alias. |
+| **git-safety-guard.sh** | PreToolUse, each Bash command (it ends early when the input does not hold `git`), and `PowerShell(*git*)` | Blocks commits straight to `main`, hook bypasses (`git commit -n` is one), and each push that changes `main` or `master` ([The push rule](#the-push-rule)), and warns on tree moves in a dirty working tree. A shell with no script argument that gets git text from a here-string or a pipe is checked on the raw text. `-n` is not seen inside `bash -c`, `eval`, a here-string or piped text, or in a git alias. |
 | **branch-name-guard.py** | PreToolUse | Blocks non-conforming branch names in `git checkout -b`/`-B`/`--orphan`, `git switch -c`/`-C`/`--create`/`--force-create`/`--orphan`, `git branch` create/move/copy, `git worktree add -b`/`-B`/`--orphan`, `git push` of a new branch with no upstream on the remote (existing remote branches stay allowed), `gh issue develop`, and `orca worktree create` without a conforming `--branch`. Pattern and exceptions live solely in `hooks/branch_names.json` (`<type>/<ticket>-<slug>` or `<type>/<slug>`, 3-6 word lowercase kebab-case slug up to 50 chars; exceptions: `main`, `master`, `docs/handoff-*`, `archive/*`, `dependabot/*`, `release-please--*`, `release-please/*`, `gh-readonly-queue/*`). A branch already on the remote keeps its old name in a command that starts it from `<remote>/<same name>` and in `orca worktree create`. Known misses: branches created by external scripts, git aliases or wrappers (`wt`, `lazygit`), or subprocess calls inside `python3 -c` / `ssh`. Switch: `[rules] branch_name_guard`. |
 | **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` on a 25+ line PR whose head diff has no strict review (see `review-gate`), looked up in the repo the command targets (`cd`, `-R`, a PR URL, `GH_REPO`) rather than the folder the session started in. A merge it finds and cannot tie to a literal PR and repo is blocked with a request for `-R owner/repo`. It reads the merge from the command text, so a command that only mentions one with a number is judged as a merge, and a merge with no number is invisible to it (#17). Override: `export SKIP_REVIEW_GATE=1;` in front of the command, announced on stderr when honored. A repo in `[local_review]` is refused each merge, see [Local review reports](#local-review-reports). |
 | **loop1-plan-guard.py** | PreToolUse | Blocks starting work on a ticket that has not passed Loop 1 plan review, as `tools/loop1_verdict.py` decides: the ticket must not carry `needs-plan-review`, and its newest verdict comment must be a `PASS` from the Reviewer app. It checks `gh issue develop <n>`, branch or worktree creation (`git checkout -b`/`-B`, `git switch -c`/`-C`, `git worktree add -b`/`-B`, `orca worktree create`) whose name carries a ticket number, and `gh pr create` with 25+ changed code lines, which must close a passing ticket. Docs and plan branches (`docs/handoff-*`, `chore/*-plan*`, `plan-*`, `grill-*` and similar) are exempt. Any GitHub error or odd data fails closed. `loop1-plan-guard.py check-pr <pr> [-R owner/repo]` runs the pull request rule in CI. Override: `export SKIP_LOOP1_GATE=1;` in front of the command, never honored in CI. Switch: `[rules] loop1_plan_guard`, off only from `~/.handrail.toml`; a repo `.handrail.toml` cannot turn it off. Wired into `agy` through `agy/hook.py` and the `core-bot` profile. |
@@ -161,6 +161,40 @@ Two companion guard scripts live in `hooks/` for non-plugin callers rather than 
 
 - **no-email-send.py** (`agy` PreToolUse via `agy/hook.py` and `agy/sync_global.py`): blocks MCP mail send tools, Gmail SMTP hosts, and Gmail send commands in Bash (`gws gmail +reply`, `messages/send`) while allowing drafts, searches, and reads. Honors `[rules] no_email_send` in `.handrail.toml` (only `~/.handrail.toml` can switch it off).
 - **no-close-needs-owner.py** (`.github/actions/guards/`): blocks PR bodies that use GitHub auto-closing keywords (`close`, `fix`, `resolve`) against tickets carrying `needs-owner`, `wayfinder:grilling` or `needs-plan-review`.
+
+## The push rule
+
+`git-safety-guard.sh` refuses each agent push that changes or deletes `main` or
+`master` on a remote. The destination branch and the push address decide. A
+force flag is not needed. `hooks/git_push_rule.py` finds the parts of a command
+that push. `hooks/git_push_target.py` decides what each push changes.
+
+- The guard reads branch names, full refs, `HEAD`, deletions, several names,
+  `--all`, `--mirror`, `--branches`, the push settings, git aliases, and text in
+  `bash -c`, `sh -c`, `eval` and `$(...)`.
+- When the guard cannot tell the destination branch, it refuses, e.g.
+  `git push origin "$BRANCH"`. Give the branch name.
+- A push of a work branch is permitted, and so is
+  `git push --delete origin <work branch>`.
+- A push that changes `main` is permitted only when each real push address is a
+  repository inside a temp folder of the computer, after each link is followed.
+  Tests use this. The temp folders are the temp folder of the user and `/tmp`.
+  On Windows it is the temp folder of the user (`%TEMP%`).
+- That permit is for a push that is a command on its own: `git`, `-C`, `-c`,
+  `push`, and `2>&1`. A force push to `main` stays refused.
+- The address is an absolute path, or `file:///` with no host and no `%`.
+- A temp folder does not count when it is the root of a disk, or when the home
+  folder is that folder or is inside it.
+- On Windows, give the address as `C:/...`. A `/tmp/...` or `/c/...` address is
+  refused.
+- Under `agy`, a PowerShell command reaches the guard as Bash text, so an
+  unquoted backslash path, e.g. `git -C C:\code\x push`, is refused. Write the
+  path with `/`.
+- `git --git-dir`, `--work-tree`, `--namespace`, `--config-env`, `--repo` and a
+  `GIT_DIR` or `GIT_CONFIG*` variable refuse a push. Use `git -C <folder>`.
+
+The rule is a hook of Claude Code and `agy`. Also turn on branch protection for
+`main` on GitHub.
 
 ## A guard that gives no answer
 
@@ -288,7 +322,8 @@ Limits:
   variables, script blocks or your own aliases.
 - `SKIP_REVIEW_GATE=1` in the command text does nothing from PowerShell. Set the
   variable in the environment that starts Claude Code.
-- The git guard starts for `git` and `git.exe` commands only.
+- The git guard starts for each command whose text holds `git`. A PowerShell
+  variable in a push destination refuses the push.
 - The other blocking hooks do not run for PowerShell (#843).
 
 ## Self-tests
