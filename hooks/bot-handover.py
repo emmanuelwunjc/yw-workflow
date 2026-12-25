@@ -280,5 +280,6 @@ def main(stdin_text, now):
 
 
 if __name__ == "__main__":
-    sys.stdout.write(main(hook_io.read_input(), time.time()))
+    event = hook_io.event_or_exit(__file__, *sys.argv[1:2])
+    sys.stdout.write(main(json.dumps(event), time.time()))
     sys.exit(0)

@@ -28,7 +28,6 @@ in the same command. It does not split bundled short flags, so
 `git commit -qF msg.txt` is not read.
 """
 import importlib.util
-import json
 import os
 import re
 import shlex
@@ -277,10 +276,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "scan":
         sys.exit(1 if scan(sys.argv[2:]) else 0)
 
-    try:
-        payload = json.loads(hook_io.read_input())
-    except (json.JSONDecodeError, ValueError):
-        sys.exit(0)
+    payload = hook_io.event_or_exit(__file__)
 
     # The cheap checks come first so a broken config warns on a Bash command
     # rather than on every tool call. This hook fires constantly, and a steady

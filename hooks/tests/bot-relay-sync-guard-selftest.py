@@ -238,8 +238,11 @@ class SmokeTests(unittest.TestCase):
                          ("PreToolUse", "deny"))
         self.assertIn("item 7: title 7", out["permissionDecisionReason"])
 
+    def test_unreadable_input_is_refused(self):
+        out = json.loads(self.run_hook("not json"))["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+
     def test_fail_open(self):
-        self.assertEqual(self.run_hook("not json"), "")
         self.env["ORCA_CLI_COMMAND"] = str(self.root / "missing")
         self.assertEqual(self.run_hook(self.payload()), "")
 

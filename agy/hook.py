@@ -1184,12 +1184,18 @@ def session_start(data):
     return {"injectSteps": [{"systemMessage": {"systemMessage": m}} for m in messages]}
 
 
+# Input that cannot be read blocks no turn and no stop: one line says so.
+UNREADABLE = "[yw-harness] hook.py: the hook input is unreadable, so this check did not run."
+UNREADABLE_STEPS = {"injectSteps": [{"systemMessage": {"systemMessage": UNREADABLE}}]}
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace"))
-    except ValueError:
+    except Exception:  # the read failed, or the text is no JSON
         data = None
+    unread = not isinstance(data, dict)
     if mode == "pre":
         result = pre(data) if data is not None else {
             "decision": "deny", "reason": "BLOCKED: the agy hook payload is not JSON."}
@@ -1198,27 +1204,17 @@ def main():
     elif mode == "post":
         print(json.dumps(post(data or {})))
     elif mode == "session-start":
-        print(json.dumps(session_start(data or {})))
-    elif mode == "pre-invocation":
-        result = {}
-        try:
-            if isinstance(data, dict):
-                result = pre_invocation(data)
-        except Exception as err:  # fail open: context check errors must not block a turn
-            print(f"agy pre-invocation guard failed: {err}", file=sys.stderr)
-        print(json.dumps(result or {}))
-    elif mode == "post-invocation":
-        result = {}
-        try:
-            if isinstance(data, dict):
-                result = post_invocation(data)
-        except Exception as err:  # fail open: context check errors must not block a turn
-            print(f"agy post-invocation guard failed: {err}", file=sys.stderr)
-        print(json.dumps(result or {}))
+        result = session_start({} if unread else data)
+        print(json.dumps(result or (UNREADABLE_STEPS if unread else {})))
+    elif mode in ("pre-invocation", "post-invocation"):
+        check = pre_invocation if mode == "pre-invocation" else post_invocation  # both fail open
+        print(json.dumps(UNREADABLE_STEPS if unread else check(data) or {}))
     elif mode == "stop":
         result = None
+        if unread:
+            print(UNREADABLE, file=sys.stderr)
         try:
-            if data is not None:
+            if not unread:
                 result = stop(data)
         except Exception as err:  # fail open: a broken style check must not trap a session
             print(f"agy stop guard failed: {err}", file=sys.stderr)

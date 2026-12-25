@@ -53,7 +53,8 @@ def install(config, version, layout=True):
     root = (pathlib.Path(config, "plugins", "cache", MKT, PLUGIN, version) if layout
             else pathlib.Path(config, "loose", PLUGIN))
     (root / "hooks").mkdir(parents=True, exist_ok=True)
-    shutil.copy(HOOK, root / "hooks" / HOOK.name)
+    for source in (HOOK, HOOK.with_name("hook_io.py")):
+        shutil.copy(source, root / "hooks" / source.name)
     write_version(root, version)
     return root / "hooks" / HOOK.name
 

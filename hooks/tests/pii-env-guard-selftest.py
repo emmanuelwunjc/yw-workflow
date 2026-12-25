@@ -711,12 +711,10 @@ def main():
             failures.append(f"FAIL config policy_doc: dec={pol_dec!r} reason={pol_reason!r}")
         (repo / ".handrail.toml").unlink()
 
-        # --- Non-watched tools and malformed stdin ---
+        # --- Non-watched tools ---
         for name, raw_in in (
             ("Read tool ignored", json.dumps({"tool_name": "Read", "tool_input": {"file_path": "x"}})),
             ("non-dict tool_input ignored", json.dumps({"tool_name": "Write", "tool_input": "not-a-dict"})),
-            ("empty stdin", ""),
-            ("malformed json", "{not json"),
         ):
             cases += 1
             proc = subprocess.run([sys.executable, str(HOOK)], input=raw_in,

@@ -28,7 +28,6 @@ A mktemp name with letters of one case only is blocked (rare): run mktemp again.
 Off switch: `[rules] tmp_body_path = false` in `~/.handrail.toml`.
 """
 import importlib.util
-import json
 import os
 import posixpath
 import re
@@ -168,10 +167,7 @@ def enabled():
 
 
 def main():
-    try:
-        payload = json.loads(hook_io.read_input())
-    except (json.JSONDecodeError, ValueError):
-        sys.exit(0)
+    payload = hook_io.event_or_exit(__file__)
     if payload.get("tool_name") != "Bash":
         sys.exit(0)
     command = payload.get("tool_input", {}).get("command", "")

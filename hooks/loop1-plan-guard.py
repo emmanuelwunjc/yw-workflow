@@ -219,10 +219,7 @@ def collect(command, cwd):
 
 
 def hook():
-    try:
-        payload = json.loads(hook_io.read_input() or "{}")
-    except ValueError:
-        return 0
+    payload = hook_io.event_or_exit(__file__)
     command = str((payload.get("tool_input") or {}).get("command") or "")
     if payload.get("tool_name") != "Bash" or not HINT.search(command):
         return 0
