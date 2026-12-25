@@ -8,7 +8,7 @@ Run an idle-skipping patrol precheck for a scheduled automation:
 
 ```bash
 # Full Dev Loop mode (reads projects.json, gh, and Orca state; exits 1 when healthy)
-bash orca/loop/patrol_precheck.sh --project <project> --bot <bot-name>
+bash orca/loop/patrol_precheck.sh --project <project> --bot <bot-name> --bot-home <bot-home>
 
 # Core Bot Kit mode (Orca items and terminals only; zero gh calls)
 bash orca/loop/patrol_precheck.sh --no-github --bot <bot-name>
