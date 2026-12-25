@@ -901,4 +901,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    __import__("runpy").run_path(str(Path(__file__).resolve().with_name("yw_models.py")), run_name="__main__")

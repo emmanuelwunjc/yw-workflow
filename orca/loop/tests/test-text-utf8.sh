@@ -21,7 +21,12 @@ esac
 EOF
 cat > "$T/bin/orca" <<'EOF'
 #!/bin/sh
-printf '{"result":{"worktrees":[],"title":"%s"}}\n' "$WORD"
+case "$1 $2" in
+  "bot list") printf '{"result":{"bots":[{"id":"b1","name":"bot-%s"}]}}\n' "$WORD" ;;
+  "automations list") printf '{"result":{"automations":[{"id":"a1","name":"nightly-%s","bot":{"botId":"b1","runsIn":"new","agentSetup":{"agent":"x"}}}]}}\n' "$WORD" ;;
+  "automations edit") echo "$3" >> "${0%/*}/edited"; echo '{"result":{}}' ;;
+  *) printf '{"result":{"worktrees":[],"title":"%s"}}\n' "$WORD" ;;
+esac
 EOF
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" LC_ALL=C PYTHONUTF8=0
@@ -55,6 +60,19 @@ cfg = {'state_dir': '$T/state', 'ledger_max_bytes': 100000}
 word = os.environ['WORD'].encode('utf-8', 'surrogateescape').decode('utf-8')
 state_io.log(cfg, 'close', word, 'ok')
 with open('$T/state/ledger.tsv', 'rb') as f: out(f.read().decode('utf-8').split(chr(9))[2])")"
+
+# The user command is a link to yw_models_cli.py. `use` writes settings under HOME and edits automations,
+# so it runs only with a HOME in the temporary folder and with the stand-in orca.
+if [ "$(command -v orca)" = "$T/bin/orca" ]; then
+  mkdir -p "$T/yw/.claude"; echo '{}' > "$T/yw/.claude/settings.json"
+  got=$(HOME="$T/yw" "$ROOT/tools/yw-models" use claude 2>&1); rc=$?
+  check "tools/yw-models: exit code of use" "0" "$rc"
+  check "tools/yw-models: prints an automation name" "1" "$(printf '%s\n' "$got" | grep -c "^  + nightly-$WORD (bot-$WORD)")"
+  check "tools/yw-models: the step after the names runs" "1" "$(printf '%s\n' "$got" | grep -c '^Orca bot settings')"
+  check "tools/yw-models: the stand-in got the edit" "a1" "$(cat "$T/bin/edited" 2>/dev/null)"
+else
+  check "the stand-in orca is first on PATH" "$T/bin/orca" "$(command -v orca)"
+fi
 
 [ "$fails" = 0 ] && echo "PASS" || echo "$fails failed"
 [ "$fails" = 0 ]
