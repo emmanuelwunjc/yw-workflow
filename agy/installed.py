@@ -8,16 +8,22 @@ import json
 import os
 import shlex
 import subprocess
+import tempfile
 from pathlib import Path
 
 CACHE_PARTS = (".claude", "plugins", "cache")  # where Claude Code unpacks plugins
 HOOK_KEY = "yw-guards"
+COPIED = ("yw_shell.py", "hook.py")  # installed as they are in agy/; hook.py imports the first one
+CMD_START = ".\\hook.cmd "  # the Windows command; hook.cmd names the interpreter
+CMD_END = ' "%~dp0hook.py" %*'
 
 
-def hook_spec(python):
+def hook_spec(python, windows=os.name == "nt"):
     """The yw-guards block of the plugin hooks.json, run by interpreter `python`."""
+    start = CMD_START if windows else f"{shlex.quote(python)} ./hook.py "
+
     def command(mode, timeout):
-        return {"type": "command", "command": f"{shlex.quote(python)} ./hook.py {mode}", "timeout": timeout}
+        return {"type": "command", "command": start + mode, "timeout": timeout}
 
     return {
         "SessionStart": [command("session-start", 15)],
@@ -29,10 +35,31 @@ def hook_spec(python):
     }
 
 
-def kept_python(spec):
-    """The interpreter `spec` names (absolute or a bare name), when it starts and is a Python 3. Else None."""
+def uses_hook_cmd(spec):
+    return spec["Stop"][0]["command"].startswith(CMD_START)
+
+
+def hook_cmd_text(python):
+    """The hook.cmd that starts hook.py with `python` on Windows."""
+    quoted = python.replace("%", "%%")  # cmd.exe reads %% as one %
+    return f'@echo off\nsetlocal DisableDelayedExpansion\n"{quoted}"{CMD_END}\n'
+
+
+def _cmd_python(plugin_dir):
+    """The interpreter that hook.cmd in `plugin_dir` names, or None."""
+    for line in (Path(plugin_dir) / "hook.cmd").read_text(encoding="utf-8").splitlines():
+        if line.startswith('"') and line.endswith('"' + CMD_END):
+            return line[1:-len('"' + CMD_END)].replace("%%", "%")
+    return None
+
+
+def kept_python(spec, plugin_dir=None):
+    """The interpreter `spec` names (absolute or a bare name), when it starts and is a Python 3. Else None.
+
+    A Windows command names it in hook.cmd of `plugin_dir`.
+    """
     try:
-        python = shlex.split(spec["Stop"][0]["command"])[0]
+        python = _cmd_python(plugin_dir) if uses_hook_cmd(spec) else shlex.split(spec["Stop"][0]["command"])[0]
         if not (os.path.isabs(python) or os.path.basename(python) == python):
             return None  # a relative path would run a file of whatever folder is open
         done = subprocess.run([python, "-c", "import sys; print(sys.version_info[0])"],
@@ -82,20 +109,66 @@ def clone_command(plugin_dir, args):
     return f"`python3 {shlex.quote(str(script))} {args}`" if script else None
 
 
-def differing_files(plugin_dir, root, spec_of=hook_spec):
-    """Which of the installed hook.py and hooks.json are not what the repo at `root` installs."""
-    differ = []
+def plugin_files(agy_dir, python, spec):
+    """{name: text} of the files that are installed beside hooks.json for `spec`."""
+    files = {name: (agy_dir / name).read_bytes().decode("utf-8") for name in COPIED}
+    if uses_hook_cmd(spec):
+        files["hook.cmd"] = hook_cmd_text(python)
+    return files
+
+
+def installed_files(plugin_dir, names):
+    """{name: text} of those files that are there. Any line end reads as \\n."""
+    return {name: (plugin_dir / name).read_text(encoding="utf-8") for name in names if (plugin_dir / name).is_file()}
+
+
+def holds(path, text):
+    """True when the file at `path` holds exactly the bytes of `text`."""
     try:
-        if (plugin_dir / "hook.py").read_bytes() != (root / "agy" / "hook.py").read_bytes():
-            differ.append("hook.py")
+        return path.read_bytes() == text.encode("utf-8")
     except OSError:
-        differ.append("hook.py")
+        return False
+
+
+def put_exact(path, text, backup):
+    """Write `text` with its own line ends, atomically. Returns (changed, backup path or None)."""
+    if holds(path, text):
+        return False, None
+    made = backup(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".tmp-ywsync-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text.encode("utf-8"))
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return True, made
+
+
+def differing_files(plugin_dir, root, spec_of=hook_spec):
+    """Which of the installed files are not what the repo at `root` installs."""
+    differ = []
+    for name in COPIED:
+        source = root / "agy" / name
+        if name != "hook.py" and not source.is_file():
+            continue  # an older clone has no such module
+        try:
+            if (plugin_dir / name).read_bytes() != source.read_bytes():
+                differ.append(name)
+        except OSError:
+            differ.append(name)
     try:
         spec = json.loads((plugin_dir / "hooks.json").read_text(encoding="utf-8"))[HOOK_KEY]
-        python = kept_python(spec)
-        if not python or spec != spec_of(python):
+        python = kept_python(spec, plugin_dir)
+        wanted = spec_of(python or "python")
+        by_cmd = uses_hook_cmd(wanted)
+        if by_cmd and not (python and holds(plugin_dir / "hook.cmd", hook_cmd_text(python))):
+            differ.append("hook.cmd")
+        if spec != wanted or not (python or by_cmd):
             differ.append("hooks.json")
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
         differ.append("hooks.json")
     return differ
 
