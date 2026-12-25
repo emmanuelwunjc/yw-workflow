@@ -30,7 +30,6 @@ Limits:
 
 Off switch: `[rules] zsh_traps = false` in `~/.handrail.toml`.
 """
-import json
 import re
 import sys
 from pathlib import Path
@@ -98,10 +97,7 @@ def enabled():
 
 
 def main():
-    try:
-        payload = json.loads(hook_io.read_input())
-    except (json.JSONDecodeError, ValueError):
-        sys.exit(0)
+    payload = hook_io.event_or_exit(__file__)
     if payload.get("tool_name") != "Bash":
         sys.exit(0)
     found = problems(payload.get("tool_input", {}).get("command", ""))

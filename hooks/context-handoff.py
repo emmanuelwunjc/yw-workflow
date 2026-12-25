@@ -70,6 +70,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hook_io  # noqa: E402
 from context_handoff_session import (
     STATE_TTL_SECONDS,
     TAIL_BYTES,
@@ -268,5 +269,6 @@ def main(stdin_text, now):
 
 
 if __name__ == "__main__":
-    sys.stdout.write(main(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace"), time.time()))
+    event = hook_io.event_or_exit(__file__, "Stop")  # its three events take the same line
+    sys.stdout.write(main(json.dumps(event), time.time()))
     sys.exit(0)

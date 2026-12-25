@@ -266,8 +266,9 @@ def evaluate(payload, cwd=None, run=subprocess.run):
 
 
 def main():
+    payload = hook_io.event_or_exit(__file__)
     try:
-        reason = evaluate(json.loads(hook_io.read_input()))
+        reason = evaluate(payload)
     except Exception as exc:
         _warn("could not check this call", exc)
         return 0
