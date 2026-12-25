@@ -5,6 +5,10 @@ Queries `orca worktree ps --json --limit 100000` across a FIFO queue seeded by
 `--envs` (default `local`) and expands `hostScope.omittedHostSelectors`.
 Exits 0 when clean, 10 on a live-terminal clash (also when a later host then fails),
 and 11 when verification fails and no clash was found.
+
+`--allow-unreachable-remote` passes a paired computer that does not answer, with one WARNING line. A list that
+it answers and that cannot be trusted still gives 11. With `--require-env <name>`, a passed computer of that name
+gives 14 when all that was read is clean.
 """
 import argparse
 import json
@@ -16,7 +20,7 @@ import subprocess
 import sys
 from collections import deque
 
-EXIT_CLEAN, EXIT_CLASH, EXIT_FAIL = 0, 10, 11
+EXIT_CLEAN, EXIT_CLASH, EXIT_FAIL, EXIT_UNSEEN = 0, 10, 11, 14
 FINISHED_STATES = frozenset({"done", "idle", "stopped", "finished", "closed", "exited", "completed"})
 
 
@@ -183,8 +187,10 @@ def query_host(env, timeout):
         payload = json.loads(proc.stdout)
     except ValueError as exc:
         return None, False, f"orca worktree ps on {env} returned invalid JSON: {exc}"
-    if not isinstance(payload, dict) or payload.get("ok") is False:
-        return None, True, f"orca worktree ps on {env} returned error: {payload.get('error') if isinstance(payload, dict) else None}"
+    if not isinstance(payload, dict):
+        return None, False, f"orca worktree ps on {env} returned JSON that is not an object"
+    if payload.get("ok") is False:
+        return None, True, f"orca worktree ps on {env} returned error: {payload.get('error')}"
     result = payload.get("result")
     if not isinstance(result, dict) or not isinstance(result.get("worktrees"), list):
         return None, False, f"orca worktree ps on {env} missing result.worktrees"
@@ -202,6 +208,7 @@ def parse_args(argv):
     p.add_argument("--envs", default="local")
     p.add_argument("--timeout", type=float, default=float(os.environ.get("LIVE_CLASH_TIMEOUT") or 20))
     p.add_argument("--allow-unreachable-remote", action="store_true")
+    p.add_argument("--require-env", default="")
     try:
         return p.parse_args(argv)
     except SystemExit as exc:
@@ -225,7 +232,7 @@ def main(argv=None):
             seen.add(raw.lower())
             queue.append(raw)
     target = "/".join(x for x in (ticket and f"#{ticket}", pr and f"PR #{pr}", lock_key and f"lock:{lock_key}") if x)
-    local_ok, remote_errs, clashes, failure = False, [], [], None
+    local_ok, remote_errs, clashes, failure, unseen = False, [], [], None, False
     while queue:
         env = queue.popleft()
         is_local = env.lower() == "local"
@@ -233,6 +240,8 @@ def main(argv=None):
         if err:
             if not is_local and retryable and args.allow_unreachable_remote:
                 remote_errs.append(err)
+                unseen = unseen or env.lower() == args.require_env.lower()
+                print(f"WARNING: {env} does not answer. Live workers there are not checked for {target}.", file=sys.stderr)
                 continue
             failure = err
             break
@@ -263,7 +272,7 @@ def main(argv=None):
         return _fail(failure)
     if remote_errs and not local_ok:
         return _fail("; ".join(remote_errs))
-    return EXIT_CLEAN
+    return EXIT_UNSEEN if unseen else EXIT_CLEAN
 
 
 if __name__ == "__main__":

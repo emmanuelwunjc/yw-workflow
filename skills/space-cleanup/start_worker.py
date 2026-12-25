@@ -6,6 +6,7 @@ usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] [
 With `--repo`, GH_REPO is set for the hooks. With `--ticket` and `--repo`, `tools/loop1_verdict.py` must say PASS before
 placement (SKIP_LOOP1_GATE=1 skips it). When `--ticket` or `--lock-key` is given, runs `orca/loop/live_clash.py` across local and remote `--on`
 hosts before placement and propagates exit 10/11 without falling back to `--mac`.
+When the --on computer does not answer that check, the --eg377 command does not run: log a line and run --mac.
 The Mac has room (cleanup.py --placement): run the --mac command. Else run the --eg377 command, and
 when that fails or takes too long (TERM, then KILL), check again for a late worker (`--ticket`, and `--lock-key` or else
 the `--name` of the EG377 command). A clash exits 10. Else run the --mac command and log a line. It never waits for
@@ -79,13 +80,14 @@ def check_live_clash(ticket, lock_key, repo, eg377):
     """Run live_clash.py across local + remote --on hosts."""
     if not ticket and not lock_key:
         return 0
-    envs, seen = [], set()
-    for env in ["local"] + flag_values(eg377, "--on"):
+    envs, seen, on = [], set(), flag_values(eg377, "--on")
+    for env in ["local"] + on:
         if env and env.lower() not in seen:
             seen.add(env.lower())
             envs.append(env)
     per_host = float(os.environ.get("LIVE_CLASH_TIMEOUT") or 20)
-    cmd = [sys.executable, str(LIVE_CLASH), "--envs", ",".join(envs), "--timeout", str(per_host)]
+    cmd = [sys.executable, str(LIVE_CLASH), "--envs", ",".join(envs), "--timeout", str(per_host),
+           "--allow-unreachable-remote", "--require-env", on[-1]]
     if ticket:
         cmd += ["--ticket", ticket]
     if lock_key:
@@ -97,9 +99,7 @@ def check_live_clash(ticket, lock_key, repo, eg377):
     except (OSError, subprocess.TimeoutExpired) as why:
         print(f"live clash check failed: {why}", file=sys.stderr)
         return 11
-    if proc.returncode == 0:
-        return 0
-    return proc.returncode if proc.returncode in (10, 11) else 11
+    return proc.returncode if proc.returncode in (0, 10, 11, 14) else 11
 
 
 def parse_opts(argv):
@@ -152,6 +152,13 @@ def run_limited(command, timeout, grace):
         signal.signal(signal.SIGTERM, before)
 
 
+def log_start(cfg, target, outcome, note):
+    try:
+        cleanup.log(cfg, "start", target, outcome, note)
+    except OSError as why:  # a full disk must not stop the start
+        print(f"ledger not written: {why}", file=sys.stderr)
+
+
 def main(argv):
     opts, rest = parse_opts(argv)
     if opts is None:
@@ -172,10 +179,18 @@ def main(argv):
         print(why, file=sys.stderr)
         return 2
     clash_code = check_live_clash(opts["--ticket"], opts["--lock-key"], opts["--repo"], eg377)
-    if clash_code != 0:
+    silent = clash_code == 14  # the --on computer does not answer: all that was read is clean
+    if clash_code and not silent:
         return clash_code
     cfg = cleanup.config()
-    if opts["--heavy"] or not mac_has_room(cfg):
+    if silent:
+        name = flag_values(eg377, "--on")[-1]
+        target = " ".join(x for x in (opts["--ticket"] and f"#{opts['--ticket'].lstrip('#')}",
+                                      opts["--lock-key"] and f"lock:{opts['--lock-key']}") if x)
+        note = f"{name} does not answer. Live workers there are not checked for {target}. No start there."
+        print(note, file=sys.stderr)
+        log_start(cfg, name, "skipped", note)
+    elif opts["--heavy"] or not mac_has_room(cfg):
         sys.stdout.flush()
         try:
             code = run_limited(eg377, cfg["eg377_start_timeout_seconds"], cfg["kill_grace_seconds"])
@@ -199,10 +214,7 @@ def main(argv):
             elif late:
                 note += " The late worker check was not possible."
         print(f"EG377 start failed: {note}", file=sys.stderr)
-        try:
-            cleanup.log(cfg, "start", "EG377", "failed", note)
-        except OSError as why:  # a full disk must not stop the start
-            print(f"ledger not written: {why}", file=sys.stderr)
+        log_start(cfg, "EG377", "failed", note)
         if late == 10:
             return late
     code = live_limit.check(opts["--repo"])
