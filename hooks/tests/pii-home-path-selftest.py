@@ -3,7 +3,10 @@
 
 The guard reads GitHub write commands. All paths are assembled at runtime.
 """
+import contextlib
 import importlib.util
+import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -104,6 +107,27 @@ def main():
             check(f"{kind} plain gh write", f'gh issue comment 5 --body "see {path(kind)}"', "deny")
         check("quoted and plain gh write",
               f"echo 'a && gh pr create' && gh issue comment 5 -b '{leak}'", "deny")
+
+        guard_home = base.HOOK_MOD.pii_home
+
+        def selection_fails(parts):
+            raise ValueError("no selection")
+
+        real_selection = guard_home.runs_gh_write
+        guard_home.runs_gh_write = selection_fails
+        try:
+            check("the advice selection raises", script % path("mac"), "deny")
+        finally:
+            guard_home.runs_gh_write = real_selection
+        # The hook makes no such refusal today. The new sentence speaks about a command.
+        for tool, tool_input in (("Bash", {}), ("Write", {"command": "x"})):
+            cases += 1
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                guard_home.deny(["home_path"], payload={"tool_name": tool, "tool_input": tool_input})
+            answer = json.loads(out.getvalue())["hookSpecificOutput"]
+            if guard_home.HOME_ADVICE not in answer["permissionDecisionReason"]:
+                failures.append(f"FAIL advice for {tool} without a shell command")
 
         clean = body_file("clean.md", "no path here")
         for kind in ("mac", "linux", "winfwd"):

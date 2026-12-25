@@ -16,6 +16,7 @@ import re
 import shlex
 from collections import Counter
 
+from pii_shell import _shell_lines_without_heredocs, _split_pipelines
 from pii_words import _skip_options, _strip_prefixes, _words_of
 
 CATEGORY = "home_path"
@@ -101,6 +102,20 @@ def runs_gh_write(parts):
                for p in parts)
 
 
+def home_advice(payload):
+    """The advice for a home folder path refusal. An error here never stops the refusal."""
+    try:
+        shell = payload.get("tool_name") == "Bash"
+        command = payload["tool_input"].get("command") if shell else None
+        if not command:  # QUOTED_ADVICE speaks about a command
+            return HOME_ADVICE
+        shell_text = _shell_lines_without_heredocs(str(command))[0]
+        parts = _split_pipelines(shell_text, split_commands=True)
+        return HOME_ADVICE if runs_gh_write(parts) else QUOTED_ADVICE
+    except Exception:
+        return HOME_ADVICE
+
+
 def _tokens(shell_text):
     lexer = shlex.shlex(shell_text, posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace = " \t\r"
@@ -167,17 +182,17 @@ def command_hits(command, shell_text, allow_regexes=()):
     return [(CATEGORY, name) for name in sent.elements()]
 
 
-def deny(categories, citation="", parts=()):
+def deny(categories, citation="", payload=None):
     """Print the PreToolUse deny. It names the categories and no matched value.
 
-    `parts` select the home path advice. They do not change what is refused.
+    `payload` selects the home path advice. The refusal does not depend on the selection.
     """
     labels = list(dict.fromkeys(CATEGORY_LABELS.get(c, c) for c in categories))
     reason = "Blocked by pii-env-guard: matched categories: " + ", ".join(labels) + "."
     if set(categories) - {CATEGORY}:
         reason += ENV_ADVICE
     if CATEGORY in categories:
-        reason += HOME_ADVICE if runs_gh_write(parts) else QUOTED_ADVICE
+        reason += home_advice(payload)
     if citation:
         reason += " " + citation
     print(json.dumps({
