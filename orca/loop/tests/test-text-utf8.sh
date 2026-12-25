@@ -56,7 +56,7 @@ check "embedded Python: saved JSON and a print" "WAIT 7 conflict" \
   "$(PR_WAIT_NOW=2026-11-24T20:00:00Z bash "$HERE/pr_wait.sh" --project p 2>&1 | tail -n 1)"
 
 check "skills/: a ledger write of read text" "$WORD" "$(py "import state_io
-cfg = {'state_dir': '$T/state', 'ledger_max_bytes': 100000}
+cfg = dict(state_dir='$T/state', ledger_max_bytes=100000)  # no braces: bash 3.2 expands them here
 word = os.environ['WORD'].encode('utf-8', 'surrogateescape').decode('utf-8')
 state_io.log(cfg, 'close', word, 'ok')
 with open('$T/state/ledger.tsv', 'rb') as f: out(f.read().decode('utf-8').split(chr(9))[2])")"
