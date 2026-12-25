@@ -551,9 +551,9 @@ def review_status(target: dict):
     code, out = _run([sys.executable, str(VERDICT_TOOL), pr, "-R", repo], target, 90)
     if code == 0:
         return "ok", code_lines, ""
-    if code != 1 or not out or API_FAILURE.match(out):
+    if code != 1 or API_FAILURE.match(out):  # exit 1: the tool ran and said no
         return "unknown", code_lines, out or "tools/review_verdict.py gave no answer"
-    return "unreviewed", code_lines, out
+    return "unreviewed", code_lines, out or "tools/review_verdict.py refused and gave no reason"
 
 
 def refusal(label: str, code_lines: int, detail: str) -> str:

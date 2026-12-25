@@ -7,6 +7,7 @@ sys.path.insert(0, HERE)
 import branch_name  # noqa: E402
 import patrol_needs_you  # noqa: E402
 import projects  # noqa: E402
+import task_title  # noqa: E402
 import taxonomy  # noqa: E402
 
 PR_LIST_LIMIT = 200
@@ -190,7 +191,7 @@ def _check_items(items, idx, prs_by_num, issues_by_num, repo, proj_name, exclude
         if st in ("waiting", "in_progress"):
             open_pr_refs = [prs_by_num[pn] for tr, pn, _ in prs if tr == repo and pn in prs_by_num and pn not in excluded]
             wait_txt = ((it.get("wait") or {}).get("text") or "") if isinstance(it.get("wait"), dict) else ""
-            rev_dispatch = any(lk.get("kind") == "dispatch" and h["REVIEW_ROLE_RE"].search(lk.get("title") or "")
+            rev_dispatch = any(lk.get("kind") == "dispatch" and task_title.is_review(lk.get("title"))
                                for lk in (it.get("links") or []))
             idle_rev_prs = [p["number"] for p in open_pr_refs if p["number"] in idx["idle_reviewers_by_pr"]]
             if open_pr_refs and (re.search(r"\breview(?:er|ing)?\b", wait_txt, re.I) or rev_dispatch or idle_rev_prs):

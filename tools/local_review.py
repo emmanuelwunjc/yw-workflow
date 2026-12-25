@@ -168,13 +168,14 @@ def rule_enabled(hc, policy, rule, default=True, payload=None):
 
 def run(argv: list, target: dict, timeout: int = 25):
     """(exit code, stdout) of argv in the merge's own directory and environment.
-    (1, "") when it cannot run at all, which every caller reads as no answer."""
+    (None, "") when it cannot run or passes the time limit: it gave no answer,
+    so no caller can take this for a refusal."""
     try:
         out = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
                              cwd=target["cwd"], env=dict(os.environ, **target["env"], PYTHONUTF8="1"))
         return out.returncode, out.stdout.strip()
     except Exception:
-        return 1, ""
+        return None, ""
 
 
 def resolve_pr(target: dict):

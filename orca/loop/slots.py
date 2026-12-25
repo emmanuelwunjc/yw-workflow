@@ -33,7 +33,6 @@ LOCKS = os.environ.get("START_LOCKS") or os.path.join(BOT_HOME, "locks")
 BOT_HOMES = os.environ.get("BOT_HOMES") or os.path.dirname(BOT_HOME)
 LOCK_DIRS = [LOCKS] + sorted(set(glob.glob(os.path.join(BOT_HOMES, "*", "locks"))) - {LOCKS})
 LOCK_SECS = 3 * 3600
-REVIEW = re.compile(r"^(review of pr|fix round)|adversarial review|\breviewer\b", re.I)
 
 
 def run(*cmd):
@@ -48,13 +47,14 @@ def title(a):
 
 
 def live(worktrees, taken):
+    import task_title  # late, as patrol_quota: a lone copy of this file must print its hint
     names = []
     for w in worktrees:
         path, branch = w.get("path") or "", (w.get("branch") or "").removeprefix("refs/heads/")
         if (not path.startswith(WS) or branch in taken
                 or re.match(r"review\b", w.get("displayName") or "", re.I)
                 or branch.split("/")[-1].startswith("review")
-                or not any(a.get("state") == "working" and not REVIEW.search(title(a)) for a in w.get("agents") or [])):
+                or not any(a.get("state") == "working" and not task_title.is_review(title(a)) for a in w.get("agents") or [])):
             continue
         names.append(path.rstrip("/").split("/")[-1])
     return names

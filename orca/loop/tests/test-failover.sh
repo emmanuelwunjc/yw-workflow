@@ -77,11 +77,13 @@ check "config flipped claude roles to antigravity BEFORE agent launch" \
   "$(jq -r '[.overrides.cli.agent, .overrides.subagent.agent, .overrides.automation.agent] | join(",")' "$T/models-at-launch.json")" "antigravity,antigravity,antigravity"
 check "agent launch uses flags from yw_models.py (no hardcoded claude)" \
   "$(grep -c '^agent launch --worktree path:'"$W"' --agent antigravity ' "$T/orca.log")" "1"
+check "the restart keeps a task title with a department word" \
+  "$(grep -c -- '--task-title \[Build\] Finish' "$T/orca.log")" "1"
 check "old terminal closed individually (never --all)" \
   "$(grep -c '^terminal close --terminal term_old --json$' "$T/orca.log"):$(grep -c -- '--all' "$T/orca.log")" "1:0"
 check "worker-stop settled old dispatch" "$(grep -c '^orchestration worker-stop --dispatch d_old --json$' "$T/orca.log")" "1"
 check "worker-start used --spec-file and --item 10" \
-  "$(grep -c '^orchestration worker-start --terminal term_new --spec-file .*w1\.txt --item 10$' "$T/orca.log")" "1"
+  "$(grep -c '^orchestration worker-start --terminal term_new --spec-file .*w1\.txt --item 10 --task-title .*$' "$T/orca.log")" "1"
 spec_txt=$(cat "$T/home/failover/w1.txt")
 check "resume spec captures branch, dirty file, prior spec, and BOT_HOME rules" \
   "$(grep -c 'Branch: feat/w1' <<<"$spec_txt"):$(grep -c 'wip.txt' <<<"$spec_txt"):$(grep -c 'Original spec for ticket #10' <<<"$spec_txt"):$(grep -c 'Stopped at limit' <<<"$spec_txt")" "1:1:1:1"

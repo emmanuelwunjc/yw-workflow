@@ -71,6 +71,9 @@ GH
 printf '#!/bin/bash\necho "$*" >> "$T/orca.log"\nexit ${FAKE_ORCA_RC:-0}\n' > "$T/bin/orca"
 # The one login whose PASS counts, read from the check itself.
 export BOT=$(cd "$HERE/../../tools" && python3 -c 'import review_verdict; print(review_verdict.REVIEWER_LOGIN)')
+# FAKE_NO_TOOL=1: the review check does not run. Each other python3 call is real.
+printf '#!/bin/bash\ncase "${1:-}" in */review_verdict.py) [ "${FAKE_NO_TOOL:-0}" = 1 ] && exit 127 ;; esac\nexec "%s" "$@"\n' \
+  "$(command -v python3)" > "$T/bin/python3"
 chmod +x "$T/bin/"*
 
 fail=0
@@ -132,6 +135,11 @@ grep -q "pr merge" "$T/log" && { echo "FAIL merge called on a PASS from another 
 # No verdict review at all: stop, do not merge.
 FAKE_REVIEWS='[]' run "no verdict: stops" 1 "no PASS"
 grep -q "pr merge" "$T/log" && { echo "FAIL merge called with no verdict"; fail=1; }
+# The check cannot read GitHub, or does not run: stop, do not merge.
+FAKE_REVIEWS='<html>' run "bad GitHub data: stops" 1 "the merge check refused"
+grep -q "pr merge" "$T/log" && { echo "FAIL merge called on bad GitHub data"; fail=1; }
+FAKE_NO_TOOL=1 run "the check does not run: stops" 1 "the merge check refused"
+grep -q "pr merge" "$T/log" && { echo "FAIL merge called when the check did not run"; fail=1; }
 
 # The check is off (no review_check key): merge as before, read no review, and say so on the item.
 export PROJECTS_JSON=$T/off.json
