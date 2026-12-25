@@ -1,22 +1,37 @@
-"""The changed code lines of a pull request, for hooks/require-code-review.py.
+"""The size of a pull request: the one rule for the merge check and the plan check.
 
-The hook gives `run`, its own way to start gh for the merge.
-Test: python3 hooks/tests/require-code-review-answer-selftest.py.
+Each changed file counts, except prose. hooks/require-code-review.py reads the
+file list from GitHub here, and gives `run`, its own way to start gh for the
+merge. hooks/loop1-plan-guard.py brings its own list to review_lines().
+Test: python3 hooks/tests/pr-size-rule-selftest.py.
 """
 import json
 
-# Files whose change is behaviour, not prose. Matched on the lowercased path.
-CODE_SUFFIXES = (".py", ".pyi", ".yml", ".yaml", ".toml", ".cfg", ".sh", ".bash", ".zsh",
-                 ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css", ".scss", ".html",
-                 ".svelte", ".vue", ".go", ".rs", ".sql")
+# A file is prose when each of its names ends so, in any letter case. Each other file counts.
+PROSE_SUFFIXES = (".md",)
+# In place of a line count, when a counted file has no changed line number, e.g.
+# a binary file or a rename with no edit.
+UNCOUNTED = "uncounted"
 # GitHub's files API lists at most this many files, so a list that long can be cut short.
 MAX_PR_FILES = 3000
 # In place of a line count, when the file list is not complete.
 INCOMPLETE = "incomplete"
 
 
+def review_lines(rows):
+    """The size of the changed files: rows of (names, changed lines). A renamed
+    or copied file has two names."""
+    counted = [n for names, n in rows if not all(x.lower().endswith(PROSE_SUFFIXES) for x in names)]
+    return UNCOUNTED if 0 in counted else sum(counted)
+
+
+def api_names(f):
+    """The names of one row of GitHub's file list."""
+    return [f["filename"]] + ([f["previous_filename"]] if f.get("previous_filename") else [])
+
+
 def code_lines_changed(repo: str, pr: str, target: dict, run):
-    """Changed lines in code files, read page by page from the files API (the
+    """review_lines() of the PR, read page by page from the files API (the
     GraphQL view stops at 100 files). None when the list cannot be read.
     INCOMPLETE for a list at the API's maximum, and for a call with no exit code
     (time limit, or gh cannot run)."""
@@ -29,7 +44,7 @@ def code_lines_changed(repo: str, pr: str, target: dict, run):
         rows = [f for page in json.loads(out) for f in page] if code == 0 else []
         if len(rows) >= MAX_PR_FILES:
             return INCOMPLETE
-        return sum(f["additions"] + f["deletions"] for f in rows
-                   if f["filename"].lower().endswith(CODE_SUFFIXES)) if rows else None
+        counts = [(api_names(f), f["additions"] + f["deletions"]) for f in rows]
     except (ValueError, KeyError, TypeError):
         return None
+    return review_lines(counts) if counts else None

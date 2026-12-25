@@ -17,9 +17,9 @@ An approval, a CHANGES_REQUESTED review, a BLOCK, or a PASS from the PR author
 is no verdict. This hook only finds the repo and PR, reads the changed files,
 and runs that script, which sits in this plugin's tools/ folder.
 
-Trivial diffs are exempt: a PR touching no code file, or under the line
-threshold, merges without ceremony when its file list is complete. The point
-is to stop unreviewed
+Small changes are exempt: under 25 lines outside Markdown, with each counted
+file showing a line number, when the file list is complete (tools/pr_files.py).
+The point is to stop unreviewed
 *behaviour* changes, not to add friction to a typo fix.
 
 The PR is looked up in the repo the merge command targets, which is often a
@@ -56,7 +56,7 @@ import sys
 from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hook_io; from hook_io import SHELL_PREFIXES
 
-# Below this, a code diff is treated as trivial.
+# Below this many changed lines outside prose, a change is treated as trivial.
 TRIVIAL_LINES = 25
 # Found next to this file, never in the working directory, so a merge run from
 # another repo (CI, a `cd`) still reaches it.
@@ -64,7 +64,7 @@ VERDICT_TOOL = Path(__file__).resolve().parent.parent / "tools" / "review_verdic
 try:
     sys.path.insert(0, str(VERDICT_TOOL.parent)); import local_review
     from local_review import resolve_pr, run as _run
-    from pr_files import INCOMPLETE, code_lines_changed
+    from pr_files import INCOMPLETE, UNCOUNTED, code_lines_changed, review_lines  # noqa: F401 (no rule: no load)
 except Exception:  # never a weaker guard: main() refuses each merge
     local_review = None
 # The tool's refusals that mean "could not read GitHub", not "no PASS".
@@ -514,9 +514,9 @@ def review_status(target: dict):
     """Gate 2 as a query: may the PR this target names merge on its review?
 
     Returns (verdict, code_lines, detail) where verdict is one of:
-      "ok"         nothing to stop: docs-only, trivial, or a strict PASS
-      "unreviewed" a non-trivial code diff, or a file list that is not complete,
-                   that tools/review_verdict.py refuses. detail is its reason
+      "ok"         nothing to stop: a trivial change, or a strict PASS
+      "unreviewed" 25+ lines outside prose, a counted file with no line number,
+                   or an incomplete list, refused by review_verdict.py (detail)
       "unknown"    the repo, the files, or the verdict could not be read, so the
                    question is unanswered. detail says what failed
 
@@ -531,8 +531,8 @@ def review_status(target: dict):
     code_lines = code_lines_changed(repo, pr, target, _run)
     if code_lines is None:
         return "unknown", 0, "the files of PR %s in %s could not be read" % (pr, repo)
-    if code_lines != INCOMPLETE and code_lines < TRIVIAL_LINES:
-        return "ok", code_lines, ""       # docs or data only, or a trivial change
+    if isinstance(code_lines, int) and code_lines < TRIVIAL_LINES:  # a mark is never small
+        return "ok", code_lines, ""       # fewer than TRIVIAL_LINES outside prose, each file counted
     code, out = _run([sys.executable, str(VERDICT_TOOL), pr, "-R", repo], target, 90)
     if code == 0:
         return "ok", code_lines, ""
@@ -542,8 +542,8 @@ def review_status(target: dict):
 
 
 def refusal(label: str, code_lines: int, detail: str) -> str:
-    size = ("has a file list that is not complete" if code_lines == INCOMPLETE
-            else "changes %d lines of code" % code_lines)
+    size = ("has a file list that is not complete" if code_lines == INCOMPLETE else
+            "changes a file with no line number" if code_lines == UNCOUNTED else "changes %d lines outside prose" % code_lines)
     return ("BLOCKED: %s %s and the review check refuses it.\n"
             "%s\n\n"
             "Green CI proves the tests pass. It does not prove the change matches "
