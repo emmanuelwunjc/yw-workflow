@@ -351,7 +351,7 @@ def _git_out(cwd, *args, timeout=3):
     try:
         return subprocess.run(
             ["git", "-C", cwd, *args],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
+            capture_output=True, encoding="utf-8", errors="surrogateescape", timeout=timeout,
         )
     except Exception:
         return None

@@ -265,7 +265,7 @@ def branch_warning(handoff_path: str = HANDOFF) -> list[tuple[str, str]]:
 
     real_work = 0
     for sha in shas:
-        files = [f for f in git("show", "--name-only", "-z", "--pretty=", sha).split("\0") if f]
+        files = [f for f in git("show", "--no-show-signature", "--name-only", "-z", "--pretty=", sha).split("\0") if f]
         if any(not f.endswith(DOC_SUFFIXES) for f in files):
             real_work += 1
 

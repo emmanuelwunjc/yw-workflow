@@ -9,6 +9,7 @@ files; this adapter translates payloads and dynamically dispatches repo
 import hashlib
 import importlib.util
 import json
+import locale
 import os
 import re
 import subprocess
@@ -173,6 +174,17 @@ def _clean_payload(payload):
     return {k: v for k, v in payload.items() if not k.startswith("_")}
 
 
+def _decided(argv, payload, **kw):  # a decision is read as UTF-8, else as the encoding of the computer
+    done = subprocess.run(argv, input=json.dumps(payload).encode("utf-8"), capture_output=True, **kw)
+    for name, raw in (("stdout", done.stdout), ("stderr", done.stderr)):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode(locale.getpreferredencoding(False), errors="replace")
+        setattr(done, name, text.replace("\r\n", "\n").replace("\r", "\n"))
+    return done
+
+
 def _parse_pre_output(script_name, done):
     """Interpret a Claude PreToolUse hook's exit code and stdout."""
     if done.returncode == 2:
@@ -193,14 +205,10 @@ def run_guard(script, payload, env_extra=None):
     """Run one guard script; return (deny_reason, warning_message)."""
     cwd = payload["cwd"] if os.path.isdir(payload["cwd"]) else None
     interpreter = [sys.executable] if script.suffix == ".py" else ["bash"]
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     if env_extra:
         env.update(env_extra)
-    done = subprocess.run(
-        interpreter + [str(script)],
-        input=json.dumps(_clean_payload(payload)),
-        capture_output=True, encoding="utf-8", errors="replace", cwd=cwd, timeout=20, env=env,
-    )
+    done = _decided(interpreter + [str(script)], _clean_payload(payload), cwd=cwd, timeout=20, env=env)
     return _parse_pre_output(script.name, done)
 
 
@@ -235,11 +243,7 @@ def _run_repo_command(cmd_template, root, payload, fail_closed=False):
     """Execute one command from a repo .claude/settings.json hook."""
     cmd = cmd_template.replace("${CLAUDE_PROJECT_DIR}", str(root))
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(root), PYTHONDONTWRITEBYTECODE="1")
-    done = subprocess.run(
-        ["sh", "-c", cmd],
-        input=json.dumps(_clean_payload(payload)),
-        capture_output=True, encoding="utf-8", errors="replace", cwd=str(root), timeout=20, env=env,
-    )
+    done = _decided(["sh", "-c", cmd], _clean_payload(payload), cwd=str(root), timeout=20, env=env)
     if fail_closed:
         return _parse_pre_output(cmd.split()[0], done)
     if done.returncode == 2:
@@ -654,14 +658,10 @@ def _run_claude_md_guard(p, transcript_file, session_id, stop_hook_active):
 
 def _run_stop_script(script, args, payload, cwd, env_extra=None):
     """Run one Stop hook script; return (block_reason, advisory_context)."""
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     if env_extra:
         env.update(env_extra)
-    done = subprocess.run(
-        [sys.executable, str(script)] + list(args),
-        input=json.dumps(payload), capture_output=True, encoding="utf-8", errors="replace",
-        cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=15, env=env,
-    )
+    done = _decided([sys.executable, str(script)] + list(args), payload, cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=15, env=env)
     if done.returncode == 2:
         return done.stderr.strip() or f"{script.name} blocked this turn", None
     if done.returncode == 0 and done.stdout.strip():

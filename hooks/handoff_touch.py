@@ -65,7 +65,7 @@ def touched_since(since: str, all_refs: bool = False,
     for sha in git("log", *refs, "--since=" + since, "--pretty=%H",
                    "--no-merges").split():
         if any(f == handoff_path
-               for f in git("show", "--name-only", "-z", "--pretty=", sha).split("\0")):
+               for f in git("show", "--no-show-signature", "--name-only", "-z", "--pretty=", sha).split("\0")):
             return True
     # ponytail: an uncommitted edit carries no time, so one made before `since`
     # counts too. Compare the file's mtime if that ever matters.

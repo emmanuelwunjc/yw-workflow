@@ -122,6 +122,87 @@ def reads_from_programs():
         "h = load('agy/hook.py'); print(json.dumps(h.run_guard(Path(sys.argv[2]), {'cwd': ''})[1]))", guard), NAME)
 
 
+def decisions():
+    """What the adapter reads from a program that can be from outside this plugin."""
+    say = TMP / "say.py"
+    say.write_text("import sys\nsys.stdout.buffer.write(open(sys.argv[0] + '.out', 'rb').read())\n", encoding="utf-8")
+    reason = "\u65e5"
+    for encoding, computer in (("utf-8", "cp932"), ("utf-8", "cp936"), ("cp932", "cp932"), ("cp936", "cp936")):
+        load_as = "import locale; locale.getpreferredencoding = lambda *a: '%s'; h = load('agy/hook.py')\n" % computer
+        label = "%s on a %s computer" % (encoding, computer)
+
+        def answer(data):
+            raw = json.dumps(data, ensure_ascii=False).encode(encoding)
+            (TMP / "say.py.out").write_bytes(raw)
+            (TMP / "answer.out").write_bytes(raw)
+
+        def repo_command(strict):
+            return probe(load_as + "print(json.dumps(h._run_repo_command('cat ' + sys.argv[2], Path(sys.argv[3]), "
+                         "{}, %r)))" % strict, TMP / "answer.out", TMP)
+
+        answer({"decision": "block", "reason": reason})
+        if os.name != "nt":  # a repo command is a shell line
+            check("agy: a repo Stop refusal, " + label, repo_command(False), [reason, None])
+        check("agy: a stop script refusal, " + label, probe(
+            load_as + "print(json.dumps(h._run_stop_script(Path(sys.argv[2]), [], {}, '')[0]))", say), reason)
+        answer({"hookSpecificOutput": {"permissionDecision": "allow"}, "systemMessage": reason})
+        if os.name != "nt":
+            check("agy: a repo permission before a tool call, " + label, repo_command(True), [None, reason])
+        check("agy: a guard script permission, " + label, probe(
+            load_as + "print(json.dumps(h.run_guard(Path(sys.argv[2]), {'cwd': ''})))", say), [None, reason])
+    env = TMP / "env.py"
+    env.write_text("import json, os\nvalue = os.environ.get('PYTHONUTF8')\n"
+                   "print(json.dumps({'decision': 'block', 'reason': value, 'systemMessage': value}))\n",
+                   encoding="utf-8")
+    check("agy: a stop script and a guard script keep the encoding setting of the computer", probe(
+        "h = load('agy/hook.py'); p = Path(sys.argv[2])\n"
+        "print(json.dumps([h._run_stop_script(p, [], {}, '')[0], h.run_guard(p, {'cwd': ''})[1]]))", env), ["0", "0"])
+
+
+def signed_commits():
+    key = TMP / "key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "t", "-f", str(key)],
+                   check=True, capture_output=True)
+    (TMP / "signers").write_text("t@example.invalid " + (TMP / "key.pub").read_text(encoding="utf-8"),
+                                 encoding="utf-8")
+    repo = TMP / "signed"
+    repo.mkdir()
+    git(repo, "init", "-qb", "main")
+    for name, value in (("gpg.format", "ssh"), ("user.signingkey", str(key)), ("log.showSignature", "true"),
+                        ("gpg.ssh.allowedSignersFile", str(TMP / "signers"))):
+        git(repo, "config", name, value)
+    git(repo, "commit", "-qS", "--allow-empty", "-m", "signed")
+    check("branch_warning: a signed commit with no file", probe(
+        "os.chdir(sys.argv[2]); m = load('hooks/handoff-freshness.py'); m.MIN_COMMITS = 1\n"
+        "print(json.dumps([k for k, _ in m.branch_warning()]))", repo), [])
+    (repo / "docs").mkdir()
+    (repo / "docs" / "HANDOFF.md").write_text("x\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qS", "-m", "signed handoff")
+    check("touched_since: a signed commit that has the handoff", probe(
+        "os.chdir(sys.argv[2]); print(json.dumps(load('hooks/handoff_touch.py').touched_since('8.hours')))",
+        repo), True)
+
+
+def push_names():
+    """A branch name in another encoding. The refs are written as bytes: some file systems refuse the file name."""
+    for label, branch, on_remote in (("a push of a branch that the remote has", b"fix/caf\xe9", True),
+                                     ("a message that names the branch", b"Bad_caf\xe9", False)):
+        repo = new_repo("push" + str(int(on_remote)))
+        git(repo, "remote", "add", "origin", "https://example.invalid/o/r.git")
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+                              env=environment()).stdout.strip()
+        refs = [b"refs/heads/" + branch] + ([b"refs/remotes/origin/" + branch] if on_remote else [])
+        (repo / ".git" / "packed-refs").write_bytes(b"".join(head + b" " + ref + b"\n" for ref in refs))
+        (repo / ".git" / "HEAD").write_bytes(b"ref: refs/heads/" + branch + b"\n")
+        call = {"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git push"}}
+        env = environment(PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+        done = subprocess.run([sys.executable, str(HOOKS / "branch-name-guard.py")], input=json.dumps(call).encode(),
+                              capture_output=True, cwd=repo, env=env, timeout=60)
+        got = (done.returncode, b"Bad_caf\\udce9" in done.stderr)
+        check("git push: " + label, got, (0, False) if on_remote else (2, True))
+
+
 def reads_from_files():
     state = TMP / "state.json"
     state.write_text(json.dumps({"noticed": 5, "note": NAME}, ensure_ascii=False), encoding="utf-8")
@@ -188,8 +269,11 @@ def output():
     commit(repo, {"n.py": "x\n"}, "work")
     git(repo, "switch", "-q", "main")
     git(repo, "remote", "add", "origin", "https://github.com/o/r.git")
-    holds("unpushed-branches.py prints a branch name",
-          printed("hooks/unpushed-branches.py", cwd=repo, data="{}"), "fix/" + NAME)
+    if os.name == "nt":  # the fake gh is a shell file, and the real gh must not run
+        print("skip unpushed-branches.py prints a branch name: no fake gh on Windows")
+    else:
+        holds("unpushed-branches.py prints a branch name",
+              printed("hooks/unpushed-branches.py", cwd=repo, data="{}"), "fix/" + NAME)
     call = {"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git checkout -b Bad_" + NAME}}
     holds("branch-name-guard.py refusal",
           printed("hooks/branch-name-guard.py", cwd=repo, data=json.dumps(call)), "Bad_" + NAME)
@@ -210,7 +294,10 @@ def output():
 
 try:
     reads_from_programs()
+    decisions()
     reads_from_files()
+    signed_commits()
+    push_names()
     path_names()
     output()
 finally:
