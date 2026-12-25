@@ -134,7 +134,7 @@ def is_home_chat(timeout=None):
     wait = CHATS_TIMEOUT if timeout is None else timeout
     try:
         out = subprocess.run([command, "bot", "chats", "--all", "--json"],
-                             capture_output=True, text=True,
+                             capture_output=True, encoding="utf-8", errors="replace",
                              timeout=wait).stdout
         chats = json.loads(out)["result"]["chats"]
         mine = [c for c in chats if c.get("self") is True]

@@ -76,7 +76,7 @@ def workspace_root(cwd):
     try:
         done = subprocess.run(
             ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=3,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
         )
         if done.returncode == 0 and done.stdout.strip():
             root = Path(done.stdout.strip()).resolve()
@@ -193,13 +193,13 @@ def run_guard(script, payload, env_extra=None):
     """Run one guard script; return (deny_reason, warning_message)."""
     cwd = payload["cwd"] if os.path.isdir(payload["cwd"]) else None
     interpreter = [sys.executable] if script.suffix == ".py" else ["bash"]
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
     if env_extra:
         env.update(env_extra)
     done = subprocess.run(
         interpreter + [str(script)],
         input=json.dumps(_clean_payload(payload)),
-        capture_output=True, text=True, cwd=cwd, timeout=20, env=env,
+        capture_output=True, encoding="utf-8", errors="replace", cwd=cwd, timeout=20, env=env,
     )
     return _parse_pre_output(script.name, done)
 
@@ -238,7 +238,7 @@ def _run_repo_command(cmd_template, root, payload, fail_closed=False):
     done = subprocess.run(
         ["sh", "-c", cmd],
         input=json.dumps(_clean_payload(payload)),
-        capture_output=True, text=True, cwd=str(root), timeout=20, env=env,
+        capture_output=True, encoding="utf-8", errors="replace", cwd=str(root), timeout=20, env=env,
     )
     if fail_closed:
         return _parse_pre_output(cmd.split()[0], done)
@@ -285,7 +285,7 @@ def run_agy_model_rule(script, data):
     done = subprocess.run(
         [sys.executable, str(script), "--agy"],
         input=json.dumps(data),
-        capture_output=True, text=True, cwd=cwd, timeout=45, env=env,
+        capture_output=True, encoding="utf-8", errors="replace", cwd=cwd, timeout=45, env=env,
     )
     if done.returncode != 0:
         raise RuntimeError(f"{script.name} exited {done.returncode}: {done.stderr[-300:]}")
@@ -654,12 +654,12 @@ def _run_claude_md_guard(p, transcript_file, session_id, stop_hook_active):
 
 def _run_stop_script(script, args, payload, cwd, env_extra=None):
     """Run one Stop hook script; return (block_reason, advisory_context)."""
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
     if env_extra:
         env.update(env_extra)
     done = subprocess.run(
         [sys.executable, str(script)] + list(args),
-        input=json.dumps(payload), capture_output=True, text=True,
+        input=json.dumps(payload), capture_output=True, encoding="utf-8", errors="replace",
         cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=15, env=env,
     )
     if done.returncode == 2:
@@ -701,7 +701,7 @@ def _run_context_hook(script, payload, cwd, env_extra=None):
         env.update(env_extra)
     done = subprocess.run(
         [sys.executable, str(script)], input=json.dumps(payload),
-        capture_output=True, text=True, cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=15, env=env,
+        capture_output=True, encoding="utf-8", errors="replace", cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=15, env=env,
     )
     out = done.stdout.strip()
     if not out:
@@ -1093,7 +1093,6 @@ def _fast_freshness_message(p):
             drifted.append(raw_path)
     if not drifted:
         return None
-
     sync_script = p.get("sync_script")
     cmd_hint = f"python3 {sync_script}" if sync_script else "python3 agy/sync.py"
     if p.get("auto_sync_fast_forward", False) and sync_script and sync_script.is_file():
@@ -1102,7 +1101,7 @@ def _fast_freshness_message(p):
         if p.get("config_path") and p["config_path"].is_file():
             cmd += ["--config", str(p["config_path"])]
         try:
-            done = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            done = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=10)
             if done.returncode == 0:
                 return f"[yw-harness] Synced global cc/agy drift automatically ({len(drifted)} file(s))."
             if done.returncode == 2:
@@ -1129,7 +1128,7 @@ def _session_start_hook_output(script, cwd, session_id, env_extra=None,
     if env_extra:
         env.update(env_extra)
     done = subprocess.run(
-        [sys.executable, str(script)], input=json.dumps(payload), capture_output=True, text=True,
+        [sys.executable, str(script)], input=json.dumps(payload), capture_output=True, encoding="utf-8", errors="replace",
         cwd=cwd if cwd and os.path.isdir(cwd) else None, timeout=6, env=env,
     )
     out = done.stdout.strip()
@@ -1229,4 +1228,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     main()

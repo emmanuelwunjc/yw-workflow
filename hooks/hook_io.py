@@ -14,6 +14,11 @@ import tempfile
 import traceback
 from pathlib import Path
 
+# Importing this module makes the program write UTF-8: its messages hold text that it read.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):  # a test can put a StringIO there
+        _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
 # The env var is for tests and for a shell that found Windows. It only turns the flag on.
 WINDOWS = sys.platform == "win32" or os.environ.get("YW_HOOK_WINDOWS") == "1"
 

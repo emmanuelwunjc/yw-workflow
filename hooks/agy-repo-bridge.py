@@ -31,7 +31,7 @@ def _workspace_root(cwd):
     try:
         done = subprocess.run(
             ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=3,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
         )
         if done.returncode == 0 and done.stdout.strip():
             root = Path(done.stdout.strip()).resolve()

@@ -202,7 +202,7 @@ def check(data):
     def budget(rule):
         f = state_file(session_id, "blocks" if rule == "emdash" else rule)
         try:
-            return f, int(f.read_text().strip())
+            return f, int(f.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             return f, 0
 

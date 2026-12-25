@@ -44,7 +44,7 @@ def git(*args: str, check: bool = False) -> str:
     must tell "nothing found" from "could not look"."""
     try:
         out = subprocess.run(
-            ["git", *args], capture_output=True, text=True, timeout=15
+            ["git", *args], capture_output=True, encoding="utf-8", errors="replace", timeout=15
         )
     except Exception as exc:
         if check:
@@ -65,7 +65,7 @@ def touched_since(since: str, all_refs: bool = False,
     for sha in git("log", *refs, "--since=" + since, "--pretty=%H",
                    "--no-merges").split():
         if any(f == handoff_path
-               for f in git("show", "--name-only", "--pretty=", sha).splitlines()):
+               for f in git("show", "--name-only", "-z", "--pretty=", sha).split("\0")):
             return True
     # ponytail: an uncommitted edit carries no time, so one made before `since`
     # counts too. Compare the file's mtime if that ever matters.

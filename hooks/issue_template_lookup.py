@@ -28,7 +28,7 @@ def _git_toplevel(cwd):
     try:
         done = subprocess.run(
             ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=3,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
         )
         if done.returncode == 0 and done.stdout.strip():
             return Path(done.stdout.strip()).resolve()
@@ -43,7 +43,7 @@ def _origin_repo(cwd):
     try:
         done = subprocess.run(
             ["git", "-C", str(cwd), "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=3,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
         )
         m = _ORIGIN_RE.search(done.stdout.strip()) if done.returncode == 0 else None
         return m.group(1).lower() if m else None
@@ -177,7 +177,7 @@ def load_templates_remote(target_repo):
                 "-f", f"owner={owner}",
                 "-f", f"name={repo}",
             ],
-            capture_output=True, text=True, timeout=4,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=4,
         )
     except (OSError, subprocess.SubprocessError):
         return {}

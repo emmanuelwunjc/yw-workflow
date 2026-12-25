@@ -671,7 +671,7 @@ def _git_root(start):
     try:
         done = subprocess.run(
             ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, errors="replace", timeout=5,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=5,
         )
     except (OSError, subprocess.SubprocessError):
         return None  # no git on PATH, or it hung: fall back to the cwd alone

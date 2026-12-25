@@ -92,7 +92,7 @@ def read_state(path):
     state = {"steps": {}, "noticed": None, "deadline_sent": False,
              "stop_blocked": False}
     try:
-        saved = json.loads(path.read_text())
+        saved = json.loads(path.read_text(encoding="utf-8"))
         raw_steps = saved.get("steps")
         if isinstance(raw_steps, dict):
             state["steps"] = {

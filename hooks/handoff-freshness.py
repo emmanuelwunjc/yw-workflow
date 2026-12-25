@@ -244,7 +244,7 @@ def branch_warning(handoff_path: str = HANDOFF) -> list[tuple[str, str]]:
         base, refs = branch_base(branch, names)
         if not base:
             return []
-        files = git("diff", "--name-only", f"{base}..HEAD").splitlines()
+        files = list(filter(None, git("diff", "--name-only", "-z", f"{base}..HEAD").split("\0")))
         real = bool(branch) and any(not f.endswith(DOC_SUFFIXES) for f in files)
         # Edited only if the handoff differs from EVERY trunk ref. The closest
         # base can be a local trunk that diverged from origin, and a branch that
@@ -265,7 +265,7 @@ def branch_warning(handoff_path: str = HANDOFF) -> list[tuple[str, str]]:
 
     real_work = 0
     for sha in shas:
-        files = [f for f in git("show", "--name-only", "--pretty=", sha).split() if f]
+        files = [f for f in git("show", "--name-only", "-z", "--pretty=", sha).split("\0") if f]
         if any(not f.endswith(DOC_SUFFIXES) for f in files):
             real_work += 1
 
