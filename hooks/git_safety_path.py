@@ -8,7 +8,7 @@ import hook_io
 
 _REDIR = ("&>>", "&>", "<<-", "<<<", "<<", ">>", "<>", ">&", "<&", ">", "<")
 _PROC_SUB = ("<(", ">(")
-_OPS = _PROC_SUB + _REDIR + ("&&", "||", ";", "&", "|", "(", ")", "\n")
+_OPS = _PROC_SUB + _REDIR + ("&&", "||", "|&", ";", "&", "|", "(", ")", "\n")
 _KW_PFX = {"{", "}", "!", "if", "then", "elif", "else", "fi", "do", "done"}
 _WRAPPERS = {"command", "exec", "time", "nohup", "builtin", "nice", "env"}
 _WRAP_ARG = {"exec": ("-a",), "nice": ("-n", "--adjustment"), "env": ("-u", "--unset")}
@@ -17,6 +17,9 @@ _GIT_VPFX = tuple(f + "=" for f in _GIT_VFLAGS if f.startswith("--")) + ("-c",)
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 _DYN_RE = re.compile(r"\$(?:\{|\(|[A-Za-z_@*#?!0-9-])")
 _COMMIT_PUSH_RE = re.compile(r"\bgit\b.*\b(?:commit|push)\b", re.DOTALL)
+_SHELL_VOPT_RE = re.compile(r"[-+][A-Za-z]*[oO]|--rcfile|--init-file")
+_COMMIT_VSHORT = "mFCctSu"  # short commit flags that take the rest of their group as a value
+_COMMIT_VLONG = {"--" + f for f in "message file reuse-message reedit-message template author date fixup squash trailer cleanup pathspec-from-file".split()}
 _ASSIGN_RE = re.compile(r"^[A-Za-z_]\w*=")
 _unquote = lambda parts: "".join(s for _, s in parts)
 _has_cmdsub = lambda parts: any(q in (None, '"') and ("$(" in s or "`" in s) for q, s in parts)
@@ -183,6 +186,36 @@ def _unwrap_wrappers(words: list, dirs: list[str], err: str | None) -> tuple[lis
     return words, cd, ce, bad, is_env
 
 
+def _reads_stdin(args: list) -> bool:
+    """True when a shell gets only options, so it reads its script from stdin."""
+    words = iter(map(_unquote, args))
+    for w in words:
+        if not w.startswith(("-", "+")):
+            return False
+        if _SHELL_VOPT_RE.fullmatch(w):
+            next(words, None)
+    return True
+
+
+def _skips_hooks(args: list) -> bool:
+    """True when the arguments of `git commit` hold -n, the short form of --no-verify."""
+    words = iter(map(_unquote, args))
+    for w in words:
+        if w == "--":
+            break
+        if w in _COMMIT_VLONG:
+            next(words, None)
+        elif w.startswith("-") and not w.startswith("--"):
+            for pos, flag in enumerate(w[1:], 1):
+                if flag == "n":
+                    return True
+                if flag in _COMMIT_VSHORT:
+                    if flag not in "Su" and pos == len(w) - 1:
+                        next(words, None)
+                    break
+    return False
+
+
 def _parse_git(args: list, dirs: list[str], err: str | None) -> tuple[dict | None, str | None]:
     cur_dirs, cur_err, check_p, norm_p, subcmd, i = list(dirs), err, ["git"], ["git"], "", 0
     clean = lambda s: re.sub(r"[;&|\n]+", "_", s)
@@ -203,7 +236,10 @@ def _parse_git(args: list, dirs: list[str], err: str | None) -> tuple[dict | Non
                     check_p.append(clean(w))
                 i += 1
         else:
-            subcmd = w; rest = [clean(_unquote(p)) for p in args[i:]]; check_p.extend(rest); norm_p.extend(rest); break
+            subcmd = w; rest = [clean(_unquote(p)) for p in args[i:]]; check_p.extend(rest); norm_p.extend(rest)
+            if subcmd == "commit" and _skips_hooks(args[i + 1:]):
+                norm_p.insert(2, "--no-verify")
+            break
     if subcmd in ("commit", "push") and cur_err:
         return None, cur_err
     return ({"dirs": [] if cur_err else cur_dirs, "subcmd": subcmd, "check_cmd": " ".join(check_p), "norm_cmd": " ".join(norm_p)}, None) if subcmd else (None, None)
@@ -212,8 +248,12 @@ def _parse_git(args: list, dirs: list[str], err: str | None) -> tuple[dict | Non
 def _walk_commands(tokens: list, start_dir: str, complex_hd: bool) -> dict:
     in_st, acc_ok, acc_fail, prev_op, pipe_st = ([start_dir], None, []), ([start_dir], None, []), ([], None, []), None, None
     sub_stack, if_stack, cmds, fdirs, seg, skip_redir, seg_complex, fallback, prev_open = [], [], [], [], [], False, False, complex_hd, False
+    redir, git_seen, herestr_git, piped = None, False, False, False
     add_fdirs = lambda ds: [fdirs.append(d) for d in ds if d not in fdirs]
     for kind, val in tokens + [("op", ";")]:
+        if kind == "word" and "git" in _unquote(val):
+            git_seen, herestr_git = True, herestr_git or redir == "<<<"
+        redir = val if kind == "op" and val in _REDIR else None
         if skip_redir or (kind == "op" and val in _REDIR):
             if kind == "op" and val in ("<<", "<<-") and complex_hd:
                 add_fdirs(in_st[0])
@@ -224,6 +264,9 @@ def _walk_commands(tokens: list, start_dir: str, complex_hd: bool) -> dict:
                 continue
         if kind == "word":
             seg_complex, prev_open = seg_complex or _has_cmdsub(val), False; seg.append(val); continue
+        fed_git, herestr_git = herestr_git or (piped and git_seen), False
+        if seg or val != "\n":  # a pipe may continue on the next line
+            piped = val in ("|", "|&")
         prev_open, words, seg, sc, seg_complex = (val == "("), list(seg), [], seg_complex or (prev_open and val == "("), False
         while words and _unquote(words[0]) in _KW_PFX:
             w0 = _unquote(words.pop(0))
@@ -256,7 +299,7 @@ def _walk_commands(tokens: list, start_dir: str, complex_hd: bool) -> dict:
                     return _deny(ge)
                 if entry:
                     cmds.append(entry); add_fdirs(entry["dirs"])
-            elif name in ("eval", "case") or (name in _SHELLS and any(_unquote(w).startswith("-") and "c" in _unquote(w)[1:] for w in words[1:])) or any(len(w) == 1 and w[0][0] is None and os.path.basename(w[0][1]) == "git" for w in words[1:]):
+            elif name in ("eval", "case") or (name in _SHELLS and any(_unquote(w).startswith("-") and "c" in _unquote(w)[1:] for w in words[1:])) or (fed_git and name in _SHELLS and _reads_stdin(words[1:])) or any(len(w) == 1 and w[0][0] is None and os.path.basename(w[0][1]) == "git" for w in words[1:]):
                 sc = True
         if sc or (bad_wrap and any("git" in _unquote(w) for w in words)) or (val in _PROC_SUB and words and os.path.basename(_unquote(words[0])) == "git" and entry is None):
             fallback = True; add_fdirs(entry["dirs"] if entry else cmd_dirs)
@@ -265,7 +308,7 @@ def _walk_commands(tokens: list, start_dir: str, complex_hd: bool) -> dict:
             in_st, acc_ok, acc_fail, prev_op, pipe_st = _dup(in_st), _dup(in_st), ([], None, []), None, None
         elif val == ")" and sub_stack:
             in_st, acc_ok, acc_fail, prev_op, pipe_st, if_len = sub_stack.pop(); del if_stack[if_len:]
-        elif val == "|":
+        elif val in ("|", "|&"):
             pipe_st = pipe_st or _dup(in_st); in_st = _dup(pipe_st)
         elif val != ")":
             if pipe_st is not None:

@@ -62,6 +62,36 @@
           },
           {
             "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
+            "if": "Bash(bash *)"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
+            "if": "Bash(sh *)"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
+            "if": "Bash(zsh *)"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
+            "if": "Bash(dash *)"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
+            "if": "Bash(ksh *)"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
+            "if": "Bash(eval *)"
+          },
+          {
+            "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/branch-name-guard.py"
           },
           {
