@@ -150,6 +150,44 @@ try:
         got = gate.review_status(gate._target(pr="7", repo="own/repo"))[0]
         if got != "unknown" or gate.check_pr("7") != 1:
             failures.append("  usage error: wanted unknown, got %s" % got)
+
+    # A tool that did not run is not a tool that refused. The real run() reads
+    # each stand-in for the tool process.
+    def gives(code, out):
+        return lambda argv, **kw: subprocess.CompletedProcess(argv, code, out, "")
+
+    def stops(error):
+        def raises(argv, **kw):
+            raise error
+        return raises
+
+    for label, tool, kind in (
+            ("PASS", gives(0, "h1"), "ok"),
+            ("no PASS", gives(1, "not mergeable: no PASS"), "unreviewed"),
+            ("GitHub failed", gives(1, "not mergeable: gh api x failed: HTTP 502"), "unknown"),
+            ("bad arguments", gives(2, ""), "unknown"),
+            ("refused with no text", gives(1, ""), "unreviewed"),
+            ("time limit", stops(subprocess.TimeoutExpired("tool", 90)), "unknown"),
+            ("cannot start", stops(OSError("no program")), "unknown")):
+        hook_code, ci_code, hook_text, ci_text = WANT[kind]
+        with mock.patch.object(gate, "code_lines_changed", return_value=36), \
+                mock.patch.object(gate, "gh", return_value=""), \
+                mock.patch("subprocess.run", tool), \
+                mock.patch.dict(os.environ, {"GH_REPO": "own/repo"}):
+            text = io.StringIO()
+            with contextlib.redirect_stderr(text):
+                try:
+                    gate.check_merge(gate._target(pr="7", repo="own/repo"))
+                    code = 0
+                except SystemExit as stop:
+                    code = stop.code
+            expect(label + " (hook)", code, text.getvalue(), hook_code, hook_text)
+            text = io.StringIO()
+            with contextlib.redirect_stderr(text):
+                code = gate.check_pr("7")
+            expect(label + " (check-pr)", code, text.getvalue(), ci_code, ci_text)
+            if label == "refused with no text" and "gave no reason" not in text.getvalue():
+                failures.append("  refused with no text: the refusal has no reason")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
