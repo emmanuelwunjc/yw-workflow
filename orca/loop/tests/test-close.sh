@@ -230,11 +230,13 @@ base; touch "$T/close-exit-1"; stays "close exits 1" WAIT "terminal close failed
 
 # start: the record, then a background watcher that closes with no other call.
 # CLOSE_SLEEP holds the fake close open after its write, so a watcher that outlives its case shows.
-# Each start has its own BOT_HOME, so no watcher writes into another case. Its row in closed.tsv
-# is the last write of a watcher that closes, so the case waits for it.
+# Each start has its own BOT_HOME, so no watcher writes into another case. A closing watcher writes its
+# row in closed.tsv, then removes its record and logs one line. The row is its last write that this
+# test reads, so the case waits for it.
 base
 BOT_HOME=$T/home-watch1 CLOSE_SLEEP=0.5 CLOSE_POLL_SECS=0.1 python3 -I "$HERE/close_done.py" start ctx_1 term_w
 for _ in $(seq 500); do [ -s "$T/home-watch1/logs/closed.tsv" ] && break; sleep 0.02; done
+[ -s "$T/home-watch1/logs/closed.tsv" ] || echo "no row came in home-watch1/logs/closed.tsv"
 check "start: the watcher closes by itself" "$(closed)" "term_w "
 base; touch "$T/close-not-ok"
 BOT_HOME=$T/home-watch2 CLOSE_SLEEP=0.5 CLOSE_POLL_SECS=0.1 python3 -c 'import os, signal, subprocess, sys
@@ -243,6 +245,7 @@ try: os.killpg(p.pid, signal.SIGKILL)
 except (ProcessLookupError, PermissionError): pass' "$HERE/close_done.py"
 sleep 0.3; rm "$T/close-not-ok"
 for _ in $(seq 500); do [ -s "$T/home-watch2/logs/closed.tsv" ] && break; sleep 0.02; done
+[ -s "$T/home-watch2/logs/closed.tsv" ] || echo "no row came in home-watch2/logs/closed.tsv"
 check "start: the watcher outlives its caller's process group" "$(closed)" "term_w "
 BOT_HOME=$T/home-refuse python3 -I "$HERE/close_done.py" start ctx_2 structworker_1 >/dev/null 2>&1
 check "start: a chat handle is refused" "$?:$([ -e "$T/home-refuse/closing/ctx_2" ] && echo recorded || echo none)" "1:none"
@@ -286,6 +289,7 @@ check "standalone --bot-home pass: closed.tsv records path and kind" "$(cat "$T/
 base
 CLOSE_SLEEP=0.5 CLOSE_POLL_SECS=0.1 env -u BOT_HOME -u PROJECTS_JSON PATH="$T/bin-sa:$PATH" python3 -I "$HERE/close_done.py" --bot-home "$T/home-sa" start ctx_1 term_w
 for _ in $(seq 500); do [ -s "$T/home-sa/logs/closed.tsv" ] && break; sleep 0.02; done
+[ -s "$T/home-sa/logs/closed.tsv" ] || echo "no row came in home-sa/logs/closed.tsv"
 check "standalone --bot-home start: watcher closes without BOT_HOME env" "$(closed)" "term_w "
 
 # Corrupt JSON records in $BOT_HOME/closing/ are dropped with KEEP without aborting remaining records.
