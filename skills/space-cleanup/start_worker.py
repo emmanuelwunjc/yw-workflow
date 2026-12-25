@@ -9,9 +9,11 @@ hosts before placement and propagates exit 10/11 without falling back to `--mac`
 When the --on computer does not answer that check, the --eg377 command does not run: log a line and run --mac.
 The Mac has room (cleanup.py --placement): run the --mac command. Else run the --eg377 command, and
 when that fails or takes too long (TERM, then KILL), check again for a late worker (`--ticket`, and `--lock-key` or else
-the `--name` of the EG377 command). A clash exits 10. Else run the --mac command and log a line. It never waits for
-EG377 (owner, 2026-12-08). `--heavy` tries --eg377 first also when the Mac has room: the caller decides that the
-work is heavy. Before each --mac run, live_limit.py applies the limit on agents in work (exit 12). Exit code: that of the last command (or 10/11 on clash/verification failure). 2: nothing was started.
+the `--name` of the EG377 command). A clash exits 10. Else run the --mac command and log a line. Only the wait queue
+below holds a start back when EG377 does not answer (owner, 2026-12-24). `--heavy` tries --eg377 first also when the Mac has room: the caller decides that the
+work is heavy. Before each --mac run, live_limit.py applies the limit on agents in work (exit 12). After it,
+start_queue.py can make the start wait (exit 13): a --mac command that runs start.sh asks there itself, and gets
+YW_REMOTE_FAILED=1 when the --eg377 computer did not answer or the start there failed. Exit code: that of the last command (or 10/11 on clash/verification failure). 2: nothing was started.
 """
 import json
 import os
@@ -23,6 +25,7 @@ from pathlib import Path
 
 import cleanup
 import live_limit
+import start_queue
 
 RULE = cleanup.HERE.parents[1] / "hooks" / "model-rule.py"
 LIVE_CLASH = Path(__file__).resolve().parents[2] / "orca" / "loop" / "live_clash.py"
@@ -183,6 +186,10 @@ def main(argv):
     if clash_code and not silent:
         return clash_code
     cfg = cleanup.config()
+    remote_failed = silent
+    # start.sh checks the wait queue itself. For another command this process does it.
+    script = any(os.path.basename(a) == "start.sh" for a in mac)
+    wait = {"repo": opts["--repo"], "ticket": opts["--ticket"] if opts["--repo"] else "", "lock_key": opts["--lock-key"]}
     if silent:
         name = flag_values(eg377, "--on")[-1]
         target = " ".join(x for x in (opts["--ticket"] and f"#{opts['--ticket'].lstrip('#')}",
@@ -200,7 +207,10 @@ def main(argv):
         except (OSError, subprocess.TimeoutExpired) as why:
             failure = str(why).split("]")[-1] if isinstance(why, OSError) else "timed out"
         if not failure:
+            if not script:
+                start_queue.done(**wait)
             return 0
+        remote_failed = True
         # A start that failed or timed out can still arrive on EG377, so look again before the Mac starts.
         lock_key = opts["--lock-key"] or (flag_values(eg377, "--name") or [""])[-1]
         sys.stdout.flush()
@@ -220,8 +230,18 @@ def main(argv):
     code = live_limit.check(opts["--repo"])
     if code:
         return code
+    env = {**os.environ, **({"YW_REMOTE_FAILED": "1"} if remote_failed else {})}
+    if not script:
+        os.environ.update(env)
+        if start_queue.check(writer="helper", **wait):
+            return start_queue.WAIT
+        if start_queue.identify(**wait)[0]:  # with no key, a wrapper that runs start.sh is checked there
+            env["YW_WAIT_CHECKED"] = "1"
     sys.stdout.flush()
-    return subprocess.run(mac).returncode
+    code = subprocess.run(mac, env=env).returncode
+    if not code and not script:
+        start_queue.done(**wait)
+    return code
 
 
 if __name__ == "__main__":
