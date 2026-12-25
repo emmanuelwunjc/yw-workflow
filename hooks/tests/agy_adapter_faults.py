@@ -106,7 +106,8 @@ def check_adapter_faults(tmp, check):
     check("a context_hook.py that does not load: the usual deny of mode pre",
           (done.returncode, one_answer(done.stdout)) == (0, {"decision": "deny", "reason": "yw-test"}), done.stdout)
 
-    shell = "def git_shell(name):\n    return name\n\n\ndef decided(*args, **kwargs):\n    "
+    real = (ROOT / "agy" / "yw_shell.py").read_text(encoding="utf-8")  # each name that hook.py imports
+    shell = real + "\n\ndef git_shell(name):\n    return name\n\n\ndef decided(*args, **kwargs):\n    "
     handrail = "DEFAULTS = {}\n"
     denied("yw_shell.py exits at import", adapter("exit-shell", module="import sys\nsys.exit()\n"))
     hook = adapter("exit-calls")
