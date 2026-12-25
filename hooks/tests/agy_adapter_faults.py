@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Cases for faults inside agy/hook.py: in mode pre it answers deny by itself.
 
 agy-windows-start-selftest.py runs them with its own `check`, so a failure here
