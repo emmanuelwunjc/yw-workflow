@@ -212,10 +212,8 @@ def _freshness_message():
 
 
 def main():
-    try:
-        data = json.loads(hook_io.read_input())
-    except Exception:
-        data = {}
+    event = hook_io.read_event()  # None: it cannot be read
+    data = event or {}
     messages = _repo_messages(data.get("cwd") or os.getcwd())
     fresh = _freshness_message()
     if fresh:
@@ -229,6 +227,8 @@ def main():
         if lag:
             output["systemMessage"] = lag  # additionalContext reaches the model only
         json.dump(output, sys.stdout)
+    elif event is None:
+        print(hook_io.unreadable(__file__, "SessionStart"))
     return 0
 
 

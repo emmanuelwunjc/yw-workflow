@@ -14,13 +14,36 @@
 # something this hook is supposed to protect.
 set -uo pipefail
 
+# A closed stdin is opened on /dev/null, so it reads as empty input.
+{ : 3<&0; } 2>/dev/null || exec </dev/null
 input="$(cat)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="${GIT_SAFETY_PYTHON:-python3}"
 
-# The event cannot be read, so no rule can judge it: refuse a commit or push.
-# Exit code 2 blocks without jq.
+# True when the input cannot be read: it is no JSON object. jq says so, else
+# python3, else the outer braces. A program that is absent is not the input's fault.
+unreadable() {
+  if [ "$(printf '{}' | jq -r type 2>/dev/null | tr -d '\r')" = object ]; then
+    [ "$(printf '%s' "$input" | jq -rs 'length == 1 and (.[0] | type) == "object"' 2>/dev/null | tr -d '\r')" != true ]
+    return
+  fi
+  local parse='import json,sys; sys.exit(0 if isinstance(json.loads(sys.stdin.buffer.read().decode("utf-8-sig", "replace")), dict) else 1)'
+  if printf '{}' | "$PY" -I -c "$parse" 2>/dev/null; then
+    ! printf '%s' "$input" | "$PY" -I -c "$parse" 2>/dev/null
+    return
+  fi
+  local braces=$'^(\xef\xbb\xbf)?[[:space:]]*\\{.*\\}[[:space:]]*$'
+  ! [[ "$input" =~ $braces ]]
+}
+
+# The rules did not get the call. Input that cannot be read is refused, and printf
+# needs no jq. A readable call with an absent program: refuse a commit or push,
+# where exit code 2 blocks without jq.
 refuse_unread() {
+  if unreadable; then
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"git-safety-guard: the hook input is unreadable, so this call is refused. If this repeats, a person must repair the plugin by hand."}}'
+    exit 0
+  fi
   # Only the command field counts. `grep -q` would stop early and break the pipe.
   if printf '%s' "$input" | LC_ALL=C grep -oE '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' |
     grep -E 'git.*(commit|push)' >/dev/null; then
@@ -42,10 +65,11 @@ fi
 # One jq call. @sh quotes each value, so newlines, tabs and quotes survive eval.
 # Windows jq ends lines with CRLF, so strip CR from what it prints.
 cmd="" sid="nosession" event_cwd=""
-fields="$(printf '%s' "$input" | jq -r '
+fields="$(printf '%s' "$input" | jq -rs '
+  if length == 1 and (.[0] | type) == "object" then .[0] else error("no object") end |
   @sh "cmd=\(.tool_input.command // "" | tostring)",
   @sh "sid=\(.session_id // "nosession" | tostring)",
-  @sh "event_cwd=\(.cwd // "" | tostring)"' | tr -d '\r')" || refuse_unread jq
+  @sh "event_cwd=\(.cwd // "" | tostring)"' 2>/dev/null | tr -d '\r')" || refuse_unread jq
 # A jq that exits 0 with nothing or broken text has not read the call either.
 [[ "$fields" == cmd=*event_cwd=* ]] && eval "$fields" || refuse_unread jq
 [ -z "$cmd" ] && exit 0

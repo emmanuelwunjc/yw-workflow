@@ -31,7 +31,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hook_io  # noqa: E402,F401  (UTF-8 output)
+import hook_io  # noqa: E402
 from handoff_touch import git  # noqa: E402
 
 # EdSim: 1000 PRs took about 1s, so a lower limit could mark every branch "PR unknown".
@@ -139,12 +139,16 @@ def main():
     if lines:
         more = [MORE % (len(lines) - MAX_LINES)] * (len(lines) > MAX_LINES)
         print("\n".join([HEADING] + lines[:MAX_LINES] + more))
+    return bool(lines)
 
 
 if __name__ == "__main__":
+    event = hook_io.read_event()  # None: it cannot be read
+    said = True
     try:
-        sys.stdin.buffer.read()  # drained, never decoded
-        main()
+        said = main()
     except Exception as exc:  # noqa: BLE001 - any failure must show, never hide work
         print(FAILED % (str(exc) or type(exc).__name__))
+    if event is None and not said:
+        print(hook_io.unreadable(__file__, "SessionStart"))
     sys.exit(0)

@@ -236,10 +236,7 @@ def evaluate(data, now=None):
 
 
 def main():
-    try:
-        data = json.loads(hook_io.read_input())
-    except (ValueError, json.JSONDecodeError):
-        sys.exit(0)
+    data = hook_io.event_or_exit(__file__, *sys.argv[1:2])
     out = evaluate(data)
     if out:
         print(json.dumps(out))

@@ -699,7 +699,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
     bad_tr = tmp / "bad_ctx.jsonl"
     bad_tr.write_text("{not json\n" + json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": "bad"}) + "\n", encoding="utf-8")
     for mode in ("pre-invocation", "post-invocation"):
-        assert hook(mode, "{not json") == {}
+        assert "unreadable" in injected_text(hook(mode, "{not json"))
         assert hook(mode, {"conversationId": "f1", "cwd": str(repo)}) == {}
         assert hook(mode, {"conversationId": "f1", "cwd": str(repo), "transcriptPath": str(tmp / "nope.jsonl")}) == {}
         assert hook(mode, {"conversationId": "f1", "cwd": str(repo), "transcriptPath": str(bad_tr)}) == {}

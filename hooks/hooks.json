@@ -182,11 +182,11 @@
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bot-handover.py"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bot-handover.py UserPromptSubmit"
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bot-delegation-guard.py"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bot-delegation-guard.py UserPromptSubmit"
           }
         ]
       }
@@ -200,7 +200,7 @@
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bot-handover.py"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bot-handover.py PostToolBatch"
           }
         ]
       }
@@ -227,7 +227,7 @@
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bot-handover.py"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bot-handover.py SessionStart"
           }
         ]
       },

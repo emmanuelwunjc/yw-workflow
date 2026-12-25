@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """PreToolUse Bash guard: require ELI5 and repo issue template sections."""
-import json
 import os
 from pathlib import Path
 import re
@@ -18,10 +17,7 @@ _FAST_SUB = re.compile(r"\b(?:issue|api)\b")
 
 
 def main():
-    try:
-        payload = json.loads(hook_io.read_input() or "{}")
-    except ValueError:
-        sys.exit(0)
+    payload = hook_io.event_or_exit(__file__)
     if payload.get("tool_name") != "Bash":
         sys.exit(0)
     cmd = str((payload.get("tool_input") or {}).get("command") or "")

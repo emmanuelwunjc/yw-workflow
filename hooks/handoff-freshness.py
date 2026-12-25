@@ -180,11 +180,8 @@ def branch_notes(touched_handoff: bool, real: bool, ref: str, detached: bool,
 
 
 def main() -> None:
-    try:
-        data = json.loads(hook_io.read_input() or "{}")
-        event = data.get("hook_event_name")
-    except Exception:
-        sys.exit(0)
+    data = hook_io.event_or_exit(__file__, "Stop")  # its two events take the same line
+    event = data.get("hook_event_name")
     if os.environ.get("SKIP_HANDOFF_CHECK") == "1":
         sys.exit(0)
     top = git("rev-parse", "--show-toplevel").strip()
