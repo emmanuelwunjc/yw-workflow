@@ -141,6 +141,16 @@ out_scope=$(python3 -I "$HERE/failover.py" --worktree "$W" --item 10 --scope rol
 check "--scope role --quota anthropic flips worker and sets antigravity reviewer override" \
   "$rc_scope:$(jq -r '.overrides | [.worker.agent, .reviewer.agent] | join(",")' "$T/models-at-launch.json")" "0:antigravity,antigravity"
 
+check "FAILOVER_REPORT names the written reviewer override" \
+  "$(grep -c '^FAILOVER_REPORT: .* reviewer_override=antigravity/gemini-4-hydrogen ' <<<"$out_scope")" "1"
+
+# 7b. No reviewer override written: FAILOVER_REPORT has no such field
+setup_failover_env
+echo '{"preset": "claude", "role_pools": {"reviewer": [{"agent": "antigravity", "model": "gemini-4-hydrogen", "effort": "medium", "surface": "terminal", "weight": 1}]}}' > "$HOME/.yw-models.json"
+out_none=$(python3 -I "$HERE/failover.py" --worktree "$W" --scope role --quota anthropic 2>&1); rc_none=$?
+check "no reviewer override written, no reviewer_override field" \
+  "$rc_none:$(grep -c '^FAILOVER_REPORT: ' <<<"$out_none"):$(grep -c 'reviewer_override=' <<<"$out_none")" "0:1:0"
+
 # 8. Reviewer workspace (--role auto) uses reviewer flags, omits worker-rules.txt, prepends reviewer header
 setup_failover_env
 WR="$T/ws/review-10"

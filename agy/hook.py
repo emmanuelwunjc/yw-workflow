@@ -19,7 +19,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True  # no __pycache__ in the plugin folder
 sys.path.insert(0, str(HERE))
-from yw_shell import decided as _decided, git_shell  # noqa: E402
+try:
+    from yw_shell import decided as _decided, git_shell  # noqa: E402
+    MODULE_FAULT = None
+except Exception as why:  # pre denies each call and names the file
+    MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'yw_shell.py'}: {why}"
 # Keys of an edit call that hold the text being replaced.
 OLD_KEYS = {"Target", "TargetContent"}
 # Keys that hold no new text.
@@ -422,6 +426,8 @@ def _bot_delegation_payload(data, call):
 
 def pre(data):
     """Deny, or say nothing. Never return 'allow' (that would skip agy prompts)."""
+    if MODULE_FAULT:
+        return {"decision": "deny", "reason": MODULE_FAULT}
     try:
         if not isinstance(data, dict):
             return {"decision": "deny", "reason": "BLOCKED: the agy hook payload must be a JSON object."}

@@ -109,6 +109,21 @@ def main():
               got == want and st["overrides"] == {"worker": want, "reviewer": want_rev})
         check("apply_failover second call returns None", yw_models.apply_failover(catalog, st, "worker", quota="anthropic") is None)
 
+        # A written reviewer override is named in the output (#827).
+        pools = (("claude", catalog["reviewer_pairing"]["non_claude_family"], True),
+                 ("antigravity", catalog["reviewer_pairing"]["claude_family"], False))
+        for role in ("worker", "all"):
+            for dry in ([], ["--dry-run"]):
+                for label, entry, expected in pools:
+                    state_file.write_text(json.dumps(
+                        {"preset": "claude", "role_pools": {"reviewer": [dict(entry, weight=1)]}}), encoding="utf-8")
+                    out = run("failover", role, "--quota", "anthropic", "--no-automations", *dry)
+                    check("%s with a %s-only reviewer pool %s a reviewer line" % (
+                              " ".join(["failover", role, *dry]), label, "prints" if expected else "prints no"),
+                          out.returncode == 0 and ("Failover reviewer -> " in out.stdout) == expected,
+                          out.stdout + out.stderr)
+        state_file.unlink()
+
         # hybrid preset + stale user-state role_pools: pinned worker ignores role_pools, clears on failover --quota anthropic
         state_file.write_text(json.dumps({
             "preset": "hybrid",
@@ -251,8 +266,8 @@ def main():
 
         st_direct = {"preset": "hybrid"}
         changed = yw_models.apply_failover_all(catalog, st_direct)
-        check("apply_failover_all returns claude roles and preserves preset",
-              set(changed) == set(want_hyb_fo)
+        check("apply_failover_all returns claude roles and the written reviewer, and preserves preset",
+              set(changed) == set(want_hyb_overrides)
               and st_direct["preset"] == "hybrid"
               and st_direct["overrides"] == want_hyb_overrides,
               str(changed))

@@ -264,6 +264,16 @@ def failover_spec(catalog, effective, role, validate_role_fn, quota=None):
     return spec
 
 
+def _narrow_reviewer_pool(catalog, state, exhausted_quota):
+    """Drop the used-up entries of a mixed reviewer pool in state. True when the pool was mixed."""
+    pool = (state.get("role_pools") or {}).get("reviewer") or []
+    keep = [entry for entry in pool if role_quota(entry, catalog) != exhausted_quota]
+    if not keep or len(keep) == len(pool):
+        return False
+    state["role_pools"] = dict(state["role_pools"], reviewer=keep)
+    return True
+
+
 def apply_failover(catalog, state, role, resolve_fn, validate_role_fn, quota=None):
     """Set overrides[role] to the failover spec. Returns it, or None when nothing applies."""
     effective_before = resolve_fn(catalog, state)
@@ -275,7 +285,9 @@ def apply_failover(catalog, state, role, resolve_fn, validate_role_fn, quota=Non
             import yw_models_pairing
             exhausted_quota = quota or role_quota(effective_before["roles"]["worker"], catalog)
             paired_rev = yw_models_pairing.pair_reviewer(spec, catalog)
-            if paired_rev is not None and role_quota(paired_rev, catalog) == exhausted_quota:
+            if _narrow_reviewer_pool(catalog, state, exhausted_quota):
+                pass  # the entries left in the pool review; no override
+            elif paired_rev is not None and role_quota(paired_rev, catalog) == exhausted_quota:
                 rev_spec = failover_spec(catalog, resolve_fn(catalog, state), "reviewer", validate_role_fn, quota=exhausted_quota)
                 if rev_spec is not None:
                     state["overrides"] = dict(state["overrides"], reviewer=rev_spec)
@@ -286,10 +298,28 @@ def apply_failover(catalog, state, role, resolve_fn, validate_role_fn, quota=Non
 def apply_failover_all(catalog, state, resolve_fn, validate_role_fn, quota=None):
     """Set overrides for every role that has a failover spec. Returns {role: spec}."""
     changed = {}
+    reviewer_before = (state.get("overrides") or {}).get("reviewer")
     for role in catalog["roles"]:
         spec = apply_failover(catalog, state, role, resolve_fn, validate_role_fn, quota=quota)
         if spec is not None:
             changed[role] = spec
+    return _with_written_reviewer(changed, reviewer_before, state)
+
+
+def apply_failover_changes(catalog, state, role, resolve_fn, validate_role_fn, quota=None):
+    """Fail over `role` or "all". Returns {role: spec} for each override written."""
+    if role == "all":
+        return apply_failover_all(catalog, state, resolve_fn, validate_role_fn, quota=quota)
+    reviewer_before = (state.get("overrides") or {}).get("reviewer")
+    spec = apply_failover(catalog, state, role, resolve_fn, validate_role_fn, quota=quota)
+    return _with_written_reviewer({} if spec is None else {role: spec}, reviewer_before, state)
+
+
+def _with_written_reviewer(changed, reviewer_before, state):
+    """Add a new reviewer override to `changed`: the worker step can write it."""
+    reviewer = (state.get("overrides") or {}).get("reviewer")
+    if reviewer != reviewer_before:
+        changed["reviewer"] = reviewer
     return changed
 
 

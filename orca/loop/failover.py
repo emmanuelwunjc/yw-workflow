@@ -219,6 +219,12 @@ def _target_spec(role, quota=None):
     return yw_models.failover_spec(catalog, effective, role, quota=quota) or yw_models.pick_role_spec(effective, role)
 
 
+def _reviewer_override():
+    """The reviewer override in force, or None."""
+    effective = yw_models.load_effective()
+    return effective["roles"]["reviewer"] if "reviewer" in effective["overrides"] else None
+
+
 def _is_target_working(agent, target, term_arg=""):
     if agent.get("state") != "working":
         return False
@@ -264,7 +270,11 @@ def main(argv):
         reason = f"{quota or 'auto'}-quota-exhausted"
         failover_target = "all" if args.scope == "all" else role
         quota_args = ["--quota", quota] if quota else []
+        reviewer_before = _reviewer_override()
         print(models("failover", failover_target, *quota_args, "--no-automations").strip())
+        reviewer = _reviewer_override()
+        reviewer_field = (f" reviewer_override={reviewer['agent']}/{reviewer['model']}"
+                          if reviewer and reviewer != reviewer_before else "")
         flags = [f for f in models("flags", role).split() if f]
         if not flags:
             raise Fail(f"empty model flags for {role}")
@@ -304,7 +314,7 @@ def main(argv):
             fh.write(f"{now:%Y-%m-%dT%H:%M:%SZ} {now.astimezone(ZoneInfo('America/New_York')):%Y-%m-%d %H:%M:%S %Z} "
                      f"path={wpath} item={args.item or '-'} old={old_term or '-'} new={term} dispatch={did} brief={state} "
                      f"role={role} from={from_str} to={to_str} reason={reason}\n")
-        print(f"FAILOVER_REPORT: time={now:%Y-%m-%dT%H:%M:%SZ} role={role} from={from_str} to={to_str} reason={reason} path={wpath} dispatch={did} brief={state}")
+        print(f"FAILOVER_REPORT: time={now:%Y-%m-%dT%H:%M:%SZ} role={role} from={from_str} to={to_str} reason={reason}{reviewer_field} path={wpath} dispatch={did} brief={state}")
         print(f"brief: {state}")
         return 0 if state == "sent" else 3
     finally:

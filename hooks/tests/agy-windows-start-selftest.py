@@ -97,6 +97,26 @@ def check_git_shell(tmp):
         check(f"git_shell: {label}", "no Git Bash was found" in got, got)
 
 
+def check_module_load(tmp):
+    """Without a yw_shell.py that loads, the installed hook.py denies the call and names the file."""
+    payload = json.dumps({"conversationId": "t", "cwd": str(tmp),
+                          "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hello"}}})
+    for label, module in (("is missing", None), ("has a syntax error", "def ("), ("is empty", "")):
+        folder = tmp / f"module {label}"
+        folder.mkdir()
+        (folder / "hook.py").write_bytes((ROOT / "agy" / "hook.py").read_bytes())
+        if module is not None:
+            (folder / "yw_shell.py").write_text(module, encoding="utf-8")
+        done = subprocess.run([sys.executable, str(folder / "hook.py"), "pre"], input=payload.encode("utf-8"),
+                              capture_output=True, timeout=60)
+        try:
+            answer = json.loads(done.stdout)
+            ok = done.returncode == 0 and answer["decision"] == "deny" and "yw_shell.py" in answer["reason"]
+        except (ValueError, KeyError, TypeError):
+            ok = False
+        check(f"yw_shell.py {label}: the call is denied", ok, (done.returncode, done.stdout, done.stderr[-200:]))
+
+
 def fake_home(home):
     hooks = home / ".claude" / "hooks"
     hooks.mkdir(parents=True)
@@ -129,6 +149,13 @@ def check_installed(tmp):
         source = (ROOT / "agy" / name).read_bytes()
         check(f"installed {name} has the bytes of its source", (plugin / name).read_bytes() == source)
     check("hook.cmd is written only for Windows", (plugin / "hook.cmd").exists() == WINDOWS)
+
+    for name in installed.COPIED:
+        (plugin / name).unlink()
+    check("no yw_shell.py: both checks see it",
+          plugin_unit() == "drift" and "yw_shell.py" in differing_files(plugin, ROOT), differing_files(plugin, ROOT))
+    out = sync("--apply", "--resolve", "prefer-cc").stdout
+    check("apply writes yw_shell.py before hook.py", -1 < out.find("yw_shell.py") < out.find("hook.py"), out)
 
     for name in installed.COPIED:
         path = plugin / name
@@ -180,6 +207,7 @@ def main():
         tmp = Path(raw).resolve()
         check_hook_command(tmp)
         check_git_shell(tmp)
+        check_module_load(tmp)
         env, plugin, sync = check_installed(tmp)
         if WINDOWS:
             check_cmd_runs(env, plugin, sync)
