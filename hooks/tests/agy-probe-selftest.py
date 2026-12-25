@@ -150,6 +150,15 @@ time.sleep(60)
     check("no child process stays", not alive(child), child)
 
 
+def end_case():
+    """end_tree also waits, so the killed process is collected when it returns."""
+    import probe as module
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    module.end_tree(proc)
+    check("end_tree waits for the process that it killed", proc.returncode is not None, proc.pid)
+    proc.wait(timeout=30)
+
+
 def sync_cases(tmp, env):
     """--apply runs the check after its writes. --check and --dry-run run none."""
     home = Path(env["HOME"])
@@ -196,6 +205,7 @@ def main():
         home.mkdir()
         env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
         probe_cases(tmp, env)
+        end_case()
         sync_cases(tmp, env)
     print(f"{len(FAILS)} failure(s)")
     return 1 if FAILS else 0

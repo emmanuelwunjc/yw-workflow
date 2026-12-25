@@ -24,6 +24,7 @@ if str(HERE) not in sys.path:  # `python3 -I` leaves the script folder out
 from installed import HOOK_KEY  # noqa: E402
 
 TIME_LIMIT_SECONDS = 30
+END_LIMIT_SECONDS = 5  # to collect a process after the kill
 MARK = "yw-probe"
 # A fixed id, so that the state files a guard writes for the check are easy to find.
 CONVERSATION = "yw-probe"
@@ -53,10 +54,14 @@ def make_repo(repo):
 def end_tree(proc):
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-        return
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+        proc.wait(timeout=END_LIMIT_SECONDS)
+    except subprocess.TimeoutExpired:
         pass
 
 
