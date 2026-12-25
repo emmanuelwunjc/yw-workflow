@@ -18,7 +18,8 @@ is no verdict. This hook only finds the repo and PR, reads the changed files,
 and runs that script, which sits in this plugin's tools/ folder.
 
 Trivial diffs are exempt: a PR touching no code file, or under the line
-threshold, merges without ceremony. The point is to stop unreviewed
+threshold, merges without ceremony when its file list is complete. The point
+is to stop unreviewed
 *behaviour* changes, not to add friction to a typo fix.
 
 The PR is looked up in the repo the merge command targets, which is often a
@@ -55,10 +56,6 @@ import sys
 from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hook_io; from hook_io import SHELL_PREFIXES
 
-# Files whose change is behaviour, not prose. Matched on the lowercased path.
-CODE_SUFFIXES = (".py", ".pyi", ".yml", ".yaml", ".toml", ".cfg", ".sh", ".bash", ".zsh",
-                 ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css", ".scss", ".html",
-                 ".svelte", ".vue", ".go", ".rs", ".sql")
 # Below this, a code diff is treated as trivial.
 TRIVIAL_LINES = 25
 # Found next to this file, never in the working directory, so a merge run from
@@ -67,6 +64,7 @@ VERDICT_TOOL = Path(__file__).resolve().parent.parent / "tools" / "review_verdic
 try:
     sys.path.insert(0, str(VERDICT_TOOL.parent)); import local_review
     from local_review import resolve_pr, run as _run
+    from pr_files import INCOMPLETE, code_lines_changed
 except Exception:  # never a weaker guard: main() refuses each merge
     local_review = None
 # The tool's refusals that mean "could not read GitHub", not "no PASS".
@@ -512,26 +510,13 @@ def gh(sub: str, target: dict, *args: str) -> str:
     return out if code == 0 else ""
 
 
-def code_lines_changed(repo: str, pr: str, target: dict):
-    """Changed lines in code files, read page by page from the files API (the
-    GraphQL view stops at 100 files). None when the list cannot be read."""
-    code, out = _run(["gh", "api", "repos/%s/pulls/%s/files" % (repo, pr),
-                      "--paginate", "--slurp"], target)
-    try:
-        rows = [f for page in json.loads(out) for f in page] if code == 0 else []
-        return sum(f["additions"] + f["deletions"] for f in rows
-                   if f["filename"].lower().endswith(CODE_SUFFIXES)) if rows else None
-    except (ValueError, KeyError, TypeError):
-        return None
-
-
 def review_status(target: dict):
     """Gate 2 as a query: may the PR this target names merge on its review?
 
     Returns (verdict, code_lines, detail) where verdict is one of:
       "ok"         nothing to stop: docs-only, trivial, or a strict PASS
-      "unreviewed" a non-trivial code diff that tools/review_verdict.py refuses.
-                   detail is its reason
+      "unreviewed" a non-trivial code diff, or a file list that is not complete,
+                   that tools/review_verdict.py refuses. detail is its reason
       "unknown"    the repo, the files, or the verdict could not be read, so the
                    question is unanswered. detail says what failed
 
@@ -543,10 +528,10 @@ def review_status(target: dict):
     repo, pr = resolve_pr(target)
     if not repo:
         return "unknown", 0, "no repo could be worked out for PR %s" % target["pr"]
-    code_lines = code_lines_changed(repo, pr, target)
+    code_lines = code_lines_changed(repo, pr, target, _run)
     if code_lines is None:
         return "unknown", 0, "the files of PR %s in %s could not be read" % (pr, repo)
-    if code_lines < TRIVIAL_LINES:
+    if code_lines != INCOMPLETE and code_lines < TRIVIAL_LINES:
         return "ok", code_lines, ""       # docs or data only, or a trivial change
     code, out = _run([sys.executable, str(VERDICT_TOOL), pr, "-R", repo], target, 90)
     if code == 0:
@@ -557,11 +542,13 @@ def review_status(target: dict):
 
 
 def refusal(label: str, code_lines: int, detail: str) -> str:
-    return ("BLOCKED: %s changes %d lines of code and the review check refuses it.\n"
+    size = ("has a file list that is not complete" if code_lines == INCOMPLETE
+            else "changes %d lines of code" % code_lines)
+    return ("BLOCKED: %s %s and the review check refuses it.\n"
             "%s\n\n"
             "Green CI proves the tests pass. It does not prove the change matches "
             "its issue, and it does not catch a bad design decision.\n"
-            "A merge needs %s.\n" % (label, code_lines, detail, RULE))
+            "A merge needs %s.\n" % (label, size, detail, RULE))
 
 
 def check_pr(pr: str) -> int:
@@ -631,7 +618,7 @@ def main() -> None:
         refused = local_review.merge_refusal(cmd, start, walk_targets)
     else:
         refused = re.search(r"\bgh\b[^;&|\n]*\bpr\b[^;&|\n]*\bmerge\b", _join_lines(cmd)) and (
-            "BLOCKED: tools/local_review.py cannot be loaded, so no merge is allowed. Repair the install.")
+            "BLOCKED: tools/pr_files.py or tools/local_review.py cannot be loaded, so no merge is allowed. Repair the install.")
     if refused:
         deny(refused)
     # listed_only: agy runs this hook for the check above, with require_review off.

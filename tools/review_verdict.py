@@ -27,6 +27,8 @@ The check passes when all hold:
      headers removed, so an update-branch merge of the base still matches.
   3. With --head, the PR head is that commit.
 Any API error, or a file whose patch GitHub left out, fails the check.
+With a PASS at an older commit, a comparison that fails or is not complete is a
+"no PASS" refusal that says what to do.
 The output is UTF-8. A character that UTF-8 cannot write shows as an escape.
 Test: python3 tools/test_review_verdict.py (a fake gh, no network).
 """
@@ -46,6 +48,10 @@ class Refuse(Exception):
     pass
 
 
+class CallFailed(Refuse):
+    """A call that did not answer, so the same call can work later."""
+
+
 def api(path, paginate=False):
     cmd = ["gh", "api", path] + (["--paginate", "--slurp"] if paginate else [])
     # gh writes UTF-8. A bad byte raises on Linux and macOS; on Windows the stream is None (#931).
@@ -54,11 +60,11 @@ def api(path, paginate=False):
     except UnicodeDecodeError as e:
         raise Refuse("gh api %s gave output that is not UTF-8: %s" % (path, e))
     except OSError as e:  # gh cannot start: the same kind as a failed call
-        raise Refuse("gh api %s failed: %s" % (path, e))
+        raise CallFailed("gh api %s failed: %s" % (path, e))
     if p.stdout is None or p.stderr is None:
         raise Refuse("gh api %s gave output that is not UTF-8" % path)
     if p.returncode != 0:
-        raise Refuse("gh api %s failed: %s" % (path, p.stderr.strip()))
+        raise CallFailed("gh api %s failed: %s" % (path, p.stderr.strip()))
     return json.loads(p.stdout)
 
 
@@ -75,14 +81,17 @@ def newest_verdict(reviews):
 
 
 def change(repo, base, sha):
-    files = api("repos/%s/compare/%s...%s" % (repo, base, sha)).get("files", [])
+    answer = api("repos/%s/compare/%s...%s" % (repo, base, sha))
+    if "files" not in answer:
+        raise Refuse("compare %s...%s has no file list" % (base, sha))
+    files = answer["files"]
     if len(files) >= MAX_FILES:
         raise Refuse("compare %s...%s lists %d files, so it may be cut short" % (base, sha, len(files)))
     out = {}
     for f in files:
         if "patch" not in f:
             raise Refuse("GitHub gives no patch for %s at %s, so the check cannot compare it."
-                         " Post a new PASS review at the head" % (f["filename"], sha))
+                         % (f["filename"], sha))
         body = re.sub(r"^@@ [^\n]*", "@@", f["patch"], flags=re.MULTILINE)
         out[f["filename"]] = (f.get("status"), f.get("previous_filename"), body)
     return out
@@ -114,7 +123,15 @@ def check(repo, pr, want_head=None, passed=None):
     head, base, reviewed = pull["head"]["sha"], pull["base"]["ref"], v["commit_id"]
     if want_head is not None and head != want_head:
         raise Refuse("the head of PR %s is %s, and the merge step expects %s" % (pr, head, want_head))
-    if reviewed != head and change(repo, base, reviewed) != change(repo, base, head):
+    if reviewed == head:
+        return reviewed
+    try:
+        changed = change(repo, base, reviewed) != change(repo, base, head)
+    except Refuse as e:
+        advice = "Try again, or post" if isinstance(e, CallFailed) else "Post"
+        raise Refuse("no PASS: the check cannot compare the PASS at %s with head %s. "
+                     "%s a new PASS review at the head. Cause: %s" % (reviewed, head, advice, e))
+    if changed:
         raise Refuse("the change of PR %s has changed since the PASS at %s (head %s)" % (pr, reviewed, head))
     return reviewed
 
