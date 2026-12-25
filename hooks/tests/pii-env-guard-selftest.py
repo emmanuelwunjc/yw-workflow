@@ -752,3 +752,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+# Test line for the size exemption check.
