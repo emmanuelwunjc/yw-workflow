@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Block two zsh traps in Bash tool commands, which run under zsh.
 
+A payload with `command_shell: powershell` at its top level passes: the agy
+adapter adds that key on Windows, where PowerShell reads the command.
+
 Catches:
   - An unbraced `$name:` followed by a letter zsh reads as a modifier
     (`a A c e h l P q Q r s t u &`), with an optional `g`, `f` or `w`
@@ -98,7 +101,7 @@ def enabled():
 
 def main():
     payload = hook_io.event_or_exit(__file__)
-    if payload.get("tool_name") != "Bash":
+    if payload.get("tool_name") != "Bash" or payload.get("command_shell") == "powershell":
         sys.exit(0)
     found = problems(payload.get("tool_input", {}).get("command", ""))
     # the config costs a git call, so read it only when there is a hit

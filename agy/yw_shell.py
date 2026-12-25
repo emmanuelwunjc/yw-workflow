@@ -24,7 +24,9 @@ def git_shell(name, windows=os.name == "nt", git=None):
     raise FileNotFoundError(f"no Git Bash was found: no bin\\{name}.exe in the folder of git ({git or 'not on PATH'})")
 
 
-def decided(argv, payload, **kw):  # a decision is read as UTF-8, else as the encoding of the computer
+def decided(argv, payload, windows=os.name == "nt", **kw):  # a decision is read as UTF-8, else as the encoding of the computer
+    if windows and payload.get("tool_name") == "Bash":  # agy runs its commands in PowerShell on Windows
+        payload = dict(payload, command_shell="powershell")
     done = subprocess.run(argv, input=json.dumps(payload).encode("utf-8"), capture_output=True, **kw)
     for name, raw in (("stdout", done.stdout), ("stderr", done.stderr)):
         try:
