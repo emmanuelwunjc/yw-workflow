@@ -3,12 +3,19 @@
 Each changed file counts, except prose. hooks/require-code-review.py reads the
 file list from GitHub here, and gives `run`, its own way to start gh for the
 merge. hooks/loop1-plan-guard.py brings its own list to review_lines().
-Test: python3 hooks/tests/pr-size-rule-selftest.py.
+Tests: python3 hooks/tests/pr-size-rule-selftest.py and pr-files-prose-selftest.py.
 """
 import json
 
-# A file is prose when each of its names ends so, in any letter case. Each other file counts.
+# A name with one of these endings is prose, unless the lists below name it as an
+# agent instruction file (is_prose). Each entry is lower case.
 PROSE_SUFFIXES = (".md",)
+# Instruction files by name, in any folder.
+INSTRUCTION_FILES = ("skill.md", "claude.md", "agents.md")
+# Instruction folders at the root of the repo only.
+INSTRUCTION_ROOT_DIRS = ("agents",)
+# Instruction folders at any depth.
+INSTRUCTION_DOT_DIRS = (".claude", ".agents")
 # In place of a line count, when a counted file has no changed line number, e.g.
 # a binary file or a rename with no edit.
 UNCOUNTED = "uncounted"
@@ -18,10 +25,24 @@ MAX_PR_FILES = 3000
 INCOMPLETE = "incomplete"
 
 
+def is_prose(name):
+    """Whether this file name is left out of the size. Letter case does not matter."""
+    path = name.replace("\\", "/")
+    segments = [s.lower() for s in path.split("/") if s not in ("", ".")]
+    if not segments or path.endswith("/"):
+        return False
+    *dirs, filename = segments
+    if not filename.endswith(PROSE_SUFFIXES) or filename in PROSE_SUFFIXES + INSTRUCTION_FILES:
+        return False
+    if set(dirs[:1]) & set(INSTRUCTION_ROOT_DIRS):
+        return False
+    return not set(dirs) & set(INSTRUCTION_DOT_DIRS)
+
+
 def review_lines(rows):
     """The size of the changed files: rows of (names, changed lines). A renamed
     or copied file has two names."""
-    counted = [n for names, n in rows if not all(x.lower().endswith(PROSE_SUFFIXES) for x in names)]
+    counted = [n for names, n in rows if not all(map(is_prose, names))]
     return UNCOUNTED if 0 in counted else sum(counted)
 
 

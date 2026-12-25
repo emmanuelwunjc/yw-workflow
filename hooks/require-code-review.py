@@ -17,7 +17,7 @@ An approval, a CHANGES_REQUESTED review, a BLOCK, or a PASS from the PR author
 is no verdict. This hook only finds the repo and PR, reads the changed files,
 and runs that script, which sits in this plugin's tools/ folder.
 
-Small changes are exempt: under 25 lines outside Markdown, with each counted
+Small changes are exempt: under 25 lines outside prose, with each counted
 file showing a line number, when the file list is complete (tools/pr_files.py).
 The point is to stop unreviewed
 *behaviour* changes, not to add friction to a typo fix.
