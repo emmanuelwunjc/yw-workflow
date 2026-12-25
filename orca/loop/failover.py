@@ -32,7 +32,7 @@ TOOLS = os.environ.get("FAILOVER_TOOLS") or os.path.join(D, "..", "..", "tools")
 for _p in (D, TOOLS):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-import patrol_quota  # noqa: E402
+import task_title  # noqa: E402
 import yw_models  # noqa: E402
 LOCK_SECS = 1800
 
@@ -204,9 +204,11 @@ def _resolve_role(role_arg, path, row, old):
     disp = row.get("displayName") or ""
     if re.match(r"review\b", disp, re.I):
         return "reviewer"
-    for text in (old.get("taskTitle"), old.get("prompt"), disp):
-        if text and patrol_quota.REVIEW_RE.search(str(text)):
-            return "reviewer"
+    said = task_title.is_review(old.get("taskTitle"))
+    if said is False:  # the worker word: the prompt and the name say nothing more
+        return "worker"
+    if said or any(task_title.is_review(t) for t in (old.get("prompt"), disp)):
+        return "reviewer"
     return "worker"
 
 
