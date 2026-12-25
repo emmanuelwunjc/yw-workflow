@@ -5,7 +5,7 @@
 # "--name <workspace>" names the new workspace. Without it the name is loop-<tag>-<time>-<pid>.
 # "--on <env>" starts the worker on that paired Orca server (`orca host list`), with one
 #   `worker-start --on` call that also makes the workspace. The Run and the lock stay here. Orca takes no
-#   --item there, so the item is linked after the start (`orca bot item link`; a failed link warns, exit 0).
+#   --item there, so the item is linked after the start (`orca bot item link`; a failed or slow link warns, exit 0).
 #   There is no terminal surface choice, and no brief check or close watcher from this script.
 #   The repo id on <env> is orca_repo_ids.<env> of the project, else the one repo that
 #   `orca repo list --environment <env>` shows with the project's GitHub repo.
@@ -83,10 +83,10 @@ CFG=$(python3 -I -c '
 import sys; sys.path.insert(0, sys.argv[1]); import projects; sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 name, on = sys.argv[2:4]; proj = projects.project(name)
 def need(key): return projects.show(projects.dig(proj, key, "project " + name)).replace("\n", " ")
-def opt(key, v=proj, unset=""):
-    for part in key.split("."): v = v.get(part) if isinstance(v, dict) else None
+def opt(*keys, unset="", v=proj):
+    for key in keys: v = v.get(key) if isinstance(v, dict) else None
     return unset if v is None else projects.show(v).replace("\n", " ")
-print("" if on else need("orca_repo_id"), need("repo"), opt("worker_rules"), opt("orca_repo_ids." + on), opt("base", unset="main"), sep="\n")
+print("" if on else need("orca_repo_id"), need("repo"), opt("worker_rules"), opt("orca_repo_ids", on), opt("base", unset="main"), sep="\n")
 ' "$LOOP" "$PROJECT" "$ON") || exit 2
 { IFS= read -r REPO; IFS= read -r R; IFS= read -r RULES; IFS= read -r rid; IFS= read -r BASE; } <<<"$CFG"
 [ -n "$ON" ] || REPO=id:$REPO
@@ -325,11 +325,14 @@ if [ -n "$ON" ]; then
   [ -z "$real" ] || [ "$real" = "$NAME" ] || echo "WARNING: Orca named the workspace on $ON $real, not $NAME" >&2
   echo "workspace=${real:-$NAME} on $ON"
   started
-  # Orca takes no --item with --on, so link the dispatch now. The worker runs, so a failure only warns.
+  # Orca takes no --item with --on, so link now; a failure only warns. shutil.which also finds orca.cmd or orca.exe.
   if [ ${#ITEM[@]} -gt 0 ]; then
     did=$(echo "$out" | grep -o 'dispatchId=[^ ]*' | head -1); did=${did#dispatchId=}
-    { [ -n "$did" ] && orca bot item link "$1" "dispatch:$did" >/dev/null 2>&1; } \
-      || echo "item $1 is not linked: run \`orca bot item link $1 dispatch:${did:-<id>}\`" >&2
+    if [ -z "$did" ]; then echo "item $1 is not linked: no dispatch id in the start receipt, link the worker on $ON by hand (\`orca orchestration worker-list --include-remote\` shows dispatch ids)" >&2
+    elif ! python3 -I -c 'import shutil, subprocess, sys; sys.exit(subprocess.run([shutil.which("orca") or "orca", *sys.argv[2:]], timeout=float(sys.argv[1])).returncode)' \
+        "${LINK_TIMEOUT_SECS:-30}" bot item link "$1" "dispatch:$did" >/dev/null 2>&1; then
+      echo "item $1 is not linked: run \`orca bot item link $1 dispatch:$did\`" >&2
+    fi
   fi
   exit 0
 fi
