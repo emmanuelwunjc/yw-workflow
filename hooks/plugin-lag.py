@@ -79,7 +79,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.stdin.read()
+        sys.stdin.buffer.read()  # drained, never decoded
         main()
     except Exception:  # noqa: BLE001 - a version check must never break session start
         pass

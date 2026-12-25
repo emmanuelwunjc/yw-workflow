@@ -26,6 +26,7 @@ from pathlib import Path
 
 HERE, VERDICT = Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent / "tools" / "loop1_verdict.py"
 sys.path.insert(0, str(HERE))
+import hook_io  # noqa: E402
 import handrail_config  # noqa: E402
 import pr_cmd_parser  # noqa: E402
 from gh_shell_lib import iter_gh_commands, join_cwd, normalize_repo, origin_repo, take_flag  # noqa: E402
@@ -215,7 +216,7 @@ def collect(command, cwd):
 
 def hook():
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(hook_io.read_input() or "{}")
     except ValueError:
         return 0
     command = str((payload.get("tool_input") or {}).get("command") or "")

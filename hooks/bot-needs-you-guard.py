@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hook_io  # noqa: E402
 
 import bot_needs_you  # noqa: E402
 import handrail_config  # noqa: E402
@@ -328,7 +329,7 @@ def evaluate(payload, run=subprocess.run):
 
 def main():
     try:
-        out = evaluate(json.loads(sys.stdin.buffer.read().decode("utf-8")))
+        out = evaluate(json.loads(hook_io.read_input()))
         if out:
             print(json.dumps(out))
     except Exception as exc:  # a broken guard must never hold a turn open

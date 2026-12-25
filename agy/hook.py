@@ -1188,7 +1188,7 @@ def session_start(data):
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
-        data = json.load(sys.stdin)
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace"))
     except ValueError:
         data = None
     if mode == "pre":

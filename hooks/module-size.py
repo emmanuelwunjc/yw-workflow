@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hook_io  # noqa: E402
 import handrail_config
 import module_size_lib
 
@@ -74,7 +75,7 @@ def _simulate_edit(target: Path, inp: dict):
 
 def main():
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(hook_io.read_input() or "{}")
     except ValueError:
         sys.exit(0)
     if not isinstance(payload, dict):

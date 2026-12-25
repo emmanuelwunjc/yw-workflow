@@ -9,6 +9,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hook_io  # noqa: E402
 try:
     import handrail_config
 except Exception:
@@ -293,7 +294,7 @@ def _deny(hits, citation: str):
 
 def main():
     try:
-        payload = json.load(sys.stdin)
+        payload = json.loads(hook_io.read_input())
     except (ValueError, json.JSONDecodeError):
         sys.exit(0)
     if not isinstance(payload, dict):

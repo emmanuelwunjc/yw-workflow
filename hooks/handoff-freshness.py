@@ -80,6 +80,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hook_io  # noqa: E402
 try:
     from handoff_touch import HANDOFF, git, handoff_policy, merge_block_reason, touched_since, unhanded_off_merge
     from handoff_shape import START_HERE, path_problems, shape_checks
@@ -180,7 +181,7 @@ def branch_notes(touched_handoff: bool, real: bool, ref: str, detached: bool,
 
 def main() -> None:
     try:
-        data = json.loads(sys.stdin.read() or "{}")
+        data = json.loads(hook_io.read_input() or "{}")
         event = data.get("hook_event_name")
     except Exception:
         sys.exit(0)

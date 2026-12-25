@@ -350,7 +350,7 @@ class IssueTemplateGuardTests(unittest.TestCase):
         fake_hooks = self.root / "agy_hooks"
         fake_hooks.mkdir()
         for fname in ("issue-template-guard.py", "issue_cmd_parser.py", "gh_shell_lib.py", "issue_atomicity.py",
-                      "issue_template_lookup.py", "issue_template_validate.py", "handrail_config.py", "module_size_lib.py"):
+                      "issue_template_lookup.py", "issue_template_validate.py", "handrail_config.py", "module_size_lib.py", "hook_io.py"):
             shutil.copy2(HOOKS_DIR / fname, fake_hooks / fname)
         (self.home / ".handrail.toml").write_text(
             "[rules]\nai_attribution = false\ngit_safety = false\n", encoding="utf-8"

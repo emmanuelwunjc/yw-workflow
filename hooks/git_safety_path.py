@@ -333,7 +333,7 @@ def analyze_command(cmd: str, cwd: str | None = None) -> dict:
 
 def main() -> None:
     try:
-        p = json.load(sys.stdin.buffer)
+        p = json.loads(hook_io.read_input())
         print(json.dumps(analyze_command((p.get("tool_input") or {}).get("command") or "", p.get("cwd") or os.getcwd())))
     except Exception: print(json.dumps({"action": "fallback", "commands": [], "fallback_dirs": []}))
 
