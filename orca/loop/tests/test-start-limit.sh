@@ -44,4 +44,20 @@ rm -f "$STATE/config.local.json"
 echo 'not json' > "$T/ps.json"
 # No ticket: live_clash.py refuses a ticket start on a list it cannot read.
 check "a broken count warns and starts" "$(run 7 "$T/spec"):$(called 'worktree create'):$(said 'is NOT checked')" "0:1:1"
+
+# The wait queue (skills/space-cleanup/start_queue.py): high load and a second computer that does not answer.
+echo '{"result":{"truncated":false,"worktrees":[]}}' > "$T/ps.json"
+python3 -c 'import json, sys; c = json.load(open(sys.argv[1])); c.update(queue_load_per_core=-1, state_dir=sys.argv[2]); json.dump(c, open(sys.argv[3], "w"))' \
+  "$HERE/../../skills/space-cleanup/config.json" "$STATE" "$T/queue.json"
+export SPACE_CLEANUP_CONFIG=$T/queue.json
+echo '{"name": "alpha-bot"}' > "$BOT_HOME/bot.json"
+date +%s > "$STATE/last_precheck"
+notes() { ls "$STATE/queue" 2>/dev/null | wc -l | tr -d ' '; }
+check "queue: exit 13" "$(YW_REMOTE_FAILED=1 run 7 "$T/spec" 652 652)" 13
+check "queue: no lock, no workspace, no gh call" "$([ -e "$T/locks" ] && echo lock || echo none):$(called 'worktree create'):$(cat "$T/gh-calls" 2>/dev/null)" "none:0:"
+check "queue: one note" "$(notes)" 1
+check "queue: DRY does not stop" "$(DRY=1 YW_REMOTE_FAILED=1 run 7 "$T/spec" 652 652)" 0
+check "queue: a fix start writes a PR note" "$(YW_REMOTE_FAILED=1 run --pr 9 7 "$T/spec" 652 652):$(notes):$(grep -l '"pr": "9"' "$STATE"/queue/*.json | wc -l | tr -d ' ')" "13:2:1"
+check "queue: a good --on start removes the note of its key" "$(run --on EG377 7 "$T/spec" 652 652):$(notes)" "0:1"
+check "queue: a good local start removes its note" "$(YW_WAIT_CHECKED=1 run --pr 9 7 "$T/spec" 652 652):$(notes)" "0:0"
 exit $fail

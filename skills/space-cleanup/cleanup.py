@@ -21,6 +21,7 @@ fcntl = None if os.name == "nt" else __import__("fcntl")
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "orca" / "loop")]
 import processes  # noqa: E402
+import start_queue  # noqa: E402
 import state_io  # noqa: E402
 import workspaces as ws  # noqa: E402
 from close_done import Wait, orca  # noqa: E402
@@ -118,6 +119,12 @@ def _closable_no_gh(w, snap, cfg):
 
 
 def precheck(cfg):
+    (state_dir(cfg) / "last_precheck").write_text(str(time.time()))  # start_queue.py: Space cleanup is alive
+    try:
+        if start_queue.ready(cfg):  # a start waits and there is room, also inside min_gap_minutes
+            return 0
+    except Exception as why:
+        print(f"queue check failed: {why}", file=sys.stderr)
     if time.time() - state_io.last_apply(cfg) < cfg["min_gap_minutes"] * 60 and not memory_pressure(cfg):
         return 1
     snap = snapshot()
@@ -250,6 +257,10 @@ def main(argv):
                 print("BUSY another apply runs")
                 return 3
             (state_dir(cfg) / "last_apply").write_text(str(time.time()))
+            try:  # before the cleanup steps, so a slow or failed one does not stop the notice
+                start_queue.notice(cfg)
+            except Exception as why:
+                work.fail("queue", why)
         try:
             snap = snapshot()
             if work.close(snap) and work.apply:
@@ -263,6 +274,8 @@ def main(argv):
             except Wait as why:
                 work.fail(step.__name__, why)
         work.report()
+    if not work.apply and start_queue.waiting(cfg):
+        print(start_queue.waiting(cfg))
     counts = " ".join(f"{k}={work.counts.get(k, 0)}" for k in ("close", "nudge", "stop", "remove", "report"))
     print(f"SUMMARY {'apply' if work.apply else 'dry-run'} {counts} failed={work.failed}")
     return 1 if work.failed else 0
