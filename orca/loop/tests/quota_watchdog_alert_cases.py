@@ -278,3 +278,12 @@ def owed_queue_all_chat_entries(w):
 
 def owed_comment(w, index):
     return (w.state().get("owed_alerts") or [{}])[index].get("comment") or ""
+
+
+@h.case
+def owed_entry_without_text(w):
+    seed_state(w, {"owed_alert": {"comment": 5}, "owed_alerts": [{"comment": ["not text"]}]})
+    hit_chat(w)
+    rc, out, _ = w.helper()
+    check("a queued entry whose comment is not text is left out, and the new alert is written",
+          (rc, sent_lines(out), "owed_alerts" in w.state()), (0, BOTH_SENT[1:], False))
