@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Self-test for tmp-body-guard.py. Run it after any edit to that hook."""
+import importlib.util
 import json
+import ntpath
 import os
 import subprocess
 import sys
@@ -30,6 +32,7 @@ CASES = [
     ("variable with a fixed path", BLOCK, 'f=/tmp/pr.md; gh pr create -F "$f"'),
     ("variable under TMPDIR", BLOCK, 'f="$TMPDIR/pr.md"\ngit commit -F "$f"'),
     ("cd then relative", BLOCK, "cd /tmp && gh pr create -F pr.md"),
+    ("cd then dot name", BLOCK, r"cd /tmp && gh pr create -F '.\pr.md'"),
     ("in a substitution", BLOCK, "url=$(gh pr create -F /tmp/pr.md)"),
     ("number is no random part", BLOCK, "gh pr create -F /tmp/pr-642.md"),
     ("word and number", BLOCK, "gh pr create -F /tmp/issue642.md"),
@@ -74,6 +77,27 @@ def bash(command):
                        "tool_input": {"command": command}})
 
 
+def other_path_rules():
+    """Run CASES again with the Windows path rules. Only for a child process:
+    it changes os.path for the full process."""
+    spec = importlib.util.spec_from_file_location("guard", HOOK)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    guard._shell()  # load the helper hooks before os.path changes
+    guard.os.path = ntpath
+    checks = [(n, w, c, TMPDIR) for n, w, c in CASES]
+    checks.append(("temp folder is the root", ALLOW,
+                   "gh pr create -F /pr.md", "/"))
+    failures = 0
+    for name, want, command, tmpdir in checks:
+        os.environ["TMPDIR"] = tmpdir
+        got = BLOCK if guard.shared_paths(command, "/") else ALLOW
+        if got != want:
+            failures += 1
+            print(f"FAIL other path rules want={want} got={got}  {name}")
+    sys.exit(1 if failures else 0)
+
+
 def main():
     failures = 0
     with tempfile.TemporaryDirectory() as home:
@@ -94,10 +118,13 @@ def main():
         if run(bash(CASES[0][2]), home).returncode != ALLOW:
             failures += 1
             print("FAIL the off switch did not turn the rule off")
+    child = [sys.executable, __file__, "--other-path-rules"]
+    if subprocess.run(child).returncode:
+        failures += 1
     print("tmp-body-guard: all checks pass" if not failures
           else f"tmp-body-guard: {failures} FAILED")
     sys.exit(1 if failures else 0)
 
 
 if __name__ == "__main__":
-    main()
+    other_path_rules() if "--other-path-rules" in sys.argv else main()

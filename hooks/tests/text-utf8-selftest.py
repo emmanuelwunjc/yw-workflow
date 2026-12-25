@@ -138,8 +138,7 @@ def reads_from_files():
     (config / "plugins" / "known_marketplaces.json").write_text(
         json.dumps({"market": {"installLocation": str(clone), "note": NAME}}, ensure_ascii=False), encoding="utf-8")
     (root / "hooks").mkdir()
-    for name in ("plugin-lag.py", "hook_io.py"):
-        shutil.copy(HOOKS / name, root / "hooks" / name)
+    shutil.copy(HOOKS / "plugin-lag.py", root / "hooks")
     check("hooks: the plugin manifests", probe(
         "import contextlib, io\nos.environ['CLAUDE_CONFIG_DIR'] = sys.argv[2]\n"
         "spec = importlib.util.spec_from_file_location('lag', sys.argv[3])\n"

@@ -30,9 +30,6 @@ import pathlib
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hook_io  # noqa: E402,F401  (UTF-8 output)
-
 MANIFEST = ".claude-plugin/plugin.json"
 LINE = ("{plugin} plugin is behind: installed {installed}, latest {latest}. "
         "To update, run `claude plugin marketplace update {mkt} && "
@@ -83,6 +80,7 @@ def main():
 if __name__ == "__main__":
     try:
         sys.stdin.buffer.read()  # drained, never decoded
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
         main()
     except Exception:  # noqa: BLE001 - a version check must never break session start
         pass

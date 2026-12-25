@@ -30,6 +30,7 @@ Off switch: `[rules] tmp_body_path = false` in `~/.handrail.toml`.
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -64,10 +65,14 @@ def _shell():
 
 def _temp_dirs():
     dirs = {"/tmp", "/private/tmp"}
-    own = os.path.normpath(os.environ.get("TMPDIR") or "/tmp")
-    if own not in ("/", "."):
-        plain = own[len("/private"):] if own.startswith("/private/") else own
-        dirs |= {plain, "/private" + plain}
+    raw = os.environ.get("TMPDIR") or ""
+    owns = [os.path.normpath(raw or "/tmp")]
+    if raw.startswith("/"):  # also in the form that _resolve keeps
+        owns.append(posixpath.normpath(raw))
+    for own in owns:
+        if own not in ("/", "."):
+            plain = own[len("/private"):] if own.startswith("/private/") else own
+            dirs |= {plain, "/private" + plain}
     return dirs
 
 
@@ -79,11 +84,14 @@ def _resolve(word, shell_vars, cwd):
     if not word or "$" in word or "`" in word:
         return None
     word = os.path.expanduser(word)
-    if not os.path.isabs(word):
+    if os.path.sep == "\\":  # both slashes separate with these rules
+        word = word.replace("\\", "/")
+    # One reading of a path with every set of path rules and Python version.
+    if not word.startswith("/") and not os.path.isabs(word):
         if cwd is None:
             return None
-        word = os.path.join(cwd, word)
-    return os.path.normpath(word)
+        word = (posixpath if cwd.startswith("/") else os.path).join(cwd, word)
+    return (posixpath if word.startswith("/") else os.path).normpath(word)
 
 
 def _shared(path):
