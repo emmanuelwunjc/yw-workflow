@@ -1,20 +1,20 @@
 {
-  "live_agent_cap": 16,
-  "live_terminal_max": 48,
+  "live_agent_cap": 6,
+  "live_terminal_max": 18,
   "projects": {
-    "twenty": {
-      "repo": "georgetown-mdi-gates4/twenty",
-      "orca_repo_id": "64ed486f-0085-477a-9d9f-a4552aef276f",
-      "ws_root": "~/orca/workspaces/twenty",
-      "git_dir": "~/code/twenty",
+    "example": {
+      "repo": "example-owner/example-repo",
+      "orca_repo_id": "00000000-0000-0000-0000-000000000000",
+      "ws_root": "~/example/workspaces/example",
+      "git_dir": "~/example/code/example",
       "setup_links": [
-        "~/code/twenty/"
+        "~/example/code/example/"
       ],
       "base": "main",
       "labels": {
-        "work": "slice:",
-        "first": "slice:mvp-",
-        "last": "slice:nits",
+        "work": "part:",
+        "first": "part:first-",
+        "last": "part:polish",
         "owner_wait": "needs-owner",
         "grill": "wayfinder:grilling",
         "skip": [
@@ -22,24 +22,24 @@
           "wayfinder:grilling",
           "wayfinder:map",
           "deferred",
-          "slice:later-slices",
+          "part:someday",
           "tracker"
         ]
       },
-      "worker_cap": 12,
-      "pr_cap": 10,
+      "worker_cap": 3,
+      "pr_cap": 2,
       "review_check": true,
       "shared_files": [
-        "deploy/chat-bot/Dockerfile"
+        "example/shared.lock"
       ],
-      "retire_hold_days": 7,
-      "worker_rules": "~/.orca/bots/twenty/worker-rules.txt",
-      "review_rules": "The standards files are the repo's CLAUDE.md and NORTH-STAR.md. Blocking means wrong data, a lost record, overspend or a missed alert (NORTH-STAR.md rule 10). Everything else is a nit. Testing policy (twenty only): twenty PRs use CI behavior tests (.github/workflows/ci.yml) and GCP preview output. Reviewers do not run local selfcheck.py, _demo loops, local smoke runs, or local evals. Verify CI status and inspect at most the few tests near the change if needed.",
+      "retire_hold_days": 5,
+      "worker_rules": "~/example/worker-rules.txt",
+      "review_rules": "Invented sample. Say here which files hold the standards, and what blocks a merge.",
       "gcp": {
-        "project": "YOUR_PROJECT_ID",
-        "region": "us-east1",
-        "app": "twenty-bot",
-        "legacy_app": "twenty-chatbot"
+        "project": "example-project",
+        "region": "example-region1",
+        "app": "example-app",
+        "legacy_app": "example-app-old"
       }
     }
   }

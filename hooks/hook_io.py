@@ -130,6 +130,14 @@ def _as_bash(m: re.Match, paired: set) -> str:
     return "/" if m["slash"] else " "
 
 
+def read_input() -> str:
+    """Standard input as UTF-8 text, whatever the encoding of the computer is."""
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is None:  # `run`, or a test, put text there
+        return sys.stdin.read()
+    return stream.read().decode("utf-8-sig", errors="replace")
+
+
 def from_powershell(event: dict) -> None:
     """Turn a PowerShell event into the Bash event that the guards read."""
     if event.get("tool_name") != "PowerShell":
@@ -188,8 +196,7 @@ def run(main):
     """Run a guard's `main` on a readable event. A crash on a checked call exits 2."""
     if sys.argv[1:2] in (["scan"], ["check-pr"]):
         return main()
-    # Bytes: Windows Python reads a text pipe in the system code page.
-    text = sys.stdin.buffer.read().decode("utf-8-sig", errors="replace")
+    text = read_input()
     event = {}
     try:
         event = json.loads(text)
@@ -215,8 +222,7 @@ def run(main):
 
 
 if __name__ == "__main__":
-    # Bytes: Windows Python reads a text pipe in the system code page.
-    event = json.load(sys.stdin.buffer)
+    event = json.loads(read_input())
     from_powershell(event)
     tool_input = event["tool_input"]
     tool_input["command"] = readable(tool_input.get("command") or "")

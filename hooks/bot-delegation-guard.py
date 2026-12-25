@@ -19,6 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import hook_io  # noqa: E402
 
 from bot_delegation_agy import is_agy_subagent  # noqa: E402
 from bot_delegation_rules import bot_home, classify_tool_call  # noqa: E402
@@ -236,7 +237,7 @@ def evaluate(data, now=None):
 
 def main():
     try:
-        data = json.load(sys.stdin)
+        data = json.loads(hook_io.read_input())
     except (ValueError, json.JSONDecodeError):
         sys.exit(0)
     out = evaluate(data)

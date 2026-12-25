@@ -38,6 +38,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import hook_io  # noqa: E402
 import bot_handover_session  # noqa: E402
 try:
     import handrail_config
@@ -279,5 +280,5 @@ def main(stdin_text, now):
 
 
 if __name__ == "__main__":
-    sys.stdout.write(main(sys.stdin.read(), time.time()))
+    sys.stdout.write(main(hook_io.read_input(), time.time()))
     sys.exit(0)

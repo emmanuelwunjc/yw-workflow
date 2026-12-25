@@ -54,7 +54,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent)); import hook_io  # noqa: E402,E702
 try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
@@ -1338,7 +1338,7 @@ def _deny(categories, citation=""):
 
 def main():
     try:
-        payload = json.load(sys.stdin)
+        payload = json.loads(hook_io.read_input())
     except (json.JSONDecodeError, ValueError):
         sys.exit(0)
     if not isinstance(payload, dict):

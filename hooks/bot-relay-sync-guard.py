@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hook_io  # noqa: E402
 import handrail_config  # noqa: E402
 
 RULE = "bot_relay_sync_guard"
@@ -266,7 +267,7 @@ def evaluate(payload, cwd=None, run=subprocess.run):
 
 def main():
     try:
-        reason = evaluate(json.loads(sys.stdin.buffer.read().decode("utf-8")))
+        reason = evaluate(json.loads(hook_io.read_input()))
     except Exception as exc:
         _warn("could not check this call", exc)
         return 0

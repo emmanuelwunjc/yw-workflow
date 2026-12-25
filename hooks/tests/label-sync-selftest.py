@@ -170,6 +170,15 @@ def main():
               rp.stdout + rp.stderr)
         check("--project queries o/alpha", "label list -R o/alpha " in log_file.read_text(encoding="utf-8"))
 
+        # 3b. --project with no settings file: exit 2, the two names on stderr, no gh call.
+        env_none = dict(env, BOT_HOME=str(tmp / "nohome"))
+        env_none.pop("PROJECTS_JSON", None)
+        log_file.write_text("", encoding="utf-8")
+        rn = run_sync(env_none, "--project", "x", "--dry-run")
+        check("no settings file exits 2 and names both variables",
+              rn.returncode == 2 and "PROJECTS_JSON" in rn.stderr and "BOT_HOME" in rn.stderr, rn.stderr)
+        check("no settings file makes no gh call", not log_file.read_text(encoding="utf-8"))
+
         # 4. --audit clean vs violations and --strict.
         clean_pages = [
             {"data": {"repository": {"issues": {"nodes": [issue_node(1, "P0", "type:bug", "area:core")]}}}},

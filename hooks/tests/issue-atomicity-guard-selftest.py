@@ -166,7 +166,7 @@ class IssueAtomicityGuardTests(unittest.TestCase):
         fake_hooks = self.root / "agy_hooks"
         fake_hooks.mkdir()
         for fname in (
-            "issue-template-guard.py", "issue_cmd_parser.py", "gh_shell_lib.py",
+            "issue-template-guard.py", "hook_io.py", "issue_cmd_parser.py", "gh_shell_lib.py",
             "issue_template_lookup.py", "issue_template_validate.py", "issue_atomicity.py",
             "module_size_lib.py", "handrail_config.py",
         ):

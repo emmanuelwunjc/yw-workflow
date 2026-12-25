@@ -8,7 +8,7 @@ Run an idle-skipping patrol precheck for a scheduled automation:
 
 ```bash
 # Full Dev Loop mode (reads projects.json, gh, and Orca state; exits 1 when healthy)
-bash orca/loop/patrol_precheck.sh --project <project> --bot <bot-name>
+bash orca/loop/patrol_precheck.sh --project <project> --bot <bot-name> --bot-home <bot-home>
 
 # Core Bot Kit mode (Orca items and terminals only; zero gh calls)
 bash orca/loop/patrol_precheck.sh --no-github --bot <bot-name>
@@ -32,12 +32,12 @@ bash orca/loop/cleanup.sh --all-projects --apply --remove
 
 Skill `orca-loop` (`skills/orca-loop` links to `orca/loop`). Start at
 [`loop/SKILL.md`](loop/SKILL.md). Each script takes `--project <name>`, a key
-of [`loop/projects.json`](loop/projects.json), and needs `BOT_HOME`. Run every
-test with `bash orca/loop/selftest.sh`.
+of the bot's projects file, and needs `BOT_HOME`. The file is `PROJECTS_JSON`,
+else `$BOT_HOME/projects.json`. Run every test with `bash orca/loop/selftest.sh`.
 
 Projects:
 
-- [`loop/projects.json`](loop/projects.json): one entry per repo (repo, workspace root, labels, caps, rules).
+- [`loop/projects.json`](loop/projects.json): an invented sample of the projects file, one entry per repo (repo, workspace root, labels, caps, rules). No script reads it.
 - [`loop/projects.py`](loop/projects.py): reads it for the Python scripts, and exposes `show` and `set` cap tuning via [`loop/caps.py`](loop/caps.py) and [`loop/cap_presets.json`](loop/cap_presets.json) (wrapped by `tools/yw-caps`).
 - [`loop/taxonomy.py`](loop/taxonomy.py): shared 4-axis label priority ordering and patrol-skip helpers.
 - [`loop/project.sh`](loop/project.sh): reads it for the shell scripts, and takes `--project` and `--all-projects`.

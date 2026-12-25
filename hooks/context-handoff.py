@@ -268,5 +268,5 @@ def main(stdin_text, now):
 
 
 if __name__ == "__main__":
-    sys.stdout.write(main(sys.stdin.read(), time.time()))
+    sys.stdout.write(main(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace"), time.time()))
     sys.exit(0)

@@ -58,7 +58,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "hooks"))
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tools")); import hook_io  # noqa: E402,E702
 import handrail_config
 import yw_models
 try:
@@ -792,7 +792,7 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     agy_mode = "--agy" in args
     try:
-        payload = json.load(sys.stdin)
+        payload = json.loads(hook_io.read_input())
     except ValueError:
         if agy_mode:
             print(json.dumps({"decision": "deny", "reason": "Blocked by the model rule: hook payload is not JSON."}))

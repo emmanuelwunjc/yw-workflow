@@ -9,7 +9,7 @@ description: The Orca work loop for any repo listed in projects.json. A free wor
 
 `<loop>` below is the folder that holds this file. Every script takes `--project <name>`, a key of `projects.json`. With one project in the file the flag is optional. With two or more, a script without it stops and names them. `cleanup.sh`, `status-sync.sh` and `load.sh` also take `--all-projects`.
 
-Every script needs `BOT_HOME`, the bot's home folder (e.g. `~/.orca/bots/twenty`). Start locks and run locks live in `$BOT_HOME/locks`. The cleanup ledger, `starts.log`, `builder-ab.log` (e.g. `~/.orca/bots/yw-workflow/logs/builder-ab.log`, recording one UTC line per trial or failover start), and `escalation.log` (recording one UTC line per 4-round escalation or failover win) live in `$BOT_HOME/logs` (move them with `CLEANUP_LEDGER`, `STARTS_LOG`, `BUILDER_AB_LOG`, and `ESCALATION_LOG`). The projects file is `PROJECTS_JSON`, else `$BOT_HOME/projects.json` when it exists, else `<loop>/projects.json` (a sample).
+Every script needs `BOT_HOME`, the bot's home folder (e.g. `~/.orca/bots/twenty`). Start locks and run locks live in `$BOT_HOME/locks`. The cleanup ledger, `starts.log`, `builder-ab.log` (e.g. `~/.orca/bots/yw-workflow/logs/builder-ab.log`, recording one UTC line per trial or failover start), and `escalation.log` (recording one UTC line per 4-round escalation or failover win) live in `$BOT_HOME/logs` (move them with `CLEANUP_LEDGER`, `STARTS_LOG`, `BUILDER_AB_LOG`, and `ESCALATION_LOG`). The projects file is `PROJECTS_JSON`, else `$BOT_HOME/projects.json` when it exists. With neither, a script that reads it exits 2: use no default cap then. `cleanup.sh` with no `--project` runs standalone. `<loop>/projects.json` is an invented sample that shows the keys, and no script reads it.
 
 GitHub holds the state. A ticket waits only on a "blocked by" link or a label. Text such as "after #n" in an issue body holds nothing. Never write state into prose: no claim comments, no lists of who works on what.
 
@@ -91,12 +91,12 @@ Wire `--precheck` on a scheduled automation:
 ```bash
 # Full Dev Loop mode
 orca automations create --name "Hourly patrol" --trigger hourly --bot <bot-name> \
-  --precheck "bash <loop>/patrol_precheck.sh --project <project> --bot <bot-name>" \
+  --precheck "bash <loop>/patrol_precheck.sh --project <project> --bot <bot-name> --bot-home <bot-home>" \
   --prompt "Inspect the precheck findings and act on each anomaly."
 
 # Core Bot Kit mode (--no-github)
 orca automations create --name "Hourly patrol" --trigger hourly --bot <bot-name> \
-  --precheck "bash <loop>/patrol_precheck.sh --no-github --bot <bot-name>" \
+  --precheck "bash <loop>/patrol_precheck.sh --no-github --bot <bot-name> --bot-home <bot-home>" \
   --prompt "Inspect the precheck findings and act on each anomaly."
 ```
 
@@ -129,7 +129,7 @@ python3 tools/yw-caps set --project twenty --workers 12 --prs 10 --live-agent-ca
 ## Add a project
 
 1. Bootstrap the four-axis label taxonomy (`python3 tools/label_sync.py --repo <repo> --areas <csv> --prune-retired --apply`) or inspect existing labels (`gh label list -R <repo>`). An open ticket with no work label prints as `NO SLICE` and never starts, so count them too: `gh issue list -R <repo> --limit 1000 --json labels --jq 'map(select(.labels == [])) | length'`.
-2. Add an entry to the projects file the scripts read (see the top of this file). The scripts need `repo`, `orca_repo_id`, `ws_root`, `git_dir`, `worker_cap`, `pr_cap`, `retire_hold_days`, `review_rules`, `labels.work` and `labels.owner_wait`. Optional `pr_idle_hours` accepts a positive finite number (default `3`) and sets the idle PR threshold for `pr_wait.sh` (`WAIT <pr> idle`) and `patrol_gh.py` (`PR_IDLE`). `labels.work` is one prefix (twenty: `slice:`) or a list of prefixes (yw-workflow: `["type:", "slice:"]`), and optional `labels.priority` and `labels.areas` configure custom priority order and area names for `tools/label_sync.py --project <p>`. The other keys of the `twenty` entry may stay out. No loop script reads `labels.grill` or `gcp` yet (the sweep reads `labels.grill` by hand in step 2; `live_agent_cap` is read and tuned via `projects.py`). Optional `orca_repo_ids` maps a paired server name to the repo id on that server, e.g. `{"EG377": "<id from orca repo list --environment EG377>"}`. `start.sh --on <env>` reads it, and without it takes the one repo on that server with the same GitHub repo. Put project rules in the file its `worker_rules` key names, never in `worker-rules.txt`. `review_check` is off when missing. Set it to `true` only when `bot:reviewer` is reachable and reviews the project's PRs: then `merge.sh` merges only on that bot's `PASS` (`tools/review_verdict.py`).
+2. Add an entry to the projects file the scripts read (see the top of this file). The scripts need `repo`, `orca_repo_id`, `ws_root`, `git_dir`, `worker_cap`, `pr_cap`, `retire_hold_days`, `review_rules`, `labels.work` and `labels.owner_wait`. Optional `pr_idle_hours` accepts a positive finite number (default `3`) and sets the idle PR threshold for `pr_wait.sh` (`WAIT <pr> idle`) and `patrol_gh.py` (`PR_IDLE`). `labels.work` is one prefix (one project: `part:`) or a list of prefixes (yw-workflow: `["type:", "slice:"]`), and optional `labels.priority` and `labels.areas` configure custom priority order and area names for `tools/label_sync.py --project <p>`. The other keys of the `example` entry may stay out. No loop script reads `labels.grill` or `gcp` yet (the sweep reads `labels.grill` by hand in step 2; `live_agent_cap` is read and tuned via `projects.py`). Optional `orca_repo_ids` maps a paired server name to the repo id on that server, e.g. `{"EG377": "<id from orca repo list --environment EG377>"}`. `start.sh --on <env>` reads it, and without it takes the one repo on that server with the same GitHub repo. Put project rules in the file its `worker_rules` key names, never in `worker-rules.txt`. `review_check` is off when missing. Set it to `true` only when `bot:reviewer` is reachable and reviews the project's PRs: then `merge.sh` merges only on that bot's `PASS` (`tools/review_verdict.py`).
 3. Dry run: `bash <loop>/free_tickets.sh --project <p>` and `bash <loop>/cleanup.sh --project <p>` print a list with no error.
 
 ## Lessons (2026-11-24)
