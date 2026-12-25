@@ -328,8 +328,9 @@ def evaluate(payload, run=subprocess.run):
 
 
 def main():
+    payload = hook_io.event_or_exit(__file__, "Stop")
     try:
-        out = evaluate(json.loads(hook_io.read_input()))
+        out = evaluate(payload)
         if out:
             print(json.dumps(out))
     except Exception as exc:  # a broken guard must never hold a turn open

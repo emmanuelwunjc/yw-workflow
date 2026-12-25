@@ -791,11 +791,10 @@ def check_agy(payload, home=None, effective=None, on=None):
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     agy_mode = "--agy" in args
-    try:
-        payload = json.loads(hook_io.read_input())
-    except ValueError:
-        if agy_mode:
-            print(json.dumps({"decision": "deny", "reason": "Blocked by the model rule: hook payload is not JSON."}))
+    payload = hook_io.read_event()
+    if payload is None:
+        print(json.dumps({"decision": "deny", "reason": "Blocked by the model rule: hook payload is not a JSON object."})
+              if agy_mode else hook_io.unreadable(__file__))
         sys.exit(0)
     if agy_mode:
         deny = check_agy(payload)

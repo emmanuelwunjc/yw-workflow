@@ -143,6 +143,47 @@ def read_input() -> str:
     return stream.read().decode("utf-8-sig", errors="replace")
 
 
+# One rule for input that cannot be read: the read fails, or the text is no JSON object.
+# A hook that can refuse, before a tool call, then refuses. Each other run prints one
+# line and blocks nothing. A registration gives the event as an argument when its
+# program runs in more than one event and can refuse. No argument means PreToolUse.
+def parse_event(text: str):
+    """The event in `text`, or None when it cannot be read."""
+    try:
+        event = json.loads(text)
+    except Exception:
+        return None
+    return event if isinstance(event, dict) else None
+
+
+def read_event():
+    """The event on standard input, or None when it cannot be read."""
+    try:
+        return parse_event(read_input())
+    except Exception:  # the read itself failed
+        return None
+
+
+def unreadable(hook: str, event: str = "PreToolUse") -> str:
+    """The one line that `hook`, a file path, prints for input it cannot read."""
+    name = Path(hook).stem
+    if event == "PreToolUse":
+        return json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": f"{name}: the hook input is unreadable, so this call is refused. "
+                                        "If this repeats, a person must repair the plugin by hand."}})
+    return json.dumps({"systemMessage": f"{name}: the hook input is unreadable, so this check did not run."})
+
+
+def event_or_exit(hook: str, event: str = "PreToolUse") -> dict:
+    """The event on standard input. When it cannot be read, print the line and exit 0."""
+    found = read_event()
+    if found is None:
+        print(unreadable(hook, event))
+        sys.exit(0)
+    return found
+
+
 def from_powershell(event: dict) -> None:
     """Turn a PowerShell event into the Bash event that the guards read."""
     if event.get("tool_name") != "PowerShell":
@@ -201,7 +242,10 @@ def run(main):
     """Run a guard's `main` on a readable event. A crash on a checked call exits 2."""
     if sys.argv[1:2] in (["scan"], ["check-pr"]):
         return main()
-    text = read_input()
+    try:
+        text = read_input()
+    except Exception:  # the read failed: "" is no event, and `main` decides
+        text = ""
     event = {}
     try:
         event = json.loads(text)
@@ -211,7 +255,7 @@ def run(main):
                 if args and isinstance(args.get(key), str):
                     args[key] = readable(args[key])
         text = json.dumps(event)
-    except (ValueError, AttributeError, KeyError, TypeError):
+    except (ValueError, AttributeError, KeyError, TypeError, RecursionError):
         pass  # not an event: `main` decides, from the text as it came
     sys.stdin = io.StringIO(text)
     try:
@@ -227,7 +271,9 @@ def run(main):
 
 
 if __name__ == "__main__":
-    event = json.loads(read_input())
+    event = read_event()
+    if event is None:
+        sys.exit(1)  # the shell hook then refuses the call
     from_powershell(event)
     tool_input = event["tool_input"]
     tool_input["command"] = readable(tool_input.get("command") or "")

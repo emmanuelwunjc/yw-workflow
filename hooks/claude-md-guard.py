@@ -132,12 +132,6 @@ MAX_BLOCKS_PER_SESSION = 2
 STATE_TTL_SECONDS = 7 * 24 * 3600
 
 
-def read_input():
-    try:
-        return json.loads(hook_io.read_input())
-    except Exception:
-        return {}
-
 
 def state_file(session_id, name):
     return STATE_DIR / f"{session_id}.{name}"
@@ -268,7 +262,7 @@ def main():
     # and blocking on a stdin read would hang the job.
     if mode == "scan":
         return 1 if scan(sys.argv[2:]) else 0
-    data = read_input()
+    data = hook_io.event_or_exit(__file__, "Stop")  # its two events take the same line
     if mode == "remind":
         result = remind(data)
     elif mode == "check":
