@@ -47,7 +47,13 @@ class Refuse(Exception):
 
 def api(path, paginate=False):
     cmd = ["gh", "api", path] + (["--paginate", "--slurp"] if paginate else [])
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    # gh writes UTF-8. A bad byte raises on Linux and macOS; on Windows the stream is None (#931).
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+    except UnicodeDecodeError as e:
+        raise Refuse("gh api %s gave output that is not UTF-8: %s" % (path, e))
+    if p.stdout is None or p.stderr is None:
+        raise Refuse("gh api %s gave output that is not UTF-8" % path)
     if p.returncode != 0:
         raise Refuse("gh api %s failed: %s" % (path, p.stderr.strip()))
     return json.loads(p.stdout)
