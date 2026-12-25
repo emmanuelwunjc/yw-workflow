@@ -346,7 +346,7 @@ class PrTemplateGuardTests(unittest.TestCase):
         fake_hooks.mkdir()
         for fname in ("pr-template-guard.py", "pr_cmd_parser.py", "gh_shell_lib.py",
                       "pr_template_lookup.py", "pr_template_validate.py",
-                      "issue_template_lookup.py", "handrail_config.py"):
+                      "issue_template_lookup.py", "handrail_config.py", "hook_io.py"):
             shutil.copy2(HOOKS_DIR / fname, fake_hooks / fname)
         (self.home / ".handrail.toml").write_text(
             "[rules]\nai_attribution = false\ngit_safety = false\n", encoding="utf-8"

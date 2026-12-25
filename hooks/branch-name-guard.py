@@ -29,7 +29,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DATA_FILE = HERE / "branch_names.json"
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE)); import hook_io  # noqa: E402,E702
 try:
     import handrail_config
 except Exception:
@@ -647,7 +647,7 @@ def _enabled():
 
 def main():
     try:
-        payload = json.load(sys.stdin)
+        payload = json.loads(hook_io.read_input())
     except (json.JSONDecodeError, ValueError):
         sys.exit(0)
     if payload.get("tool_name") != "Bash":

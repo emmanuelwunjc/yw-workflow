@@ -22,6 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(1, str(HERE.parent / "skills" / "orca-bot"))
+import hook_io  # noqa: E402
 
 import handrail_config  # noqa: E402
 from memory_hygiene_lib import is_dated_handover_pointer, normalize_fact  # noqa: E402
@@ -310,7 +311,7 @@ def evaluate(payload, cwd=None):
 
 def main():
     try:
-        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        payload = json.loads(hook_io.read_input())
     except ValueError:
         reason = "memory-write-guard: the hook input is unreadable, so the write is refused."
     else:

@@ -15,6 +15,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hook_io  # noqa: E402
+
 MAX_RULE_BYTES = 24000
 
 
@@ -210,7 +213,7 @@ def _freshness_message():
 
 def main():
     try:
-        data = json.load(sys.stdin)
+        data = json.loads(hook_io.read_input())
     except Exception:
         data = {}
     messages = _repo_messages(data.get("cwd") or os.getcwd())

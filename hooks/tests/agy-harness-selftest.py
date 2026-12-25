@@ -201,7 +201,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
             out_buf, err_buf = io.StringIO(), io.StringIO()
             os.environ.clear()
             os.environ.update(env)
-            sys.argv, sys.stdin = ["hook.py", mode], io.StringIO(stdin_text)
+            sys.argv, sys.stdin = ["hook.py", mode], io.TextIOWrapper(io.BytesIO(stdin_text.encode("utf-8")), "utf-8")
             try:
                 with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
                     adapter.main()
