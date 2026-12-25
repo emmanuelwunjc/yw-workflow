@@ -3,7 +3,10 @@
 
 The guard reads GitHub write commands. All paths are assembled at runtime.
 """
+import contextlib
 import importlib.util
+import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -16,6 +19,9 @@ spec.loader.exec_module(base)
 
 LABEL = "home folder path"
 NAME = "jdoe" + "kim"
+QUOTED_ADVICE = ("A gh write in this command can be text inside quotes. The guard cannot "
+                 "tell such text from a command that runs. Write each path in this "
+                 "command relative to the working folder.")
 
 
 def path(kind, name=NAME):
@@ -43,7 +49,7 @@ def main():
             entry = base.invoke_cli if tool == "PowerShell" else base.invoke
             return entry(payload, home, repo)
 
-        def check(label, command, want, tool="Bash"):
+        def check(label, command, want, tool="Bash", advice="~"):
             nonlocal cases
             cases += 1
             proc = run(command, tool)
@@ -51,7 +57,7 @@ def main():
             if decision != want:
                 failures.append(f"FAIL {label}: want {want}, got {decision} {reason!r} {proc.stderr!r}")
             elif want == "deny":
-                if LABEL not in reason or "~" not in reason:
+                if LABEL not in reason or advice not in reason:
                     failures.append(f"FAIL {label}: reason {reason!r}")
                 if NAME in proc.stdout + proc.stderr:
                     failures.append(f"FAIL {label}: the output repeats the path")
@@ -92,6 +98,36 @@ def main():
         script_file = tmp / "post.md"
         script_file.write_text(path("linux"), encoding="utf-8")
         check("posting script", f'gh issue comment 1 --body-file "{script_file.as_posix()}"', "deny")
+
+        for kind in FORMS:
+            script = """python3 -c "p=r'%s'; c='a && gh issue comment 5 --body x'" """
+            check(f"{kind} gh write inside quotes", script % path(kind), "deny",
+                  advice=QUOTED_ADVICE)
+            check(f"{kind} inside quotes, relative path", script % "notes/a.md", "allow")
+            check(f"{kind} plain gh write", f'gh issue comment 5 --body "see {path(kind)}"', "deny")
+        check("quoted and plain gh write",
+              f"echo 'a && gh pr create' && gh issue comment 5 -b '{leak}'", "deny")
+
+        guard_home = base.HOOK_MOD.pii_home
+
+        def selection_fails(parts):
+            raise ValueError("no selection")
+
+        real_selection = guard_home.runs_gh_write
+        guard_home.runs_gh_write = selection_fails
+        try:
+            check("the advice selection raises", script % path("mac"), "deny")
+        finally:
+            guard_home.runs_gh_write = real_selection
+        # The hook makes no such refusal today. The new sentence speaks about a command.
+        for tool, tool_input in (("Bash", {}), ("Write", {"command": "x"})):
+            cases += 1
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                guard_home.deny(["home_path"], payload={"tool_name": tool, "tool_input": tool_input})
+            answer = json.loads(out.getvalue())["hookSpecificOutput"]
+            if guard_home.HOME_ADVICE not in answer["permissionDecisionReason"]:
+                failures.append(f"FAIL advice for {tool} without a shell command")
 
         clean = body_file("clean.md", "no path here")
         for kind in ("mac", "linux", "winfwd"):
