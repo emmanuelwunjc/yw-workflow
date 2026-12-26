@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Self-test: one rule for hook input that cannot be read.
 
-Cannot read: the read gives an error, or the text is not a JSON object.
 Each registration in hooks/hooks.json runs as written, for its event, with a
-temporary home folder and false git, gh and orca programs. The agy adapter and
-the shell hook have their own rows. Run on Linux.
+temporary home folder and false git, gh and orca programs. Additional event
+shapes follow the same unreadable-input rule. The agy adapter, the shell hook,
+and shared helper checks have their own rows. Run on Linux.
 
 Run: python3 hooks/tests/hook-input-unreadable-selftest.py
 """
@@ -35,6 +35,30 @@ UNREADABLE = {
     "nested too deep": b"[" * 100000,
     "write-only stdin": "write-only",
     "closed stdin": "closed",
+}
+# Additional event shapes follow the same unreadable-input rule.
+FIELD_SHAPE = {
+    "bash input text": json.dumps({"tool_name": "Bash", "tool_input": "git status"}).encode(),
+    "bash input empty": json.dumps({"tool_name": "Bash", "tool_input": ""}).encode(),
+    "bash input list": json.dumps({"tool_name": "Bash", "tool_input": ["git"]}).encode(),
+    "bash input empty list": json.dumps({"tool_name": "Bash", "tool_input": []}).encode(),
+    "bash input number": json.dumps({"tool_name": "Bash", "tool_input": 123}).encode(),
+    "bash input zero": json.dumps({"tool_name": "Bash", "tool_input": 0}).encode(),
+    "bash input true": json.dumps({"tool_name": "Bash", "tool_input": True}).encode(),
+    "bash input false": json.dumps({"tool_name": "Bash", "tool_input": False}).encode(),
+    "bash input null": json.dumps({"tool_name": "Bash", "tool_input": None}).encode(),
+    "powershell input text": json.dumps({"tool_name": "PowerShell", "tool_input": "git status"}).encode(),
+    "powershell input null": json.dumps({"tool_name": "PowerShell", "tool_input": None}).encode(),
+    "write input text": json.dumps({"tool_name": "Write", "tool_input": "x"}).encode(),
+    "mcp input null": json.dumps({"tool_name": "mcp__gmail__create_draft", "tool_input": None}).encode(),
+    "bash command number": json.dumps({"tool_name": "Bash", "tool_input": {"command": 123}}).encode(),
+    "bash command list": json.dumps({"tool_name": "Bash", "tool_input": {"command": ["git"]}}).encode(),
+    "bash command null": json.dumps({"tool_name": "Bash", "tool_input": {"command": None}}).encode(),
+    "powershell command number": json.dumps({"tool_name": "PowerShell", "tool_input": {"command": 123}}).encode(),
+    "powershell command null": json.dumps({"tool_name": "PowerShell", "tool_input": {"command": None}}).encode(),
+    "tool number": json.dumps({"tool_name": 123, "tool_input": {}}).encode(),
+    "tool list": json.dumps({"tool_name": ["Bash"], "tool_input": {}}).encode(),
+    "tool null": json.dumps({"tool_name": None, "tool_input": {}}).encode(),
 }
 FAILS = []
 
@@ -141,6 +165,24 @@ def table(pool):
     return len(jobs)
 
 
+def field_shape(pool):
+    """Additional event shapes follow the same unreadable-input rule."""
+    jobs = []
+    for event, command in registrations():
+        if event not in ("PreToolUse", "PostToolUse"):
+            continue
+        argv = shlex.split(command.replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)))
+        name = Path(argv[0]).stem
+        for case, stdin in FIELD_SHAPE.items():
+            jobs.append(("%s %s %s, %s" % (event, name, argv[1:], case), event, name,
+                         pool.submit(run, argv, stdin)))
+    for label, event, name, job in jobs:
+        done = job.result()
+        problem = refusal_problem if event == "PreToolUse" else line_problem
+        check(label, problem(done, name), done)
+    return len(jobs)
+
+
 def a_report_stays():
     """A hook that has a report on input it cannot read gives that report alone."""
     stubs = TMP / "reporting"
@@ -202,9 +244,9 @@ def shell_hook():
         for windows in ({}, {"YW_HOOK_WINDOWS": "1"}):
             env = environment(path, **windows)
             where = "shell hook, %s%s, " % (label, ", Windows branch" if windows else "")
-            for case, stdin in UNREADABLE.items():
+            for case, stdin in (*UNREADABLE.items(), *FIELD_SHAPE.items()):
                 # With no parser, only the outer braces show that the text is an object.
-                if label == "no jq, no python3" and case == "two objects":
+                if label == "no jq, no python3" and (case == "two objects" or case in FIELD_SHAPE):
                     continue
                 done = run([str(SHELL_HOOK)], stdin, env)
                 check(where + case, refusal_problem(done, "git-safety-guard"), done)
@@ -225,12 +267,58 @@ def shell_hook():
                   None if b"never skip hooks" in done.stdout else "the rule did not run", done)
 
 
+def hook_io_helpers():
+    """Shared input helper checks for CLI and direct calls."""
+    sys.path.insert(0, str(ROOT / "hooks"))
+    import hook_io
+
+    cli = [sys.executable, str(ROOT / "hooks" / "hook_io.py")]
+    for payload in ({"tool_name": "Bash"}, {"tool_name": "PowerShell"}):
+        raw = json.dumps(payload).encode("utf-8")
+        done = run(cli, raw)
+        ok = done.returncode == 0 and not done.stderr and parsed(done) == payload
+        check("hook_io cli absent input %s" % payload["tool_name"],
+              None if ok else "unexpected cli output", done)
+    for label, payload in (
+        ("input text", {"tool_name": "Bash", "tool_input": "git status"}),
+        ("command number", {"tool_name": "Bash", "tool_input": {"command": 123}}),
+    ):
+        done = run(cli, json.dumps(payload).encode("utf-8"))
+        ok = done.returncode == 1 and not done.stderr
+        check("hook_io cli %s" % label, None if ok else "expected exit 1 with empty stderr", done)
+
+    payload = {"tool_name": "PowerShell", "tool_input": {"command": "git add .env"}, "toolCall": "x"}
+    done = run([sys.executable, str(ROOT / "hooks" / "pii-env-guard.py")],
+               json.dumps(payload).encode("utf-8"))
+    out = parsed(done).get("hookSpecificOutput") or {}
+    ok = done.returncode == 0 and out.get("permissionDecision") == "deny"
+    check("hook_io run powershell rewrite", None if ok else "no deny", done)
+
+    for label, sample in (
+        ("input text", {"tool_input": "x"}),
+        ("call text", {"toolCall": "x"}),
+        ("args text", {"toolCall": {"args": "x"}}),
+    ):
+        try:
+            got = (hook_io._command(sample), hook_io._fork(sample))
+            problem = None if got == ("", False) else "got %r" % (got,)
+        except Exception as exc:
+            problem = "%s: %s" % (exc.__class__.__name__, exc)
+        check("hook_io helpers %s" % label, problem)
+
+    non_shell = {"tool_name": "mcp__demo__run", "tool_input": {"command": ["a"]}}
+    got = hook_io.parse_event(json.dumps(non_shell))
+    check("hook_io parse_event non-shell", None if got == non_shell else "got %r" % (got,))
+
+
 setup()
 with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
     ran = table(pool)
+    ran += field_shape(pool)
 a_report_stays()
 agy()
 shell_hook()
+hook_io_helpers()
 for line in FAILS:
     print(line)
 print("%d table runs, %d failed checks" % (ran, len(FAILS)))

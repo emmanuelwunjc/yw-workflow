@@ -85,8 +85,8 @@ def blocked_segment(command):
 def main():
     cwd = None
     try:
-        data = json.loads(hook_io.read_input())
-        if not isinstance(data, dict):
+        data = hook_io.read_event()
+        if data is None:
             raise ValueError("payload must be a JSON object")
         cwd = data.get("cwd") or None
         tool = data.get("tool_name", "")

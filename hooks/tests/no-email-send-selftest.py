@@ -65,6 +65,13 @@ with tempfile.TemporaryDirectory() as tmp_str:
 
     # Malformed payload fails closed.
     assert is_denied(run_hook("{bad json", home, repo))
+    for bad_input in ("text", [1], 123, True, False, None):
+        assert is_denied(run_hook({"tool_name": "Bash", "tool_input": bad_input}, home, repo)), bad_input
+    for bad_input in ("x", None):
+        assert is_denied(run_hook({"tool_name": "mcp__gmail__create_draft", "tool_input": bad_input}, home, repo)), bad_input
+    for bad_tool in (123, ["Bash"], None):
+        assert is_denied(run_hook({"tool_name": bad_tool, "tool_input": {}}, home, repo)), bad_tool
+    assert run_hook({"tool_name": "Bash"}, home, repo) is None
 
     # User ~/.handrail.toml can disable no_email_send; repo cannot disable it.
     (repo / ".handrail.toml").write_text("[rules]\nno_email_send = false\n", encoding="utf-8")
