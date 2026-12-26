@@ -112,6 +112,7 @@ def test_cross_repo():
         pr + "/files": [{"filename": "a.py", "additions": 30, "deletions": 0, "changes": 30}],
         pr + "/reviews": [{"id": 1, "state": "COMMENTED", "body": "PASS", "commit_id": "h1",
                            "user": {"login": bot}}],
+        "repos/o/r/issues/7/events": [],
         issue: {"labels": []},
         issue + "/comments": [{"id": 1, "body": "PASS", "user": {"login": bot}}],
     }
