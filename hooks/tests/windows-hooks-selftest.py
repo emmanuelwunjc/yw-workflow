@@ -9,11 +9,12 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 from guard_harness import (CJK, FAILED, FOOTER, GH, MERGE, ORCH, PRIVATE, ROOT, WORKER, blocked, check, drain,
-                           expect, git, repo, stand_in)
+                           expect, git, later, repo, stand_in)
 
 with tempfile.TemporaryDirectory() as tmp:
     top = Path(tmp)
@@ -155,6 +156,45 @@ with tempfile.TemporaryDirectory() as tmp:
         for tool, command in rows:
             expect("blocks", f"crash {guard} {tool} {command}", guard, command, py, tool=tool, hooks=crash / "hooks")
         expect("exit 1", f"crash {guard}, another call", guard, "ls", py, hooks=crash / "hooks")
+
+    # When hook_io.py is missing or has a syntax error, each Python guard exits 2 with one clear stderr line (#1049).
+    def run_hook_io_fail(script_path):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        event = {"tool_name": "Bash", "session_id": "t", "cwd": str(py), "tool_input": {"command": "git status"}}
+        return subprocess.run(
+            [sys.executable, str(script_path)],
+            env=env,
+            cwd=py,
+            timeout=60,
+            input=json.dumps(event).encode("utf-8"),
+            capture_output=True,
+        )
+
+    for mode in ("missing", "syntax-error"):
+        broken_io = top / f"hook-io-{mode}"
+        shutil.copytree(ROOT / "hooks", broken_io / "hooks", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        shutil.copytree(ROOT / "tools", broken_io / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+        io_copy = broken_io / "hooks" / "hook_io.py"
+        if mode == "missing":
+            io_copy.unlink()
+        else:
+            io_copy.write_text("def broken(:\n", encoding="utf-8")
+        for guard in ("require-code-review", "no-ai-attribution", "model-rule", "pii-env-guard"):
+            script_name = f"{guard}.py"
+
+            def judge_io_fail(run, label=f"hook_io {mode}: {script_name}", name=script_name):
+                err = run.stderr.decode("utf-8", errors="replace").strip()
+                lines = err.splitlines()
+                ok = (
+                    run.returncode == 2
+                    and len(lines) == 1
+                    and name in lines[0]
+                    and "hook_io.py" in lines[0]
+                    and "Traceback" not in err
+                )
+                return ok, f"{label}: exit 2 + single stderr line naming {name} and hook_io.py (got exit {run.returncode}, stderr={err!r})"
+
+            later(judge_io_fail, run_hook_io_fail, broken_io / "hooks" / script_name)
 
     gh = stand_in(top / "gh", "gh", "")
     (gh / "gh").write_text(GH)

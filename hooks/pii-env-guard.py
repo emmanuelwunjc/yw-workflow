@@ -57,7 +57,12 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent)); import hook_io  # noqa: E402,E702
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import hook_io  # noqa: E402
+except Exception as exc:
+    print(f"Blocked: pii-env-guard.py cannot load hook_io.py ({type(exc).__name__}).", file=sys.stderr)
+    sys.exit(2)
 try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
@@ -69,7 +74,7 @@ from pii_shell import (_find_unquoted_heredocs, _read_shell_word, _read_shell_wo
 
 RULE = "pii_env_guard"
 READ_LIMIT = 1_000_000
-SCRATCH_DIRS = (Path("/tmp"), Path("/private/tmp"), *__import__("hook_io").scratch_dirs())
+SCRATCH_DIRS = (Path("/tmp"), Path("/private/tmp"), *hook_io.scratch_dirs())
 
 ALLOWED_EMAIL_DOMAINS = {
     "example.com", "example.edu", "example.org", "example.net",

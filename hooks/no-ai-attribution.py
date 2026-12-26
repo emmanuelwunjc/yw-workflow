@@ -35,7 +35,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hook_io  # noqa: E402
+try:
+    import hook_io  # noqa: E402
+except Exception as exc:
+    print(f"Blocked: no-ai-attribution.py cannot load hook_io.py ({type(exc).__name__}).", file=sys.stderr)
+    sys.exit(2)
 try:
     import handrail_config
 except Exception:  # a missing or broken config must not disarm the guard
