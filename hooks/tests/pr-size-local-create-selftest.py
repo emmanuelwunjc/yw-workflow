@@ -123,7 +123,7 @@ def test_case_1_empty_diff():
            run_hook("gh pr create --base main --title t --body 'Closes #5'", repo), 0)
 
     def side_commit(repo):
-        (repo / "feature.py").write_text("value = 1\n", encoding="utf-8")
+        (repo / "feature.py").write_text("".join("value_%d = %d\n" % (i, i) for i in range(30)), encoding="utf-8")
         git_run(repo, "add", "-A")
         git_run(repo, "commit", "-qm", "add feature")
         git_run(repo, "switch", "-q", "main")
