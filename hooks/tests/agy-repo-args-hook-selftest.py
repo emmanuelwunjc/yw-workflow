@@ -185,7 +185,9 @@ def test_args_timeout_denies_and_kills_child(tmp, hook_py):
         f"import runpy, sys; sys.dont_write_bytecode = True; sys.path.insert(0, {str(hook_py.parent)!r}); "
         "import yw_shell; real = yw_shell.guard_run\n"
         "def short(plain, argv, **kw):\n"
-        "    if any(str(a).endswith('slow.py') for a in argv): kw['timeout'] = 1.5\n"
+        "    if any(str(a).endswith('slow.py') for a in argv):\n"
+        "        assert kw.get('timeout') == 20, kw.get('timeout')\n"
+        "        kw['timeout'] = 1.5\n"
         "    return real(plain, argv, **kw)\n"
         "yw_shell.guard_run = short\n"
         f"sys.argv = [{str(hook_py)!r}, 'pre']; runpy.run_path({str(hook_py)!r}, run_name='__main__')\n"
@@ -267,6 +269,14 @@ def test_malformed_args_and_command(tmp, hook_py):
         check(f"malformed ({label}) warns and skips on Stop without running bare command",
               rc_s == 0 and (out_s or {}).get("decision") == "" and bool(err_s.strip()) and not bare_marker.exists(),
               (rc_s, out_s, err_s))
+
+    # Non-object handler beside a valid sibling must deny on PreToolUse (matching base behavior).
+    valid_sibling = {"type": "command", "command": "true"}
+    for label, bad_entry in (("str", "python3 guard.py"), ("list", []), ("null", None), ("int", 42)):
+        write_settings(repo, {"PreToolUse": [{"matcher": "Bash", "hooks": [bad_entry, valid_sibling]}]})
+        rc_n, out_n, err_n = run_hook(hook_py, "pre", bash_payload(repo), env)
+        check(f"non-object handler ({label}) beside valid sibling denies PreToolUse",
+              rc_n == 0 and (out_n or {}).get("decision") == "deny", (rc_n, out_n, err_n))
 
 
 def test_backwards_compat_and_windows_unit(tmp, hook_py):

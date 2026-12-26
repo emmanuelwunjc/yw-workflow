@@ -301,8 +301,6 @@ def pre(data):
             root = workspace_root(payload["cwd"])
             for group in _repo_settings_hooks(root, "PreToolUse", tool_name=payload["tool_name"]):
                 for handler in group.get("hooks") or []:
-                    if not isinstance(handler, dict):
-                        continue
                     cmd, args = handler.get("command"), handler.get("args")
                     if args is None and not cmd:
                         continue
@@ -338,8 +336,6 @@ def post(data):
                 post_payload["error"] = data["error"]
             for group in groups:
                 for handler in group.get("hooks") or []:
-                    if not isinstance(handler, dict):
-                        continue
                     cmd, args = handler.get("command"), handler.get("args")
                     if args is None and not cmd:
                         continue
@@ -758,8 +754,6 @@ def stop(data):
             root = workspace_root(cwd)
             for group in _repo_settings_hooks(root, "Stop"):
                 for handler in group.get("hooks") or []:
-                    if not isinstance(handler, dict):
-                        continue
                     cmd, args = handler.get("command"), handler.get("args")
                     if args is None and not cmd:
                         continue

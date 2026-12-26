@@ -1,9 +1,9 @@
 """Select, validate, and execute trusted repository .claude/settings.json hooks.
 
 --apply copies this file beside hook.py. Stdlib only and no side effects on import.
-On Windows, explicit .bat/.cmd targets are rejected in args-form hooks; bare command
-names that resolve through PATH/PATHEXT to .bat/.cmd shims still run via cmd.exe by
-OS behavior, so prefer direct executables (e.g. python.exe) when paths hold metacharacters.
+On Windows, explicit .bat/.cmd targets are rejected in args-form hooks; CreateProcessW
+appends .exe only for bare command names without an extension, so .bat/.cmd shims
+cannot spawn without a shell (deny on PreToolUse, stderr warning on PostToolUse/Stop).
 """
 import json
 import os
@@ -135,8 +135,6 @@ def repo_command_argv(cmd_template, args, root, windows=os.name == "nt"):
     if not all(isinstance(item, str) for item in args):
         raise ValueError("each item in args must be a string")
     cmd = expand_project_dir(cmd_template, root)
-    if not cmd.strip():
-        raise ValueError("expanded command must be non-empty")
     if windows and cmd.rstrip(" .").lower().endswith(_WIN_BATCH_EXTS):
         raise ValueError("Windows .bat/.cmd targets are rejected in args-form repo hooks")
     return [cmd, *(expand_project_dir(item, root) for item in args)]

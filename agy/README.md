@@ -241,13 +241,15 @@ shell metacharacters in a repository path stay inert inside quoted
 (including `[]`) expand `${CLAUDE_PROJECT_DIR}` and `$CLAUDE_PROJECT_DIR` (at
 identifier boundaries) once per argv element and execute directly through
 `yw_shell.decided` with the same `cwd`, `CLAUDE_PROJECT_DIR`, and `timeout=20`
-process-group control, skipping `sh -c`. Missing or empty `"command"` with
-`"args"` present, non-list `"args"`, or non-string items in `"args"` fail closed
-on `PreToolUse` and warn on `stderr` and skip on `PostToolUse` and `Stop`. On
-Windows, explicit `.bat` and `.cmd` targets are rejected in `args`-form hooks;
-bare command names resolved via `PATH`/`PATHEXT` to `.bat`/`.cmd` shims are
-still launched by Windows through `cmd.exe`, so use direct executables such as
-`python.exe` when paths may contain `cmd.exe` metacharacters.
+(with process-group termination in `PreToolUse`, matching the string form;
+`PostToolUse` and `Stop` use the same `timeout=20` without a process group),
+skipping `sh -c`. Missing or empty `"command"` with `"args"` present, non-list
+`"args"`, or non-string items in `"args"` fail closed on `PreToolUse` and warn
+on `stderr` and skip on `PostToolUse` and `Stop`. On Windows, explicit `.bat`
+and `.cmd` targets are rejected in `args`-form hooks; `CreateProcessW` appends
+`.exe` only for bare command names without an extension, so `.bat` and `.cmd`
+shims fail to start without a shell (`deny` on `PreToolUse`, `stderr` warning on
+`PostToolUse` and `Stop`).
 
 - **Trust source and exact match:** `agy/repo_root.py` reads trust solely from
   top-level `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`.

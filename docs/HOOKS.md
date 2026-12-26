@@ -637,15 +637,16 @@ handlers. String-form handlers (when `"args"` is absent or `null`) run via
 with a non-null `"args"` list (including `[]`) expand `${CLAUDE_PROJECT_DIR}`
 and `$CLAUDE_PROJECT_DIR` (at identifier boundaries) in a single pass per argv
 element and run directly through `yw_shell.decided` with `cwd=str(root)`,
-`CLAUDE_PROJECT_DIR=str(root)`, and `timeout=20` process-group control (with no
-`sh -c` shell evaluation). When `"args"` is present and not `null`, missing or
-empty `"command"`, non-list `"args"`, or non-string items in `"args"` fail
-closed with a deny reason on `PreToolUse` and log a `stderr` warning and skip
-on `PostToolUse` and `Stop`. On Windows, explicit `.bat` and `.cmd` targets are
-rejected in `args`-form hooks; bare command names that resolve through `PATH` or
-`PATHEXT` to `.bat` or `.cmd` shims still run via `cmd.exe` by OS behavior, so
-prefer direct executables (such as `python.exe` or `node.exe`) when paths hold
-shell metacharacters.
+`CLAUDE_PROJECT_DIR=str(root)`, and `timeout=20` (with process-group termination
+in `PreToolUse`, matching the string form; `PostToolUse` and `Stop` use the same
+`timeout=20` without a process group) with no `sh -c` shell evaluation. When
+`"args"` is present and not `null`, missing or empty `"command"`, non-list
+`"args"`, or non-string items in `"args"` fail closed with a deny reason on
+`PreToolUse` and log a `stderr` warning and skip on `PostToolUse` and `Stop`.
+On Windows, explicit `.bat` and `.cmd` targets are rejected in `args`-form
+hooks; `CreateProcessW` appends `.exe` only for bare command names without an
+extension, so `.bat` and `.cmd` shims fail to start without a shell (`deny` on
+`PreToolUse`, `stderr` warning on `PostToolUse` and `Stop`).
 
 - **Trust source:** Top-level `trustedWorkspaces` in
   `~/.gemini/antigravity-cli/settings.json` only. Repository files
