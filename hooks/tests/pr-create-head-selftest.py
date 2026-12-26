@@ -136,6 +136,20 @@ def test_head_branch_resolution_order():
     git_run(repo, "push", "-qu", "origin", "behind")
     git_run(repo, "reset", "--hard", "-q", "HEAD~1")
 
+    # Pushed 1-line branch rewritten locally to 41 lines via amend (diverged from remote).
+    git_run(repo, "switch", "-qc", "amended", "main")
+    commit_file(repo, "am.py", "a = 1\n", "small remote amended")
+    git_run(repo, "push", "-qu", "origin", "amended")
+    (repo / "am.py").write_text(BIG_CODE, encoding="utf-8")
+    git_run(repo, "add", "-A")
+    git_run(repo, "commit", "--amend", "-qm", "amended local 41L")
+
+    # Pushed 41-line branch trimmed by a newer local commit to 1 line.
+    git_run(repo, "switch", "-qc", "trimmed", "main")
+    commit_file(repo, "trim.py", BIG_CODE, "big remote trimmed")
+    git_run(repo, "push", "-qu", "origin", "trimmed")
+    commit_file(repo, "trim.py", "t = 1\n", "local trim to 1L")
+
     git_run(repo, "remote", "set-url", "origin", "https://github.com/me/lib.git")
 
     git_run(repo, "switch", "-q", "main")
@@ -194,6 +208,25 @@ def test_head_branch_resolution_order():
     git_run(repo, "switch", "-q", "behind")
     expect("checked out stale local branch still measures remote",
            run_hook("gh pr create --base main --head behind --title t --body none", repo), 2, "Closes #")
+
+    git_run(repo, "switch", "-q", "main")
+    expect("amended local branch force-push chain refuses without ticket",
+           run_hook("git push -f origin amended && gh pr create --base main --head amended --title t --body none", repo),
+           2, "Closes #")
+    expect("amended local branch force-push chain passes with ticket",
+           run_hook("git push -f origin amended && gh pr create --base main --head amended --title t --body 'Closes #5'",
+                    repo), 0)
+    expect("amended local branch me:amended refuses without ticket",
+           run_hook("gh pr create --base main --head me:amended --title t --body none", repo), 2, "Closes #")
+    expect("amended local branch me:amended passes with ticket",
+           run_hook("gh pr create --base main --head me:amended --title t --body 'Closes #5'", repo), 0)
+
+    expect("large remote with trimmed local branch refuses without ticket",
+           run_hook("gh pr create --base main --head trimmed --title t --body none", repo), 2, "Closes #")
+    expect("large remote with trimmed local branch passes with ticket",
+           run_hook("gh pr create --base main --head trimmed --title t --body 'Closes #5'", repo), 0)
+    expect("large remote with trimmed local me:trimmed refuses without ticket",
+           run_hook("gh pr create --base main --head me:trimmed --title t --body none", repo), 2, "Closes #")
 
 
 def test_head_vars_owner_branch_and_unresolved():

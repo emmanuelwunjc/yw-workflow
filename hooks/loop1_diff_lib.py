@@ -171,17 +171,6 @@ def _ref_exists(cwd, ref):
     return p.returncode == 0
 
 
-def _is_ancestor(cwd, older, newer):
-    try:
-        p = subprocess.run(
-            ["git", "-C", str(cwd), "merge-base", "--is-ancestor", older, newer],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return p.returncode == 0
-
-
 def _owner_remotes(remotes, owner, base_remote):
     want = owner.lower()
     base_repo = remotes.get(base_remote) or ""
@@ -197,31 +186,31 @@ def _owner_remotes(remotes, owner, base_remote):
     return [name for name, _ in hits]
 
 
-def resolve_head_ref(cwd, head, remotes, base_remote="origin"):
-    """Resolve a `gh pr create --head` value to a local git commit ref, or None."""
+def resolve_head_refs(cwd, head, remotes, base_remote="origin"):
+    """Resolve a `gh pr create --head` value to existing local git commit refs."""
     if not head or head.startswith("-"):
-        return None
+        return []
     if head == "HEAD" or head.endswith("$"):
-        return "HEAD" if _ref_exists(cwd, "HEAD") else None
+        return ["HEAD"] if _ref_exists(cwd, "HEAD") else []
     if "$" in head or "`" in head:
-        return None
+        return []
     if ":" in head:
         owner, _, branch = head.partition(":")
         if not owner or not branch or ":" in branch or branch.startswith("-"):
-            return None
+            return []
         matches = _owner_remotes(remotes, owner, base_remote)
         if not matches:
-            return None
+            return []
         remote_refs = ["refs/remotes/%s/%s" % (name, branch) for name in matches]
         local_ref = ("refs/heads/" + branch) if "origin" in matches else None
     else:
         remote_refs = ["refs/remotes/%s/%s" % (base_remote, head)]
         local_ref = "refs/heads/" + head
     remote_ref = next((ref for ref in remote_refs if _ref_exists(cwd, ref)), None)
-    has_local = bool(local_ref and _ref_exists(cwd, local_ref))
-    if remote_ref:
-        return local_ref if has_local and _is_ancestor(cwd, remote_ref, local_ref) else remote_ref
-    return local_ref if has_local else None
+    found = [remote_ref] if remote_ref else []
+    if local_ref and _ref_exists(cwd, local_ref):
+        found.append(local_ref)
+    return found
 
 
 def _remote_head_branch(cwd, remote):
@@ -249,7 +238,7 @@ def default_base(cwd, remote="origin"):
 
 
 def select_pr_refs(cwd, target, head, base):
-    """Resolve target remote, head ref, and diff parts for a local `gh pr create`."""
+    """Resolve target remote, head refs, and diff parts for a local `gh pr create`."""
     remotes = repo_remotes(cwd)
     matched = match_remote(remotes, target)
     base_remote = matched or "origin"
@@ -257,19 +246,23 @@ def select_pr_refs(cwd, target, head, base):
     if target and remotes and matched is None:
         return "ticket", gate_repo, base_remote, None
     in_git = _in_git_repo(cwd)
-    head_ref = "HEAD"
+    head_refs = ["HEAD"]
     if head is not None:
         if not in_git:
             return "non_git", gate_repo, base_remote, None
-        head_ref = resolve_head_ref(cwd, head, remotes, base_remote=base_remote)
-        if head_ref is None:
+        head_refs = resolve_head_refs(cwd, head, remotes, base_remote=base_remote)
+        if not head_refs:
             return "ticket", gate_repo, base_remote, None
-    parts = _diff_parts(cwd, base or default_base(cwd, remote=base_remote), head=head_ref, remote=base_remote)
-    if parts is None:
-        if not in_git:
-            return "non_git", gate_repo, base_remote, None
-        return ("ticket" if base_remote != "origin" else "unknown"), gate_repo, base_remote, None
-    return "diff", gate_repo, base_remote, parts
+    base_ref = base or default_base(cwd, remote=base_remote)
+    parts_list = []
+    for ref in head_refs:
+        parts = _diff_parts(cwd, base_ref, head=ref, remote=base_remote)
+        if parts is None:
+            if not in_git:
+                return "non_git", gate_repo, base_remote, None
+            return ("ticket" if base_remote != "origin" else "unknown"), gate_repo, base_remote, None
+        parts_list.append(parts)
+    return "diff", gate_repo, base_remote, parts_list
 
 
 def _in_git_repo(cwd):

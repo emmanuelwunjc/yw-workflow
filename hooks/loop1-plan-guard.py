@@ -147,7 +147,7 @@ def pr_create_gate(call):
         )
     cwd = call.effective_cwd
     target = normalize_repo(call.target_repo) or normalize_repo(call.env.get("GH_REPO"))
-    state, gate_repo, base_remote, parts = select_pr_refs(cwd, target, call.head, call.base)
+    state, gate_repo, base_remote, parts_list = select_pr_refs(cwd, target, call.head, call.base)
     gate_repo = gate_repo or origin_repo(cwd)
     if state == "ticket":
         return pr_gate(gate_repo, call.body, call.error)
@@ -155,9 +155,11 @@ def pr_create_gate(call):
         return _non_git_pr_gate(cwd, gate_repo, call.body, call.error)
     if state == "unknown":
         return "cannot read `git diff --numstat` for the PR in %s, so its size is unknown" % cwd
-    rows, copies = parts
     try:
-        if small(lambda rule: _local_review_lines(rule, rows, copies)) and rows:
+        if parts_list and all(
+            small(lambda rule, r=rows, c=copies: _local_review_lines(rule, r, c)) and rows
+            for rows, copies in parts_list
+        ):
             return None
     except NoSizeRule as e:
         return str(e)

@@ -467,18 +467,18 @@ For a local `gh pr create`, the plan check matches `-R`, `--repo`, or `GH_REPO`
 against every fetch remote of the checkout. It measures against that remote's
 base branch first. When `--base` is omitted and the matched remote has no `HEAD`
 ref, it checks the default branch of `origin`. It uses that branch when the
-matched remote has it, else `main`. When `--head` or `-H` is set, it checks the
-remote branch first, or the local branch when local commits extend it. It
-resolves `<owner>:<branch>` through a
-checkout remote owned by `<owner>`, falling back to the local branch only when
-`origin` matches `<owner>`. Simple `$VAR` values from the same command expand
-for `-R`, `--repo`, `GH_REPO`, `--base`, and `--head`. When a `--head` value
-ends with `$`, the check measures `HEAD`. When the checkout has remotes and no
-remote matches the target, the check runs the ticket rule directly. It does the
-same when a non-origin base is missing or `--head` is unresolved. A reviewed
-ticket then passes. Outside a git work tree, `gh pr create` requires `-R`,
-`--repo`, or `GH_REPO` and a reviewed ticket. An unreadable `-R`, `--repo`, or
-`GH_REPO` value in a parsed `gh pr create` command refuses the call.
+matched remote has it, else `main`. When `--head` or `-H` is set, it checks both
+the remote branch and the local branch when both exist. It resolves
+`<owner>:<branch>` through a checkout remote owned by `<owner>`, and checks the
+local branch only when `origin` matches `<owner>`. Simple `$VAR` values from the
+same command expand for `-R`, `--repo`, `GH_REPO`, `--base`, and `--head`. When
+a `--head` value ends with `$`, the check measures `HEAD`. When the checkout has
+remotes and no remote matches the target, the check runs the ticket rule
+directly. It does the same when a non-origin base is missing or `--head` is
+unresolved. A reviewed ticket then passes. Outside a git work tree,
+`gh pr create` requires `-R`, `--repo`, or `GH_REPO` and a reviewed ticket. An
+unreadable `-R`, `--repo`, or `GH_REPO` value in a parsed `gh pr create` command
+refuses the call.
 
 #### Size exemption
 
