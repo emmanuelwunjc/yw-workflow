@@ -164,7 +164,9 @@ python3 agy/probe.py [--plugin-dir <folder>] [--token <text>]
 
 It asks the installed setup one test question. It runs the `PreToolUse` command
 of the installed `hooks.json` with one shell call, `echo yw-probe`, on a scratch
-git repo outside the home folder. The one hook of that repo denies it with the
+git repo outside the home folder, using an isolated temporary `HOME` and
+`USERPROFILE` whose `settings.json` trusts that scratch repo without touching
+the user's real `~/.gemini/antigravity-cli/settings.json`. The one hook of that repo denies it with the
 reason `yw-probe`. Nothing runs the call. It then runs the same command in a
 scratch copy of the plugin folder, with a `hook.py` that ends with status 1, and
 needs the [fixed answer](#the-fixed-answer). Exit `0` means that both answers
@@ -203,7 +205,7 @@ computer does not answer, or it has no clone or more than one.
 | `installed.py` | Which copies of the repo may apply, the clone command, the hook spec, and the installed files |
 | `yw_shell.py` | Installed before `hook.py`, beside it: which shell to start, and how to read the answer of a guard. When it does not load, `hook.py` denies each tool call and names the file |
 | `tool_calls.py` | Installed beside `hook.py`: turns one `agy` tool call into the payloads for the guards. When it does not load, `hook.py` denies each tool call and names the file |
-| `repo_root.py` | Installed beside `hook.py`: finds the folder whose repo hooks apply to a call. When it does not load, `hook.py` denies each tool call and names the file |
+| `repo_root.py` | Installed beside `hook.py`: finds the folder whose repo hooks apply to a call, enforces `trustedWorkspaces` trust and two-way worktree checks, and formats skipped-hook notices. When it does not load, `hook.py` denies each tool call and names the file |
 | `context_hook.py` | Installed beside `hook.py`: the call of one hook whose text goes to the model. The PreInvocation and PostInvocation modes call it for the context hooks, and `post` for the file size notice |
 | `probe.py` | The self-check of the installed setup |
 | `probe_remote.py` | Runs `probe.py` on a paired computer and reads its result |
@@ -217,6 +219,7 @@ Self-tests:
 
 ```bash
 ./hooks/tests/agy-harness-selftest.py
+./hooks/tests/agy-repo-hook-trust-selftest.py
 ./hooks/tests/agy-sync-selftest.py
 ./hooks/tests/agy-junction-selftest.py
 ./hooks/tests/agy-sync-optional-selftest.py
@@ -224,6 +227,70 @@ Self-tests:
 ./hooks/tests/agy-probe-selftest.py
 ./hooks/tests/agy-windows-start-selftest.py
 ```
+
+## Repo hook workspace trust
+
+`agy/hook.py` executes repository `.claude/settings.json` hooks (`PreToolUse`,
+`PostToolUse`, `PostToolUseFailure`, `Stop`) only for trusted workspaces.
+`CLAUDE_PROJECT_DIR` is passed solely through the subprocess environment
+(never string-interpolated into `sh -c`), so shell metacharacters in a
+repository path stay inert inside quoted `"${CLAUDE_PROJECT_DIR}/..."` hooks.
+
+- **Trust source and exact match:** `agy/repo_root.py` reads trust solely from
+  top-level `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`.
+  Repo files (such as `.handrail.toml` or `.claude/settings.json`), current
+  working directory files, and hook stdin payloads never grant trust. Symlinks
+  are resolved on both sides (`Path.resolve()`, plus `os.path.normcase` on
+  Windows), and non-string, empty, or relative entries are ignored. Matching is
+  exact on the resolved workspace top level (no prefix match). Missing,
+  unreadable, malformed, non-object, or non-list settings treat all workspaces
+  as untrusted and emit a concise `stderr` warning when the file exists.
+- **Linked worktrees (two-way check from trusted witnesses):** When `root` has
+  no direct entry in `trustedWorkspaces`, `root/.git` is inspected solely as an
+  untrusted hint to locate existing trusted witnesses (main worktree, bare
+  common dir, or registered worktrees found by scanning all
+  `common/worktrees/*/gitdir` entries; `git` calls are capped at 3 witnesses,
+  while the directory scan is uncapped). Each witness runs
+  `git -C <witness> worktree list --porcelain` and
+  `git -C <witness> rev-parse --git-common-dir` with `GIT_*` stripped and a
+  bounded timeout. Trust requires `root.resolve()` in the resolved worktree
+  list, `(root / ".git").is_symlink() == False` checked before `resolve()`
+  (and `(root / ".git").resolve() == root.resolve() / ".git"`, covering
+  Windows junctions too), and a two-way match against the witness's `<common>`:
+  a linked worktree's `root/.git` file must point to `<common>/worktrees/<id>`
+  whose `gitdir` file resolves back to `root/.git`, or the main worktree's
+  `root/.git` directory must equal `<common>`.
+- **Witness failure or timeout:** On a failed or timed-out witness `git` call,
+  the next candidate witness is tried (up to 3). When all candidate witnesses
+  fail or time out, the adapter fails closed to untrusted: a trusted worktree
+  then skips its own `PreToolUse` guard with only a fixed `stderr` warning,
+  while global guards continue normally.
+- **Explicit limits:**
+  - A forged `.git` file placed at a stale unpruned worktree path that names
+    that exact stale `<id>` still passes (the same limit as placing untrusted
+    content directly inside a trusted path).
+  - A checkout whose own `.git` is a symlink requires its own direct entry in
+    `trustedWorkspaces` (direct entries are checked first).
+  - A linked worktree of a `--separate-git-dir` clone is undiscovered via
+    `root/.git` when only the main clone is trusted (a trusted sibling worktree
+    can still witness it); add it directly to `trustedWorkspaces` otherwise.
+  - Because matching is exact on the workspace top level, trusting a subfolder
+    leaves the repo top untrusted, and a nested git clone inside a trusted
+    directory stays untrusted.
+  - Workspace trust is per repository or worktree. Checking out an outside
+    branch inside an already-trusted worktree runs that branch's
+    `.claude/settings.json` hooks; inspect external branches in a separate
+    untrusted clone.
+- **Skipped-hook visibility:** `PreToolUse`, `PostToolUse`, and `Stop` never
+  execute untrusted repo hooks and write a fixed one-line warning to `stderr`
+  without quoting untrusted file text. `SessionStart` injects a fixed
+  `systemMessage` via `injectSteps` when an untrusted workspace defines hooks
+  in `.claude/settings.json`. `PostToolUse` appends a fixed notice via
+  `overwriteResult` when `data.get("result")` is a string (combining with
+  `module-size.py`'s notice when both apply) and falls back to `stderr`
+  otherwise. Because `agy`'s documented `PostToolUse` hook input omits the
+  original `result` string, targeting an untrusted repo from another starting
+  directory reaches `stderr` only when `result` is absent.
 
 ## Optional user-local files on secondary hosts
 

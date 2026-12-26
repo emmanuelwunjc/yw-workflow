@@ -141,9 +141,11 @@ class ModuleSizeTests(unittest.TestCase):
         self.assertIsNone(self._after_save("big.py", 450))
 
     def test_ci_checker_suite(self):
-        ci_test = HOOKS_DIR.parent / "tools" / "test_check_module_size.py"
-        res = subprocess.run([sys.executable, str(ci_test)], capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+        for name in ("test_check_module_size.py", "test_check_module_size_base.py"):
+            with self.subTest(script=name):
+                ci_test = HOOKS_DIR.parent / "tools" / name
+                res = subprocess.run([sys.executable, str(ci_test)], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
 
 
 if __name__ == "__main__":

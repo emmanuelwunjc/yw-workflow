@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Shared shell-command parsing, heredoc/body-file reading, and `gh api` helpers."""
+from __future__ import annotations
 from dataclasses import dataclass, field
 import json, os, re, shlex, subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 _WRAPPERS = {"env", "command", "exec", "nohup", "nice", "timeout", "sudo"}
 _CMD_SEPS = {";", "&&", "||", "|", "&", "(", "{", "then", "do", "else", "elif"}
 _SHELLS = {"sh", "bash", "zsh"}
+_CD_FLAGS = frozenset("LPe@")
+_GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])(?:/(.*))?$")
 _HEREDOC_HDR = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z0-9_.-]+)\2")
 _CAT_SUB = re.compile(r"\$\(\s*cat\s+<<(__HEREDOC_\d+__)\s*\)")
 _VAR_REF = re.compile(r"^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))$")
@@ -103,9 +106,56 @@ def extract_heredocs(command):
     return _CAT_SUB.sub(r"\1", "".join(out)), bodies
 
 
-def join_cwd(base, raw):
-    p = Path(os.path.expanduser(raw))
-    return str(p if p.is_absolute() else Path(base) / p)
+def _is_windows(windows=None):
+    """Return whether Windows path handling is active."""
+    return bool(windows) if windows is not None else (os.name == "nt" or os.environ.get("YW_HOOK_WINDOWS") == "1")
+
+
+def _to_windows_drive(raw):
+    """Translate a single-letter Git Bash drive path to Windows drive syntax."""
+    m = _GIT_BASH_DRIVE_RE.match(raw)
+    return f"{m.group(1).upper()}:/{(m.group(2) or '').lstrip('/')}" if m else raw
+
+
+def join_cwd(base, raw, windows=None):
+    """Join raw onto base using Windows or POSIX path semantics."""
+    try:
+        expanded = os.path.expanduser(raw)
+    except (OSError, RuntimeError, ValueError):
+        expanded = raw
+    cls = PureWindowsPath if _is_windows(windows) else PurePosixPath
+    p = cls(_to_windows_drive(expanded) if cls is PureWindowsPath else expanded)
+    base_p = cls(_to_windows_drive(str(base)) if cls is PureWindowsPath else str(base))
+    return (p if p.is_absolute() else base_p / p).as_posix()
+
+
+def _step_dir_builtin(args, cur_cwd, dir_stack):
+    """Update cur_cwd and dir_stack for cd, pushd, and popd builtins."""
+    cmd, no_cd, end, idx = args[0], False, False, None
+    for tok in args[1:]:
+        if not end and tok == "--":
+            end = True
+        elif not end and cmd == "cd" and len(tok) >= 2 and tok[0] == "-" and set(tok[1:]) <= _CD_FLAGS:
+            continue
+        elif not end and cmd != "cd" and tok == "-n":
+            no_cd = True
+        elif cmd == "popd" and idx is None and (m := re.fullmatch(r"([+-])(\d+)", tok)):
+            idx = m
+        elif not end and (tok.startswith("-") or (cmd != "cd" and tok.startswith("+"))):
+            return cur_cwd
+        elif cmd == "popd":
+            break
+        else:
+            dest = join_cwd(cur_cwd, tok)
+            if cmd == "pushd":
+                dir_stack.append(dest if no_cd else cur_cwd)
+            return cur_cwd if no_cd else dest
+    n = len(dir_stack) if cmd == "popd" else 0
+    pos = 0 if idx is None else (int(idx.group(2)) if idx.group(1) == "+" else n - int(idx.group(2)))
+    if n and 0 <= pos <= n:
+        removed = dir_stack.pop(n - 1 if pos == 0 else n - pos)
+        return removed if pos == 0 and not no_cd else cur_cwd
+    return cur_cwd
 
 
 def _var_key(word):
@@ -127,9 +177,10 @@ def read_body(target, env_vars, cwd, hfiles, stdin_txt):
         val = env_vars[name]
     if "$" in val or "`" in val:
         return None, f"unresolved variable in body file path {target!r}"
-    p = Path(join_cwd(cwd, val))
-    if str(p) in hfiles:
-        return hfiles[str(p)], None
+    joined = join_cwd(cwd, val)
+    if joined in hfiles:
+        return hfiles[joined], None
+    p = Path(joined)
     try:
         return p.read_text(encoding="utf-8"), None
     except OSError as exc:
@@ -272,7 +323,7 @@ def iter_gh_commands(command, initial_cwd, depth=0, env_vars=None, want="gh"):
             prev_op = tok
         else: cur.append(tok)
     if cur: cmds.append((cur, prev_op))
-    cur_env, cur_cwd = dict(os.environ if env_vars is None else env_vars), str(initial_cwd or os.getcwd())
+    cur_env, cur_cwd = dict(os.environ if env_vars is None else env_vars), join_cwd(str(initial_cwd or os.getcwd()), ".")
     dir_stack, hfiles, prev_pipe = [], {}, None
     for raw_cmd, prev_op in cmds:
         args, stdin_txt = strip_redirs(raw_cmd, cur_env, cur_cwd, heredocs, hfiles)
@@ -286,10 +337,9 @@ def iter_gh_commands(command, initial_cwd, depth=0, env_vars=None, want="gh"):
             for item in args[1:]:
                 if (am := _ASSIGN_RE.match(item)): cur_env[am.group(1)] = am.group(2)
             continue
-        if args[0] in ("cd", "pushd") and len(args) >= 2:
-            if args[0] == "pushd": dir_stack.append(cur_cwd)
-            cur_cwd = join_cwd(cur_cwd, args[1]); continue
-        if args[0] == "popd" and dir_stack: cur_cwd = dir_stack.pop(); continue
+        if args[0] in ("cd", "pushd", "popd"):
+            cur_cwd = _step_dir_builtin(args, cur_cwd, dir_stack)
+            continue
         cmd, cmd_env, cmd_cwd = unwrap_cmd(args, cur_env, cur_cwd)
         if not cmd: continue
         prog = os.path.basename(cmd[0])
