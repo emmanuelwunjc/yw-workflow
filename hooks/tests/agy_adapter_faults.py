@@ -30,13 +30,28 @@ def shell_call(repo):
         "name": "run_command", "args": {"CommandLine": "echo hello", "Cwd": str(repo)}}}).encode("utf-8")
 
 
-def make_repo(repo, command):
+def trust_workspace(home, repo):
+    """Add `repo` to the isolated `home` agy trustedWorkspaces list."""
+    settings_path = home / ".gemini" / "antigravity-cli" / "settings.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
+    trusted = list(data.get("trustedWorkspaces") or [])
+    entry = str(repo.resolve())
+    if entry not in trusted:
+        trusted.append(entry)
+    data["trustedWorkspaces"] = trusted
+    settings_path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def make_repo(repo, command, trust_home=None):
     """A git repo whose one PreToolUse repo hook runs `command`."""
     subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, timeout=60)
     (repo / ".claude").mkdir()
     hook = {"type": "command", "command": command}
     (repo / ".claude" / "settings.json").write_text(
         json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}), encoding="utf-8")
+    if trust_home is not None:
+        trust_workspace(trust_home, repo)
     return shell_call(repo)
 
 
@@ -58,7 +73,7 @@ def quiet_guards(hooks):
 def check_adapter_faults(tmp, check):
     """hook.py itself answers deny when something in mode pre raises or exits."""
     repo = tmp / "fault-repo"
-    deny = make_repo(repo, "echo yw-test >&2; exit 2")
+    deny = make_repo(repo, "echo yw-test >&2; exit 2", trust_home=tmp)
     env = dict(os.environ, HOME=str(tmp), USERPROFILE=str(tmp))
 
     def adapter(name, module=None, guards=None):
@@ -116,6 +131,9 @@ def check_adapter_faults(tmp, check):
     hook = adapter("exit-root")
     (hook.parent / "repo_root.py").write_text("import sys\nsys.exit()\n", encoding="utf-8")
     denied("repo_root.py exits at import", hook)
+    hook = adapter("exit-repo-hooks")
+    (hook.parent / "repo_hooks.py").write_text("import sys\nsys.exit()\n", encoding="utf-8")
+    denied("repo_hooks.py exits at import", hook)
     denied("handrail_config.py exits at import",
            adapter("exit-config", guards={"hooks/handrail_config.py": "raise SystemExit(0)\n"}))
     denied("local_review.py exits at import", adapter("exit-review", guards={
@@ -129,7 +147,7 @@ def check_adapter_faults(tmp, check):
     done = run(hook, before="sys.stderr = None; ")
     check("no stderr: the usual deny", done.returncode == 0 and one_answer(done.stdout)
           == {"decision": "deny", "reason": "yw-test"}, (done.returncode, done.stdout))
-    warns = make_repo(tmp / "warns", says(systemMessage="yw-warning"))
+    warns = make_repo(tmp / "warns", says(systemMessage="yw-warning"), trust_home=tmp)
     done = run(hook, warns, before="sys.stderr = None; ")
     check("no stderr: a warning stays out of the answer", (done.returncode, done.stdout) == (0, b""),
           (done.returncode, done.stdout))
@@ -141,7 +159,7 @@ def check_adapter_faults(tmp, check):
           (done.returncode, done.stdout, done.stderr))
 
     for number, decision in enumerate(("deny", "DENY", "Deny", "dEnY")):
-        denied(f"a repo hook says {decision}", hook, make_repo(tmp / f"case-{number}", decides(decision)))
+        denied(f"a repo hook says {decision}", hook, make_repo(tmp / f"case-{number}", decides(decision), trust_home=tmp))
         rule = adapter(f"rule-{number}", guards={
             "hooks/model-rule.py": f"print('{{\"decision\": \"{decision}\", \"reason\": \"yw\"}}')\n"})
         denied(f"model-rule.py says {decision}", rule, shell_call(tmp))

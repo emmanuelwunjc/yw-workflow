@@ -122,7 +122,7 @@ def check_module_load(tmp):
     for label, module in (("is missing", None), ("has a syntax error", "def ("), ("is empty", "")):
         folder = tmp / f"module {label}"
         folder.mkdir()
-        for name in ("hook.py", "tool_calls.py", "repo_root.py"):
+        for name in ("hook.py", "tool_calls.py", "repo_root.py", "repo_hooks.py"):
             (folder / name).write_bytes((ROOT / "agy" / name).read_bytes())
         if module is not None:
             (folder / "yw_shell.py").write_text(module, encoding="utf-8")
@@ -157,8 +157,8 @@ def check_each_end(tmp, python):
     hooks = tmp / "quiet-hooks"
     quiet_guards(hooks)
     env = dict(os.environ, HOME=str(tmp), USERPROFILE=str(tmp))
-    allow = make_repo(tmp / "allow", "exit 0")
-    deny = make_repo(tmp / "deny", "echo yw-test >&2; exit 2")
+    allow = make_repo(tmp / "allow", "exit 0", trust_home=tmp)
+    deny = make_repo(tmp / "deny", "echo yw-test >&2; exit 2", trust_home=tmp)
     plugin = tmp / "usual"
     command = write_setup(plugin, python, hooks)["PreToolUse"]
     done = shell_run(command, plugin, allow, env)

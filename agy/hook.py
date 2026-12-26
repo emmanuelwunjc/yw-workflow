@@ -29,11 +29,21 @@ except BaseException as why:  # an exit too: pre denies each call and names the 
 try:
     from tool_calls import _is_agy_model_rule_call, claude_calls  # noqa: E402
 except BaseException as why:
-    MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'tool_calls.py'}: {why}"
+    MODULE_FAULT = MODULE_FAULT or f"BLOCKED: the agy guard adapter cannot load {HERE / 'tool_calls.py'}: {why}"
 try:
     from repo_root import workspace_root  # noqa: E402
 except BaseException as why:
-    MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'repo_root.py'}: {why}"
+    MODULE_FAULT = MODULE_FAULT or f"BLOCKED: the agy guard adapter cannot load {HERE / 'repo_root.py'}: {why}"
+try:
+    from repo_hooks import (  # noqa: E402
+        combine_post_answer as _combine_post_answer,
+        post_repo_hooks as _post_repo_hooks,
+        repo_settings_hooks as _repo_settings_hooks,
+        run_repo_command as _run_repo_command_impl,
+        untrusted_hooks_notice as _untrusted_hooks_notice,
+    )
+except BaseException as why:
+    MODULE_FAULT = MODULE_FAULT or f"BLOCKED: the agy guard adapter cannot load {HERE / 'repo_hooks.py'}: {why}"
 try:
     from context_hook import _fast_freshness_message, _run_context_hook  # noqa: E402
 except BaseException as why:  # invocation modes and session-start call these; each prints this
@@ -81,55 +91,9 @@ def run_guard(script, payload, env_extra=None):
     return _parse_pre_output(script.name, done)
 
 
-def _matcher_matches(matcher, tool_name):
-    if not matcher or matcher == "*":
-        return True
-    try:
-        return re.fullmatch(matcher, tool_name) is not None
-    except re.error:
-        return False
-
-
-def _repo_settings_hooks(root, event_name):
-    """Return hook groups from <root>/.claude/settings.json for event_name."""
-    if root is None:
-        return []
-    settings_path = root / ".claude" / "settings.json"
-    if not settings_path.is_file():
-        return []
-    try:
-        data = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as err:
-        print(f"[yw-harness] malformed or unreadable {settings_path}: {err}", file=sys.stderr)
-        return []
-    if not isinstance(data, dict):
-        print(f"[yw-harness] expected JSON object in {settings_path}", file=sys.stderr)
-        return []
-    return list((data.get("hooks") or {}).get(event_name) or [])
-
-
-def _run_repo_command(cmd_template, root, payload, fail_closed=False):
-    """Execute one command from a repo .claude/settings.json hook."""
-    cmd = cmd_template.replace("${CLAUDE_PROJECT_DIR}", str(root))
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(root), PYTHONDONTWRITEBYTECODE="1")
-    done = _decided([git_shell("sh"), "-c", cmd], _clean_payload(payload), cwd=str(root), timeout=20, env=env)
-    if fail_closed:
-        return _parse_pre_output(cmd.split()[0], done)
-    if done.returncode == 2:
-        return done.stderr.strip() or f"{cmd.split()[0]} blocked this call", None
-    if done.returncode == 0 and done.stdout.strip():
-        try:
-            parsed = json.loads(done.stdout)
-        except ValueError:
-            return None, None
-        if parsed.get("decision") == "block":
-            return parsed.get("reason") or "repo Stop hook blocked this turn", None
-        out = parsed.get("hookSpecificOutput") or {}
-        if out.get("permissionDecision") == "deny":
-            return out.get("permissionDecisionReason") or "repo hook denied", None
-        msg = parsed.get("systemMessage")
-        return None, (str(msg) if msg else None)
-    return None, None
+def _run_repo_command(cmd_template, root, payload, fail_closed=False, args=None):
+    """Execute one command (string or args form) from a repo .claude/settings.json hook."""
+    return _run_repo_command_impl(cmd_template, root, payload, fail_closed=fail_closed, args=args)
 
 
 def run_agy_model_rule(script, data):
@@ -335,14 +299,12 @@ def pre(data):
                 if reason:
                     return {"decision": "deny", "reason": reason}
             root = workspace_root(payload["cwd"])
-            for group in _repo_settings_hooks(root, "PreToolUse"):
-                if not _matcher_matches(group.get("matcher", ""), payload["tool_name"]):
-                    continue
+            for group in _repo_settings_hooks(root, "PreToolUse", tool_name=payload["tool_name"]):
                 for handler in group.get("hooks") or []:
-                    cmd = handler.get("command")
-                    if not cmd:
+                    cmd, args = handler.get("command"), handler.get("args")
+                    if args is None and not cmd:
                         continue
-                    reason, warning = _run_repo_command(cmd, root, payload, fail_closed=True)
+                    reason, warning = _run_repo_command(cmd, root, payload, fail_closed=True, args=args)
                     if warning:
                         print(f"[hook warning] {warning}", file=sys.stderr)
                     if reason:
@@ -355,6 +317,7 @@ def pre(data):
 
 def post(data):
     """Fail-open PostToolUse / PostToolUseFailure dispatcher for repo hooks."""
+    untrusted_notice, warned_stderr = None, False
     try:
         calls = claude_calls(data)
         if not calls:
@@ -364,30 +327,33 @@ def post(data):
             root = workspace_root(payload["cwd"])
             if not root:
                 continue
+            groups, notice, warned = _post_repo_hooks(root, event_name, payload["tool_name"])
+            if notice and not untrusted_notice:
+                untrusted_notice = notice
+            warned_stderr = warned_stderr or warned
             post_payload = dict(_clean_payload(payload), hook_event_name=event_name)
             if data.get("error"):
                 post_payload["error"] = data["error"]
-            for group in _repo_settings_hooks(root, event_name):
-                if not _matcher_matches(group.get("matcher", ""), payload["tool_name"]):
-                    continue
+            for group in groups:
                 for handler in group.get("hooks") or []:
-                    cmd = handler.get("command")
-                    if not cmd:
+                    cmd, args = handler.get("command"), handler.get("args")
+                    if args is None and not cmd:
                         continue
                     try:
-                        _, warning = _run_repo_command(cmd, root, post_payload, fail_closed=False)
+                        _, warning = _run_repo_command(cmd, root, post_payload, fail_closed=False, args=args)
                         if warning:
                             print(f"[post hook] {warning}", file=sys.stderr)
                     except Exception as err:
                         print(f"agy post hook failed ({cmd}): {err}", file=sys.stderr)
     except Exception as err:
         print(f"agy post hook adapter failed: {err}", file=sys.stderr)
+    answer = {}
     try:
         from context_hook import file_size_answer  # here: a load fault stops no other mode
-        return file_size_answer(data, load_config().get("hooks"))
+        answer = file_size_answer(data, load_config().get("hooks"))
     except BaseException as err:  # an exit too: post still gives an answer
         print(f"agy post file size notice failed: {err}", file=sys.stderr)
-        return {}
+    return _combine_post_answer(data, answer, untrusted_notice, warned_stderr=warned_stderr)
 
 
 def _read_jsonl(path):
@@ -788,11 +754,11 @@ def stop(data):
             root = workspace_root(cwd)
             for group in _repo_settings_hooks(root, "Stop"):
                 for handler in group.get("hooks") or []:
-                    cmd = handler.get("command")
-                    if not cmd:
+                    cmd, args = handler.get("command"), handler.get("args")
+                    if args is None and not cmd:
                         continue
                     try:
-                        blk, _ = _run_repo_command(cmd, root, stop_payload, fail_closed=False)
+                        blk, _ = _run_repo_command(cmd, root, stop_payload, fail_closed=False, args=args)
                         if blk:
                             return {"decision": "continue", "reason": blk}
                     except Exception as err:
@@ -864,6 +830,9 @@ def _repo_bridge_messages(cwd):
         return []
     warning = _agents_md_warning(root)
     messages = [warning] if warning else []
+    untrusted = _untrusted_hooks_notice(root)
+    if untrusted:
+        messages.append(untrusted)
 
     claude_rules_dir = root / ".claude" / "rules"
     if claude_rules_dir.is_dir():

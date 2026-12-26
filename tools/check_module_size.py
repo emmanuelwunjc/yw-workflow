@@ -7,8 +7,20 @@ import sys
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
 sys.path.insert(0, str(HOOKS_DIR))
+import handrail_config  # noqa: E402
 import module_size_lib  # noqa: E402
 import size_exemption  # noqa: E402
+
+_REGULAR_GIT_MODES = frozenset({"100644", "100755"})
+_MODE_KINDS = {
+    "120000": "symlink",
+    "040000": "directory",
+    "160000": "submodule",
+}
+
+
+def _mode_kind(mode: str) -> str:
+    return _MODE_KINDS.get(mode, "non-regular entry")
 
 
 def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -64,6 +76,73 @@ def _changed_files_from_git(repo_root: Path, base: str, head: str) -> list:
     return [module_size_lib.normalize_rel_path(p) for p in raw if p]
 
 
+def _inspect_git_policy_tree(repo_root: Path, ref: str) -> dict:
+    """Return {filename: git_mode} for root policy entries at ref via git ls-tree."""
+    found = {}
+    for fname in module_size_lib.POLICY_FILES:
+        proc = _run_git(repo_root, "ls-tree", "-z", ref, "--", fname)
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"git ls-tree {ref} -- {fname} failed: {err or proc.returncode}")
+        if not proc.stdout:
+            continue
+        records = [r for r in proc.stdout.decode("utf-8", errors="replace").split("\x00") if r]
+        if len(records) != 1:
+            raise RuntimeError(f"unexpected git ls-tree output for {ref}:{fname}")
+        meta, sep, path = records[0].partition("\t")
+        parts = meta.split(" ")
+        if not sep or len(parts) < 3 or path != fname:
+            raise RuntimeError(f"malformed git ls-tree record for {ref}:{fname}")
+        found[fname] = parts[0]
+    return found
+
+
+def _validate_head_policy(repo_root: Path, head: str) -> None:
+    """Validate HEAD policy files strictly without using any values from HEAD."""
+    module_size_lib.load_module_size_config(repo_root, strict=True)
+    head_modes = _inspect_git_policy_tree(repo_root, head)
+    for fname, mode in head_modes.items():
+        if mode not in _REGULAR_GIT_MODES:
+            raise module_size_lib.ModuleSizeConfigError(
+                f"policy file {fname} at {handrail_config.safe_path(head)} has non-regular "
+                f"git mode {mode} ({_mode_kind(mode)}); replace it with a regular file"
+            )
+
+
+def _load_base_policy(repo_root: Path, base: str) -> module_size_lib.ModuleSizeConfig:
+    """Load policy config from the --base git commit using ls-tree + show."""
+    base_modes = _inspect_git_policy_tree(repo_root, base)
+    for fname, mode in base_modes.items():
+        if mode not in _REGULAR_GIT_MODES:
+            raise module_size_lib.ModuleSizeConfigError(
+                f"base policy file {fname} has non-regular git mode {mode} ({_mode_kind(mode)})"
+            )
+    handrail_present = [n for n in handrail_config.BASENAMES if n in base_modes]
+    if len(handrail_present) > 1:
+        raise module_size_lib.ModuleSizeConfigError(
+            f"ambiguous handrail config at {handrail_config.safe_path(base)}"
+        )
+
+    handrail_blobs = {}
+    doc_texts = {}
+    for fname in base_modes:
+        proc = _run_git(repo_root, "show", f"{base}:{fname}")
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"git show {base}:{fname} failed: {err or proc.returncode}")
+        if fname in handrail_config.BASENAMES:
+            handrail_blobs[fname] = proc.stdout
+        else:
+            doc_texts[fname] = proc.stdout.decode("utf-8", errors="replace")
+
+    return module_size_lib.build_module_size_config(
+        handrail_blobs,
+        doc_texts,
+        source_label=handrail_config.safe_path(base),
+        strict=True,
+    )
+
+
 def check_module_sizes(
     repo_root: Path,
     base: str,
@@ -81,12 +160,22 @@ def check_module_sizes(
             "(fetch base history before running check_module_size)"
         )
 
-    size_cfg = module_size_lib.load_module_size_config(repo_root, strict=True)
+    _validate_head_policy(repo_root, head)
+
+    warnings = []
+    try:
+        size_cfg = _load_base_policy(repo_root, base)
+    except module_size_lib.ModuleSizeConfigError as exc:
+        warnings.append(
+            f"Module size warning: invalid base policy at {handrail_config.safe_path(base)} "
+            f"({exc}); falling back to built-in default limits."
+        )
+        size_cfg = module_size_lib.ModuleSizeConfig()
+
     renames = _detect_renames(repo_root, base, head)
     candidates = files if files is not None else _changed_files_from_git(repo_root, base, head)
 
     errors = []
-    warnings = []
     checked = 0
     seen = set()
     for raw in candidates:

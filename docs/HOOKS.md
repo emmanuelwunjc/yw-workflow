@@ -418,7 +418,7 @@ not overwrite each other's file lists.
 | `no-close-needs-owner` | the PR body (outside fenced code blocks and inline code) and each closed ticket's labels via the GitHub API | a GitHub auto-closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) targeting `#n`, `owner/repo#n`, or an issue URL whose ticket carries `needs-owner`, `wayfinder:grilling` or `needs-plan-review` (write `Refs #n` instead), or a failed issue lookup |
 | `loop1-gate` | the PR body, the PR's changed files, and each closed ticket's labels and comments, via `hooks/loop1-plan-guard.py check-pr` | a large PR (see [The size of a pull request](#the-size-of-a-pull-request)) that closes no ticket, or closes a ticket that carries `needs-plan-review` or whose newest plan verdict is not `PASS` from `yiming-reviewer[bot]`, or an unreadable answer |
 | `review-gate` | the PR's changed files (paginated `gh api`) and `tools/review_verdict.py` | a large PR (see [The size of a pull request](#the-size-of-a-pull-request)) with no `COMMENTED` review whose first line is `PASS` from `yiming-reviewer[bot]` on the current PR head diff. An approval, `CHANGES_REQUESTED`, `BLOCK`, `REVIEW`, a PASS from the author or a stale head diff fails. So does an unreadable answer (`unknown`), which the local hook only warns about |
-| `module-size` | changed code files compared against the PR base commit via `tools/check_module_size.py` (with NUL-delimited rename detection and shallow-clone base fetch) | a new code file above `hard_ceiling`, a non-exempt edit pushing above or staying neutral/growing above `hard_ceiling`, a `legacy_exempt` file growing above `hard_ceiling`, conflicting doc limits, or a missing base commit. A reviewer can lift some of these refusals: see "Size exemption" below |
+| `module-size` | changed code files and policy files (`.handrail.toml`, `.handrail.json`, `CLAUDE.md`, `AGENTS.md`) read from the PR `--base` commit via `git ls-tree` and `git show` in `tools/check_module_size.py`, plus strict validation of `HEAD` policy files (with NUL-delimited rename detection and shallow-clone base fetch) | a new code file above the `--base` `hard_ceiling`, a non-exempt edit pushing above or staying neutral/growing above `hard_ceiling`, a `legacy_exempt` file growing above `hard_ceiling`, invalid or conflicting `HEAD` policy files, a symlinked or non-regular `HEAD` policy path (including directories and `160000` submodules), or a missing base commit or git read failure. When `--base` policy is invalid (malformed, conflicting, or non-regular mode `120000`/`040000`/`160000`, never a git error) and `HEAD` policy is valid, CI warns and falls back to built-in default limits so a repair PR can merge. A reviewer can lift some size refusals: see "Size exemption" below |
 
 #### The size of a pull request
 
@@ -626,6 +626,78 @@ add the table to its setting file.
 ## Loop 1 round caps
 
 Before dispatching a Loop 1 plan review round, dispatchers run `python3 tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>` (or via `${CLAUDE_PLUGIN_ROOT}`). Exit `0` permits dispatch; exit `2` forbids dispatch (including GitHub API errors, which fail closed). It also exits `2` for a ticket with no PASS yet and no `## Language` heading with text below it, and names skill `yw-workflow:language-fit`. Round caps are defined in `tools/loop1_tiers.json`: `2` rounds for `loop1:routine` (applied only to routine UI, copy, and small fixes with no hook, guard, data, or spend effect) and `4` rounds by default for `complex`. Posting `LOOP1_PIVOT` as the whole first line of an issue comment after a change of direction resets only the 3-round non-falling streak, never the round cap. At the cap, the dispatcher splits the plan or asks the owner through `/yw-workflow:need-me`, and posts `LOOP1_OWNER_RESOLVED` as the whole first line ONLY to record an owner answer (permitting one verification round). A `fresh-eye` Loop 1 round posts no Reviewer-app (`yiming-reviewer[bot]`) comment, so `tools/loop1_rounds.py` does not count it.
+
+## Antigravity repo hook trust
+
+`agy/hook.py` dispatches repository `.claude/settings.json` hooks (`PreToolUse`,
+`PostToolUse`, `PostToolUseFailure`, and `Stop`) only when `agy/repo_root.py`
+verifies workspace trust, using `agy/repo_hooks.py` to select, validate, and run
+handlers. String-form handlers (when `"args"` is absent or `null`) run via
+`sh -c` with `CLAUDE_PROJECT_DIR` in the process environment. Object handlers
+with a non-null `"args"` list (including `[]`) expand `${CLAUDE_PROJECT_DIR}`
+and `$CLAUDE_PROJECT_DIR` (at identifier boundaries) in a single pass per argv
+element and run directly through `yw_shell.decided` with `cwd=str(root)`,
+`CLAUDE_PROJECT_DIR=str(root)`, and `timeout=20` (with process-group termination
+in `PreToolUse`, matching the string form; `PostToolUse` and `Stop` use the same
+`timeout=20` without a process group) with no `sh -c` shell evaluation. When
+`"args"` is present and not `null`, missing or empty `"command"`, non-list
+`"args"`, or non-string items in `"args"` fail closed with a deny reason on
+`PreToolUse` and log a `stderr` warning and skip on `PostToolUse` and `Stop`.
+On Windows, explicit `.bat` and `.cmd` targets are rejected in `args`-form
+hooks; `CreateProcessW` appends `.exe` only for bare command names without an
+extension, so `.bat` and `.cmd` shims fail to start without a shell (`deny` on
+`PreToolUse`, `stderr` warning on `PostToolUse` and `Stop`).
+
+- **Trust source:** Top-level `trustedWorkspaces` in
+  `~/.gemini/antigravity-cli/settings.json` only. Repository files
+  (`.handrail.toml`, `.claude/settings.json`), current-directory files, and
+  hook payloads never grant trust. Paths resolve symlinks on both sides
+  (`Path.resolve()`, plus `os.path.normcase` on Windows), ignore non-string,
+  empty, or relative entries, and require an exact top-level match (no prefix
+  match). Missing, unreadable, malformed, non-object, or non-list settings
+  treat every workspace as untrusted and emit a concise `stderr` warning when
+  the file exists.
+- **Two-way linked-worktree verification:** When `root` has no direct entry in
+  `trustedWorkspaces`, `root/.git` acts only as an untrusted hint to find
+  existing trusted witnesses (main worktree, bare common dir, or registered
+  worktrees found by scanning all `common/worktrees/*/gitdir` entries; `git`
+  calls cap at 3 witnesses, with no scan cap). Each witness runs
+  `git -C <witness> worktree list --porcelain` and
+  `git -C <witness> rev-parse --git-common-dir` (with `GIT_*` stripped and a
+  bounded timeout). Trust requires `root.resolve()` in the resolved worktree
+  list, `(root / ".git").is_symlink() == False` checked before `resolve()`
+  (plus `(root / ".git").resolve() == root.resolve() / ".git"` for Windows
+  junctions), and a two-way match against the witness's `<common>`: linked
+  `root/.git` file -> `<common>/worktrees/<id>` -> `gitdir` -> `root/.git`, or
+  main `root/.git` directory == `<common>`.
+- **Witness timeout or failure:** A failed or timed-out witness `git` call
+  falls through to the next candidate witness (up to 3). When every candidate
+  witness fails or times out, the workspace fails closed to untrusted: a
+  trusted worktree then skips its own `PreToolUse` guard with only a fixed
+  `stderr` line, while global guards continue.
+- **Explicit limits:**
+  - A forged `.git` file at a stale unpruned worktree path naming that exact
+    stale `<id>` still passes.
+  - A checkout whose own `.git` is a symlink needs its own direct entry in
+    `trustedWorkspaces` (direct entries are checked first).
+  - A linked worktree of a `--separate-git-dir` clone is undiscovered via
+    `root/.git` when only the main clone is trusted (a trusted sibling worktree
+    can still witness it); add it directly to `trustedWorkspaces` otherwise.
+  - A trusted subfolder leaves the repo top untrusted, and a nested git clone
+    inside a trusted directory stays untrusted.
+  - Checking out an outside branch inside an already-trusted worktree runs that
+    branch's `.claude/settings.json` hooks; inspect external branches in a
+    separate untrusted clone.
+- **Skipped-hook visibility:** `PreToolUse`, `PostToolUse`, and `Stop` never
+  execute untrusted repo hooks and emit a fixed one-line `stderr` warning
+  without quoting untrusted file text. `SessionStart` injects a fixed
+  `systemMessage` via `injectSteps` when an untrusted workspace defines hooks
+  in `.claude/settings.json`. `PostToolUse` appends a fixed notice via
+  `overwriteResult` when `data.get("result")` is a string (combining with
+  `module-size.py`'s `overwriteResult` when both apply) and falls back to
+  `stderr` otherwise; because `agy`'s documented `PostToolUse` payload omits
+  the original `result` string, targeting an untrusted repo from another
+  starting directory reaches `stderr` only when `result` is absent.
 
 
 ## Config
