@@ -71,8 +71,21 @@ changes run Stage 0 first before creating branches or launching builder workers.
    and the evidence. Label waiting multi-ticket backlog issues `needs-plan-review`
    so automatic patrol holds them until Loop 1 returns `PASS`.
 2. **Iterative independent Ticket-Plan Review Loop (Loop 1).** Dispatch the
-   full plan to an independent reviewer (`bot:Yiming's Reviewer` or `fresh-eye`)
-   before any code edits or builder worker starts, and loop until `PASS`. Every
+   full plan to an independent reviewer (the configured reviewer bot or the
+   `fresh-eye` subagent) before any code edits or builder worker starts, and
+   loop until `PASS`. When sending the plan to a reviewer bot, read its address
+   from the `reviewer_bot` key in `~/.orca/space-cleanup/config.local.json`
+   (saved as UTF-8 with no byte order mark so
+   `skills/space-cleanup/live_limit.py` can read it):
+
+   ```bash
+   python3 -c "import json,pathlib,sys; p=pathlib.Path.home()/'.orca/space-cleanup/config.local.json'; m='STOP: the reviewer bot is not set. Set the key reviewer_bot in '+str(p)+'. Do not guess an address.'; sys.excepthook=lambda *a: print(m, file=sys.stderr); v=json.loads(p.read_text(encoding='utf-8-sig')).get('reviewer_bot'); print(v) if isinstance(v,str) and v.strip() else sys.exit(m)"
+   ```
+
+   Use the address it prints. If this command exits non-zero, stop at this
+   step: do not guess an address and do not pick another reviewer. This stop
+   applies only to the step that sends work to a reviewer bot. Setups with no
+   reviewer bot keep the `fresh-eye` subagent path. Every
    round checks this mandatory 5-point checklist, mapped into the 5 fatal
    defect classes below:
    - **Root-cause soundness (class b):** Fixes the underlying cause with zero
@@ -182,7 +195,7 @@ In the Problem part, name the function or behavior it changes, e.g.
 "`_log` takes the singular object name from a map". Give a file path there
 only as a hint, e.g. "(in `scripts/save_step.py` when this was filed)". The
 Reproduction and Verification commands keep their literal paths. A file can
-move or be cut up before the work starts. In twenty, ticket 521 named the
+move or be cut up before the work starts. In a project repo, ticket 521 named the
 behavior, but its Reproduction said only "Read `scripts/save_step.py`". PR
 630 then cut that file into three and moved `_log` out of it, so the worker
 lost time to find the code.
