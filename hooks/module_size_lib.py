@@ -15,6 +15,8 @@ from text_reader import strip_html_comments_and_fences, strip_html_comments_on_r
 
 DEFAULT_SPLIT_TRIGGER = 350
 DEFAULT_HARD_CEILING = 400
+DOC_POLICY_FILES = ("CLAUDE.md", "AGENTS.md")
+POLICY_FILES = handrail_config.BASENAMES + DOC_POLICY_FILES
 CODE_SUFFIXES = frozenset({
     ".py", ".pyi", ".sh", ".bash", ".zsh", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
     ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".rb", ".php", ".pl", ".pm", ".lua",
@@ -101,17 +103,13 @@ def _positive_int(val, name: str, source: str):
     return None
 
 
-def _extract_doc_limit(repo_root: Path):
-    """Parse `Module size limit: N lines` from root CLAUDE.md / AGENTS.md."""
+def _extract_doc_limit_from_texts(doc_texts: dict):
+    """Parse `Module size limit: N lines` from root CLAUDE.md / AGENTS.md texts."""
     found = {}
-    for fname in ("CLAUDE.md", "AGENTS.md"):
-        fpath = repo_root / fname
-        if not fpath.is_file():
+    for fname in DOC_POLICY_FILES:
+        if fname not in doc_texts:
             continue
-        try:
-            raw = fpath.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            raise ModuleSizeConfigError(f"cannot read {fname}: {exc}") from exc
+        raw = doc_texts[fname]
         vals = []
         for m in _LIMIT_RE.finditer(strip_html_comments_and_fences(raw)):
             n = int(m.group(1))
@@ -131,18 +129,22 @@ def _extract_doc_limit(repo_root: Path):
     return next(iter(distinct), None)
 
 
-def _read_repo_handrail_doc(repo_root: Path, strict: bool) -> dict:
-    present = [repo_root / n for n in handrail_config.BASENAMES if (repo_root / n).is_file()]
+def _parse_handrail_blobs(handrail_blobs: dict, source_label: str, strict: bool) -> dict:
+    present = [n for n in handrail_config.BASENAMES if n in handrail_blobs]
     if not present:
         return {}
     if len(present) > 1:
         if strict:
-            raise ModuleSizeConfigError(f"ambiguous handrail config in {handrail_config.safe_path(repo_root)}")
-        sys.stderr.write(f"module-size: both .handrail.toml and .handrail.json in {handrail_config.safe_path(repo_root)}, reading .handrail.toml\n")
+            raise ModuleSizeConfigError(f"ambiguous handrail config in {source_label}")
+        sys.stderr.write(
+            f"module-size: both .handrail.toml and .handrail.json in {source_label}, reading .handrail.toml\n"
+        )
     chosen = present[0]
+    source = handrail_blobs[chosen]
     try:
-        text = chosen.read_text(encoding="utf-8")
-        data = json.loads(text) if chosen.suffix == ".json" else handrail_config.parse_toml(text)
+        raw = source.read_bytes() if isinstance(source, Path) else source
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        data = json.loads(text) if chosen.endswith(".json") else handrail_config.parse_toml(text)
     except Exception as exc:
         if strict:
             raise ModuleSizeConfigError(f"unreadable repo config ({handrail_config.safe_error(exc)})") from exc
@@ -154,6 +156,31 @@ def _read_repo_handrail_doc(repo_root: Path, strict: bool) -> dict:
         sys.stderr.write("module-size: repo config root is not a table, using defaults\n")
         return {}
     return data
+
+
+def _working_tree_paths(root: Path, strict: bool) -> dict:
+    """Return {filename: Path} for present policy files; strict rejects symlinks and non-regular files."""
+    checked = {}
+    for fname in POLICY_FILES:
+        fpath = root / fname
+        if strict:
+            try:
+                if fpath.is_symlink():
+                    raise ModuleSizeConfigError(
+                        f"policy file {fname} is a symlink; replace it with a regular file"
+                    )
+                if not fpath.exists():
+                    continue
+                if not fpath.is_file():
+                    raise ModuleSizeConfigError(
+                        f"policy file {fname} is not a regular file; replace it with a regular file"
+                    )
+            except OSError as exc:
+                raise ModuleSizeConfigError(f"cannot inspect {fname}: {exc}") from exc
+            checked[fname] = fpath
+        elif fpath.is_file():
+            checked[fname] = fpath
+    return checked
 
 
 def _clamp_split_trigger(raw_split, hard_ceiling: int) -> int:
@@ -169,13 +196,15 @@ def _clamp_split_trigger(raw_split, hard_ceiling: int) -> int:
     return max(1, hard_ceiling - max(1, hard_ceiling // 5))
 
 
-def load_module_size_config(repo_root=None, strict: bool = False) -> ModuleSizeConfig:
-    """Load effective module-size thresholds and legacy_exempt list for repo_root."""
-    if repo_root is None:
-        return ModuleSizeConfig()
-    root = Path(repo_root)
-    doc_limit = _extract_doc_limit(root)
-    sec = _read_repo_handrail_doc(root, strict=strict).get("module_size")
+def build_module_size_config(
+    handrail_blobs: dict,
+    doc_texts: dict,
+    source_label: str,
+    strict: bool = False,
+) -> ModuleSizeConfig:
+    """Build effective module-size thresholds from already-loaded policy blobs and docs."""
+    doc_limit = _extract_doc_limit_from_texts(doc_texts)
+    sec = _parse_handrail_blobs(handrail_blobs, source_label, strict=strict).get("module_size")
     if sec is None:
         sec = {}
     elif not isinstance(sec, dict):
@@ -199,6 +228,28 @@ def load_module_size_config(repo_root=None, strict: bool = False) -> ModuleSizeC
         else:
             sys.stderr.write(f"module-size: ignoring non-list legacy_exempt ({raw_ex!r})\n")
     return ModuleSizeConfig(split_trigger=split_trigger, hard_ceiling=hard_ceiling, legacy_exempt=tuple(exempt))
+
+
+def load_module_size_config(repo_root=None, strict: bool = False) -> ModuleSizeConfig:
+    """Load effective module-size thresholds and legacy_exempt list for repo_root."""
+    if repo_root is None:
+        return ModuleSizeConfig()
+    root = Path(repo_root)
+    paths = _working_tree_paths(root, strict=strict)
+    doc_texts = {}
+    for fname in DOC_POLICY_FILES:
+        if fname in paths:
+            try:
+                doc_texts[fname] = paths[fname].read_bytes().decode("utf-8", errors="replace")
+            except OSError as exc:
+                raise ModuleSizeConfigError(f"cannot read {fname}: {exc}") from exc
+    handrail_sources = {n: paths[n] for n in handrail_config.BASENAMES if n in paths}
+    return build_module_size_config(
+        handrail_sources,
+        doc_texts,
+        source_label=handrail_config.safe_path(root),
+        strict=strict,
+    )
 
 
 def resolve_repo_root(target_path=None, cwd=None):
