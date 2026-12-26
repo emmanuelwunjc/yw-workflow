@@ -627,6 +627,64 @@ add the table to its setting file.
 
 Before dispatching a Loop 1 plan review round, dispatchers run `python3 tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>` (or via `${CLAUDE_PLUGIN_ROOT}`). Exit `0` permits dispatch; exit `2` forbids dispatch (including GitHub API errors, which fail closed). It also exits `2` for a ticket with no PASS yet and no `## Language` heading with text below it, and names skill `yw-workflow:language-fit`. Round caps are defined in `tools/loop1_tiers.json`: `2` rounds for `loop1:routine` (applied only to routine UI, copy, and small fixes with no hook, guard, data, or spend effect) and `4` rounds by default for `complex`. Posting `LOOP1_PIVOT` as the whole first line of an issue comment after a change of direction resets only the 3-round non-falling streak, never the round cap. At the cap, the dispatcher splits the plan or asks the owner through `/yw-workflow:need-me`, and posts `LOOP1_OWNER_RESOLVED` as the whole first line ONLY to record an owner answer (permitting one verification round). A `fresh-eye` Loop 1 round posts no Reviewer-app (`yiming-reviewer[bot]`) comment, so `tools/loop1_rounds.py` does not count it.
 
+## Antigravity repo hook trust
+
+`agy/hook.py` dispatches repository `.claude/settings.json` hooks (`PreToolUse`,
+`PostToolUse`, `PostToolUseFailure`, and `Stop`) only when `agy/repo_root.py`
+verifies workspace trust, and passes `CLAUDE_PROJECT_DIR` solely via the
+process environment (never interpolating it into `sh -c`).
+
+- **Trust source:** Top-level `trustedWorkspaces` in
+  `~/.gemini/antigravity-cli/settings.json` only. Repository files
+  (`.handrail.toml`, `.claude/settings.json`), current-directory files, and
+  hook payloads never grant trust. Paths resolve symlinks on both sides
+  (`Path.resolve()`, plus `os.path.normcase` on Windows), ignore non-string,
+  empty, or relative entries, and require an exact top-level match (no prefix
+  match). Missing, unreadable, malformed, non-object, or non-list settings
+  treat every workspace as untrusted and emit a concise `stderr` warning when
+  the file exists.
+- **Two-way linked-worktree verification:** When `root` has no direct entry in
+  `trustedWorkspaces`, `root/.git` acts only as an untrusted hint to find
+  existing trusted witnesses (main worktree, bare common dir, or registered
+  worktrees found by scanning all `common/worktrees/*/gitdir` entries; `git`
+  calls cap at 3 witnesses, with no scan cap). Each witness runs
+  `git -C <witness> worktree list --porcelain` and
+  `git -C <witness> rev-parse --git-common-dir` (with `GIT_*` stripped and a
+  bounded timeout). Trust requires `root.resolve()` in the resolved worktree
+  list, `(root / ".git").is_symlink() == False` checked before `resolve()`
+  (plus `(root / ".git").resolve() == root.resolve() / ".git"` for Windows
+  junctions), and a two-way match against the witness's `<common>`: linked
+  `root/.git` file -> `<common>/worktrees/<id>` -> `gitdir` -> `root/.git`, or
+  main `root/.git` directory == `<common>`.
+- **Witness timeout or failure:** A failed or timed-out witness `git` call
+  falls through to the next candidate witness (up to 3). When every candidate
+  witness fails or times out, the workspace fails closed to untrusted: a
+  trusted worktree then skips its own `PreToolUse` guard with only a fixed
+  `stderr` line, while global guards continue.
+- **Explicit limits:**
+  - A forged `.git` file at a stale unpruned worktree path naming that exact
+    stale `<id>` still passes.
+  - A checkout whose own `.git` is a symlink needs its own direct entry in
+    `trustedWorkspaces` (direct entries are checked first).
+  - A linked worktree of a `--separate-git-dir` clone is undiscovered via
+    `root/.git` when only the main clone is trusted (a trusted sibling worktree
+    can still witness it); add it directly to `trustedWorkspaces` otherwise.
+  - A trusted subfolder leaves the repo top untrusted, and a nested git clone
+    inside a trusted directory stays untrusted.
+  - Checking out an outside branch inside an already-trusted worktree runs that
+    branch's `.claude/settings.json` hooks; inspect external branches in a
+    separate untrusted clone.
+- **Skipped-hook visibility:** `PreToolUse`, `PostToolUse`, and `Stop` never
+  execute untrusted repo hooks and emit a fixed one-line `stderr` warning
+  without quoting untrusted file text. `SessionStart` injects a fixed
+  `systemMessage` via `injectSteps` when an untrusted workspace defines hooks
+  in `.claude/settings.json`. `PostToolUse` appends a fixed notice via
+  `overwriteResult` when `data.get("result")` is a string (combining with
+  `module-size.py`'s `overwriteResult` when both apply) and falls back to
+  `stderr` otherwise; because `agy`'s documented `PostToolUse` payload omits
+  the original `result` string, targeting an untrusted repo from another
+  starting directory reaches `stderr` only when `result` is absent.
+
 
 ## Config
 

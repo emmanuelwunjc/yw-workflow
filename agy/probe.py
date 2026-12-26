@@ -71,11 +71,11 @@ def end_tree(proc):
         pass
 
 
-def run_command(command, folder, payload):
+def run_command(command, folder, payload, env=None):
     """(exit status, stdout, stderr) of `command` run as agy runs a hook. TimeoutExpired at the time limit."""
     args = f"cmd.exe /d /c {command}" if os.name == "nt" else ["sh", "-c", command]
     proc = subprocess.Popen(args, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, start_new_session=True)
+                            stderr=subprocess.PIPE, start_new_session=True, env=env)
     try:
         out, err = proc.communicate(json.dumps(payload).encode("utf-8"), timeout=TIME_LIMIT_SECONDS)
     except BaseException:
@@ -95,17 +95,27 @@ def failure(plugin_dir):
         return f"no PreToolUse command can be read from {hooks_file}: {why!r}"
     try:
         with tempfile.TemporaryDirectory(prefix="yw-probe-", dir=scratch_base()) as scratch:
-            repo = Path(scratch)
+            scratch_path = Path(scratch)
+            repo = scratch_path / "repo"
+            probe_home = scratch_path / "home"
+            repo.mkdir()
             make_repo(repo)
+            settings_file = probe_home / ".gemini" / "antigravity-cli" / "settings.json"
+            settings_file.parent.mkdir(parents=True)
+            settings_file.write_text(
+                json.dumps({"trustedWorkspaces": [str(repo.resolve())]}), encoding="utf-8"
+            )
+            env = dict(os.environ, HOME=str(probe_home), USERPROFILE=str(probe_home))
+            env.pop("ANTIGRAVITY_APP_DATA_DIR", None)
             payload = {"conversationId": CONVERSATION, "cwd": str(repo),
                        "toolCall": {"name": "run_command", "args": {"CommandLine": f"echo {MARK}", "Cwd": str(repo)}}}
-            why = unexpected(command, plugin_dir, payload, MARK)
+            why = unexpected(command, plugin_dir, payload, MARK, env=env)
             if why:
                 return why
-            broken = repo / "plugin"
+            broken = scratch_path / "plugin"
             shutil.copytree(plugin_dir, broken)
             (broken / "hook.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
-            why = unexpected(command, broken, payload, json.loads(NO_ANSWER)["reason"])
+            why = unexpected(command, broken, payload, json.loads(NO_ANSWER)["reason"], env=env)
             return why and f"with a hook.py that ends with status 1, no fixed answer: {why}"
     except subprocess.TimeoutExpired:
         return f"`{command}` did not end within the time limit of {TIME_LIMIT_SECONDS} seconds"
@@ -113,9 +123,9 @@ def failure(plugin_dir):
         return f"the check could not run `{command}`: {why}"
 
 
-def unexpected(command, folder, payload, reason):
+def unexpected(command, folder, payload, reason, env=None):
     """Why `command`, run in `folder`, gives no deny with `reason`. None when it does."""
-    status, out, err = run_command(command, folder, payload)
+    status, out, err = run_command(command, folder, payload, env=env)
     try:
         answer = json.loads(out)
         if status == 0 and answer["decision"] == "deny" and answer["reason"] == reason:
