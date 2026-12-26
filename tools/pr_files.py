@@ -2,9 +2,12 @@
 
 Each changed file counts, except prose. hooks/require-code-review.py reads the
 file list from GitHub here, and gives `run`, its own way to start gh for the
-merge. hooks/loop1-plan-guard.py brings its own list to review_lines().
-Tests: python3 hooks/tests/pr-size-rule-selftest.py and pr-files-prose-selftest.py.
+merge. hooks/loop1-plan-guard.py passes GitHub file rows to api_review_lines()
+and local diff rows to review_lines().
+Tests: python3 hooks/tests/pr-size-rule-selftest.py, pr-files-prose-selftest.py,
+and pr-size-ci-counter-selftest.py.
 """
+from collections.abc import Sequence
 import json
 
 # A name with one of these endings is prose, unless the lists below name it as an
@@ -46,9 +49,52 @@ def review_lines(rows):
     return UNCOUNTED if 0 in counted else sum(counted)
 
 
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def size_phrase(code_lines):
+    """Plain phrase for the size in a refusal message."""
+    if code_lines == INCOMPLETE:
+        return "has a file list that is not complete"
+    if code_lines == UNCOUNTED:
+        return "changes a file with no line number"
+    return "changes %d lines outside prose" % code_lines
+
+
 def api_names(f):
     """The names of one row of GitHub's file list."""
     return [f["filename"]] + ([f["previous_filename"]] if f.get("previous_filename") else [])
+
+
+def api_review_lines(files, changed_files=None):
+    """Count changed lines outside prose from GitHub PR file rows."""
+    if not isinstance(files, Sequence) or isinstance(files, (str, bytes, bytearray)):
+        raise ValueError("PR files must be a sequence")
+    if len(files) >= MAX_PR_FILES:
+        return INCOMPLETE
+    if changed_files is not None:
+        if not _is_int(changed_files):
+            raise ValueError("changed_files must be an int")
+        if len(files) != changed_files:
+            return INCOMPLETE
+    counts = []
+    for row in files:
+        if not isinstance(row, dict):
+            raise ValueError("PR file row must be a dict")
+        name = row.get("filename")
+        if not isinstance(name, str) or not name:
+            raise ValueError("PR file row has invalid filename")
+        if "previous_filename" in row and row["previous_filename"] is not None:
+            prev = row["previous_filename"]
+            if not isinstance(prev, str) or not prev:
+                raise ValueError("PR file row has invalid previous_filename")
+        additions = row.get("additions")
+        deletions = row.get("deletions")
+        if not (_is_int(additions) and additions >= 0 and _is_int(deletions) and deletions >= 0):
+            raise ValueError("PR file row has invalid additions or deletions")
+        counts.append((api_names(row), additions + deletions))
+    return review_lines(counts)
 
 
 def code_lines_changed(repo: str, pr: str, target: dict, run):
@@ -63,9 +109,6 @@ def code_lines_changed(repo: str, pr: str, target: dict, run):
         return INCOMPLETE
     try:
         rows = [f for page in json.loads(out) for f in page] if code == 0 else []
-        if len(rows) >= MAX_PR_FILES:
-            return INCOMPLETE
-        counts = [(api_names(f), f["additions"] + f["deletions"]) for f in rows]
+        return api_review_lines(rows, changed_files=None) if rows else None
     except (ValueError, KeyError, TypeError):
         return None
-    return review_lines(counts) if counts else None
