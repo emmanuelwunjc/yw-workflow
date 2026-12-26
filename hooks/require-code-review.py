@@ -141,13 +141,13 @@ RULE = ("a `COMMENTED` review from `yiming-reviewer[bot]` whose first line is `P
 #
 # The number must not run into another token, so `gh pr merge --squash 2>&1`
 # does not read the redirect's `2` as PR 2.
-# A flag's value cannot itself start with `-`. Without that, one flag can be
-# read as the previous flag's value, the pattern has two paths per word, and a
-# line of 40 flag-shaped words takes exponential time to fail.
-_SKIP_FLAGS = r"(?:-[\w-]+(?:=[^\s;|&]+)?[ \t]+(?:[\w./:@][^\s;|&]*[ \t]+)?)*"
+# A value is one shell word: quoted, escaped and bare runs, glued, each starting
+# differently. A value after a space cannot start with `-` (nor `#<>()`), so a
+# line reads one way. Two ways per word take exponential time on 40 flags.
+_SKIP_FLAGS = r"""(?:-[\w-]+(?:(?:=|(?=["']))%s)?[ \t]+(?:(?![-#<>()])%s[ \t]+)?)*""" % ((r"""(?:"(?:\\.|[^"\\])*"|\$'(?:\\.|[^'\\])*'|'[^']*'|\\.|(?!\$')[^\s;|&"'\\])+""",) * 2)
 DETECT = re.compile(
     r"\bgh\s+" + _SKIP_FLAGS + r"pr\s+merge\s+" + _SKIP_FLAGS
-    + r"(\d+(?![\w<>=/.-])|https?://\S+?/pull/\d+)"
+    + r"""(?:"(?=(?:\d+|https?://[^\s'"]+)")|'(?=(?:\d+|https?://[^\s'"]+)'))?(\d+(?![\w<>=/.-])|https?://\S+?/pull/\d+)"""
 )
 # When the walk reads no merge at all, these in the text mean the merge may be
 # aimed somewhere other than the session's repo, so the session's repo is no
