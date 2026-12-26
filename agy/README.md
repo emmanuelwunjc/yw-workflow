@@ -73,7 +73,7 @@ so a sync by another `python3` is no drift. To change it on purpose, edit the
 path in each command of that file. On Windows, edit `hook.cmd` instead.
 
 At each Claude Code session start, `hooks/agy-repo-bridge.py` warns when the
-installed `hook.py`, `yw_shell.py`, `tool_calls.py`, `repo_root.py`, `context_hook.py`, `hooks.json` or `hook.cmd` differs from the
+installed `hook.py`, `yw_shell.py`, `tool_calls.py`, `repo_root.py`, `repo_hooks.py`, `context_hook.py`, `hooks.json` or `hook.cmd` differs from the
 running plugin, or the named Python does not start (it must be an absolute path or a bare name). It
 changes nothing. A missing agy install gives no warning. When the files match
 your clone, it says to update the plugin, or to pull a clone that is behind.
@@ -205,7 +205,8 @@ computer does not answer, or it has no clone or more than one.
 | `installed.py` | Which copies of the repo may apply, the clone command, the hook spec, and the installed files |
 | `yw_shell.py` | Installed before `hook.py`, beside it: which shell to start, and how to read the answer of a guard. When it does not load, `hook.py` denies each tool call and names the file |
 | `tool_calls.py` | Installed beside `hook.py`: turns one `agy` tool call into the payloads for the guards. When it does not load, `hook.py` denies each tool call and names the file |
-| `repo_root.py` | Installed beside `hook.py`: finds the folder whose repo hooks apply to a call, enforces `trustedWorkspaces` trust and two-way worktree checks, and formats skipped-hook notices. When it does not load, `hook.py` denies each tool call and names the file |
+| `repo_root.py` | Installed beside `hook.py`: finds the folder whose repo hooks apply to a call and enforces `trustedWorkspaces` trust and two-way worktree checks. When it does not load, `hook.py` denies each tool call and names the file |
+| `repo_hooks.py` | Installed beside `hook.py`: selects trusted repo `.claude/settings.json` hooks, formats skipped-hook notices, validates and expands `command` + `args` argv lists, and runs repo hook commands. When it does not load, `hook.py` denies each tool call and names the file |
 | `context_hook.py` | Installed beside `hook.py`: the call of one hook whose text goes to the model. The PreInvocation and PostInvocation modes call it for the context hooks, and `post` for the file size notice |
 | `probe.py` | The self-check of the installed setup |
 | `probe_remote.py` | Runs `probe.py` on a paired computer and reads its result |
@@ -220,6 +221,7 @@ Self-tests:
 ```bash
 ./hooks/tests/agy-harness-selftest.py
 ./hooks/tests/agy-repo-hook-trust-selftest.py
+./hooks/tests/agy-repo-args-hook-selftest.py
 ./hooks/tests/agy-sync-selftest.py
 ./hooks/tests/agy-junction-selftest.py
 ./hooks/tests/agy-sync-optional-selftest.py
@@ -232,9 +234,20 @@ Self-tests:
 
 `agy/hook.py` executes repository `.claude/settings.json` hooks (`PreToolUse`,
 `PostToolUse`, `PostToolUseFailure`, `Stop`) only for trusted workspaces.
-`CLAUDE_PROJECT_DIR` is passed solely through the subprocess environment
-(never string-interpolated into `sh -c`), so shell metacharacters in a
-repository path stay inert inside quoted `"${CLAUDE_PROJECT_DIR}/..."` hooks.
+String-form handlers (when `"args"` is absent or `null`) run through `sh -c`
+with `CLAUDE_PROJECT_DIR` passed solely through the subprocess environment, so
+shell metacharacters in a repository path stay inert inside quoted
+`"${CLAUDE_PROJECT_DIR}/..."` hooks. Handlers with a non-null `"args"` list
+(including `[]`) expand `${CLAUDE_PROJECT_DIR}` and `$CLAUDE_PROJECT_DIR` (at
+identifier boundaries) once per argv element and execute directly through
+`yw_shell.decided` with the same `cwd`, `CLAUDE_PROJECT_DIR`, and `timeout=20`
+process-group control, skipping `sh -c`. Missing or empty `"command"` with
+`"args"` present, non-list `"args"`, or non-string items in `"args"` fail closed
+on `PreToolUse` and warn on `stderr` and skip on `PostToolUse` and `Stop`. On
+Windows, explicit `.bat` and `.cmd` targets are rejected in `args`-form hooks;
+bare command names resolved via `PATH`/`PATHEXT` to `.bat`/`.cmd` shims are
+still launched by Windows through `cmd.exe`, so use direct executables such as
+`python.exe` when paths may contain `cmd.exe` metacharacters.
 
 - **Trust source and exact match:** `agy/repo_root.py` reads trust solely from
   top-level `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`.
