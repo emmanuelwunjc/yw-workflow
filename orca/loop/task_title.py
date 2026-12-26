@@ -18,7 +18,10 @@ import unicodedata
 WORDS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "task_titles.json")
 TAG_RE = re.compile(r"^\[([^\[\]\s:]+)\]\s*")
 # A reviewer by its title text, as review-spec.sh and reviewer specs write it.
-REVIEW_TEXT_RE = re.compile(r"^(review(?:\s+of|:)?\s+pr|fix\s+round)|adversarial review|\breviewer\b", re.I)
+REVIEW_TEXT_RE = re.compile(
+    r"^(review(?:\s+of|:)?\s+pr[\s_#-]*\d+\b|fix\s+round\b)|adversarial review|\breviewer\b",
+    re.I,
+)
 TYPE_RE = re.compile(r"^[a-z]+(\([^)]*\))?!?:\s*")
 # What live_clash.py reads as a ticket, a PR or a lock.
 REF_RE = re.compile(r"\[lock:[^\]]*\]?|(?<![\w.-])lock:[^\s)\]]+|\bPR[\s_#-]*(\d+)\b|#(\d+)", re.I)
@@ -99,7 +102,7 @@ def _cut(text, room, chars):
     return " ".join(text.split()[:room])[:chars].rstrip(" ,;:.-([")
 
 
-def made(word, text, own="", suffix="", issue=False):
+def made(word, text, own="", suffix="", issue=False, keep_pr=None):
     """A title from an issue, a spec or an old title: cut to the limits, with no number but its own."""
     cfg = settings()
     body = split(clean(text))[1]
@@ -114,7 +117,9 @@ def made(word, text, own="", suffix="", issue=False):
     room = cfg["max_words"] - 1 - len(suffix.split())
     chars = cfg["max_chars"] - len(f"[{word}] ") - (len(suffix) + 1 if suffix else 0)
     cut = _cut(body, room, chars)
-    if own and not re.search(rf"\bPR[\s_#-]*{re.escape(own)}\b", cut, re.I):
+    if keep_pr is None:
+        keep_pr = word.lower() == cfg["reviewer"].lower()
+    if keep_pr and own and not re.search(rf"\bPR[\s_#-]*{re.escape(own)}\b", cut, re.I):
         tag = f"PR {own}"
         tag_words = len(tag.split())
         if room >= tag_words and chars >= len(tag):
@@ -139,10 +144,9 @@ def resumed(role, old_title):
     tail = OWN_SUFFIX_RE.search(rest)
     body = rest[:tail.start()] if tail else rest
     suffix = tail[0].strip() if tail else ""
-    reviewed = None
-    if role == "reviewer" or is_review(f"[{word}] {body}") is True:
-        reviewed = REVIEWED_RE.search(body) or PR_NUM_RE.search(body)
-    return made(word, body, own=reviewed[1] if reviewed else "", suffix=suffix)
+    is_rev = role == "reviewer" or is_review(f"[{word}] {body}") is True
+    reviewed = (REVIEWED_RE.search(body) or PR_NUM_RE.search(body)) if is_rev else None
+    return made(word, body, own=reviewed[1] if reviewed else "", suffix=suffix, keep_pr=is_rev)
 
 
 def issue_title(ticket, repo):

@@ -36,13 +36,26 @@ def readers(title, prompt="x"):
             failover._resolve_role("auto", tmp + "/w", row, agent) == "reviewer")
 
 
-for t in ("[Review] Review of PR 12", "[Review] Fix round of PR 12", "Review of PR 12.", "[QA] Review of PR 12"):
+for t in ("[Review] Review of PR 12", "[Review] Fix round of PR 12", "Review of PR 12.", "[QA] Review of PR 12",
+          "Review PR 12", "Review: PR 12"):
     check(f"review in all readers: {t}", readers(t), (True,) * 4)
 check("[Build] with reviewer in title and prompt is no review",
       readers("[Build] Show the reviewer verdict (#12)", "You are the reviewer"), (False,) * 4)
 check("a [QA] title is no review", readers("[QA] Test the export"), (False,) * 4)
 
 import task_title as tt  # noqa: E402
+
+for t in (
+    "Review prior findings, then repair the hook",
+    "Review project docs and update them",
+    "Review pre-push hook and fix it",
+    "Review: private path rules need a repair",
+):
+    agent = {"state": "done", "taskTitle": "", "prompt": t, "agentType": "claude"}
+    row = {"path": tmp + "/w", "branch": "refs/heads/feat/w", "displayName": "w", "agents": [agent]}
+    check(f"builder text starting with review+pr-word is no review: {t[:24]}",
+          (tt.is_review(t), failover._resolve_role("auto", tmp + "/w", row, agent)),
+          (None, "worker"))
 
 
 def run(fn, *a, **k):
@@ -101,6 +114,15 @@ check("failover reviewer keeps appended PR 12 and round suffix",
       (True, True, True, True))
 check("lock inside parens keeps closing paren clean",
       run(tt.made, "Build", "a (lock:abc) b")[0], "[Build] A b")
+for spec_line, want in (
+    ("Merge main into the branch and repair.", "[Build] Merge main into the branch and"),
+    ("Repair the two blocking findings.", "[Build] Repair the two blocking findings"),
+):
+    spec_path = tmp + "/worker-pr-spec.txt"
+    with open(spec_path, "w", encoding="utf-8") as fh:
+        fh.write(spec_line + "\n")
+    check(f"worker --pr=12 spec without PR does not append PR 12: {spec_line[:24]}",
+          run(tt.make, "worker", spec_path, pr="12")[0], want)
 sys.exit(1 if bad else 0)
 PY
 then fail=1; fi
