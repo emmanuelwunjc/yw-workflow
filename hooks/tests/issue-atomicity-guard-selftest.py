@@ -168,7 +168,7 @@ class IssueAtomicityGuardTests(unittest.TestCase):
         for fname in (
             "issue-template-guard.py", "hook_io.py", "issue_cmd_parser.py", "gh_shell_lib.py",
             "issue_template_lookup.py", "issue_template_validate.py", "issue_atomicity.py",
-            "module_size_lib.py", "handrail_config.py",
+            "module_size_lib.py", "text_reader.py", "handrail_config.py",
         ):
             src = HOOKS_DIR / fname
             if src.exists():
