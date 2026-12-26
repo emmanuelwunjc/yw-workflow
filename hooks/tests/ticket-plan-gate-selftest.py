@@ -83,9 +83,16 @@ REVIEW_LINE = (
     ("compares the new files", r"compare each new code file with the `## language` part[^.]*" + LANG),
     ("blocks a file that no line covers", r"blocking when no line of that part covers the file"),
     ("blocks a different language", r"or when its language is different\."),
+    ("defines when a line covers a file", r"a line covers a file when\b"),
     ("exempts test files", r"a new test file is exempt\."),
     ("exempts older plans", r"a plan that got its pass before this rule[^.]*(?:\d\.[^.]*)*and has no language part is exempt\."),
+    ("dates plugin version 1.41.0", r"1\.41\.0[^.)]*2026-12-24[^.)]*#920"),
 )
+CHECK_ROWS = {
+    "Swift": (r"\bcheck\b", r"\bswift test\b"),
+    "C++": (r"\bcheck\b", r"-fsanitize=|sanitizer|\btests?\b"),
+    "SQL": (r"\bcheck\b", r"\btest database\b"),
+}
 
 
 def check_code_review_line(text):
@@ -115,7 +122,25 @@ def check_sources(text):
         else:
             errs += [f"language-fit: a number with no source link in the row of {name}: {c[:50]}"
                      for c in cells[1:] if re.search(r"\d", c) and "][" not in c]
+            if name in CHECK_ROWS:
+                low_c = cells[3].lower()
+                if not all(re.search(p, low_c) for p in CHECK_ROWS[name]):
+                    errs.append(f"language-fit: the row of {name} lacks how an agent checks its work")
+                if "][" not in cells[3] and "inference" not in low_c:
+                    errs.append(f"language-fit: the row of {name} lacks a source link or inference mark")
     return errs
+
+
+def check_language_skill(text):
+    """Check the small-ticket table row and what-counts-as-code answers."""
+    plan = section_at("## The language part of a plan", text) or ""
+    rows = [re.sub(r"\s+", " ", ln).lower() for ln in plan.splitlines() if ln.startswith("|")]
+    errs = [] if any(all(k in r for k in ("small ticket", "no plan review", "no new code file", "needs no")) for r in rows) else [
+        "language-fit: plan table lacks the small-ticket no-plan-review exception"]
+    code_lines = [re.sub(r"\s+", " ", ln).lower() for ln in (section_at("## What counts as code", text) or "").splitlines()]
+    return errs + [f"language-fit: 'What counts as code' lacks {k}"
+                   for k in ("workflow file with shell lines", "sql file", "generated file")
+                   if not any(re.search(rf"\b{k}\b[^:]*:\*{{0,2}}\s*(?:does not count|counts) as code\b", ln) for ln in code_lines)]
 
 
 def check_language_callers():
@@ -129,6 +154,7 @@ def check_language_callers():
         return errs + ["skills/language-fit: SKILL.md or references/sources.md is missing"]
     skill = LANG_SKILL.read_text(encoding="utf-8")
     errs += check_sources(LANG_SOURCES.read_text(encoding="utf-8"))
+    errs += check_language_skill(skill)
     found = re.findall(r"^\d+\. \*\*(.+?):\*\*", skill, re.M)
     if found != list(LANG_QUESTIONS):
         errs.append(f"language-fit: the ten questions or their order differ: {found}")
@@ -239,27 +265,45 @@ def run_negative_cases():
         elif want is not None and not any(want in e for e in got):
             errs.append(f"negative case {label!r}: expected {want!r} in {got}")
     covers = (f"Compare each new code file with the `## Language` part of the ticket (`{LANG}`)."
-              " It is BLOCKING when no line of that part covers the file, or when its language is different.")
+              " It is BLOCKING when no line of that part covers the file, or when its language is different."
+              " A line covers a file when it names the file's path or folder.")
     tests = " A new test file is exempt."
-    older = " A plan that got its PASS before this rule (plugin version 1.41.0) and has no language part is exempt."
+    older = " A plan that got its PASS before this rule (plugin version 1.41.0, merged 2026-12-24 in #920) and has no language part is exempt."
     head = "## Prompt skeleton\n"
     full = head + covers + tests + older
-    row = "| %s | good | bad | agents | macOS, Windows and cloud |\n"
-    table = "".join(row % n for n in LANG_NAMES)
+    agents_cell = {"Swift": "check with swift test ([a][b])", "C++": "check tests with sanitizer (our inference)",
+                   "SQL": "check on a test database (our inference)"}
+    table = "".join(f"| {n} | good | bad | {agents_cell.get(n, 'agents')} | macOS, Windows and cloud |\n"
+                    for n in LANG_NAMES)
+    skill_ok = ("## The language part of a plan\n"
+                "| A small ticket with no plan review and no new code file | Needs no `## Language` part. |\n"
+                "## What counts as code\n- A workflow file with shell lines: does not count as code.\n- A SQL file: counts as code.\n- A generated file: does not count as code.\n")
     for label, check, sample, want in (
         ("review line", check_code_review_line, full, None),
         ("no review line", check_code_review_line, head + "Read the code.", "compares the new files"),
         ("review line that does not block", check_code_review_line, full.replace("BLOCKING", "a nit"), "no line covers"),
         ("no different language", check_code_review_line, full.replace("is different", "is new"), "a different language"),
+        ("no covers definition", check_code_review_line, full.replace("A line covers a file when", "It matches when"), "defines when a line covers"),
         ("no test exemption", check_code_review_line, full.replace(tests, ""), "exempts test files"),
         ("no older plan exemption", check_code_review_line, full.replace(older, ""), "exempts older plans"),
+        ("no version date", check_code_review_line, full.replace(", merged 2026-12-24 in #920", ""), "dates plugin version"),
         ("review line outside the prompt", check_code_review_line, head + "Read.\n## Notes\n" + covers, "compares"),
         ("full table", check_sources, table, None),
-        ("missing row", check_sources, table.replace(row % "Go", ""), "no table row for Go"),
+        ("missing row", check_sources, table.replace("| Go | good | bad | agents | macOS, Windows and cloud |\n", ""), "no table row for Go"),
         ("empty cell", check_sources, table.replace("| Go | good |", "| Go |  |"), "row of Go is not full"),
-        ("no cloud cost", check_sources, table.replace(row % "Go", (row % "Go").replace(" and cloud", "")), "in the cloud"),
+        ("no cloud cost", check_sources, table.replace("| Go | good | bad | agents | macOS, Windows and cloud |\n", "| Go | good | bad | agents | macOS, Windows |\n"), "in the cloud"),
         ("number with no source", check_sources, table.replace("| Go | good |", "| Go | 3 times faster |"), "no source link"),
         ("number with a source", check_sources, table.replace("| Go | good |", "| Go | 3 times faster ([a][b]) |"), None),
+        ("swift lacks check", check_sources, table.replace("check with swift test", "runs apps"), "row of Swift lacks how"),
+        ("cpp lacks attribution", check_sources, table.replace("sanitizer (our inference)", "sanitizer"), "row of C++ lacks a source"),
+        ("sql lacks check", check_sources, table.replace("check on a test database", "runs queries"), "row of SQL lacks how"),
+        ("valid language skill", check_language_skill, skill_ok, None),
+        ("no small ticket row", check_language_skill, skill_ok.replace("small ticket", "other"), "small-ticket"),
+        ("no workflow file", check_language_skill, skill_ok.replace("workflow file with shell lines", "ci"), "workflow file"),
+        ("workflow answer deleted with second sentence", check_language_skill, skill_ok.replace("workflow file with shell lines: does not count as code.", "workflow file with shell lines: wires commands. A script it calls counts as code."), "workflow file"),
+        ("no sql file", check_language_skill, skill_ok.replace("SQL file", "db"), "sql file"),
+        ("unanswered sql file", check_language_skill, skill_ok.replace("SQL file: counts as code", "SQL file: TBD"), "sql file"),
+        ("no generated file", check_language_skill, skill_ok.replace("generated file", "build"), "generated file"),
     ):
         got = check(sample)
         if (want is None and got) or (want is not None and not any(want in e for e in got)):

@@ -54,6 +54,15 @@ class AcceptedRowTests(unittest.TestCase):
             "the next row": (ONE, ["long.py"]),
             "after a blank row": (f"\n{ONE}", ["long.py"]),
             "after a row of spaces and tabs": (f" \t\n{ONE}", ["long.py"]),
+            "after a U+200B row": (f"\u200b\n{ONE}", ["long.py"]),
+            "after a U+00A0 row": (f"\u00a0\n{ONE}", ["long.py"]),
+            "after a U+FEFF row": (f"\ufeff\n{ONE}", ["long.py"]),
+            "after U+200C and U+200D row": (f"\u200c\u200d\n{ONE}", ["long.py"]),
+            "after an HTML comment row": (f"<!-- note -->\n{ONE}", ["long.py"]),
+            "after a multi-line HTML comment": (f"<!--\nnote\n-->\n{ONE}", ["long.py"]),
+            "commented exemption before accepted row": (f"<!--\n{ONE}\n-->\n{TWO}", ["other.py"]),
+            "with trailing spaces and tabs": (f"{ONE} \t", ["long.py"]),
+            "with a trailing HTML comment": (f"{ONE} <!-- note -->", ["long.py"]),
             "two lines with a blank row between them": (f"{ONE}\n\n{TWO}", ["long.py", "other.py"]),
             "other text after the lines": (f"{ONE}\n\n## Executive TL;DR\nFine.", ["long.py"]),
         }
@@ -69,13 +78,35 @@ class AcceptedRowTests(unittest.TestCase):
             "after other text": f"Rejected:\n{ONE}",
             "after a heading": f"## Executive TL;DR\n{ONE}",
             "in a fence": f"```\n{ONE}\n```",
+            "after a code fence": f"```\ncode\n```\n{ONE}",
+            "after a tilde code fence": f"~~~\ncode\n~~~\n{ONE}",
             "in a comment": f"<!--\n{ONE}\n-->",
+            "in an unclosed multi-line comment": f"<!--\nnote\n{ONE}",
+            "after prose with a trailing comment": f"Rejected <!-- note -->\n{ONE}",
             "in one row with other text": f"text\f{ONE}",
             "with a space before it": f" {ONE}",
         }
         for name, below in cases.items():
             with self.subTest(name):
                 self.assertEqual(self._paths(below), [])
+
+    def test_trailing_comment_and_spaces_copied_from_pr(self):
+        self.assertEqual(
+            self._paths(f"{ONE} <!-- note -->", asked=f"{ONE} <!-- note -->"),
+            ["long.py"],
+        )
+        self.assertEqual(
+            self._paths(ONE, asked=f"{ONE} <!-- note -->"),
+            ["long.py"],
+        )
+        self.assertEqual(
+            self._paths(f"{ONE} \t", asked=f"{ONE}\t "),
+            ["long.py"],
+        )
+        self.assertEqual(
+            size_exemption._accepted("PASS\n\u200b\nsize-exemption: a.py | ok\n"),
+            {"size-exemption: a.py | ok"},
+        )
 
     def test_crlf_row_ends(self):
         with mock.patch.object(review_verdict, "api",

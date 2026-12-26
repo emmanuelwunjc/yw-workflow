@@ -80,8 +80,8 @@ def _closes_later(rows: list[str], idx: int, stops: tuple[list[int], list[int], 
     return bool(_START_RE.match(rows[idx])) or nc < next_blank[idx]
 
 
-def _strip_comments_on_row(line: str, in_comment: bool, later: bool = False):
-    """Process one row; return (kept_text, in_comment, had_change)."""
+def strip_html_comments_on_row(line: str, in_comment: bool, later: bool = False):
+    """Strip HTML comments on one row; return (kept_text, in_comment, had_change)."""
     out, i, n, had = [], 0, len(line), in_comment
     last_close = line.rfind("-->")
     block_end = _BLOCK_PREFIX_RE.match(line).end()
@@ -129,6 +129,7 @@ def strip_html_comments_and_fences(text: str) -> str:
     - A fence ends at a row with the same mark, of the same or greater length,
       after 0 to 3 spaces, with only spaces or tabs after it.
     - A comment mark in a fence is text. A fence mark in a comment is text.
+    - The reader checks for a fence again after removing HTML comments on a row.
     - Reading the returned text again follows the same rules.
     """
     raw = (text or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -148,14 +149,14 @@ def strip_html_comments_and_fences(text: str) -> str:
                 in_fence, (fch, flen) = True, opened
                 continue
         later = _closes_later(rows, idx, stops)
-        part, in_comment, had = _strip_comments_on_row(line, in_comment, later)
+        part, in_comment, had = strip_html_comments_on_row(line, in_comment, later)
         if in_comment:
             prefix += part
             continue
         row, prefix = prefix + part, ""
         if had:
             while not in_comment:
-                row, in_comment, changed = _strip_comments_on_row(row, False, later)
+                row, in_comment, changed = strip_html_comments_on_row(row, False, later)
                 if not changed:
                     break
             if in_comment:
@@ -170,7 +171,7 @@ def strip_html_comments_and_fences(text: str) -> str:
         out.append(row)
     if in_comment and prefix:
         while True:
-            prefix, _, changed = _strip_comments_on_row(prefix, False)
+            prefix, _, changed = strip_html_comments_on_row(prefix, False)
             if not changed:
                 break
         if prefix and _fence_open(prefix) is None:
