@@ -44,7 +44,8 @@ Add `Cost:` when the language is new in the repo: its tools, its builds, and the
 | A new file with code | The three lines |
 | A change inside an existing file, or existing code that moves to a new file | `Stays in <language>, because it changes existing code.` |
 | A new test file | Nothing more. It follows the code that it tests. |
-| No code | `No code.` |
+| No code (in a ticket with a plan review) | `No code.` |
+| A small ticket with no plan review and no new code file | Needs no `## Language` part (same rule as step 1 of `ship-loop`). |
 
 A real example, the OpenAI Codex command line tool (source in `references/sources.md`):
 
@@ -53,6 +54,14 @@ Language: Rust.
 Decided by: question 3, Install.
 Evidence: "currently Node v22+ is required, which is frustrating or a blocker for some users" (github.com/openai/codex/discussions/1174).
 ```
+
+## What counts as code
+
+A file counts as code when a person or agent writes and maintains executable logic, scripts, or database queries in it (e.g. `.py`, `.go`, `.ts`, `.sh`, `.sql`). Plain prose and static config data (e.g. `.md`, `.json`, `.toml`) do not count as code.
+
+- **A workflow file with shell lines (e.g. `.github/workflows/*.yml`):** does not count as code when its `run:` lines only wire build or test commands for the host (YAML is fixed by the host). A new standalone script file that the workflow calls (e.g. `.sh` or `.py`) counts as code.
+- **A SQL file (`.sql`):** counts as code. SQL is in `references/sources.md`, so a new `.sql` file needs the three lines (or the existing-code line when it only moves existing queries).
+- **A generated file (e.g. a lockfile, compiled output, or generated client):** does not count as code. Apply this skill to the hand-written source or generator that produces it.
 
 ## What is not known
 
