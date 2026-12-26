@@ -131,6 +131,9 @@ def check_adapter_faults(tmp, check):
     hook = adapter("exit-root")
     (hook.parent / "repo_root.py").write_text("import sys\nsys.exit()\n", encoding="utf-8")
     denied("repo_root.py exits at import", hook)
+    hook = adapter("exit-repo-hooks")
+    (hook.parent / "repo_hooks.py").write_text("import sys\nsys.exit()\n", encoding="utf-8")
+    denied("repo_hooks.py exits at import", hook)
     denied("handrail_config.py exits at import",
            adapter("exit-config", guards={"hooks/handrail_config.py": "raise SystemExit(0)\n"}))
     denied("local_review.py exits at import", adapter("exit-review", guards={
