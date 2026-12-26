@@ -18,13 +18,18 @@ import unicodedata
 WORDS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "task_titles.json")
 TAG_RE = re.compile(r"^\[([^\[\]\s:]+)\]\s*")
 # A reviewer by its title text, as review-spec.sh and reviewer specs write it.
-REVIEW_TEXT_RE = re.compile(r"^(review of pr|fix round)|adversarial review|\breviewer\b", re.I)
+REVIEW_TEXT_RE = re.compile(
+    r"^(review(?:\s+of|:)?\s+pr[\s_#-]*\d+\b|fix\s+round\b)|adversarial review|\breviewer\b",
+    re.I,
+)
 TYPE_RE = re.compile(r"^[a-z]+(\([^)]*\))?!?:\s*")
 # What live_clash.py reads as a ticket, a PR or a lock.
-REF_RE = re.compile(r"\[lock:[^\]]*\]?|(?<![\w.-])lock:\S+|\bPR[\s_#-]*(\d+)\b|#(\d+)", re.I)
+REF_RE = re.compile(r"\[lock:[^\]]*\]?|(?<![\w.-])lock:[^\s)\]]+|\bPR[\s_#-]*(\d+)\b|#(\d+)", re.I)
 ROUND = r"(, round \d+)?\)"  # "(#12, round 2)", as the Plain titles rule shows it
 OWN_SUFFIX_RE = re.compile(r"\s*\(#\d+" + ROUND + "$")
-REVIEWED_RE = re.compile(r"\b(?:review|fix round) of pr #?(\d+)\b", re.I)
+REVIEWED_RE = re.compile(r"\b(?:review(?:\s+of|:)?|fix\s+round\s+of)\s+pr[\s_#-]*(\d+)\b", re.I)
+SPEC_REVIEW_RE = re.compile(r"^(?:review(?:\s+of|:)?|fix\s+round\s+of)\s+pr[\s_#-]*(\d+)\b", re.I)
+PR_NUM_RE = re.compile(r"\bPR[\s_#-]*(\d+)\b", re.I)
 RESUME = "Resume the stopped work"
 
 
@@ -91,7 +96,13 @@ def given(role_word, title, suffix=""):
     return out
 
 
-def made(word, text, own="", suffix="", issue=False):
+def _cut(text, room, chars):
+    if room <= 0 or chars <= 0:
+        return ""
+    return " ".join(text.split()[:room])[:chars].rstrip(" ,;:.-([")
+
+
+def made(word, text, own="", suffix="", issue=False, keep_pr=None):
     """A title from an issue, a spec or an old title: cut to the limits, with no number but its own."""
     cfg = settings()
     body = split(clean(text))[1]
@@ -102,10 +113,21 @@ def made(word, text, own="", suffix="", issue=False):
         before = body
         body = REF_RE.sub(lambda m: m[0] if own and own in (m[1], m[2]) else "", body)
         body = clean(re.sub(r"[(\[][\s,;:#-]*[)\]]", "", body))
+    body = re.sub(r"^(review):\s*(?=pr[\s_#-]*\d+\b)", r"\1 ", body, flags=re.I)
     room = cfg["max_words"] - 1 - len(suffix.split())
     chars = cfg["max_chars"] - len(f"[{word}] ") - (len(suffix) + 1 if suffix else 0)
-    body = " ".join(body.split()[:room])[:max(chars, 0)].rstrip(" ,;:.-([")
-    out = " ".join(x for x in (f"[{word}]", body[:1].upper() + body[1:], suffix) if x)
+    cut = _cut(body, room, chars)
+    if keep_pr is None:
+        keep_pr = word.lower() == cfg["reviewer"].lower()
+    if keep_pr and own and not re.search(rf"\bPR[\s_#-]*{re.escape(own)}\b", cut, re.I):
+        tag = f"PR {own}"
+        tag_words = len(tag.split())
+        if room >= tag_words and chars >= len(tag):
+            stripped = re.sub(rf"\bPR[\s_#-]*{re.escape(own)}\b|(?<!\w)#{re.escape(own)}\b", "", body, flags=re.I)
+            stripped = clean(re.sub(r"[(\[][\s,;:#-]*[)\]]", "", stripped))
+            prefix = _cut(stripped, room - tag_words, chars - len(tag) - 1)
+            cut = f"{prefix} {tag}".strip()
+    out = " ".join(x for x in (f"[{word}]", cut[:1].upper() + cut[1:], suffix) if x)
     check(out, word)
     return out
 
@@ -120,10 +142,11 @@ def resumed(role, old_title):
         warn(f"no department word, [{cfg[role]}] is added")
         word = cfg[role]
     tail = OWN_SUFFIX_RE.search(rest)
-    if tail:
-        return made(word, rest[:tail.start()], suffix=tail[0].strip())
-    reviewed = REVIEWED_RE.search(rest)
-    return made(word, rest, own=reviewed[1] if reviewed else "")
+    body = rest[:tail.start()] if tail else rest
+    suffix = tail[0].strip() if tail else ""
+    is_rev = role == "reviewer" or is_review(f"[{word}] {body}") is True
+    reviewed = (REVIEWED_RE.search(body) or PR_NUM_RE.search(body)) if is_rev else None
+    return made(word, body, own=reviewed[1] if reviewed else "", suffix=suffix, keep_pr=is_rev)
 
 
 def issue_title(ticket, repo):
@@ -148,14 +171,25 @@ def make(role, spec_file, title="", ticket="", repo="", pr=""):
         if role == "reviewer" and is_review(out) is not True:
             warn(f"{out!r} does not read as a review, so the patrol counts this reviewer as a builder")
         return out
-    if role == "reviewer":
-        return made(word, re.split(r"(?<=[.!?])\s", first_line(spec_file))[0], own=pr)
-    if ticket:
+    if title:
+        warn("empty --title, one is made")
+    if role == "worker" and ticket:
         text = issue_title(ticket, repo)
         if text:
             return made(word, text, suffix=suffix, issue=True)
         warn(f"could not read the title of issue {ticket}, the spec gives the words")
-    return made(word, first_line(spec_file), own="" if ticket else pr, suffix=suffix)
+        return made(word, first_line(spec_file), suffix=suffix)
+    line = first_line(spec_file)
+    if role == "worker" and not pr:
+        inferred = SPEC_REVIEW_RE.match(clean(line))
+        if inferred:
+            role, word, pr = "reviewer", cfg["reviewer"], inferred[1]
+    if role == "reviewer":
+        if not pr:
+            inferred = SPEC_REVIEW_RE.match(clean(line))
+            pr = inferred[1] if inferred else ""
+        return made(word, re.split(r"(?<=[.!?])\s", line)[0], own=pr)
+    return made(word, line, own=pr, suffix=suffix)
 
 
 def main(argv):
