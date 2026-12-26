@@ -81,6 +81,26 @@ check("a restart leaves no broken bracket", run(tt.resumed, "worker", "[Build] C
       "[Build] Check the fix (#12, round 2)")
 check("no second ticket number", run(tt.given, "Build", "[Build] Check the fix (#12, round 2)", "(#12)")[0],
       "[Build] Check the fix (#12, round 2)")
+for label, text in (
+    ("long words", "Check every single edge case in the long spec of PR 12"),
+    ("long chars", "Review " + "x" * 70 + " PR 12"),
+    ("long no pr", "One two three four five six seven eight nine"),
+    ("char edge", "a" * 47 + " PR 12"),
+):
+    got = run(tt.made, "Review", text, own="12")[0]
+    check(f"long reviewer title keeps PR 12 ({label})",
+          ("PR 12" in got, len(got.split()) <= 7, len(got) <= 60, got.startswith("[Review] ")),
+          (True, True, True, True))
+got = run(tt.resumed, "reviewer", "Review of PR 12 (#7, round 2)")[0]
+check("failover reviewer keeps PR 12 and round suffix",
+      (got, len(got.split()) <= 7, len(got) <= 60),
+      ("[Review] Review PR 12 (#7, round 2)", True, True))
+got = run(tt.resumed, "reviewer", "[Review] Check every single edge PR 12 (#7, round 2)")[0]
+check("failover reviewer keeps appended PR 12 and round suffix",
+      ("PR 12" in got, got.endswith(" (#7, round 2)"), len(got.split()) <= 7, len(got) <= 60),
+      (True, True, True, True))
+check("lock inside parens keeps closing paren clean",
+      run(tt.made, "Build", "a (lock:abc) b")[0], "[Build] A b")
 sys.exit(1 if bad else 0)
 PY
 then fail=1; fi
@@ -105,7 +125,7 @@ start() { # $1 = the loop folder, rest = start.sh arguments
   local loop=$1; shift; rm -rf "$T/locks" "$T/start-args"
   PROJECTS_JSON=$T/on.json START_LOCKS="$T/locks" bash "$loop/start.sh" "$@" > "$T/out" 2> "$T/err"
 }
-warned() { grep -q "$1" "$T/err" && echo warned || echo silent; }
+warned() { grep -q -- "$1" "$T/err" && echo warned || echo silent; }
 for on in "" "--on EG377"; do
   start "$HERE" $on 7 "$T/spec" 652 652
   check "ticket start ${on:-local}" "$(title)" "[Build] Write the word on a (#652)"
@@ -126,6 +146,32 @@ for form in --title --title=; do
 done
 start "$HERE" --title "[QA] Test the export" - "$T/spec" pr-12
 check "a reviewer title that does not read as review warns" "$(title):$(warned 'reviewer as a builder')" "[QA] Test the export:warned"
+for pair in \
+  "Review of PR 12. Check the diff.|[Review] Review of PR 12" \
+  "Review PR 12 of the example. Read the diff.|[Review] Review PR 12 of the example" \
+  "Review: PR 12. Check the diff.|[Review] Review PR 12" \
+  "FIX ROUND of PR 12. Review ONLY the fix diff.|[Review] FIX ROUND of PR 12"; do
+  line=${pair%%|*}; want=${pair#*|}
+  printf '%s\n' "$line" > "$T/spec-r"
+  start "$HERE" - "$T/spec-r"
+  check "inferred reviewer start: ${line%%.*}" "$(title)" "$want"
+done
+printf 'FIX ROUND of PR 12: repair the findings\n' > "$T/spec-r"
+start "$HERE" --pr 12 - "$T/spec-r"
+check "--pr 12 fix round spec stays [Build]" "$(title)" "[Build] FIX ROUND of PR 12: repair"
+printf 'Repair the reviewer verdict\n' > "$T/spec-r"
+start "$HERE" - "$T/spec-r"
+check "builder spec naming reviewer stays [Build]" "$(title)" "[Build] Repair the reviewer verdict"
+start "$HERE" --title "   " 7 "$T/spec" 652 652; rc=$?
+check "spaces-only --title makes title and warns" \
+  "$([ -f "$T/start-args" ] && echo started):$(title):$(warned '--title')" "started:[Build] Write the word on a (#652):warned"
+start "$HERE" --title $'\x07\x1b' 7 "$T/spec" 652 652; rc=$?
+check "control-only --title makes title and warns" \
+  "$([ -f "$T/start-args" ] && echo started):$(title):$(warned '--title')" "started:[Build] Write the word on a (#652):warned"
+start "$HERE" 7 "$T/spec" 652 652 --title; rc=$?
+check "trailing --title with no value makes title and warns" \
+  "$([ "$rc" -ne 2 ] && echo not-2):$([ -f "$T/start-args" ] && echo started):$(title):$(warned '--title')" \
+  "not-2:started:[Build] Write the word on a (#652):warned"
 rm "$T/title-json"
 start "$HERE" 7 "$T/spec" 652 652
 check "a failed issue read still starts" "$(title):$(warned 'could not read the title')" "[Build] Fix (#652):warned"
