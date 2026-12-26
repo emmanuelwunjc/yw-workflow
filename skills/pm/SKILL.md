@@ -136,9 +136,22 @@ builder workers:
    `needs-plan-review` so `free_tickets.py` emits `PLAN-WAIT:` and automatic patrol skips them while
    planning review runs.
 2. Dispatch the full multi-ticket root-cause plan to an independent reviewer
-   (`bot:Yiming's Reviewer` or `fresh-eye`) and loop until `PASS` before
-   launching Loop 2 builders (tiered cap: `2` for `loop1:routine`, `4` by
-   default for `complex`; see round-cap check below). Map the 5-point checklist (`ship-loop` `## 0.`) into the 5 fatal
+   (the configured reviewer bot or the `fresh-eye` subagent) and loop until
+   `PASS` before launching Loop 2 builders (tiered cap: `2` for
+   `loop1:routine`, `4` by default for `complex`; see round-cap check below).
+   When sending the plan to a reviewer bot, read its address from the
+   `reviewer_bot` key in `~/.orca/space-cleanup/config.local.json` (saved as
+   UTF-8 with no byte order mark so `skills/space-cleanup/live_limit.py` can
+   read it):
+
+   ```bash
+   python3 -c "import json,pathlib,sys; p=pathlib.Path.home()/'.orca/space-cleanup/config.local.json'; m='STOP: the reviewer bot is not set. Set the key reviewer_bot in '+str(p)+'. Do not guess an address.'; sys.excepthook=lambda *a: print(m, file=sys.stderr); v=json.loads(p.read_text(encoding='utf-8-sig')).get('reviewer_bot'); print(v) if isinstance(v,str) and v.strip() else sys.exit(m)"
+   ```
+
+   Use the address it prints. If this command exits non-zero, stop at this
+   step: do not guess an address and do not pick another reviewer. This stop
+   applies only to the step that sends work to a reviewer bot. Setups with no
+   reviewer bot keep the `fresh-eye` subagent path. Map the 5-point checklist (`ship-loop` `## 0.`) into the 5 fatal
    defect classes below (root-cause soundness and architecture compliance under
    `(b)`; modularity and non-conflicting parallel file boundaries under `(c)`;
    traceability and verification under `(e)`). Loop 1 may `BLOCK` **only** on
