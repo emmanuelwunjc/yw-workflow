@@ -31,6 +31,16 @@ import hook_io  # noqa: E402
 import handrail_config  # noqa: E402
 import pr_cmd_parser  # noqa: E402
 from gh_shell_lib import iter_gh_commands, join_cwd, normalize_repo, origin_repo, take_flag  # noqa: E402
+from loop1_diff_lib import (  # noqa: E402
+    _diff_parts,
+    _git_diff,
+    _in_git_repo,
+    _local_review_lines,
+    _parse_copy_pairs,
+    _parse_numstat,
+    default_base,
+    diff_rows,
+)
 
 
 def _load(name, path):
@@ -101,106 +111,6 @@ def small(use, pass_through=()):
     except Exception as e:
         raise NoSizeRule("the size rule in tools/pr_files.py cannot be used (%r). Repair the plugin install" % e)
     return isinstance(count, int) and not isinstance(count, bool) and count < MIN_LINES
-
-
-def _git_diff(cwd, args):
-    try:
-        return subprocess.run([
-            "git", "-C", cwd, "-c", "diff.relative=false", "-c", "diff.renames=true", "-c", "diff.renameLimit=7000",
-            "-c", "core.bigFileThreshold=512m", "-c", "core.attributesFile=" + os.devnull, "diff",
-            "--diff-algorithm=myers", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-O/dev/null", *args,
-        ], capture_output=True, encoding="utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def _parse_numstat(stdout):
-    fields, rows = iter(stdout.split("\0")), []
-    for field in fields:
-        if len(r := field.split("\t", 2)) == 3:
-            if r[2]:
-                names = (r[2],)
-            else:
-                old, new = next(fields, None), next(fields, None)
-                if not old or not new:
-                    return None
-                names = (old, new)
-            rows.append((names, int(r[0]) + int(r[1]) if r[0].isdigit() and r[1].isdigit() else 0))
-    return rows
-
-
-def _parse_copy_pairs(stdout):
-    """(old, new) copy pairs from `git diff --name-status -z -C -C`, or None when malformed."""
-    if not stdout:
-        return []
-    parts = stdout.split("\0")
-    if parts and parts[-1] == "":
-        parts.pop()
-    pairs, i = [], 0
-    while i < len(parts):
-        status = parts[i]
-        if not status:
-            return None
-        if status[0] in ("R", "C"):
-            if i + 2 >= len(parts) or not parts[i + 1] or not parts[i + 2]:
-                return None
-            if status[0] == "C":
-                pairs.append((parts[i + 1], parts[i + 2]))
-            i += 3
-        else:
-            if i + 1 >= len(parts) or not parts[i + 1]:
-                return None
-            i += 2
-    return pairs
-
-
-def _diff_parts(cwd, base):
-    """(numstat rows, copy pairs) of `git diff <base>...HEAD`, or None when git cannot say."""
-    for ref in ("refs/remotes/origin/" + base, base):
-        p = _git_diff(cwd, ["--numstat", "-z", "-M", ref + "...HEAD"])
-        if p is None:
-            return None
-        if p.returncode == 0:
-            rows = _parse_numstat(p.stdout)
-            ns = _git_diff(cwd, ["--name-status", "-z", "-C", "-C", ref + "...HEAD"])
-            if rows is None or ns is None or ns.returncode != 0:
-                return None
-            pairs = _parse_copy_pairs(ns.stdout)
-            return None if pairs is None else (rows, pairs)
-    return None
-
-
-def diff_rows(cwd, base):
-    """(names, changed lines) per file of `git diff <base>...HEAD`, or None when git cannot say.
-    Counts against origin/<base> first, then the local <base>. The hook does not fetch, so
-    origin/<base> can be older than GitHub's base: a branch made from the newer commits counts
-    too many lines, and one that deletes or rewrites them can count too few."""
-    parts = _diff_parts(cwd, base)
-    return None if parts is None else parts[0]
-
-
-def default_base(cwd):
-    try:
-        p = subprocess.run(["git", "-C", cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-                           capture_output=True, encoding="utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError):
-        return "main"
-    return p.stdout.strip().removeprefix("origin/") if p.returncode == 0 and p.stdout.strip() else "main"
-
-
-def _in_git_repo(cwd):
-    try:
-        p = subprocess.run(["git", "-C", cwd, "rev-parse", "--is-inside-work-tree"],
-                           capture_output=True, encoding="utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return p.returncode == 0 and p.stdout.strip() == "true"
-
-
-def _local_review_lines(rule, rows, copies):
-    is_prose = rule.is_prose
-    extra = [((old, new), 0) for old, new in copies if not is_prose(old) and is_prose(new)]
-    return rule.review_lines(rows + extra)
 
 
 def pr_gate(repo, body, error):
