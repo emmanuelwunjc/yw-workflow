@@ -40,6 +40,7 @@ from loop1_diff_lib import (  # noqa: E402
     _parse_numstat,
     default_base,
     diff_rows,
+    select_pr_refs,
 )
 
 
@@ -125,24 +126,45 @@ def pr_gate(repo, body, error):
     return next((m for m in (verify(r, n) for r, n in refs) if m), None)
 
 
+class _DirectRefusal(str):
+    """Refusal carrying direct repair advice without the Loop 1 plan-review suffix."""
+
+
+def _non_git_pr_gate(cwd, gate_repo, body, error):
+    unknown = "cannot read `git diff --numstat` for the PR in %s, so its size is unknown" % cwd
+    if not gate_repo:
+        return _DirectRefusal(
+            "%s: cannot tell which repository the PR targets (pass -R or set GH_REPO)." % unknown
+        )
+    why = pr_gate(gate_repo, body, error)
+    return None if why is None else "%s: %s" % (unknown, why)
+
+
 def pr_create_gate(call):
+    if call.repo_error:
+        return _DirectRefusal(
+            "%s. Pass a literal owner/repo value or set the variable in the command." % call.repo_error
+        )
     cwd = call.effective_cwd
-    repo = normalize_repo(call.target_repo) or normalize_repo(call.env.get("GH_REPO"))
-    parts = _diff_parts(cwd, call.base or default_base(cwd))
-    if parts is None:
-        unknown = "cannot read `git diff --numstat` for the PR in %s, so its size is unknown" % cwd
-        if _in_git_repo(cwd):
-            return unknown
-        why = pr_gate(repo or origin_repo(cwd), call.body, call.error)
-        return None if why is None else "%s: %s" % (unknown, why)
-    rows, copies = parts
+    target = normalize_repo(call.target_repo) or normalize_repo(call.env.get("GH_REPO"))
+    state, gate_repo, base_remote, parts_list = select_pr_refs(cwd, target, call.head, call.base)
+    gate_repo = gate_repo or origin_repo(cwd)
+    if state == "ticket":
+        return pr_gate(gate_repo, call.body, call.error)
+    if state == "non_git":
+        return _non_git_pr_gate(cwd, gate_repo, call.body, call.error)
+    if state == "unknown":
+        return "cannot read `git diff --numstat` for the PR in %s, so its size is unknown" % cwd
     try:
-        if small(lambda rule: _local_review_lines(rule, rows, copies)) and rows:
+        if parts_list and all(
+            small(lambda rule, r=rows, c=copies: _local_review_lines(rule, r, c)) and rows
+            for rows, copies in parts_list
+        ):
             return None
     except NoSizeRule as e:
         return str(e)
-    why = pr_gate(repo or origin_repo(cwd), call.body, call.error)
-    return why and why + " (if the count looks too high, run git fetch origin and try again)"
+    why = pr_gate(gate_repo, call.body, call.error)
+    return why and why + " (if the count looks too high, run git fetch %s and try again)" % base_remote
 
 
 def ci_check(pr, repo):
@@ -256,7 +278,10 @@ def hook():
         return 2
     for check in live:
         if (why := check()):
-            print("Blocked: %s. Get a PASS from plan review (Loop 1) on the ticket first." % why, file=sys.stderr)
+            if isinstance(why, _DirectRefusal):
+                print("Blocked: %s" % why, file=sys.stderr)
+            else:
+                print("Blocked: %s. Get a PASS from plan review (Loop 1) on the ticket first." % why, file=sys.stderr)
             return 2
     return 0
 
