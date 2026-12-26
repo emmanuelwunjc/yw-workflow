@@ -3,14 +3,50 @@
 import os
 import subprocess
 
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 
-def _git_diff(cwd, args):
+
+def _attr_env():
+    env = dict(os.environ)
+    env["GIT_ATTR_NOSYSTEM"] = "1"
+    env.pop("GIT_ATTR_SOURCE", None)
+    return env
+
+
+def _valid_oid(oid):
+    return isinstance(oid, str) and len(oid) in (40, 64) and set(oid) <= _HEX_CHARS
+
+
+def _empty_tree_hash(cwd):
+    """Return the empty tree object ID for the repository at `cwd`, or None on error."""
+    try:
+        p = subprocess.run(
+            ["git", "-C", cwd, "hash-object", "-t", "tree", "--stdin"],
+            input="",
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            env=_attr_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    oid = p.stdout.strip()
+    return oid if _valid_oid(oid) else None
+
+
+def _git_diff(cwd, args, empty_tree=None):
+    tree = _empty_tree_hash(cwd) if empty_tree is None else empty_tree
+    if not _valid_oid(tree):
+        return None
     try:
         return subprocess.run([
             "git", "-C", cwd, "-c", "diff.relative=false", "-c", "diff.renames=true", "-c", "diff.renameLimit=7000",
-            "-c", "core.bigFileThreshold=512m", "-c", "core.attributesFile=" + os.devnull, "diff",
+            "-c", "core.bigFileThreshold=512m", "-c", "core.attributesFile=" + os.devnull,
+            "-c", "attr.tree=" + tree, "diff",
             "--diff-algorithm=myers", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-O/dev/null", *args,
-        ], capture_output=True, encoding="utf-8", errors="replace")
+        ], capture_output=True, encoding="utf-8", errors="replace", env=_attr_env())
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -57,13 +93,16 @@ def _parse_copy_pairs(stdout):
 
 def _diff_parts(cwd, base):
     """(numstat rows, copy pairs) of `git diff <base>...HEAD`, or None when git cannot say."""
+    empty_tree = _empty_tree_hash(cwd)
+    if empty_tree is None:
+        return None
     for ref in ("refs/remotes/origin/" + base, base):
-        p = _git_diff(cwd, ["--numstat", "-z", "-M", ref + "...HEAD"])
+        p = _git_diff(cwd, ["--numstat", "-z", "-M", ref + "...HEAD"], empty_tree=empty_tree)
         if p is None:
             return None
         if p.returncode == 0:
             rows = _parse_numstat(p.stdout)
-            ns = _git_diff(cwd, ["--name-status", "-z", "-C", "-C", ref + "...HEAD"])
+            ns = _git_diff(cwd, ["--name-status", "-z", "-C", "-C", ref + "...HEAD"], empty_tree=empty_tree)
             if rows is None or ns is None or ns.returncode != 0:
                 return None
             pairs = _parse_copy_pairs(ns.stdout)
