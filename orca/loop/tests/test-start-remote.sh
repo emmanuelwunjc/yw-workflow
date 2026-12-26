@@ -23,7 +23,7 @@ esac
 ORCA
 rm -f "$T/comments" "$T/issue-body" "$T/start-fails" "$T/hang"
 python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
-echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"EG377": "rid-eg", "eg.lan": "rid-dot"}}}}' > "$T/on.json"
+echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"remote-a": "rid-remote", "remote.lan": "rid-dot"}}}}' > "$T/on.json"
 echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha"}}}' > "$T/noid.json"
 repo() { echo "{\"id\":\"$1\",\"gitRemoteIdentity\":{\"canonicalKey\":\"github.com/$2\"}}"; }
 arg() { grep -A1 -x -- "$1" "$T/${2:-start-args}" 2>/dev/null | tail -1; }
@@ -38,53 +38,53 @@ check "a started worker keeps the lock" "$(held)" kept
 START_LOCKS="$T/locks" PROJECTS_JSON=$T/on.json bash "$HERE/start.sh" 7 "$T/spec" 652 652 >/dev/null 2>&1
 check "a refused second start leaves the other run's lock" "$?:$(held)" "1:kept"
 
-check "--on: exit 0" "$(on on.json --on EG377 --name my-name 7 "$T/spec" 652 652)" 0
-check "--on reaches worker-start" "$(arg --on):$(arg --worktree):$(arg --name)" "EG377:new-top-level:my-name"
-check "--on: repo id from projects.json, with no listing" "$(arg --repo):$([ -f "$T/list-args" ] && echo listed || echo none)" "id:rid-eg:none"
-check "--on: a name with a dot is one key of orca_repo_ids" "$(on on.json --on eg.lan - "$T/spec"):$(arg --repo)" "0:id:rid-dot"
-on on.json --on EG377 --name my-name 7 "$T/spec" 652 652 >/dev/null
+check "--on: exit 0" "$(on on.json --on remote-a --name my-name 7 "$T/spec" 652 652)" 0
+check "--on reaches worker-start" "$(arg --on):$(arg --worktree):$(arg --name)" "remote-a:new-top-level:my-name"
+check "--on: repo id from projects.json, with no listing" "$(arg --repo):$([ -f "$T/list-args" ] && echo listed || echo none)" "id:rid-remote:none"
+check "--on: a name with a dot is one key of orca_repo_ids" "$(on on.json --on remote.lan - "$T/spec"):$(arg --repo)" "0:id:rid-dot"
+on on.json --on remote-a --name my-name 7 "$T/spec" 652 652 >/dev/null
 check "--on: model flags, and no flag Orca refuses" "$(grep -cxE -- '--agent|--model' "$T/start-args"):$(grep -cxE -- '--surface|--item|--terminal' "$T/start-args")" "2:0"
 check "--on: no local workspace" "$([ -f "$T/create-args" ] && echo made || echo none)" none
 check "--on: links the item to the dispatch, keeps the lock" "$(tr '\n' ' ' < "$T/link-args"):$(held)" "bot item link 7 dispatch:d :kept"
 touch "$T/link-fails"
 check "--on: a failed link warns, exit 0, keeps the lock" \
-  "$(on on.json --on EG377 7 "$T/spec" 652 652):$(grep -c 'item 7 is not linked' "$T/out"):$(held)" "0:1:kept"
+  "$(on on.json --on remote-a 7 "$T/spec" 652 652):$(grep -c 'item 7 is not linked' "$T/out"):$(held)" "0:1:kept"
 rm -f "$T/link-fails"
 touch "$T/link-hangs"
-rc=$(LINK_TIMEOUT_SECS=1 on on.json --on EG377 7 "$T/spec" 652 652)
+rc=$(LINK_TIMEOUT_SECS=1 on on.json --on remote-a 7 "$T/spec" 652 652)
 check "--on: a link that hangs is cut off, warns, exit 0, keeps the lock" \
   "$rc:$([ -f "$T/link-finished" ] && echo finished || echo cut):$(grep -c 'item 7 is not linked' "$T/out"):$(held)" "0:cut:1:kept"
 rm -f "$T/link-hangs"
 echo "taskId=t workspace=id::/w/y" > "$T/receipt"
-rc=$(on on.json --on EG377 7 "$T/spec" 652 652)
+rc=$(on on.json --on remote-a 7 "$T/spec" 652 652)
 check "--on: a receipt with no dispatch id names no command to run" \
-  "$rc:$(grep -c '^item 7 is not linked: no dispatch id in the start receipt, link the worker on EG377 by hand' "$T/out"):$(grep -c 'bot item link' "$T/out"):$([ -f "$T/link-args" ] && echo linked || echo none)" "0:1:0:none"
+  "$rc:$(grep -c '^item 7 is not linked: no dispatch id in the start receipt, link the worker on remote-a by hand' "$T/out"):$(grep -c 'bot item link' "$T/out"):$([ -f "$T/link-args" ] && echo linked || echo none)" "0:1:0:none"
 rm -f "$T/receipt"
-check "--on with item -: no link" "$(on on.json --on EG377 - "$T/spec"):$([ -f "$T/link-args" ] && echo linked || echo none)" "0:none"
+check "--on with item -: no link" "$(on on.json --on remote-a - "$T/spec"):$([ -f "$T/link-args" ] && echo linked || echo none)" "0:none"
 
 echo "{\"result\":{\"repos\":[$(repo rid-other o/beta),$(repo rid-listed O/Alpha)]}}" > "$T/repos"
-check "--on=<env>: exit 0" "$(on noid.json --on=EG377 --name=my-name - "$T/spec")" 0
-check "--on: repo id from the server's listing" "$(arg --environment list-args):$(arg --repo)" "EG377:id:rid-listed"
+check "--on=<env>: exit 0" "$(on noid.json --on=remote-a --name=my-name - "$T/spec")" 0
+check "--on: repo id from the server's listing" "$(arg --environment list-args):$(arg --repo)" "remote-a:id:rid-listed"
 for repos in "$(repo rid-other o/beta)" "$(repo a o/alpha),$(repo b o/alpha)"; do
   echo "{\"result\":{\"repos\":[$repos]}}" > "$T/repos"
   check "--on: no single repo id: exit 2, no start, no lock" \
-    "$(on noid.json --on EG377 7 "$T/spec" 652 652):$([ -f "$T/start-args" ] && echo started || echo none):$(held):$(grep -c 'set orca_repo_ids.EG377' "$T/out")" "2:none:dropped:1"
+    "$(on noid.json --on remote-a 7 "$T/spec" 652 652):$([ -f "$T/start-args" ] && echo started || echo none):$(held):$(grep -c 'set orca_repo_ids.remote-a' "$T/out")" "2:none:dropped:1"
 done
 echo 'not json' > "$T/repos"
-check "--on: an unreadable listing starts nothing" "$(on noid.json --on EG377 7 "$T/spec" 652 652):$([ -f "$T/start-args" ] && echo started || echo none)" "2:none"
+check "--on: an unreadable listing starts nothing" "$(on noid.json --on remote-a 7 "$T/spec" 652 652):$([ -f "$T/start-args" ] && echo started || echo none)" "2:none"
 touch "$T/start-fails"
-check "--on: a failed remote start drops the lock" "$(on on.json --on EG377 7 "$T/spec" 652 652):$(held)" "1:dropped"
+check "--on: a failed remote start drops the lock" "$(on on.json --on remote-a 7 "$T/spec" 652 652):$(held)" "1:dropped"
 rm -f "$T/start-fails"
 check "--name with no value starts nothing" "$(on on.json 7 "$T/spec" --name):$([ -f "$T/start-args" ] && echo started || echo none)" "2:none"
 
 # Orca suffixes a taken name, so the printed name is the one in the receipt.
 named() { # $1 = workspace= text of the receipt. Prints "<exit> <workspace line> <warnings> <lock>".
   echo "dispatchId=d taskId=t runId=r state=ready terminal=term_x workspace=$1" > "$T/receipt"
-  local rc; rc=$(on on.json --on EG377 --name my-name 7 "$T/spec" 652 652)
+  local rc; rc=$(on on.json --on remote-a --name my-name 7 "$T/spec" 652 652)
   echo "$rc $(grep '^workspace=' "$T/out") $(grep -c '^WARNING: .*my-name-2.*not my-name$' "$T/out") $(held)"
   rm -f "$T/receipt"
 }
-want="0 workspace=my-name-2 on EG377 1 kept"
+want="0 workspace=my-name-2 on remote-a 1 kept"
 check "--on: a suffixed name is printed, with a warning" "$(named 'id::/w/my-name-2')" "$want"
 check "--on: a Windows path with spaces" "$(named 'id::C:\work space\orca\my-name-2')" "$want"
 check "--on: the name stops at the next key= part" "$(named 'id::/w/my-name-2 state=ready terminal=term_x')" "$want"
@@ -109,8 +109,8 @@ for _ in range(40):  # a signal sent while a child is still forking can be lost,
 else: sys.exit("the start ignored " + sys.argv[1])' "$1" "$T/hanging" bash "$HERE/start.sh" "${@:2}"
   echo " $(held)"; rm -f "$T/hang"
 }
-check "TERM during a remote start frees the lock" "$(cut TERM --on EG377 7 "$T/spec" 652 652)" "143 dropped"
-check "INT during a remote start frees the lock" "$(cut INT --on EG377 7 "$T/spec" 652 652)" "130 dropped"
+check "TERM during a remote start frees the lock" "$(cut TERM --on remote-a 7 "$T/spec" 652 652)" "143 dropped"
+check "INT during a remote start frees the lock" "$(cut INT --on remote-a 7 "$T/spec" 652 652)" "130 dropped"
 check "TERM during a local start frees the lock" "$(cut TERM 7 "$T/spec" 652 652)" "143 dropped"
 
 [ $fail = 0 ] || [ ! -f "$T/err" ] || cat "$T/err"; exit $fail

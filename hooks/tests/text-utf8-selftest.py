@@ -291,7 +291,7 @@ def output():
           printed("tools/loop1_verdict.py", ["1", "-R", "o/r"]), url)
     holds("start_worker.py prints the answer of the verdict tool",
           printed("skills/space-cleanup/start_worker.py",
-                  ["--ticket", "1", "--repo", "o/r", "--eg377", "true", "--on", "other", "--mac", "true"]), url)
+                  ["--ticket", "1", "--repo", "o/r", "--remote", "true", "--on", "other", "--local", "true"]), url)
 
 
 try:

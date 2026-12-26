@@ -30,23 +30,23 @@ def run_live_clash_suite(case):
     case.assertIn("LIVE_CLASH:", out)
     case.assertEqual(case.ledger(), "")
 
-    # 3. --lock-key clash on remote EG377 blocks with exit 10.
+    # 3. --lock-key clash on remote-a blocks with exit 10.
     def add_remote_lock():
-        case.put("ws-EG377.json", [case.ws(
-            case.root / "ops", hostId="EG377", state="running",
+        case.put("ws-remote-a.json", [case.ws(
+            case.root / "ops", hostId="remote-a", state="running",
             agents=[{"state": "running", "address": "term_ops", "prompt": "Run [lock:sync-job]"}],
         )])
 
     code, started, out = case.start(extra=["--lock-key", "sync-job"], setup=add_remote_lock, terminals=40)
     case.assertEqual((code, started), (10, []), out)
-    case.assertIn("--environment EG377", "\n".join(case.calls("worktree ps")))
+    case.assertIn("--environment remote-a", "\n".join(case.calls("worktree ps")))
 
     # 4. Verification failure (truncated=True) exits 11 without fallback.
     code, started, out = case.start(extra=["--ticket", "42"], setup=lambda: case.put("truncated.json", True))
     case.assertEqual((code, started), (11, []), out)
     case.assertEqual(case.ledger(), "")
     (case.fix / "truncated.json").unlink(missing_ok=True)
-    (case.fix / "ws-EG377.json").unlink(missing_ok=True)
+    (case.fix / "ws-remote-a.json").unlink(missing_ok=True)
 
     # 5. Clean --ticket proceeds normally with placement.
     code, started, out = case.start(extra=["--ticket", "42", "--repo", "o/alpha"])
@@ -58,10 +58,10 @@ def run_live_clash_suite(case):
     case.assertIn("Loop 1", out)
     (case.fix / "verdict.json").unlink()
 
-    # 7. Child exit 10 or 11 propagates immediately without falling back to --mac.
+    # 7. Child exit 10 or 11 propagates immediately without falling back to --local.
     for rc in (10, 11):
-        code, started, out = case.start(case.command("eg377", f"sys.exit({rc})"), terminals=40)
-        case.assertEqual((code, started), (rc, ["eg377"]), out)
+        code, started, out = case.start(case.command("remote", f"sys.exit({rc})"), terminals=40)
+        case.assertEqual((code, started), (rc, ["remote"]), out)
         case.assertEqual(case.ledger(), "")
 
     run_late_worker_cases(case)
@@ -70,20 +70,20 @@ def run_live_clash_suite(case):
 
 
 def run_late_worker_cases(case):
-    """A failed EG377 start is checked for a late worker before the Mac starts."""
+    """A failed remote start is checked for a late worker before the Mac starts."""
     def late(rows=(), put=None):
-        """An EG377 command that leaves `put` (else live `rows` in the EG377 list) and exits 1."""
-        name, value = put or ("ws-EG377.json", list(rows))
-        return case.command("eg377", f"open({str(case.fix / name)!r}, 'w').write({json.dumps(value)!r}); sys.exit(1)")
+        """A remote command that leaves `put` (else live `rows` in the remote-a list) and exits 1."""
+        name, value = put or ("ws-remote-a.json", list(rows))
+        return case.command("remote", f"open({str(case.fix / name)!r}, 'w').write({json.dumps(value)!r}); sys.exit(1)")
 
-    def run(eg377, extra=()):
-        for name in ("ws-EG377.json", "truncated.json"):
+    def run(remote, extra=()):
+        for name in ("ws-remote-a.json", "truncated.json"):
             (case.fix / name).unlink(missing_ok=True)
         shutil.rmtree(case.root / "state", ignore_errors=True)
-        return case.start(eg377, extra=extra, terminals=40)
+        return case.start(remote, extra=extra, terminals=40)
 
     def worker(folder, **extra):
-        return case.ws(case.root / folder, hostId="EG377", state="working", **extra)
+        return case.ws(case.root / folder, hostId="remote-a", state="working", **extra)
 
     ticket = ["--ticket", "42", "--repo", "o/alpha"]
     by_ticket = worker("ws-late", repo="o/alpha", linkedIssue={"number": 42})
@@ -92,29 +92,29 @@ def run_late_worker_cases(case):
                                      ("--name=x", [], [worker("loop-late")], ["--name=loop-late"])):
         with case.subTest(late_worker_by=label):
             code, started, out = run(late(rows) + name, extra)
-            case.assertEqual((code, started), (10, ["eg377"]), out)
+            case.assertEqual((code, started), (10, ["remote"]), out)
             case.assertIn("LIVE_CLASH:", out)
-            case.assertIn("not started on the Mac", case.ledger())
+            case.assertIn("not started on this machine", case.ledger())
 
     with case.subTest("no late worker"):
         code, started, out = run(late(), ticket)
-        case.assertEqual((code, started), (0, ["eg377", "mac"]), out)
-        case.assertEqual(sum("--environment EG377" in c for c in case.calls("worktree ps")), 2, "a second check")
+        case.assertEqual((code, started), (0, ["remote", "mac"]), out)
+        case.assertEqual(sum("--environment remote-a" in c for c in case.calls("worktree ps")), 2, "a second check")
         case.assertNotIn("check was not possible", out)
 
-    with case.subTest("EG377 list cannot be trusted"):
+    with case.subTest("remote-a list cannot be trusted"):
         code, started, out = run(late(put=("truncated.json", True)), ticket)
-        case.assertEqual((code, started), (0, ["eg377", "mac"]), out)
+        case.assertEqual((code, started), (0, ["remote", "mac"]), out)
         case.assertIn("late worker check was not possible", out)
 
     with case.subTest("nothing to check"):
         code, started, out = run(late())
-        case.assertEqual((code, started), (0, ["eg377", "mac"]), out)
+        case.assertEqual((code, started), (0, ["remote", "mac"]), out)
         case.assertIn("no late worker check", out)
 
 
 def run_antigravity_cases(case):
-    """A --mac antigravity command starts only when the agy self-check passes on this computer."""
+    """A --local antigravity command starts only when the agy self-check passes on this computer."""
     plugin = case.root / ".gemini" / "config" / "plugins" / "yw-harness"
     plugin.mkdir(parents=True)
     probes, seen = case.fix / "probes", case.fix / "remote-failed"
@@ -128,22 +128,22 @@ def run_antigravity_cases(case):
         hooks = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]}
         (plugin / "hooks.json").write_text(json.dumps({"yw-guards": hooks}))
 
-    def run(eg377=None, mac=agy, answer='{"decision": "deny", "reason": "yw-probe"}', extra=("--read-only",), **kw):
+    def run(remote=None, mac=agy, answer='{"decision": "deny", "reason": "yw-probe"}', extra=("--read-only",), **kw):
         install(answer)
         for path in (probes, seen):
             path.unlink(missing_ok=True)
         shutil.rmtree(case.root / "state", ignore_errors=True)
         case.command = lambda where, then="": real(where, then) + mac if where == "mac" else real(where, then)
         try:
-            return (*case.start(eg377, extra=extra, **kw), probes.exists())
+            return (*case.start(remote, extra=extra, **kw), probes.exists())
         finally:
             del case.command
 
-    with case.subTest("a --mac antigravity command runs after the check"):
+    with case.subTest("a --local antigravity command runs after the check"):
         code, started, out, asked = run()
         case.assertEqual((code, started, asked), (0, ["mac"], True), out)
 
-    with case.subTest("writing --mac antigravity without --read-only exits 2"):
+    with case.subTest("writing --local antigravity without --read-only exits 2"):
         code, started, out, asked = run(extra=())
         case.assertEqual((code, started, asked), (2, [], False), out)
         for token in ("orca/loop/start.sh", "agy/no_gh_launch.py", "--read-only"):
@@ -172,8 +172,8 @@ def run_antigravity_cases(case):
             case.assertEqual((code, started, asked), (2, [], True), out)
             case.assertIn("agy self-check failed", out)
 
-    with case.subTest("a --mac antigravity command with --on does not run"):
-        code, started, out, asked = run(mac=[*agy, "--on", "EG377"])
+    with case.subTest("a --local antigravity command with --on does not run"):
+        code, started, out, asked = run(mac=[*agy, "--on", "remote-a"])
         case.assertEqual((code, started, asked), (2, [], False), out)
 
     with case.subTest("a Claude command runs no check"):
@@ -184,7 +184,7 @@ def run_antigravity_cases(case):
 
 
 def run_remote_check_cases(case, real, install, run):
-    """An --eg377 antigravity command runs after the remote self-check (agy/probe_remote.py)."""
+    """A --remote antigravity command runs after the remote self-check (agy/probe_remote.py)."""
     agy = ["--agent", "antigravity"]
     seen, log = case.fix / "remote-failed", case.fix / "remote.log"
     fake = Path(__file__).resolve().parents[2] / "hooks" / "tests" / "fake_remote_orca.py"
@@ -201,10 +201,10 @@ def run_remote_check_cases(case, real, install, run):
     before = dict(case.env)
     case.env["FAKE_LOG"] = str(case.fix)
 
-    def remote(mode, eg377, extra=("--read-only",), mac=None):
+    def remote(mode, cmd, extra=("--read-only",), mac=None):
         log.unlink(missing_ok=True)
         case.env["FAKE_REMOTE"] = mode
-        return run(eg377, mac=([*agy, "-"] if mac is None else mac), extra=extra, terminals=40)
+        return run(cmd, mac=([*agy, "-"] if mac is None else mac), extra=extra, terminals=40)
 
     def checks():
         lines = log.read_text().splitlines() if log.exists() else []
@@ -212,27 +212,27 @@ def run_remote_check_cases(case, real, install, run):
 
     try:
         with case.subTest("a passed remote check starts the worker there, one time"):
-            code, started, out, asked = remote("pass", real("eg377") + agy)
-            case.assertEqual((code, started, asked, checks()), (0, ["eg377"], False, 1), out)
-        with case.subTest("direct writing --eg377 antigravity is skipped to --mac without --read-only"):
-            code, started, out, asked = remote("pass", real("eg377") + agy, extra=(), mac=[])
+            code, started, out, asked = remote("pass", real("remote") + agy)
+            case.assertEqual((code, started, asked, checks()), (0, ["remote"], False, 1), out)
+        with case.subTest("direct writing --remote antigravity is skipped to --local without --read-only"):
+            code, started, out, asked = remote("pass", real("remote") + agy, extra=(), mac=[])
             case.assertEqual((code, started, asked, checks()), (0, ["mac"], False, 0), out)
-            case.assertIn("\tstart\tEG377\tskipped\t", case.ledger())
+            case.assertIn("\tstart\tremote-a\tskipped\t", case.ledger())
             case.assertIn("no-GitHub-login", out)
-        with case.subTest("exit 16 from --eg377 skips to --mac separately from exit 15"):
-            code, started, out, asked = remote("pass", real("eg377", "sys.exit(16)"), extra=(), mac=[])
-            case.assertEqual((code, started, asked, checks()), (0, ["eg377", "mac"], False, 0), out)
-            case.assertIn("\tstart\tEG377\tskipped\t", case.ledger())
+        with case.subTest("exit 16 from --remote skips to --local separately from exit 15"):
+            code, started, out, asked = remote("pass", real("remote", "sys.exit(16)"), extra=(), mac=[])
+            case.assertEqual((code, started, asked, checks()), (0, ["remote", "mac"], False, 0), out)
+            case.assertIn("\tstart\tremote-a\tskipped\t", case.ledger())
             case.assertIn("no-GitHub-login", out)
             case.assertNotIn("agy self-check", out)
-        for label, eg377, ran, asks in (("a failed remote check", real("eg377") + agy, ["mac"], 1),
-                                        ("a command that ends with 15", real("eg377", "sys.exit(15)"), ["eg377", "mac"], 0)):
+        for label, cmd, ran, asks in (("a failed remote check", real("remote") + agy, ["mac"], 1),
+                                        ("a command that ends with 15", real("remote", "sys.exit(15)"), ["remote", "mac"], 0)):
             with case.subTest("not started there", command=label):
-                code, started, out, asked = remote("failed", eg377)
+                code, started, out, asked = remote("failed", cmd)
                 case.assertEqual((code, started, asked, checks()), (0, ran, True, asks), out)
-                case.assertIn("no antigravity worker starts on EG377", out)
+                case.assertIn("no antigravity worker starts on remote-a", out)
                 case.assertNotIn("start failed", out + case.ledger())
-                case.assertIn("\tstart\tEG377\tskipped\t", case.ledger())
+                case.assertIn("\tstart\tremote-a\tskipped\t", case.ledger())
             with case.subTest("YW_REMOTE_FAILED is not set", command=label):
                 install("")
                 real_then = case.command
@@ -240,23 +240,23 @@ def run_remote_check_cases(case, real, install, run):
                 note = f"import os; open({str(seen)!r}, 'w').write(os.environ.get('YW_REMOTE_FAILED', 'unset'))"
                 case.command = lambda where, then="": real_then(where, note if where == "mac" else then)
                 try:
-                    code, started, out = case.start(eg377, terminals=40)
+                    code, started, out = case.start(cmd, terminals=40)
                 finally:
                     del case.command
                 case.assertEqual((code, seen.read_text()), (0, "unset"), out)
         with case.subTest("a Claude command opens no terminal"):
-            code, started, out, asked = remote("failed", real("eg377"))
-            case.assertEqual((code, started, checks()), (0, ["eg377"], 0), out)
+            code, started, out, asked = remote("failed", real("remote"))
+            case.assertEqual((code, started, checks()), (0, ["remote"], 0), out)
         with case.subTest("a start.sh command gets the time of its own check on top of the start limit"):
             script = case.root / "script" / "start.sh"
             script.parent.mkdir()
             script.write_text("sleep 1\n")
-            limit = case.cfg["eg377_start_timeout_seconds"]
-            case.cfg["eg377_start_timeout_seconds"] = 0.2
+            limit = case.cfg["remote_start_timeout_seconds"]
+            case.cfg["remote_start_timeout_seconds"] = 0.2
             try:
-                code, started, out = case.start(["bash", str(script), "--on", "EG377"], terminals=40)
+                code, started, out = case.start(["bash", str(script), "--on", "remote-a"], terminals=40)
             finally:
-                case.cfg["eg377_start_timeout_seconds"] = limit
+                case.cfg["remote_start_timeout_seconds"] = limit
             case.assertEqual((code, started), (0, []), out)
     finally:
         case.env = before
@@ -275,9 +275,9 @@ def run_silent_computer_cases(case):
                     f"os.execv({str(real)!r}, ['orca', *sys.argv[1:]])\n")
 
     def command(where, then=""):
-        return ["PC2" if a == "EG377" else a for a in case.command(where, then)]
+        return ["PC2" if a == "remote-a" else a for a in case.command(where, then)]
 
-    def run(extra, eg377=None, quiet=True, **mac):
+    def run(extra, remote=None, quiet=True, **mac):
         for name in ("ws.json", "ws-PC2.json", "truncated.json", "fail.json"):
             (case.fix / name).unlink(missing_ok=True)
         shutil.rmtree(case.root / "state", ignore_errors=True)
@@ -290,7 +290,7 @@ def run_silent_computer_cases(case):
             if setup:
                 setup()
 
-        return case.start(eg377 or command("eg377"), extra=extra, setup=prepare, **mac)
+        return case.start(remote or command("remote"), extra=extra, setup=prepare, **mac)
 
     for label, extra, target, mac in (("ticket, room", ["--ticket", "42"], "#42", {}),
                                       ("lock key, room", ["--lock-key", "job"], "lock:job", {}),
@@ -327,8 +327,8 @@ def run_silent_computer_cases(case):
 
     die = f"open({str(silent)!r}, 'w').close(); sys.exit(1)"
     with case.subTest(keep="silent at the late check"):
-        code, started, out = run(["--ticket", "42"], command("eg377", die), quiet=False, terminals=40)
-        case.assertEqual((code, started), (0, ["eg377", "mac"]), out)
+        code, started, out = run(["--ticket", "42"], command("remote", die), quiet=False, terminals=40)
+        case.assertEqual((code, started), (0, ["remote", "mac"]), out)
         case.assertIn("late worker check was not possible", out)
 
     with case.subTest("silent at the check of the remote start.sh"):
@@ -337,11 +337,11 @@ def run_silent_computer_cases(case):
             "repo": "o/alpha", "orca_repo_id": "rid", "orca_repo_ids": {"PC2": "rid-pc2"}}}}))
         start = ["bash", str(START), "--project", "alpha", "--on", "PC2", "7", str(case.root / "spec"), "42", "42"]
         # The remote start.sh runs for real. PC2 stops to answer just before it.
-        eg377 = ["bash", "-c", 'touch "$1"; shift; exec "$@"', "_", str(silent), *start]
+        remote = ["bash", "-c", 'touch "$1"; shift; exec "$@"', "_", str(silent), *start]
         before = dict(case.env)
         case.env.update(PROJECTS_JSON=str(case.root / "projects.json"), BOT_HOME=str(case.root / "bot"))
         try:
-            code, started, out = run(["--ticket", "42", "--repo", "o/alpha"], eg377, quiet=False, terminals=40)
+            code, started, out = run(["--ticket", "42", "--repo", "o/alpha"], remote, quiet=False, terminals=40)
         finally:
             case.env = before
         case.assertEqual((code, started), (0, ["mac"]), out)

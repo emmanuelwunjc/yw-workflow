@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wait notes for starts that find this computer busy while the second computer does not answer.
+"""Wait notes for starts that find this computer busy while the remote host does not answer.
 
 usage: start_queue.py check|done [--repo <owner/name>] [--ticket <n|pr-<n>>] [--pr <n>] [--spec <file>]
                                  [--lock-key <key>] [--bot-home <folder>]
@@ -8,6 +8,7 @@ usage: start_queue.py check|done [--repo <owner/name>] [--ticket <n|pr-<n>>] [--
 with a warning. A note holds no command: cleanup.py sends the bot a message, and the bot does the start.
 Callers apply the limit on agents in work (live_limit.py, exit 12) first, and only for a start on this computer.
 Settings: queue_* in config.json, with config.local.json over it. `queue_load_per_core` 0 turns the queue off.
+With an empty `queue_remote_environment`, `check` warns and continues, except after a failed remote start.
 """
 import argparse
 import json
@@ -111,6 +112,10 @@ def _check(writer, bot_home, fields):
     limit = cfg.get("queue_load_per_core", 0)
     if not limit:
         return 0
+    host = cfg.get("queue_remote_environment")
+    if not host and os.environ.get("YW_REMOTE_FAILED") != "1":
+        print(f"WARNING: queue_remote_environment is empty, so no wait for a busy computer. Set it in {cfg['state_dir']}/config.local.json.")
+        return 0
     repo = fields.get("repo") or os.environ.get("GH_REPO") or ""
     exempt = {e.lower() for e in cfg.get("exempt_projects", [])}
     if repo.lower() in exempt or (exempt and not repo):
@@ -131,7 +136,7 @@ def _check(writer, bot_home, fields):
     if not key:
         print("WARNING: no key for a wait. The start continues.")
         return 0
-    reason = f"load {busy:.1f} for each core (limit {limit}) and {cfg['queue_remote_environment']} does not answer"
+    reason = f"load {busy:.1f} for each core (limit {limit}) and {host or 'the remote host'} does not answer"
     bot = bot_name(bot_home)
     if not bot:
         print(f"REFUSED (exit {WAIT}): {reason}. No note is kept and nothing starts this by itself. Start it again later.")

@@ -4,7 +4,7 @@
 usage: cleanup.py             dry run: print what would happen
        cleanup.py --apply     do it, and write the ledger
        cleanup.py --precheck  exit 0 when a run is worth starting (no tokens)
-       cleanup.py --placement exit 0 when the next worker fits on this machine, else it goes to EG377
+       cleanup.py --placement exit 0 when the next worker fits on this machine, else it goes to a remote host
 Thresholds: config.json beside this file (SPACE_CLEANUP_CONFIG names another).
 macOS and Linux only. Test: python3 test_cleanup.py
 """
@@ -96,7 +96,7 @@ def placement(cfg):
                                       (terminals >= cfg["live_terminals_max"], terminal_text),
                                       (ports >= cfg["agent_ports_max"], port_text)) if hit]
     counts = f"memory pressure {'high' if short else 'normal'}, {terminal_text}, {port_text}"
-    print(f"EG377: {', '.join(reasons)} ({counts})" if reasons else f"MAC: room ({counts})")
+    print(f"REMOTE: {', '.join(reasons)} ({counts})" if reasons else f"LOCAL: room ({counts})")
     return 1 if reasons else 0
 
 

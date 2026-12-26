@@ -139,7 +139,7 @@ esac
 GH
 python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
 rm -f "$T/comments" "$T/start-fails"
-echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"EG377": "rid-eg"}}}}' > "$T/on.json"
+echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"remote-a": "rid-remote"}}}}' > "$T/on.json"
 printf 'Review PR 12 of the example. Read the diff.\n' > "$T/review.txt"
 echo '{"title":"feat(loop): [QA] write the word on a new worker"}' > "$T/title-json"
 title() { grep -A1 -x -- --task-title "$T/start-args" 2>/dev/null | tail -1; }
@@ -148,7 +148,7 @@ start() { # $1 = the loop folder, rest = start.sh arguments
   PROJECTS_JSON=$T/on.json START_LOCKS="$T/locks" bash "$loop/start.sh" "$@" > "$T/out" 2> "$T/err"
 }
 warned() { grep -q -- "$1" "$T/err" && echo warned || echo silent; }
-for on in "" "--on EG377"; do
+for on in "" "--on remote-a"; do
   start "$HERE" $on 7 "$T/spec" 652 652
   check "ticket start ${on:-local}" "$(title)" "[Build] Write the word on a (#652)"
   # No antigravity worker starts with --on, so that reviewer is a Claude one.

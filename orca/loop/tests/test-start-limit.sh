@@ -23,7 +23,7 @@ echo "$*" >> "$T/gh-calls"; exec "$T/bin/gh-lib" "$@"
 GH
 python3 -c 'import json; print(json.dumps({"result": {"truncated": False, "worktrees": [{"hostId": "local", "agents": [{"state": "working"}] * 20}]}}))' > "$T/ps.json"
 python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
-echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"EG377": "rid-eg"}}}}' > "$T/on.json"
+echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"remote-a": "rid-remote"}}}}' > "$T/on.json"
 STATE=$HOME/.orca/space-cleanup; mkdir -p "$STATE"
 run() { # start.sh arguments. Prints the exit code.
   rm -rf "${T:?}/locks" "${T:?}/calls" "${T:?}/gh-calls"
@@ -37,7 +37,7 @@ check "at the limit: says so" "$(said '^AT LIMIT: 20 agents in work, limit 20. N
 check "at the limit: no lock and no workspace" "$([ -e "$T/locks" ] && echo lock || echo none):$(called 'worktree create')" "none:0"
 check "at the limit: no gh call, so no branch" "$(cat "$T/gh-calls" 2>/dev/null)" ""
 check "DRY prints the line and does not stop" "$(DRY=1 run 7 "$T/spec"):$(said '^LOAD per core ')" "0:1"
-check "--on starts as today" "$(run --on EG377 7 "$T/spec" 652 652):$(said '^LOAD per core ')" "0:0"
+check "--on starts as today" "$(run --on remote-a 7 "$T/spec" 652 652):$(said '^LOAD per core ')" "0:0"
 echo '{"exempt_projects": ["O/Alpha"]}' > "$STATE/config.local.json"
 check "an exempt project starts at the limit" "$(run 7 "$T/spec" 652 652):$(called 'worktree create'):$(said 'o/alpha is exempt')" "0:1:1"
 rm -f "$STATE/config.local.json"
@@ -58,7 +58,7 @@ check "queue: no lock, no workspace, no branch" "$([ -e "$T/locks/652" ] && echo
 check "queue: one note" "$(notes)" 1
 check "queue: DRY does not stop" "$(DRY=1 YW_REMOTE_FAILED=1 run 7 "$T/spec" 652 652)" 0
 check "queue: a fix start writes a PR note" "$(YW_REMOTE_FAILED=1 run --pr 9 7 "$T/spec" 652 652):$(notes):$(grep -l '"pr": "9"' "$STATE"/queue/*.json | wc -l | tr -d ' ')" "13:2:1"
-check "queue: a good --on start removes the note of its key" "$(run --on EG377 7 "$T/spec" 652 652):$(notes)" "0:1"
+check "queue: a good --on start removes the note of its key" "$(run --on remote-a 7 "$T/spec" 652 652):$(notes)" "0:1"
 check "queue: a good local start removes its note and makes a branch" "$(YW_WAIT_CHECKED=1 run --pr 9 7 "$T/spec" 652 652):$(notes):$(grep -c '^issue develop 652 ' "$T/gh-calls")" "0:0:1"
 
 # Two starts of one review on a busy computer: the lock of the first one answers, so no note starts a second.
