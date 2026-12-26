@@ -143,16 +143,16 @@ def _step_dir_builtin(args, cur_cwd, dir_stack):
             idx = m
         elif not end and (tok.startswith("-") or (cmd != "cd" and tok.startswith("+"))):
             return cur_cwd
-        elif cmd != "popd":
+        elif cmd == "popd":
+            break
+        else:
             dest = join_cwd(cur_cwd, tok)
             if cmd == "pushd":
                 dir_stack.append(dest if no_cd else cur_cwd)
             return cur_cwd if no_cd else dest
-    if cmd != "popd" or not dir_stack:
-        return cur_cwd
-    n = len(dir_stack)
+    n = len(dir_stack) if cmd == "popd" else 0
     pos = 0 if idx is None else (int(idx.group(2)) if idx.group(1) == "+" else n - int(idx.group(2)))
-    if 0 <= pos <= n:
+    if n and 0 <= pos <= n:
         removed = dir_stack.pop(n - 1 if pos == 0 else n - pos)
         return removed if pos == 0 and not no_cd else cur_cwd
     return cur_cwd

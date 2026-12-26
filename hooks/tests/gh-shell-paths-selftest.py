@@ -103,6 +103,11 @@ class GhShellPathsTests(unittest.TestCase):
             (f"pushd {other} && popd &>/dev/null && gh pr list", start),
             (f"pushd {other} && popd >&2 && gh pr list", start),
             (f"pushd {other} >/dev/null 2>&1; popd >/dev/null 2>&1; gh pr list", start),
+            (f"pushd {other}; popd\ngit add -A && gh pr list", start),
+            (f"pushd {other}; popd\ngit status --short && gh pr list", start),
+            (f"pushd {other}; popd\ngit push -u && gh pr list", start),
+            (f"pushd {other}; popd -n\ngit add -A && gh pr list", other),
+            (f"pushd {other}; pushd {third}; popd +1\ngit add -A && popd && gh pr list", start),
             (f"pushd -P {other} && gh pr list", start),
             # Known limit: pushd stack rotation (+N/-N) is not simulated and keeps the current folder.
             ("pushd +1 && gh pr list", start),
@@ -264,6 +269,18 @@ class GhShellPathsTests(unittest.TestCase):
             )
             self.assertEqual(res_pr_redir.returncode, 2, res_pr_redir.stderr)
             self.assertEqual(res_issue_redir.returncode, 2, res_issue_redir.stderr)
+
+            nl_prefix = f'pushd "{nonrepo_arg}" >/dev/null 2>&1; popd\ngit add -A && '
+            pr_nl_missing = nl_prefix + 'gh pr create -t "Fix" -b "## ELI5\nOnly eli5."'
+            issue_nl_missing = nl_prefix + 'gh issue create -l bug -t "Fix" -b "## ELI5\nOnly eli5."'
+            res_pr_nl = tk.call(
+                pr_guard.main, stdin=_payload(pr_nl_missing, repo), env=env, cwd=repo
+            )
+            res_issue_nl = tk.call(
+                issue_guard.main, stdin=_payload(issue_nl_missing, repo), env=env, cwd=repo
+            )
+            self.assertEqual(res_pr_nl.returncode, 2, res_pr_nl.stderr)
+            self.assertEqual(res_issue_nl.returncode, 2, res_issue_nl.stderr)
 
 
 if __name__ == "__main__":
