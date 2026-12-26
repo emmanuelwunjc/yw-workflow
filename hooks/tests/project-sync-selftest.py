@@ -9,7 +9,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import project_sync  # noqa: E402
+import project_sync_intake_cases  # noqa: E402
+import project_sync_set_fields_cases  # noqa: E402
 
 STATUS_NAMES = {
     "done": "Done",
@@ -247,6 +250,8 @@ def main():
     test_membership_pagination_and_scoping()
     test_dry_run_and_single_issue()
     test_missing_option_and_cli_config()
+    project_sync_intake_cases.run_all(check)
+    project_sync_set_fields_cases.run_all(check)
     if FAILS:
         for msg in FAILS:
             print(f"FAIL: {msg}", file=sys.stderr)
