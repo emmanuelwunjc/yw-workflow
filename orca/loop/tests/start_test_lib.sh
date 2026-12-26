@@ -15,6 +15,10 @@ case " $* " in
   *" pr list "* | *"/git/matching-refs/"*) echo '[]' ;;
   *" --json labels,title "*)
     if [ -f "$T/issue-json" ]; then cat "$T/issue-json"; else echo '{"labels":[{"name":"type:bug"}],"title":"Missing data line"}'; fi ;;
+  *" --json title,body "*)
+    echo '{"title":"Missing data line","body":"Fix the missing data line."}' ;;
+  *" --json headRefName,isCrossRepository "*)
+    echo '{"headRefName":"fix/44-review-fixes","isCrossRepository":false}' ;;
   *" --json body "*)
     if [ -f "$T/issue-body" ]; then cat "$T/issue-body"; else echo '{"body":""}'; fi ;;
   *"/pulls/"*"/reviews "*)
@@ -70,6 +74,10 @@ case "$1 $2" in
   "worktree create") printf '%s\n' "$@" > "$T/create-args"; [ -f "$T/create-warn" ] && echo "warning: setup is slow" >&2; cat "$T/create-out" ;;
   "worktree rm") printf '%s\n' "$@" > "$T/rm-args" ;;
   "worktree ps") echo '{"result":{"worktrees":[],"truncated":false}}' ;;
+  "terminal create") printf '%s\n' "$@" > "$T/term-create-args"; echo '{"ok":true,"result":{"terminal":{"handle":"term_agy"}}}' ;;
+  "terminal wait") echo '{"ok":true}' ;;
+  "terminal list") echo '{"ok":true,"result":{"terminals":[]}}' ;;
+  "terminal close") echo '{"ok":true}' ;;
   "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; [ -f "$T/start-fails" ] && { echo "error: refused"; exit 1; }
     echo "dispatchId=d workspace=id::/w/y" ;;
 esac

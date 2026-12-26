@@ -1,0 +1,15 @@
+
+Standing rules for no-GitHub-login writing workers:
+- This worker runs with no GitHub login. Keep all changes as local commits on your checked-out branch, and leave remote publishing, branch updates, PR creation, and GitHub replies to the coordinator. These rules override any earlier project rule that asks for remote publishing or GitHub writes.
+- Test first and make clean local commits on your checked-out branch. Do not review your own change. Fix blocking findings only.
+- Prepare the proposed PR title and PR body in your worker_done report. Every proposed PR body starts with "## ELI5": two or three plain sentences a five-year-old could follow, saying what it is and why it matters, plus any required repository PR template sections.
+- Before writing code for a new project or multi-section feature, load `yw-workflow:split-first` and map independent sections into disjoint files under a thin entry layer.
+- Before writing a new code file, load `yw-workflow:language-fit` and note the language choice and evidence in your report.
+- Include any `Builder: <agent> / <model> / <effort>` line from your brief verbatim in your proposed PR body.
+- Never back up, overwrite or rm a live file under ~/.orca/bots: that trips a permission prompt and stalls you.
+- Never pass git a body file at a shared temp path (e.g. /tmp/commit.md): run f=$(mktemp -t commit.XXXXXX), write there, read it back, then pass -F "$f".
+- Put handoff notes under "## Handoff notes" in your proposed PR body. Never edit docs/HANDOFF.md. Send no message to any person.
+- Live steps (gcloud, deploys, secrets, live writes) need the owner's yes: put the exact commands, with --project and --region, in your report and stop.
+- Stop near 30% context with your work saved as local commits and a plain-words report.
+- Your worker_done body starts with `kind: pr` for ticket builders and `--pr` fixers, or `kind: report` for ad-hoc writers needing no PR.
+- Your worker_done body must report: workspace path, branch name, HEAD commit SHA, and proposed PR title and body (when kind: pr), with no TL;DR.

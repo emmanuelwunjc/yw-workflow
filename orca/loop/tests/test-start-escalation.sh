@@ -54,13 +54,23 @@ rm -f "$T/create-args"
 bash "$HERE/start.sh" --project alpha --pr 44 - "$T/spec" >/dev/null 2>>"$T/err"
 check "round-4 PR under agy-claude escalates to claude opus high" \
   "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent claude --model opus --effort high --surface terminal'):$([ -f "$BOT_HOME/logs/escalation.log" ] && echo 1 || echo 0)" "1:1"
-# --quota anthropic failover on round-4 PR uses antigravity hydrogen and writes no escalation.log
+# --quota anthropic failover on round-4 PR uses no-gh antigravity hydrogen and logs failover won
 python3 "$HERE/../../tools/yw_models.py" use hybrid --no-automations >/dev/null
 python3 "$HERE/../../tools/yw_models.py" failover worker --quota anthropic --no-automations >/dev/null
-rm -f "$T/create-args" "$BOT_HOME/logs/escalation.log"
+git init -q --bare -b main "$T/esc-origin.git"
+git clone -q "$T/esc-origin.git" "$T/esc-wt" 2>/dev/null
+git -C "$T/esc-wt" -c user.name=T -c user.email=t@example.com commit --allow-empty -qm base
+git -C "$T/esc-wt" push -q -u origin main
+git -C "$T/esc-wt" checkout -q -b fix/44-review-fixes
+git -C "$T/esc-wt" push -q -u origin fix/44-review-fixes
+git -C "$T/esc-wt" checkout -q -b chore/no-gh-scratch-init origin/main
+git -C "$T/esc-wt" branch -D fix/44-review-fixes >/dev/null
+printf '{"result":{"worktree":{"path":"%s","branch":"refs/heads/chore/no-gh-scratch-init"}}}\n' "$T/esc-wt" > "$T/create-out"
+rm -f "$T/create-args" "$T/term-create-args" "$BOT_HOME/logs/escalation.log"
 bash "$HERE/start.sh" --project demo-app --pr 44 202 "$T/spec" >/dev/null 2>>"$T/err"
-check "failover --quota anthropic on round-4 PR uses antigravity hydrogen and logs failover won" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal'):$(grep -c 'project=demo-app ticket=202 pr=44 rounds=4 agent=antigravity model=gemini-4-hydrogen effort=medium failover (won over escalation)$' "$BOT_HOME/logs/escalation.log")" "1:1"
+check "failover --quota anthropic on round-4 PR uses no-gh antigravity hydrogen and logs failover won" \
+  "$(grep -cx -- --agent "$T/create-args"):$(grep -c -- 'agy --dangerously-skip-permissions --model gemini-4-hydrogen --effort medium' "$T/term-create-args"):$(grep -c 'project=demo-app ticket=202 pr=44 rounds=4 agent=antigravity model=gemini-4-hydrogen effort=medium failover (won over escalation)$' "$BOT_HOME/logs/escalation.log")" "0:1:1"
+echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_cli"}}}}' > "$T/create-out"
 python3 "$HERE/../../tools/yw_models.py" reset --no-automations >/dev/null
 
 # A round lookup that fails starts no worker: gh cannot read the reviews or the ticket body, or the Parent PR line is unreadable.

@@ -128,20 +128,43 @@ def run_antigravity_cases(case):
         hooks = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]}
         (plugin / "hooks.json").write_text(json.dumps({"yw-guards": hooks}))
 
-    def run(eg377=None, mac=agy, answer='{"decision": "deny", "reason": "yw-probe"}', **kw):
+    def run(eg377=None, mac=agy, answer='{"decision": "deny", "reason": "yw-probe"}', extra=("--read-only",), **kw):
         install(answer)
         for path in (probes, seen):
             path.unlink(missing_ok=True)
         shutil.rmtree(case.root / "state", ignore_errors=True)
         case.command = lambda where, then="": real(where, then) + mac if where == "mac" else real(where, then)
         try:
-            return (*case.start(eg377, **kw), probes.exists())
+            return (*case.start(eg377, extra=extra, **kw), probes.exists())
         finally:
             del case.command
 
     with case.subTest("a --mac antigravity command runs after the check"):
         code, started, out, asked = run()
         case.assertEqual((code, started, asked), (0, ["mac"], True), out)
+
+    with case.subTest("writing --mac antigravity without --read-only exits 2"):
+        code, started, out, asked = run(extra=())
+        case.assertEqual((code, started, asked), (2, [], False), out)
+        for token in ("orca/loop/start.sh", "agy/no_gh_launch.py", "--read-only"):
+            case.assertIn(token, out)
+
+    with case.subTest("YW_AGY_READ_ONLY is set only with --read-only and unset otherwise"):
+        ro_file = case.fix / "ro-env"
+        write_ro = f"import os; open({str(ro_file)!r}, 'w').write(os.environ.get('YW_AGY_READ_ONLY', 'unset'))"
+        before_ro = dict(case.env)
+        case.env["YW_AGY_READ_ONLY"] = "1"
+        try:
+            case.command = lambda where, then="": real(where, write_ro if where == "mac" else then)
+            try:
+                code, started, out = case.start()
+                case.assertEqual((code, started, ro_file.read_text()), (0, ["mac"], "unset"), out)
+                code, started, out = case.start(extra=["--read-only"])
+                case.assertEqual((code, started, ro_file.read_text()), (0, ["mac"], "1"), out)
+            finally:
+                del case.command
+        finally:
+            case.env = before_ro
 
     for mac in (agy, ["--agent=antigravity"]):
         with case.subTest("a failed check starts nothing", mac=mac):
@@ -178,10 +201,10 @@ def run_remote_check_cases(case, real, install, run):
     before = dict(case.env)
     case.env["FAKE_LOG"] = str(case.fix)
 
-    def remote(mode, eg377):
+    def remote(mode, eg377, extra=("--read-only",), mac=None):
         log.unlink(missing_ok=True)
         case.env["FAKE_REMOTE"] = mode
-        return run(eg377, mac=[*agy, "-"], terminals=40)
+        return run(eg377, mac=([*agy, "-"] if mac is None else mac), extra=extra, terminals=40)
 
     def checks():
         lines = log.read_text().splitlines() if log.exists() else []
@@ -191,6 +214,17 @@ def run_remote_check_cases(case, real, install, run):
         with case.subTest("a passed remote check starts the worker there, one time"):
             code, started, out, asked = remote("pass", real("eg377") + agy)
             case.assertEqual((code, started, asked, checks()), (0, ["eg377"], False, 1), out)
+        with case.subTest("direct writing --eg377 antigravity is skipped to --mac without --read-only"):
+            code, started, out, asked = remote("pass", real("eg377") + agy, extra=(), mac=[])
+            case.assertEqual((code, started, asked, checks()), (0, ["mac"], False, 0), out)
+            case.assertIn("\tstart\tEG377\tskipped\t", case.ledger())
+            case.assertIn("no-GitHub-login", out)
+        with case.subTest("exit 16 from --eg377 skips to --mac separately from exit 15"):
+            code, started, out, asked = remote("pass", real("eg377", "sys.exit(16)"), extra=(), mac=[])
+            case.assertEqual((code, started, asked, checks()), (0, ["eg377", "mac"], False, 0), out)
+            case.assertIn("\tstart\tEG377\tskipped\t", case.ledger())
+            case.assertIn("no-GitHub-login", out)
+            case.assertNotIn("agy self-check", out)
         for label, eg377, ran, asks in (("a failed remote check", real("eg377") + agy, ["mac"], 1),
                                         ("a command that ends with 15", real("eg377", "sys.exit(15)"), ["eg377", "mac"], 0)):
             with case.subTest("not started there", command=label):
