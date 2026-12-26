@@ -6,66 +6,28 @@ and hooks/issue_atomicity.py.
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
-from unittest import mock
 
-TESTS_DIR = Path(__file__).resolve().parent
-HOOKS_DIR = TESTS_DIR.parent
-REPO_ROOT = HOOKS_DIR.parent
-sys.path.insert(0, str(HOOKS_DIR))
-sys.path.insert(0, str(REPO_ROOT / "tools"))
-
-import issue_atomicity  # noqa: E402
-import module_size_lib  # noqa: E402
-import review_verdict  # noqa: E402
-import size_exemption  # noqa: E402
-
-strip = module_size_lib.strip_html_comments_and_fences
-
-HEAD = "a" * 40
-NON_ROW_BREAKS = ("\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
-EXEMPT_A = "size-exemption: long.py | one-line repair"
-EXEMPT_B = "size-exemption: other.py | one-line repair"
-FIVE_FILES = "### Files\n- a.py\n- b.py\n- c.py\n- d.py\n- e.py"
-SIX_FILES = "## Files\n- a.py\n- b.py\n- c.py\n- d.py\n- e.py\n- f.py"
-SPEC_MARKERS = ("<!-->", "<!--->")
-ESCAPE = "Split exemption: shared contract change across five files."
-
-
-def _size_exempt_paths(pr_body: str) -> list[str]:
-    """Run tools/size_exemption.exempt_paths against pr_body with both lines accepted."""
-    review = {
-        "id": 1,
-        "state": "COMMENTED",
-        "commit_id": HEAD,
-        "user": {"login": review_verdict.REVIEWER_LOGIN},
-        "body": f"PASS\n\n{EXEMPT_A}\n{EXEMPT_B}",
-        "submitted_at": "2026-01-01T00:00:01Z",
-    }
-
-    def fake_api(path, paginate=False):
-        if path == "repos/o/r/pulls/7":
-            return {"head": {"sha": HEAD}, "body": pr_body}
-        return [[review]]
-
-    with mock.patch.object(review_verdict, "api", fake_api):
-        return sorted(size_exemption.exempt_paths("o/r", "7", HEAD))
-
-
-def _doc_limit(doc_text: str, filename: str = "CLAUDE.md") -> int:
-    """Run hooks/module_size_lib.load_module_size_config on a temp repo doc."""
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Path(tmp)
-        (repo / filename).write_text(doc_text, encoding="utf-8")
-        return module_size_lib.load_module_size_config(repo).hard_ceiling
-
-
-def _atomicity_blocked(body: str) -> bool:
-    """Return True when hooks/issue_atomicity.validate_atomicity blocks body."""
-    call = SimpleNamespace(title="Feat", labels=[], body=body)
-    err = issue_atomicity.validate_atomicity(call)
-    return err is not None and err.startswith("Atomicity:")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from text_reader_testkit import (  # noqa: E402
+    CALLER_NON_CLOSERS,
+    CALLER_NON_OPENERS,
+    ESCAPE,
+    EXEMPT_A,
+    EXEMPT_B,
+    FIVE_FILES,
+    NON_ROW_BREAKS,
+    SIX_FILES,
+    SPEC_MARKERS,
+    atomicity_blocked as _atomicity_blocked,
+    doc_limit as _doc_limit,
+    issue_atomicity,
+    module_size_lib,
+    size_exempt_paths as _size_exempt_paths,
+    size_exemption,
+    strip,
+    text_reader,
+)
 
 
 class DirectReaderRuleTests(unittest.TestCase):
@@ -92,10 +54,13 @@ class DirectReaderRuleTests(unittest.TestCase):
                 raw = f"{bad_indent}```\nkeep\n{bad_indent}```"
                 self.assertEqual(strip(raw), raw)
 
-        # Backtick row with another backtick in the info string starts no fence.
-        for non_fence in ("```inline```", "``` `", "```` ```", "   ```python `x`"):
+        # Two-mark rows and backtick rows with another backtick start no fence.
+        for non_fence in ("``", "~~", "``py", "~~py", "   ``", "   ~~", "```inline```", "``` `", "```` ```", "   ```python `x`"):
             with self.subTest(non_fence=non_fence):
                 self.assertEqual(strip(f"{non_fence}\nkeep"), f"{non_fence}\nkeep")
+        for pair in ("``", "~~"):
+            with self.subTest(pair=pair):
+                self.assertEqual(strip(f"{pair}\nkeep\n{pair}"), f"{pair}\nkeep\n{pair}")
 
         # Tilde fence allows backticks and tildes in its info string.
         for tilde_open in ("~~~`foo`", "~~~ ~", "   ~~~py `x`"):
@@ -112,6 +77,10 @@ class DirectReaderRuleTests(unittest.TestCase):
             ("````", "```"),
             ("```", "~~~"),
             ("~~~", "```"),
+            ("```", "``"),
+            ("~~~", "~~"),
+            ("```", "~~"),
+            ("~~~", "``"),
             ("```", "    ```"),
             ("```", "\t```"),
             ("```", "``` text"),
@@ -143,32 +112,36 @@ class DirectReaderRuleTests(unittest.TestCase):
 
     def test_one_shared_reader_across_all_three_callers(self):
         self.assertIs(size_exemption.module_size_lib.strip_html_comments_and_fences, strip)
+        self.assertIs(module_size_lib.strip_html_comments_on_row, text_reader.strip_html_comments_on_row)
         self.assertIs(issue_atomicity.strip_html_comments_and_fences, strip)
         doc = strip.__doc__ or ""
-        for phrase in ("LF", "CRLF", "CR", "0 to 3", "backticks", "tildes", "spaces or tabs"):
+        for phrase in (
+            "LF", "CRLF", "CR", "0 to 3", "backticks", "tildes", "spaces or tabs",
+            "checks for a fence again", "after removing HTML comments",
+        ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, doc)
 
     def test_idempotent_on_tricky_inputs(self):
         samples = [
-            "a\r\nb\rc\fd\ve\u2028f\u2029g",
-            "```\n<!--\n```\nkeep\n-->",
-            "<!--\n```\n-->\nkeep",
-            "<!-- note -->```\nhide\n```\nkeep",
-            "<!--\ncomment\n-->```\nhide\n```\nkeep",
-            "```inline```\nkeep",
-            "    ```\nkeep\n    ```",
-            "```\nhide\n```\fmore\nstill\n```\nkeep",
-            "keep <!-- unclosed\n```\nhide",
-            "``<!-- c -->` <!-- unclosed",
-            "<!<!-- x -->--\nhide\n-->\nkeep",
-            "<!<!--\n-->--<!-- unclosed",
-            "a<!<!-- x -->--\nhide\n-->b",
+            ("a\r\nb\rc\fd\ve\u2028f\u2029g", "a\nb\nc\fd\ve\u2028f\u2029g"),
+            ("```\n<!--\n```\nkeep\n-->", "keep\n-->"),
+            ("<!--\n```\n-->\nkeep", "keep"),
+            ("<!-- note -->```\nhide\n```\nkeep", "keep"),
+            ("<!--\ncomment\n-->```\nhide\n```\nkeep", "keep"),
+            ("```inline```\nkeep", "```inline```\nkeep"),
+            ("    ```\nkeep\n    ```", "    ```\nkeep\n    ```"),
+            ("```\nhide\n```\fmore\nstill\n```\nkeep", "keep"),
+            ("keep <!-- unclosed\n```\nhide", "keep <!-- unclosed"),
+            ("``<!-- c -->` <!-- unclosed", ""),
+            ("<!<!-- x -->--\nhide\n-->\nkeep", "keep"),
+            ("<!<!--\n-->--<!-- unclosed", ""),
+            ("a<!<!-- x -->--\nhide\n-->b", "ab"),
         ]
-        for sample in samples:
+        for sample, want in samples:
             with self.subTest(sample=repr(sample)):
                 once = strip(sample)
-                self.assertIsInstance(once, str)
+                self.assertEqual(once, want)
                 self.assertEqual(strip(once), once)
 
     def test_spec_rule(self):
@@ -197,9 +170,8 @@ class DirectReaderRuleTests(unittest.TestCase):
 
 class SizeExemptionCallerTests(unittest.TestCase):
     def test_row_endings(self):
-        self.assertEqual(_size_exempt_paths(f"Note\n{EXEMPT_A}\n"), ["long.py"])
-        self.assertEqual(_size_exempt_paths(f"Note\r\n{EXEMPT_A}\r\n"), ["long.py"])
-        self.assertEqual(_size_exempt_paths(f"Note\r{EXEMPT_A}\r"), ["long.py"])
+        for eol in ("\n", "\r\n", "\r"):
+            self.assertEqual(_size_exempt_paths(f"Note{eol}{EXEMPT_A}{eol}"), ["long.py"])
         self.assertEqual(_size_exempt_paths(f"```\r{EXEMPT_A}\r```\r{EXEMPT_B}\r"), ["other.py"])
         for sep in NON_ROW_BREAKS:
             with self.subTest(sep=repr(sep)):
@@ -208,17 +180,17 @@ class SizeExemptionCallerTests(unittest.TestCase):
                 self.assertEqual(_size_exempt_paths(f"```\n{EXEMPT_A}\n```{sep}\n{EXEMPT_B}\n```"), [])
 
     def test_fence_open_and_close(self):
-        # 0..3 spaces open/close; backtick info string with backtick does not open.
+        # 0..3 spaces open/close; bad indents, two-mark rows, and backtick info strings do not open.
         self.assertEqual(_size_exempt_paths(f"   ```\n{EXEMPT_A}\n  ```` \t\n{EXEMPT_B}"), ["other.py"])
         self.assertEqual(_size_exempt_paths(f"   ~~~`x`\n{EXEMPT_A}\n   ~~~~\t\n{EXEMPT_B}"), ["other.py"])
-        self.assertEqual(_size_exempt_paths(f"    ```\n{EXEMPT_A}\n    ```"), ["long.py"])
-        self.assertEqual(_size_exempt_paths(f"\t```\n{EXEMPT_A}\n\t```"), ["long.py"])
-        self.assertEqual(_size_exempt_paths(f"```code```\n{EXEMPT_A}"), ["long.py"])
-        self.assertEqual(_size_exempt_paths(f"``` `\n{EXEMPT_A}"), ["long.py"])
+        for open_row, close_row in CALLER_NON_OPENERS:
+            body = f"{open_row}\n{EXEMPT_A}\n{close_row}" if close_row else f"{open_row}\n{EXEMPT_A}"
+            with self.subTest(open_row=repr(open_row)):
+                self.assertEqual(_size_exempt_paths(body), ["long.py"])
         # Non-closing fences keep EXEMPT_B hidden.
-        for bad_close in ("```", "~~~", "    ````", "\t````", "```` text", "````\f", "````\u00a0"):
-            with self.subTest(bad_close=repr(bad_close)):
-                body = f"````\n{EXEMPT_A}\n{bad_close}\n{EXEMPT_B}\n````"
+        for opener, bad_close in CALLER_NON_CLOSERS:
+            with self.subTest(opener=opener, bad_close=repr(bad_close)):
+                body = f"{opener}\n{EXEMPT_A}\n{bad_close}\n{EXEMPT_B}\n{opener}"
                 self.assertEqual(_size_exempt_paths(body), [])
 
     def test_comments_and_fences_and_reread(self):
@@ -244,9 +216,8 @@ class SizeExemptionCallerTests(unittest.TestCase):
 
 class DocLimitCallerTests(unittest.TestCase):
     def test_row_endings(self):
-        self.assertEqual(_doc_limit("```\nModule size limit: 999 lines\n```\nModule size limit: 120 lines"), 120)
-        self.assertEqual(_doc_limit("```\r\nModule size limit: 999 lines\r\n```\r\nModule size limit: 120 lines"), 120)
-        self.assertEqual(_doc_limit("```\rModule size limit: 999 lines\r```\rModule size limit: 120 lines"), 120)
+        for eol in ("\n", "\r\n", "\r"):
+            self.assertEqual(_doc_limit(f"```{eol}Module size limit: 999 lines{eol}```{eol}Module size limit: 120 lines"), 120)
         for sep in NON_ROW_BREAKS:
             with self.subTest(sep=repr(sep)):
                 # sep does not start a new row, so ``` after sep starts no fence.
@@ -260,13 +231,13 @@ class DocLimitCallerTests(unittest.TestCase):
     def test_fence_open_and_close(self):
         self.assertEqual(_doc_limit("   ```\nModule size limit: 999 lines\n  ```` \t\nModule size limit: 120 lines"), 120)
         self.assertEqual(_doc_limit("   ~~~`x`\nModule size limit: 999 lines\n   ~~~~\t\nModule size limit: 120 lines"), 120)
-        self.assertEqual(_doc_limit("    ```\nModule size limit: 120 lines\n    ```"), 120)
-        self.assertEqual(_doc_limit("\t```\nModule size limit: 120 lines\n\t```"), 120)
-        self.assertEqual(_doc_limit("```code```\nModule size limit: 120 lines"), 120)
-        self.assertEqual(_doc_limit("``` `\nModule size limit: 120 lines"), 120)
-        for bad_close in ("```", "~~~", "    ````", "\t````", "```` end", "````\f", "````\u00a0"):
-            with self.subTest(bad_close=repr(bad_close)):
-                doc = f"````\nModule size limit: 999 lines\n{bad_close}\nModule size limit: 888 lines\n````"
+        for open_row, close_row in CALLER_NON_OPENERS:
+            doc = f"{open_row}\nModule size limit: 120 lines\n{close_row}" if close_row else f"{open_row}\nModule size limit: 120 lines"
+            with self.subTest(open_row=repr(open_row)):
+                self.assertEqual(_doc_limit(doc), 120)
+        for opener, bad_close in CALLER_NON_CLOSERS:
+            with self.subTest(opener=opener, bad_close=repr(bad_close)):
+                doc = f"{opener}\nModule size limit: 999 lines\n{bad_close}\nModule size limit: 888 lines\n{opener}"
                 self.assertEqual(_doc_limit(doc), module_size_lib.DEFAULT_HARD_CEILING)
 
     def test_comments_and_fences_and_reread(self):
@@ -321,14 +292,14 @@ class IssueAtomicityCallerTests(unittest.TestCase):
     def test_fence_open_and_close(self):
         self.assertFalse(_atomicity_blocked(f"   ```\n{FIVE_FILES}\n  ```` \t"))
         self.assertFalse(_atomicity_blocked(f"   ~~~`x`\n{FIVE_FILES}\n   ~~~~\t"))
-        self.assertTrue(_atomicity_blocked(f"    ```\n{FIVE_FILES}\n    ```"))
-        self.assertTrue(_atomicity_blocked(f"\t```\n{FIVE_FILES}\n\t```"))
-        self.assertTrue(_atomicity_blocked(f"```code```\n{FIVE_FILES}"))
-        self.assertTrue(_atomicity_blocked(f"``` `\n{FIVE_FILES}"))
-        for bad_close in ("```", "~~~", "    ````", "\t````", "```` end", "````\f", "````\u00a0"):
-            with self.subTest(bad_close=repr(bad_close)):
+        for open_row, close_row in CALLER_NON_OPENERS:
+            body = f"{open_row}\n{FIVE_FILES}\n{close_row}" if close_row else f"{open_row}\n{FIVE_FILES}"
+            with self.subTest(open_row=repr(open_row)):
+                self.assertTrue(_atomicity_blocked(body))
+        for opener, bad_close in CALLER_NON_CLOSERS:
+            with self.subTest(opener=opener, bad_close=repr(bad_close)):
                 # Bad closer does not end the fence, so a hidden escape hatch stays hidden.
-                body = f"{FIVE_FILES}\n````\ncode\n{bad_close}\n{ESCAPE}\n````"
+                body = f"{FIVE_FILES}\n{opener}\ncode\n{bad_close}\n{ESCAPE}\n{opener}"
                 self.assertTrue(_atomicity_blocked(body))
 
     def test_comments_and_fences_and_reread(self):
