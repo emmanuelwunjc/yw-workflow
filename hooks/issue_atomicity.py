@@ -56,8 +56,8 @@ def _extract_files_lines(cleaned: str) -> tuple[bool, list[str]]:
     in_files = False
     files_depth = 0
     lines: list[str] = []
-    for ln in cleaned.splitlines():
-        hm = _HEADING_RE.match(ln.strip())
+    for ln in cleaned.split("\n"):
+        hm = _HEADING_RE.match(ln.strip(" \t"))
         if hm:
             level = len(hm.group(1))
             title = hm.group(2).rstrip("#").strip().lower()
@@ -110,7 +110,7 @@ def _extract_non_test_code_files(lines: list[str]) -> list[str]:
     seen: set[str] = set()
     files: list[str] = []
     for ln in lines:
-        s = _LIST_PREFIX_RE.sub("", ln.strip())
+        s = _LIST_PREFIX_RE.sub("", ln.strip(" \t"))
         if not s:
             continue
         s = _MD_LINK_RE.sub(_replace_md_link, s)
@@ -129,8 +129,8 @@ def _extract_non_test_code_files(lines: list[str]) -> list[str]:
 
 
 def _has_escape_hatch(cleaned: str) -> bool:
-    for ln in cleaned.splitlines():
-        s = _LIST_PREFIX_RE.sub("", ln.strip())
+    for ln in cleaned.split("\n"):
+        s = _LIST_PREFIX_RE.sub("", ln.strip(" \t"))
         m = _ESCAPE_RE.match(s)
         if not m:
             continue

@@ -21,8 +21,7 @@ CODE_SUFFIXES = frozenset({
     ".swift", ".m", ".mm", ".dart", ".ex", ".exs",
 })
 
-_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
-_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _LIMIT_RE = re.compile(r"\bModule\s+size\s+limit\s*:\s*(\d+)\s*lines?\b", re.IGNORECASE)
 
 
@@ -95,22 +94,96 @@ def count_lines(text: str) -> int:
     return len((text or "").splitlines())
 
 
+def _fence_open(line: str):
+    """Return (mark, length) when a row starts a code fence, else None."""
+    m = _FENCE_RE.match(line)
+    if not m:
+        return None
+    marks = m.group(1)
+    if marks[0] == "`" and "`" in line[m.end():]:
+        return None
+    return marks[0], len(marks)
+
+
+def _fence_close(line: str, fch: str, flen: int) -> bool:
+    """Return True when a row closes the open code fence."""
+    m = _FENCE_RE.match(line)
+    if not m:
+        return False
+    marks = m.group(1)
+    return marks[0] == fch and len(marks) >= flen and line[m.end():].strip(" \t") == ""
+
+
+def _strip_comments_on_row(line: str, in_comment: bool):
+    """Strip HTML comments from one row; return (kept_text, in_comment, had_comment)."""
+    out, i, had = [], 0, in_comment
+    while i < len(line):
+        if in_comment:
+            end = line.find("-->", i)
+            if end == -1:
+                return "".join(out), True, True
+            in_comment, i = False, end + 3
+        else:
+            start = line.find("<!--", i)
+            if start == -1:
+                out.append(line[i:])
+                return "".join(out), False, had
+            out.append(line[i:start])
+            in_comment, had, i = True, True, start + 4
+    return "".join(out), in_comment, had
+
+
 def strip_html_comments_and_fences(text: str) -> str:
-    """Strip HTML comments (including unclosed) and fenced code blocks."""
-    cleaned = _HTML_COMMENT_RE.sub("", (text or "").replace("\r\n", "\n"))
+    """Strip HTML comments (including unclosed) and fenced code blocks.
+
+    Shared text-reader rules (size exemptions, doc limits, issue atomicity):
+    - A row ends at LF, CRLF, or a lone CR, and at no other character.
+      Returned rows are joined by LF, so callers split on "\\n".
+    - A fence starts with three or more backticks or tildes after 0 to 3
+      spaces. A row of backticks with one more backtick after them starts no
+      fence.
+    - A fence ends at a row with the same mark, of the same or greater length,
+      after 0 to 3 spaces, with only spaces or tabs after it.
+    - A comment mark in a fence is text. A fence mark in a comment is text.
+    - Reading the returned text again follows the same rules.
+    """
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     out = []
     in_fence, fch, flen = False, "", 0
-    for line in cleaned.splitlines():
-        s = line.lstrip()
-        m = _FENCE_RE.match(s)
+    in_comment, prefix = False, ""
+    for line in raw.split("\n"):
         if in_fence:
-            if m and m.group(1)[0] == fch and len(m.group(1)) >= flen and not s[m.end():].strip():
+            if _fence_close(line, fch, flen):
                 in_fence = False
             continue
-        if m:
-            in_fence, fch, flen = True, m.group(1)[0], len(m.group(1))
+        if not in_comment:
+            opened = _fence_open(line)
+            if opened is not None:
+                in_fence, (fch, flen) = True, opened
+                continue
+        part, in_comment, had = _strip_comments_on_row(line, in_comment)
+        if in_comment:
+            prefix += part
             continue
-        out.append(line)
+        row, prefix = prefix + part, ""
+        if had:
+            while not in_comment and "<!--" in row:
+                row, in_comment, _ = _strip_comments_on_row(row, False)
+            if in_comment:
+                prefix = row
+                continue
+            if not row:
+                continue
+            opened = _fence_open(row)
+            if opened is not None:
+                in_fence, (fch, flen) = True, opened
+                continue
+        out.append(row)
+    if in_comment and prefix:
+        while "<!--" in prefix:
+            prefix, _, _ = _strip_comments_on_row(prefix, False)
+        if prefix and _fence_open(prefix) is None:
+            out.append(prefix)
     return "\n".join(out)
 
 
