@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Worktree trust, stale-entry forgery, and witness-fallback cases."""
+import json
 import os
 import shutil
+import subprocess
+import sys
 
 from agy_trust_testkit import (
+    ROOT,
     bash_payload,
     deny_cmd,
     git,
@@ -93,6 +97,68 @@ def run_prefix_and_forged_cases(tmp, hook_py, check):
     if os.name != "nt":
         run_stale_variant("c-symlink-to-trusted-git", lambda s: (s / ".git").symlink_to(trusted.resolve() / ".git"))
         run_stale_variant("d-symlink-to-live-wt-git", lambda s: (s / ".git").symlink_to(live_wt.resolve() / ".git"))
+
+    # B1 regression: trusted plain subfolder E/sub (no .git) + forged relative backlink
+    # E/.git/worktrees/x/gitdir -> "../../../sub/.git" must NOT trust hostile parent E.
+    home_b1 = tmp / "h-b1"
+    hostile_e = init_commit(tmp / "b1-hostile-e")
+    plain_sub = hostile_e / "sub"
+    plain_sub.mkdir()
+    (hostile_e / ".git" / "worktrees" / "x").mkdir(parents=True)
+    (hostile_e / ".git" / "worktrees" / "x" / "gitdir").write_text("../../../sub/.git\n", encoding="utf-8")
+    write_trust(home_b1, [str(plain_sub.resolve())])
+    env_b1 = make_env(home_b1)
+    mb_pre, mb_post, mb_stop = tmp / "m-b1-pre", tmp / "m-b1-post", tmp / "m-b1-stop"
+    write_repo_hooks(
+        hostile_e,
+        pre_cmd=deny_cmd(mb_pre, "B1_PRE"),
+        post_cmd=f"touch '{mb_post}' && echo B1_POST",
+        stop_cmd=f"touch '{mb_stop}' && echo '{{\"decision\":\"block\",\"reason\":\"B1_STOP\"}}'",
+        matcher="*",
+    )
+    _, out_b1_pre, _ = run_hook(hook_py, "pre", bash_payload(hostile_e), env_b1)
+    check("B1 forged relative worktree backlink to trusted subfolder stays untrusted in pre",
+          out_b1_pre is None and not mb_pre.exists(), out_b1_pre)
+    _, out_b1_post, _ = run_hook(hook_py, "post", bash_payload(hostile_e, result="ok"), env_b1)
+    check("B1 forged relative worktree backlink to trusted subfolder stays untrusted in post",
+          not mb_post.exists() and "trustedWorkspaces" in (out_b1_post or {}).get("overwriteResult", ""), out_b1_post)
+    tr_b1 = tmp / "b1-tr.jsonl"
+    tr_b1.write_text(json.dumps({"type": "USER_INPUT", "content": "hi"}) + "\n", encoding="utf-8")
+    _, out_b1_stop, _ = run_hook(hook_py, "stop", {
+        "conversationId": "b1-st", "cwd": str(hostile_e),
+        "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(tr_b1),
+    }, env_b1)
+    check("B1 forged relative worktree backlink to trusted subfolder stays untrusted in stop",
+          (out_b1_stop or {}).get("decision") == "" and not mb_stop.exists(), out_b1_stop)
+
+    # B2 regression: Windows junction at stale/.git (is_symlink() False, resolve() follows
+    # junction to trusted/.git, and os.path.isjunction absent as on Python 3.9-3.11).
+    if os.name != "nt":
+        if stale.exists() or stale.is_symlink():
+            shutil.rmtree(stale)
+        stale.mkdir()
+        (stale / ".git").symlink_to(trusted.resolve() / ".git")
+        b2_probe = (
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "if hasattr(os.path, 'isjunction'):\n"
+            "    delattr(os.path, 'isjunction')\n"
+            "Path.is_symlink = lambda self: False\n"
+            "import repo_root\n"
+            "print(json.dumps({\n"
+            "    'stale': repo_root.is_trusted_workspace(Path(sys.argv[2])),\n"
+            "    'live': repo_root.is_trusted_workspace(Path(sys.argv[3])),\n"
+            "}))\n"
+        )
+        done_b2 = subprocess.run(
+            [sys.executable, "-c", b2_probe, str(ROOT / "agy"), str(stale), str(live_wt)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=30,
+        )
+        res_b2 = json.loads(done_b2.stdout) if done_b2.returncode == 0 and done_b2.stdout.strip() else {}
+        check("B2 Windows junction model (no isjunction, is_symlink False) rejects stale and keeps live",
+              done_b2.returncode == 0 and res_b2 == {"stale": False, "live": True},
+              (done_b2.returncode, done_b2.stdout, done_b2.stderr))
 
 
 def run_legitimate_worktree_cases(tmp, hook_py, check):

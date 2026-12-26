@@ -55,8 +55,7 @@ def workspace_root(cwd):
 
 
 def _norm_key(path):
-    resolved = str(path.resolve())
-    return os.path.normcase(resolved) if os.name == "nt" else resolved
+    return os.path.normcase(str(path.resolve()))
 
 
 def _resolve_relative(raw_target, base_dir):
@@ -122,7 +121,7 @@ def _is_plain_dot_git(root):
     try:
         if dot_git.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(dot_git)):
             return False
-        return dot_git.exists() and _norm_key(dot_git) == _norm_key(root.resolve() / ".git")
+        return dot_git.exists() and os.path.normcase(str(dot_git.resolve())) == os.path.normcase(str(root.resolve() / ".git"))
     except (OSError, RuntimeError):
         return False
 
@@ -243,9 +242,7 @@ def is_trusted_workspace(root):
             return True
     except (OSError, RuntimeError):
         return False
-    if not _is_plain_dot_git(root):
-        return False
-    hint_common = _hint_common_dir(root)
+    hint_common = _hint_common_dir(root) if _is_plain_dot_git(root) else None
     if hint_common is None:
         return False
     attempted, failures = 0, 0
@@ -255,7 +252,10 @@ def is_trusted_workspace(root):
         if info is None:
             failures += 1
             continue
-        if _verify_worktree_link(root, info[0], info[1]):
+        listed, common = info
+        if _norm_key(witness) != _norm_key(common) and not _verify_worktree_link(witness, listed, common):
+            continue
+        if _verify_worktree_link(root, listed, common):
             return True
     if attempted > 0 and failures == attempted:
         print(WITNESS_FAIL_NOTICE, file=sys.stderr)
