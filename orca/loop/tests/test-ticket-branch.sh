@@ -81,13 +81,46 @@ check "start with no hold: from the base branch, in the project repo" \
 check "start: worktree --branch conforms" "$(arg --branch)" "$B"
 check "start: the free check reads the ticket as taken" "$(taken 7)" "TAKEN: #7 $B"
 check "start: the ticket is no longer FREE" "$(free 7)" 0
-switch="git fetch origin $B && git switch $B && git merge --ff-only origin/$B"
+switch="git fetch origin $B && git switch $B && git merge --ff --no-edit origin/$B"
 check "start: the brief puts the worker on the held branch" "$(grep -c -F "\`$switch\`" "$T/start-args")" 1
+check "start: the brief omits the obsolete claim step" "$(grep -c -F "Skip the claim step" "$T/start-args")" 0
 check "hook passes: gh issue develop" "$(guard "$(cat "$T/develop.log")")" 0
 check "hook passes: orca worktree create" "$(guard "orca $(tr '\n' ' ' < "$T/create-args")")" 0
 check "hook passes: the brief's git commands" "$(guard "$switch")" 0
 check "hook passes: the sweep's take command" "$(guard "python3 -I $HERE/branch_name.py --take --project alpha --ticket 7")" 0
 check "hook still blocks the old hold" "$(guard "gh issue develop 7 -R o/alpha --base main --name ticket-7")" 2
+
+# Real git check: resuming origin/$B branched from an older main keeps local commits even with merge.ff=only.
+mkdir -p "$T/git"
+git init -q --bare "$T/git/remote.git"
+git clone -q "$T/git/remote.git" "$T/git/work" 2>/dev/null
+(
+  set -e
+  cd "$T/git/work" || exit 1
+  git config user.name test && git config user.email test@example.com && git config commit.gpgsign false && git config merge.ff only
+  git checkout -q -b main
+  echo base > base.txt && git add base.txt && git commit -q -m "base"
+  git push -q -u origin main
+  git checkout -q -b "$B"
+  echo remote > remote.txt && git add remote.txt && git commit -q -m "remote work"
+  git push -q origin "$B"
+  git checkout -q main
+  echo newer > newer.txt && git add newer.txt && git commit -q -m "newer main"
+  git push -q origin main
+  git branch -D -q "$B"
+  git checkout -q -b "$B" main
+  echo local > local.txt && git add local.txt && git commit -q -m "local commit"
+  git checkout -q main
+) >/dev/null 2>&1
+brief_cmd=$(sed -n 's/.*Before your first edit run `\([^`]*\)`.*/\1/p' "$T/start-args")
+resume_rc=1
+if [ -n "$brief_cmd" ]; then
+  resume_rc=0
+  (cd "$T/git/work" && bash -c "$brief_cmd" >/dev/null 2>&1) || resume_rc=$?
+fi
+check "resume command merges older origin/$B into newer local branch" "$resume_rc" 0
+check "resume command keeps remote and local commits" \
+  "$([ -f "$T/git/work/remote.txt" ] && [ -f "$T/git/work/local.txt" ] && [ -f "$T/git/work/newer.txt" ] && echo ok || echo missing)" ok
 
 reset
 check "take: prints the linked conforming branch" "$(take 7)" "$B"

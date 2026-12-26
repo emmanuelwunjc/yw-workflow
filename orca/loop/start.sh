@@ -306,7 +306,7 @@ if [ -n "${TK:-}" ]; then
   # at the base branch, so the brief puts the worker on the held branch itself.
   hold=$(python3 -I "$LOOP/branch_name.py" --ensure --project "$PROJECT" --ticket "$TK") || fail "no branch for #$TK, no worker started"
   read -r how held branch <<<"$hold"
-  SPEC="$SPEC"$'\n\n'"Your branch is \`$held\`, linked to #$TK (it marks the ticket taken). Before your first edit run \`git fetch origin $held && git switch $held && git merge --ff-only origin/$held\`. Push only to it and open the PR from it. Skip the claim step of the standing rules."
+  SPEC="$SPEC"$'\n\n'"Your branch is \`$held\`, linked to #$TK (it marks the ticket taken). Before your first edit run \`git fetch origin $held && git switch $held && git merge --ff --no-edit origin/$held\`. Push only to it and open the PR from it."
 elif [ -n "${PRN:-}" ]; then
   branch="chore/${PRN}-review-pull-request"
 else
