@@ -28,6 +28,8 @@ NON_ROW_BREAKS = ("\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"
 EXEMPT_A = "size-exemption: long.py | one-line repair"
 EXEMPT_B = "size-exemption: other.py | one-line repair"
 FIVE_FILES = "### Files\n- a.py\n- b.py\n- c.py\n- d.py\n- e.py"
+SIX_FILES = "## Files\n- a.py\n- b.py\n- c.py\n- d.py\n- e.py\n- f.py"
+SPEC_MARKERS = ("<!-->", "<!--->")
 ESCAPE = "Split exemption: shared contract change across five files."
 
 
@@ -169,6 +171,29 @@ class DirectReaderRuleTests(unittest.TestCase):
                 self.assertIsInstance(once, str)
                 self.assertEqual(strip(once), once)
 
+    def test_spec_rule(self):
+        cases = (
+            ("<!-->x", "x"),
+            ("<!--->x", "x"),
+            ("p <!--> q", "p  q"),
+            ("p <!---> q\nr", "p  q\nr"),
+            ("<!-->\nkeep", "keep"),
+            ("<!-->y<!-->x", "yx"),
+            ("<!-->-->x", "-->x"),
+            ("<!-->```\nhide\n```\nkeep", "keep"),
+            ("<!--> <!-- u\nhide", " "),
+            ("<<!--x-->!-->k", "k"),
+            ("<!---->x", "x"),
+            ("<!----->x", "x"),
+            ("<!-- o\n<!--> tail\nkeep", " tail\nkeep"),
+            ("```\n<!-->\n```\nkeep", "keep"),
+        )
+        for raw, want in cases:
+            with self.subTest(raw=repr(raw)):
+                got = strip(raw)
+                self.assertEqual(got, want)
+                self.assertEqual(strip(got), got)
+
 
 class SizeExemptionCallerTests(unittest.TestCase):
     def test_row_endings(self):
@@ -208,6 +233,13 @@ class SizeExemptionCallerTests(unittest.TestCase):
             with self.subTest(body=repr(body)):
                 self.assertEqual(_size_exempt_paths(body), want)
                 self.assertEqual(_size_exempt_paths(strip(body)), want)
+
+    def test_spec_rule(self):
+        for marker in SPEC_MARKERS:
+            with self.subTest(marker=marker):
+                body = f"{marker}\n{EXEMPT_A}"
+                self.assertEqual(_size_exempt_paths(body), ["long.py"])
+                self.assertEqual(_size_exempt_paths(strip(body)), ["long.py"])
 
 
 class DocLimitCallerTests(unittest.TestCase):
@@ -250,6 +282,17 @@ class DocLimitCallerTests(unittest.TestCase):
                 with self.subTest(fname=fname, doc=repr(doc)):
                     self.assertEqual(_doc_limit(doc, fname), want)
                     self.assertEqual(_doc_limit(strip(doc), fname), want)
+
+    def test_spec_rule(self):
+        for marker in SPEC_MARKERS:
+            doc = f"{marker}\nModule size limit: 120 lines"
+            for fname in ("CLAUDE.md", "AGENTS.md"):
+                with self.subTest(marker=marker, fname=fname):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        repo = Path(tmp)
+                        (repo / fname).write_text(doc, encoding="utf-8")
+                        self.assertEqual(module_size_lib._extract_doc_limit(repo), 120)
+                    self.assertEqual(_doc_limit(strip(doc), fname), 120)
 
 
 class IssueAtomicityCallerTests(unittest.TestCase):
@@ -301,6 +344,13 @@ class IssueAtomicityCallerTests(unittest.TestCase):
             with self.subTest(body=repr(body)):
                 self.assertEqual(_atomicity_blocked(body), want)
                 self.assertEqual(_atomicity_blocked(strip(body)), want)
+
+    def test_spec_rule(self):
+        for marker in SPEC_MARKERS:
+            with self.subTest(marker=marker):
+                body = f"{marker}\n{SIX_FILES}"
+                self.assertTrue(_atomicity_blocked(body))
+                self.assertTrue(_atomicity_blocked(strip(body)))
 
 
 if __name__ == "__main__":
