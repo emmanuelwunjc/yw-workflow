@@ -1,23 +1,12 @@
 """Find the folder whose repo settings hook.py reads, and enforce workspace trust."""
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 MAX_WITNESS_CALLS = 3
 WITNESS_GIT_TIMEOUT = 3
-REPO_HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop")
-UNTRUSTED_SKIP_NOTICE = (
-    "[yw-harness] Skipped repo .claude/settings.json hooks because this workspace "
-    "is not in ~/.gemini/antigravity-cli/settings.json trustedWorkspaces."
-)
-UNTRUSTED_SESSION_NOTICE = (
-    "[yw-harness] Repo .claude/settings.json defines hooks, but this workspace is "
-    "not in ~/.gemini/antigravity-cli/settings.json trustedWorkspaces; repo hooks "
-    "will be skipped until trusted."
-)
 WITNESS_FAIL_NOTICE = (
     "[yw-harness] Worktree trust verification failed for all candidate witnesses; "
     "treating workspace as untrusted and skipping repo hooks."
@@ -260,89 +249,3 @@ def is_trusted_workspace(root):
     if attempted > 0 and failures == attempted:
         print(WITNESS_FAIL_NOTICE, file=sys.stderr)
     return False
-
-
-def matcher_matches(matcher, tool_name):
-    if not matcher or matcher == "*":
-        return True
-    try:
-        return re.fullmatch(matcher, tool_name) is not None
-    except re.error:
-        return False
-
-
-def _matching_groups(groups, tool_name=None):
-    if not isinstance(groups, list):
-        return []
-    matched = []
-    for group in groups:
-        if not isinstance(group, dict):
-            continue
-        if tool_name is not None and not matcher_matches(group.get("matcher", ""), tool_name):
-            continue
-        handlers = group.get("hooks") or []
-        if isinstance(handlers, list) and any(isinstance(h, dict) and h.get("command") for h in handlers):
-            matched.append(group)
-    return matched
-
-
-def _repo_hooks_map(root, warn=False):
-    settings_path = root / ".claude" / "settings.json"
-    try:
-        data = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as err:
-        if warn:
-            print(f"[yw-harness] malformed or unreadable {settings_path}: {err}", file=sys.stderr)
-        return None
-    if not isinstance(data, dict):
-        if warn:
-            print(f"[yw-harness] expected JSON object in {settings_path}", file=sys.stderr)
-        return None
-    hooks = data.get("hooks")
-    return hooks if isinstance(hooks, dict) else None
-
-
-def repo_settings_hooks(root, event_name, tool_name=None):
-    """Return hook groups from <root>/.claude/settings.json only for trusted workspaces."""
-    groups, _, _ = post_repo_hooks(root, event_name, tool_name, check_pre=False)
-    return groups
-
-
-def post_repo_hooks(root, event_name, tool_name=None, check_pre=True):
-    """Return (groups, untrusted_notice, warned_stderr) for trusted/untrusted repo hooks."""
-    if root is None or not (root / ".claude" / "settings.json").is_file():
-        return [], None, False
-    trusted = is_trusted_workspace(root)
-    hooks = _repo_hooks_map(root, warn=trusted)
-    matched = _matching_groups(hooks.get(event_name) if hooks else None, tool_name=tool_name)
-    if trusted:
-        return matched, None, False
-    if matched:
-        print(UNTRUSTED_SKIP_NOTICE, file=sys.stderr)
-        return [], UNTRUSTED_SKIP_NOTICE, True
-    if check_pre and hooks and _matching_groups(hooks.get("PreToolUse"), tool_name=tool_name):
-        return [], UNTRUSTED_SKIP_NOTICE, False
-    return [], None, False
-
-
-def untrusted_hooks_notice(root):
-    """Return fixed SessionStart warning if an untrusted workspace defines repo hooks."""
-    if root is None or not (root / ".claude" / "settings.json").is_file():
-        return None
-    hooks = _repo_hooks_map(root, warn=False)
-    if not hooks or not any(_matching_groups(hooks.get(ev)) for ev in REPO_HOOK_EVENTS):
-        return None
-    return None if is_trusted_workspace(root) else UNTRUSTED_SESSION_NOTICE
-
-
-def combine_post_answer(data, answer, notice, warned_stderr=False):
-    """Append an untrusted-hooks notice to PostToolUse overwriteResult or fall back to stderr."""
-    if not notice:
-        return answer
-    if isinstance(answer.get("overwriteResult"), str):
-        return {"overwriteResult": f"{answer['overwriteResult']}\n\n{notice}"}
-    if isinstance(data.get("result"), str):
-        return {"overwriteResult": f"{data['result']}\n\n{notice}"}
-    if not warned_stderr:
-        print(notice, file=sys.stderr)
-    return answer

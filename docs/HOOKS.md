@@ -631,8 +631,22 @@ Before dispatching a Loop 1 plan review round, dispatchers run `python3 tools/lo
 
 `agy/hook.py` dispatches repository `.claude/settings.json` hooks (`PreToolUse`,
 `PostToolUse`, `PostToolUseFailure`, and `Stop`) only when `agy/repo_root.py`
-verifies workspace trust, and passes `CLAUDE_PROJECT_DIR` solely via the
-process environment (never interpolating it into `sh -c`).
+verifies workspace trust, using `agy/repo_hooks.py` to select, validate, and run
+handlers. String-form handlers (when `"args"` is absent or `null`) run via
+`sh -c` with `CLAUDE_PROJECT_DIR` in the process environment. Object handlers
+with a non-null `"args"` list (including `[]`) expand `${CLAUDE_PROJECT_DIR}`
+and `$CLAUDE_PROJECT_DIR` (at identifier boundaries) in a single pass per argv
+element and run directly through `yw_shell.decided` with `cwd=str(root)`,
+`CLAUDE_PROJECT_DIR=str(root)`, and `timeout=20` (with process-group termination
+in `PreToolUse`, matching the string form; `PostToolUse` and `Stop` use the same
+`timeout=20` without a process group) with no `sh -c` shell evaluation. When
+`"args"` is present and not `null`, missing or empty `"command"`, non-list
+`"args"`, or non-string items in `"args"` fail closed with a deny reason on
+`PreToolUse` and log a `stderr` warning and skip on `PostToolUse` and `Stop`.
+On Windows, explicit `.bat` and `.cmd` targets are rejected in `args`-form
+hooks; `CreateProcessW` appends `.exe` only for bare command names without an
+extension, so `.bat` and `.cmd` shims fail to start without a shell (`deny` on
+`PreToolUse`, `stderr` warning on `PostToolUse` and `Stop`).
 
 - **Trust source:** Top-level `trustedWorkspaces` in
   `~/.gemini/antigravity-cli/settings.json` only. Repository files

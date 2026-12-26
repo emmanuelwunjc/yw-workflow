@@ -47,6 +47,7 @@ def good_plugin(plugin):
     (plugin / "yw_shell.py").write_bytes((ROOT / "agy" / "yw_shell.py").read_bytes())
     (plugin / "tool_calls.py").write_bytes((ROOT / "agy" / "tool_calls.py").read_bytes())
     (plugin / "repo_root.py").write_bytes((ROOT / "agy" / "repo_root.py").read_bytes())
+    (plugin / "repo_hooks.py").write_bytes((ROOT / "agy" / "repo_hooks.py").read_bytes())
     (plugin / "hook.py").write_bytes((ROOT / "agy" / "hook.py").read_bytes())
     (plugin / "paths.json").write_text(json.dumps({"hooks": str(ROOT / "hooks")}), encoding="utf-8")
 
