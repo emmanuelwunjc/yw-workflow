@@ -24,7 +24,8 @@ class NoGhEnvTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             gh_dir = Path(tmp) / "empty-gh"
             base = {
-                "HOME": "/example/home", "GIT_CONFIG_GLOBAL": "/example/gitconfig",
+                "HOME": "/example/home", "USERPROFILE": "/example/home",
+                "GIT_CONFIG_GLOBAL": "/example/gitconfig",
                 "PATH": "/usr/bin:/bin", "ORCA_TERMINAL_HANDLE": "term_1",
                 "GH_TOKEN": "dummy-old", "GITHUB_TOKEN": "dummy-gh",
                 "GH_ENTERPRISE_TOKEN": "dummy-ent", "GITHUB_ENTERPRISE_TOKEN": "dummy-ghent",
@@ -49,7 +50,7 @@ class NoGhEnvTests(unittest.TestCase):
                 env["GIT_SSH_COMMAND"],
                 "ssh -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=none -F none",
             )
-            for kept in ("HOME", "GIT_CONFIG_GLOBAL", "PATH", "ORCA_TERMINAL_HANDLE"):
+            for kept in ("HOME", "USERPROFILE", "GIT_CONFIG_GLOBAL", "PATH", "ORCA_TERMINAL_HANDLE"):
                 self.assertEqual(env[kept], base[kept])
             gh_dir.chmod(0o700)
 
@@ -84,7 +85,7 @@ class RealProbeTests(unittest.TestCase):
             gh_dir = tmp_p / "gh"
             cmd = no_gh_launch.agy_terminal_command("gemini-4-hydrogen", "medium", gh_dir)
             caller = {
-                "PATH": os.environ["PATH"], "HOME": "/example/home",
+                "PATH": os.environ["PATH"], "HOME": "/example/home", "USERPROFILE": "/example/home",
                 "GIT_CONFIG_GLOBAL": "/example/gitconfig", "ORCA_TERMINAL_HANDLE": "term_keep",
             }
             proc, argv, child = kit.run_via_terminal_command(tmp_p, cmd, caller)
@@ -105,7 +106,7 @@ class RealProbeTests(unittest.TestCase):
                 self.assertEqual(child[f"GIT_CONFIG_KEY_{idx}"], key)
                 self.assertEqual(child[f"GIT_CONFIG_VALUE_{idx}"], "")
             self.assertEqual(child["GIT_SSH_COMMAND"], no_gh_launch.SSH_NO_AUTH)
-            for kept in ("HOME", "GIT_CONFIG_GLOBAL", "ORCA_TERMINAL_HANDLE"):
+            for kept in ("HOME", "USERPROFILE", "GIT_CONFIG_GLOBAL", "ORCA_TERMINAL_HANDLE"):
                 self.assertEqual(child[kept], caller[kept])
             gh_dir.chmod(0o700)
 
