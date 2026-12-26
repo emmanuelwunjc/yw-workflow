@@ -843,12 +843,12 @@ def _agents_md_warning(root):
     else:
         try:
             text = agents_md.read_text(encoding="utf-8", errors="replace").strip()
+            # git with core.symlinks=false writes a symlink as a file holding its target.
+            if text and not re.fullmatch(r"@?(\S+\.md|\S*/\S*)", text):
+                return None
+            problem = f"{agents_md} holds only a file path ({text})" if text else f"{agents_md} is empty"
         except OSError:
-            return None
-        # git with core.symlinks=false writes a symlink as a file holding its target.
-        if not re.fullmatch(r"@?(\S+\.md|\S*/\S*)", text):
-            return None
-        problem = f"{agents_md} holds only a file path ({text})"
+            problem = f"{agents_md} could not be read (fix its permissions first)"
     fix = f"In {root}, run `{command}` and commit AGENTS.md."
     if claude_md.is_file():
         fix += f" Until then, read {claude_md} and follow it."
