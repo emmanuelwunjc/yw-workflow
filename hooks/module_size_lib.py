@@ -129,7 +129,7 @@ def _strip_comments_on_row(line: str, in_comment: bool):
                 out.append(line[i:])
                 return "".join(out), False, had
             out.append(line[i:start])
-            in_comment, had, i = True, True, start + 4
+            in_comment, had, i = True, True, start + 2
     return "".join(out), in_comment, had
 
 
