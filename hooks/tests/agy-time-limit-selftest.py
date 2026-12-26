@@ -75,7 +75,7 @@ class Case:
 
     def command(self, total=TOTAL, before="", repo_command="exit 0"):
         """Mode pre on one shell call: (argv, payload, environment)."""
-        payload = make_repo(self.folder / "repo", repo_command)
+        payload = make_repo(self.folder / "repo", repo_command, trust_home=self.folder)
         hook = str(self.plugin / "hook.py")
         start = ("import runpy, sys; sys.dont_write_bytecode = True; "
                  f"sys.path.insert(0, {str(self.plugin)!r}); import yw_shell; yw_shell.TOTAL_SECONDS = {total}\n"
