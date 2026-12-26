@@ -64,7 +64,7 @@ VERDICT_TOOL = Path(__file__).resolve().parent.parent / "tools" / "review_verdic
 try:
     sys.path.insert(0, str(VERDICT_TOOL.parent)); import local_review
     from local_review import resolve_pr, run as _run
-    from pr_files import INCOMPLETE, UNCOUNTED, code_lines_changed, review_lines  # noqa: F401 (no rule: no load)
+    from pr_files import code_lines_changed, review_lines, size_phrase  # noqa: F401 (no rule: no load)
 except Exception:  # never a weaker guard: main() refuses each merge
     local_review = None
 # The tool's refusals that mean "could not read GitHub", not "no PASS".
@@ -542,13 +542,11 @@ def review_status(target: dict):
 
 
 def refusal(label: str, code_lines: int, detail: str) -> str:
-    size = ("has a file list that is not complete" if code_lines == INCOMPLETE else
-            "changes a file with no line number" if code_lines == UNCOUNTED else "changes %d lines outside prose" % code_lines)
     return ("BLOCKED: %s %s and the review check refuses it.\n"
             "%s\n\n"
             "Green CI proves the tests pass. It does not prove the change matches "
             "its issue, and it does not catch a bad design decision.\n"
-            "A merge needs %s.\n" % (label, size, detail, RULE))
+            "A merge needs %s.\n" % (label, size_phrase(code_lines), detail, RULE))
 
 
 def check_pr(pr: str) -> int:
@@ -561,18 +559,20 @@ def check_pr(pr: str) -> int:
     """
     # CI names its repo through GH_REPO in the job's environment (see the guards
     # action). cwd None means "wherever the job runs".
-    verdict, code_lines, detail = review_status(_target(pr=pr))
-    if verdict == "ok":
-        return 0
-    if verdict == "unknown":
-        print(
-            "BLOCKED: could not read PR #%s from the GitHub API, so whether it "
-            "was reviewed is unknown: %s. Check GH_REPO and the job's token "
-            "permissions (pull-requests: read)." % (pr, detail),
-            file=sys.stderr,
-        )
-        return 1
-    print(refusal("PR #%s" % pr, code_lines, detail), file=sys.stderr)
+    if not local_review:
+        msg = ("BLOCKED: tools/pr_files.py or tools/local_review.py cannot be loaded, "
+               "so PR #%s cannot be checked. Repair the install." % pr)
+    else:
+        verdict, code_lines, detail = review_status(_target(pr=pr))
+        if verdict == "ok":
+            return 0
+        if verdict == "unknown":
+            msg = ("BLOCKED: could not read PR #%s from the GitHub API, so whether it "
+                   "was reviewed is unknown: %s. Check GH_REPO and the job's token "
+                   "permissions (pull-requests: read)." % (pr, detail))
+        else:
+            msg = refusal("PR #%s" % pr, code_lines, detail)
+    print(msg, file=sys.stderr)
     return 1
 
 

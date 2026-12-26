@@ -87,14 +87,20 @@ class NoSizeRule(Exception):
     """tools/pr_files.py cannot be loaded or used. No label clears this in CI."""
 
 
-def small(use):
+def small(use, pass_through=()):
     """True when use(rule), a count of the rule in tools/pr_files.py, is below the limit.
     The file is loaded here, so a fault in it stops the size checks and no other rule."""
     try:
-        count = use(_load("pr_files", VERDICT.parent / "pr_files.py"))
-        return isinstance(count, int) and count < MIN_LINES
+        rule = _load("pr_files", VERDICT.parent / "pr_files.py")
     except Exception as e:
         raise NoSizeRule("the size rule in tools/pr_files.py cannot be used (%r). Repair the plugin install" % e)
+    try:
+        count = use(rule)
+    except pass_through:
+        raise
+    except Exception as e:
+        raise NoSizeRule("the size rule in tools/pr_files.py cannot be used (%r). Repair the plugin install" % e)
+    return isinstance(count, int) and not isinstance(count, bool) and count < MIN_LINES
 
 
 def diff_rows(cwd, base):
@@ -149,16 +155,18 @@ def pr_create_gate(call):
 def ci_check(pr, repo):
     """The reason PR `pr` fails the rule, or None. Reads GitHub only. Raises NoSizeRule."""
     try:
-        body = (lv.api("repos/%s/pulls/%s" % (repo, pr)) or {}).get("body")
+        pull = lv.api("repos/%s/pulls/%s" % (repo, pr)) or {}
+        body = pull.get("body")
+        changed_files = pull.get("changed_files")
         files = [f for page in lv.api("repos/%s/pulls/%s/files" % (repo, pr), paginate=True) for f in page]
         if not files:
             return "PR %s lists 0 files, so its size is unknown" % pr
-        rows = [(f, f.get("changes", f.get("additions", 0) + f.get("deletions", 0))) for f in files]
-        if not all("filename" in f for f in files):
-            return "cannot read PR %s: a row of its file list has no filename" % pr
+        size_is_small = small(
+            lambda rule: rule.api_review_lines(files, changed_files=changed_files),
+            pass_through=(ValueError,),
+        )
     except (lv.Refuse, KeyError, TypeError, ValueError, AttributeError) as e:
         return "cannot read PR %s: %s" % (pr, e)
-    size_is_small = small(lambda rule: rule.review_lines([(rule.api_names(f), n) for f, n in rows]))
     return None if size_is_small else pr_gate(repo, body, None)
 
 

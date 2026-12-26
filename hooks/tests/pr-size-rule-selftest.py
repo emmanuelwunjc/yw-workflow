@@ -218,7 +218,7 @@ for label, files, count in CASES:
                 "no line number" if large else "")
 
 # A list that is not complete, or that cannot be read, keeps the result of each caller.
-four_checks("3000 files", [changed("docs/%d.md" % n, 1) for n in range(3000)], 2, 1, 0, 0,
+four_checks("3000 files", [changed("docs/%d.md" % n, 1) for n in range(3000)], 2, 1, 0, 1,
             "file list that is not complete")
 for label, files in (("no file list", None), ("a row with no name", [{"additions": 30, "deletions": 0}])):
     expect(label + ": merge check", in_process(gate.main, files, event(MERGE)), 0, "review gate warning")

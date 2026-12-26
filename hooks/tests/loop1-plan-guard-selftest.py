@@ -267,8 +267,8 @@ def pull(body, files, pages=None):
 
 
 def test_check_pr():
-    code = lambda n, name="a.py": {"filename": name, "changes": n}  # noqa: E731
-    ci("docs only", pull("none", [{"filename": "a.md", "changes": 99}]), 0)
+    code = lambda n, name="a.py": {"filename": name, "additions": n, "deletions": 0}  # noqa: E731
+    ci("docs only", pull("none", [{"filename": "a.md", "additions": 99, "deletions": 0}]), 0)
     ci("trivial", pull("none", [code(24)]), 0)
     ci("big, no issue", pull("none", [code(25)]), 1)
     ci("big, reviewed issue", pull("Closes #5", [code(25)]), 0)
@@ -289,7 +289,7 @@ def labeled(n, event, login, label="human_bypass"):
 
 def test_human_bypass():
     """The owner-only human_bypass label skips the Loop 1 rule and nothing else."""
-    big = pull("none", [{"filename": "a.py", "changes": 40}])
+    big = pull("none", [{"filename": "a.py", "additions": 40, "deletions": 0}])
     key = "repos/%s/issues/9/events" % REPO
 
     def case(name, events, want, must="", owner="boss", pages=None):
@@ -343,9 +343,9 @@ def test_real_processes():
         payload = json.dumps({"tool_name": "Bash", "cwd": str(ROOT), "tool_input": {"command": cmd}})
         p = real(HOOK, [], BASE, stdin=payload)
         expect("real hook " + cmd, p.returncode, want, p.stdout + p.stderr, must)
-    d = pull("none", [{"filename": "a.py", "changes": 24}])
+    d = pull("none", [{"filename": "a.py", "additions": 24, "deletions": 0}])
     expect("real check-pr allow", real(HOOK, ["check-pr", "9"], d).returncode, 0)
-    d = pull("none", [{"filename": "a.py", "changes": 25}])
+    d = pull("none", [{"filename": "a.py", "additions": 25, "deletions": 0}])
     p = real(HOOK, ["check-pr", "9"], d)
     expect("real check-pr block", p.returncode, 1, p.stdout, "Blocked")
 
