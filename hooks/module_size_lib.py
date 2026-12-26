@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handrail_config
-from text_reader import strip_html_comments_and_fences
+from text_reader import strip_html_comments_and_fences, strip_html_comments_on_row  # noqa: F401
 
 DEFAULT_SPLIT_TRIGGER = 350
 DEFAULT_HARD_CEILING = 400

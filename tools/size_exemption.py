@@ -20,22 +20,36 @@ import module_size_lib  # noqa: E402
 import review_verdict  # noqa: E402
 
 LINE = re.compile(r"^size-exemption: (?P<path>.+?) \| (?P<reason>.*\S.*)$")
+_EMPTY_SEPARATORS = " \t\u00a0\u200b\u200c\u200d\ufeff"
 
 
 def _lines(text):
     """Return the exemption lines of a text as {whole line: (path, reason)}."""
-    # The strip also changes CRLF to LF: text from the web page can have CRLF.
+    # The strip also changes CRLF and lone CR to LF: text from the web page can use either.
     shown = module_size_lib.strip_html_comments_and_fences(text).split("\n")
-    return {m.group(0): (m.group("path"), m.group("reason")) for m in map(LINE.match, shown) if m}
+    matches = (LINE.match(row.rstrip(" \t")) for row in shown)
+    return {m.group(0): (m.group("path"), m.group("reason")) for m in matches if m}
 
 
 def _accepted(body):
-    """Return the exemption rows directly below the verdict row; blank rows do not end them."""
+    """Return the exemption rows directly below the verdict row.
+
+    Empty separator rows and HTML comment rows are skipped; code fences stay
+    intact so a fence below the verdict stops the scan.
+    """
     rows = set()
-    for row in (body or "").replace("\r\n", "\n").split("\n")[1:]:
+    in_comment = False
+    for raw in (body or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")[1:]:
+        row, in_comment, had = module_size_lib.strip_html_comments_on_row(raw, in_comment)
+        if had:
+            while not in_comment:
+                row, in_comment, changed = module_size_lib.strip_html_comments_on_row(row, False)
+                if not changed:
+                    break
+        row = row.rstrip(" \t")
         if LINE.match(row):
             rows.add(row)
-        elif row.strip(" \t"):
+        elif row.strip(_EMPTY_SEPARATORS):
             break
     return rows
 
