@@ -105,8 +105,9 @@ def main():
         home = Path(tmp, "home")
         home.mkdir()
         orig_home, orig_pj = os.environ.get("HOME"), os.environ.get("PROJECTS_JSON")
-        orig_profile = os.environ.get("USERPROFILE")
+        orig_profile, orig_orca = os.environ.get("USERPROFILE"), os.environ.get("ORCA_CLI_COMMAND")
         state_file, bin_dir, orca_log = home / ".yw-models.json", Path(tmp, "bin"), Path(tmp, "orca.log")
+        fake_orca = str(bin_dir / "orca")
         bin_dir.mkdir()
 
         local_repos = {"result": {"repos": [
@@ -165,7 +166,7 @@ def main():
         }}), encoding="utf-8")
 
         env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PROJECTS_JSON=str(proj_json), ORCA_LOG=str(orca_log),
-                   LOCAL_REPOS=json.dumps(local_repos), REMOTE_REPOS=json.dumps(remote_repos),
+                   ORCA_CLI_COMMAND=fake_orca, LOCAL_REPOS=json.dumps(local_repos), REMOTE_REPOS=json.dumps(remote_repos),
                    PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
 
         def run_hook(cmd, cwd=None, agy=False):
@@ -182,8 +183,9 @@ def main():
         def ywm(*args):
             return subprocess.run([CLI, *args], env=env, capture_output=True, text=True)
 
-        os.environ["HOME"], os.environ["USERPROFILE"], os.environ["PROJECTS_JSON"] = str(home), str(home), str(proj_json)
         try:
+            os.environ["HOME"], os.environ["USERPROFILE"] = str(home), str(home)
+            os.environ["PROJECTS_JSON"], os.environ["ORCA_CLI_COMMAND"] = str(proj_json), fake_orca
             # 1. Malformed scoped_overrides fail closed in resolve() and load_effective(strict=False)
             for label, bad_val in MALFORMED_STATES:
                 bad_state = {"scoped_overrides": bad_val}
@@ -367,6 +369,10 @@ def main():
                 os.environ.pop("PROJECTS_JSON", None)
             else:
                 os.environ["PROJECTS_JSON"] = orig_pj
+            if orig_orca is None:
+                os.environ.pop("ORCA_CLI_COMMAND", None)
+            else:
+                os.environ["ORCA_CLI_COMMAND"] = orig_orca
 
     for line in failures:
         print("FAIL " + line)
