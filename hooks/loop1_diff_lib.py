@@ -3,6 +3,8 @@
 import os
 import subprocess
 
+from gh_shell_lib import normalize_repo
+
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 
 
@@ -91,18 +93,21 @@ def _parse_copy_pairs(stdout):
     return pairs
 
 
-def _diff_parts(cwd, base):
-    """(numstat rows, copy pairs) of `git diff <base>...HEAD`, or None when git cannot say."""
+def _diff_parts(cwd, base, head="HEAD", remote="origin"):
+    """(numstat rows, copy pairs) of `git diff <base>...<head>`, or None when git cannot say."""
+    if not base or base.startswith("-") or not head or head.startswith("-"):
+        return None
     empty_tree = _empty_tree_hash(cwd)
     if empty_tree is None:
         return None
-    for ref in ("refs/remotes/origin/" + base, base):
-        p = _git_diff(cwd, ["--numstat", "-z", "-M", ref + "...HEAD"], empty_tree=empty_tree)
+    for ref in ("refs/remotes/" + remote + "/" + base, base):
+        rev = ref + "..." + head
+        p = _git_diff(cwd, ["--numstat", "-z", "-M", rev], empty_tree=empty_tree)
         if p is None:
             return None
         if p.returncode == 0:
             rows = _parse_numstat(p.stdout)
-            ns = _git_diff(cwd, ["--name-status", "-z", "-C", "-C", ref + "...HEAD"], empty_tree=empty_tree)
+            ns = _git_diff(cwd, ["--name-status", "-z", "-C", "-C", rev], empty_tree=empty_tree)
             if rows is None or ns is None or ns.returncode != 0:
                 return None
             pairs = _parse_copy_pairs(ns.stdout)
@@ -110,22 +115,143 @@ def _diff_parts(cwd, base):
     return None
 
 
-def diff_rows(cwd, base):
-    """(names, changed lines) per file of `git diff <base>...HEAD`, or None when git cannot say.
-    Counts against origin/<base> first, then the local <base>. The hook does not fetch, so
-    origin/<base> can be older than GitHub's base: a branch made from the newer commits counts
+def diff_rows(cwd, base, head="HEAD", remote="origin"):
+    """(names, changed lines) per file of `git diff <base>...<head>`, or None when git cannot say.
+    Counts against <remote>/<base> first, then the local <base>. The hook does not fetch, so
+    <remote>/<base> can be older than GitHub's base: a branch made from the newer commits counts
     too many lines, and one that deletes or rewrites them can count too few."""
-    parts = _diff_parts(cwd, base)
+    parts = _diff_parts(cwd, base, head=head, remote=remote)
     return None if parts is None else parts[0]
 
 
-def default_base(cwd):
+def repo_remotes(cwd):
+    """Return {remote_name: normalized_owner_repo} for every fetch remote in `cwd`."""
     try:
-        p = subprocess.run(["git", "-C", cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-                           capture_output=True, encoding="utf-8", errors="replace")
+        p = subprocess.run(
+            ["git", "-C", str(cwd), "remote", "-v"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
+        )
     except (OSError, subprocess.SubprocessError):
-        return "main"
-    return p.stdout.strip().removeprefix("origin/") if p.returncode == 0 and p.stdout.strip() else "main"
+        return {}
+    if p.returncode != 0:
+        return {}
+    remotes = {}
+    for line in p.stdout.splitlines():
+        name, sep, rest = line.partition("\t")
+        url, mark, _ = rest.rpartition(" (fetch)")
+        if not sep or not name or not mark or name in remotes:
+            continue
+        remotes[name] = normalize_repo(url)
+    return remotes
+
+
+def match_remote(remotes, target):
+    """Return the checkout remote matching normalized `target`, preferring `origin`."""
+    if not target:
+        return None
+    if remotes.get("origin") == target:
+        return "origin"
+    for name, repo in remotes.items():
+        if repo == target:
+            return name
+    return None
+
+
+def _ref_exists(cwd, ref):
+    try:
+        p = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--verify", "--quiet", ref + "^{commit}"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
+def _owner_remotes(remotes, owner, base_remote):
+    want = owner.lower()
+    base_repo = remotes.get(base_remote) or ""
+    base_name = base_repo.partition("/")[2]
+    hits = [
+        (name, repo) for name, repo in remotes.items()
+        if repo and repo.partition("/")[0] == want
+    ]
+    hits.sort(key=lambda item: (
+        0 if base_name and item[1].partition("/")[2] == base_name else 1,
+        0 if item[0] == "origin" else 1,
+    ))
+    return [name for name, _ in hits]
+
+
+def resolve_head_ref(cwd, head, remotes, base_remote="origin"):
+    """Resolve a `gh pr create --head` value to a local git commit ref, or None."""
+    if not head or head.startswith("-"):
+        return None
+    if head == "HEAD" or head.endswith("$"):
+        return "HEAD" if _ref_exists(cwd, "HEAD") else None
+    if "$" in head or "`" in head:
+        return None
+    if ":" in head:
+        owner, _, branch = head.partition(":")
+        if not owner or not branch or ":" in branch or branch.startswith("-"):
+            return None
+        matches = _owner_remotes(remotes, owner, base_remote)
+        if not matches:
+            return None
+        candidates = ["refs/remotes/%s/%s" % (name, branch) for name in matches]
+        if "origin" in matches:
+            candidates.append("refs/heads/" + branch)
+    else:
+        candidates = ["refs/remotes/%s/%s" % (base_remote, head), "refs/heads/" + head]
+    return next((ref for ref in candidates if _ref_exists(cwd, ref)), None)
+
+
+def _remote_head_branch(cwd, remote):
+    try:
+        p = subprocess.run(
+            ["git", "-C", str(cwd), "symbolic-ref", "--short", "refs/remotes/%s/HEAD" % remote],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if p.returncode != 0 or not p.stdout.strip():
+        return ""
+    return p.stdout.strip().removeprefix(remote + "/")
+
+
+def default_base(cwd, remote="origin"):
+    branch = _remote_head_branch(cwd, remote)
+    if branch:
+        return branch
+    if remote != "origin":
+        origin_br = _remote_head_branch(cwd, "origin")
+        if origin_br and _ref_exists(cwd, "refs/remotes/%s/%s" % (remote, origin_br)):
+            return origin_br
+    return "main"
+
+
+def select_pr_refs(cwd, target, head, base):
+    """Resolve target remote, head ref, and diff parts for a local `gh pr create`."""
+    remotes = repo_remotes(cwd)
+    matched = match_remote(remotes, target)
+    base_remote = matched or "origin"
+    gate_repo = target or remotes.get("origin")
+    if target and remotes and matched is None:
+        return "ticket", gate_repo, base_remote, None
+    in_git = _in_git_repo(cwd)
+    head_ref = "HEAD"
+    if head is not None:
+        if not in_git:
+            return "non_git", gate_repo, base_remote, None
+        head_ref = resolve_head_ref(cwd, head, remotes, base_remote=base_remote)
+        if head_ref is None:
+            return "ticket", gate_repo, base_remote, None
+    parts = _diff_parts(cwd, base or default_base(cwd, remote=base_remote), head=head_ref, remote=base_remote)
+    if parts is None:
+        if not in_git:
+            return "non_git", gate_repo, base_remote, None
+        return ("ticket" if base_remote != "origin" else "unknown"), gate_repo, base_remote, None
+    return "diff", gate_repo, base_remote, parts
 
 
 def _in_git_repo(cwd):
