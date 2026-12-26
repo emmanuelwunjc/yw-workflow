@@ -120,8 +120,10 @@ VALUE_DEFAULTS = {
     # 2026-09-30.
     "context_handoff": {
         "first_percent": 30, "step_percent": 10, "grace_minutes": 15,
-        "windows": {"claude-opus": 1000000, "claude-sonnet": 1000000,
-                    "claude-fable": 1000000, "claude-haiku": 200000},
+        "windows": {"claude-opus": 1000000, "claude-opus-4-5": 200000,
+                    "claude-sonnet": 1000000, "claude-fable": 1000000,
+                    "claude-mythos-5": 1000000,
+                    "claude-haiku": 200000, "claude-haiku-5": 1000000},
         "default_window": 200000,
     },
     # An Orca bot Home Chat hands over and runs `orca bot new-chat` itself

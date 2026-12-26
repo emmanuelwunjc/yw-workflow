@@ -206,7 +206,7 @@ check("valid window claude-opus=100000: 30k winds down with empty stderr",
 # Direct unit checks on context_handoff_windows.window().
 check("MIN_WINDOW constant is 10000", _win.MIN_WINDOW, 10_000)
 check("window() floors claude-opus=200 back to built-in 1M",
-      _win.window({"windows": {"claude-opus": 200}}, "claude-opus-4-5"), 1_000_000)
+      _win.window({"windows": {"claude-opus": 200}}, "claude-opus-5-6"), 1_000_000)
 check("window() floors x-=9999 to default_window",
       _win.window({"windows": {"x-": 9999}, "default_window": 350_000}, "x-1"),
       350_000)

@@ -22,8 +22,10 @@ MIN_WINDOW = 10000
 # The same values as handrail_config.VALUE_DEFAULTS, for a broken config
 # module. The input self-test checks the two match.
 DEFAULTS = {"first_percent": 30, "step_percent": 10, "grace_minutes": 15,
-            "windows": {"claude-opus": 1000000, "claude-sonnet": 1000000,
-                        "claude-fable": 1000000, "claude-haiku": 200000},
+            "windows": {"claude-opus": 1000000, "claude-opus-4-5": 200000,
+                        "claude-sonnet": 1000000, "claude-fable": 1000000,
+                        "claude-mythos-5": 1000000,
+                        "claude-haiku": 200000, "claude-haiku-5": 1000000},
             "default_window": 200000}
 
 # Unlisted Antigravity / Gemini execution model prefixes that inherit
