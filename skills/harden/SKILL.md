@@ -372,3 +372,4 @@ When a repo ships a deployed service (container image, cloud function, or server
   command names to the hook in the same commit. See `docs/DECISIONS.md` in this plugin.
 - The team needs to know why the gate exists before they resent it:
   `/yw-workflow:eli5` makes the case in one page.
+- Release tags follow the `x.y.zz` versioning standard (`tools/release_version.py`): see `references/versioning.md`.
