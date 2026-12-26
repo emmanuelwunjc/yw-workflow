@@ -109,6 +109,35 @@ r = e.at(300_000, model="claude-fable-5-2")
 check("claude-fable-5-2: 300k winds down with ~300k",
       warned(r) and "~300k" in context(r[1]), True)
 
+# --- Haiku 5, Mythos 5, and Opus 4.5 window sizes (#982) ---------------------
+for m_id, want in (("claude-haiku-5-5", 1_000_000),
+                   ("claude-mythos-5-2", 1_000_000),
+                   ("claude-mythos-5-1", 1_000_000),
+                   ("claude-mythos-5", 1_000_000),
+                   ("claude-mythos-preview", 200_000),
+                   ("claude-opus-4-5", 200_000),
+                   ("claude-opus-4-5-20251101", 200_000),
+                   ("claude-haiku-4-5", 200_000),
+                   ("claude-opus-4-6", 1_000_000),
+                   ("claude-opus-4-8", 1_000_000),
+                   ("claude-sonnet-4-6", 1_000_000),
+                   ("claude-opus-5-6", 1_000_000),
+                   ("claude-sonnet-5-6", 1_000_000),
+                   ("some-unknown-model", 200_000)):
+    check("window(DEFAULTS, %r) resolves to %d" % (m_id, want),
+          _hook.window(_hook.DEFAULTS, m_id), want)
+for m_id, silent_tok, warn_tok, tag in (
+    ("claude-haiku-5-5", 299_999, 300_000, "~300k"),
+    ("claude-mythos-5-2", 299_999, 300_000, "~300k"),
+    ("claude-opus-4-5-20251101", 59_999, 60_000, "~60k"),
+):
+    e = Env()
+    check("%s: %d is silent" % (m_id, silent_tok),
+          silent(e.at(silent_tok, model=m_id)), True)
+    r = e.at(warn_tok, model=m_id)
+    check("%s: %s winds down" % (m_id, tag),
+          warned(r) and tag in context(r[1]), True)
+
 with isolated_agy_env():
     e = Env()
     custom_cat = e.tmp / "models.json"
@@ -236,7 +265,7 @@ check("window() direct call: uppercase GEMINI- beats lowercase AGY prefix",
                    "Gemini-Flash"), 200_000)
 check("window() direct call: mixed-case Claude-Opus matches lowercase model",
       _hook.window({"windows": {"Claude-Opus": 200_000}, "default_window": 200_000},
-                   "claude-opus-4-5"), 200_000)
+                   "claude-opus-5-6"), 200_000)
 
 # --- issue #421: non-dict context_handoff harness config ---------------------
 with isolated_agy_env():

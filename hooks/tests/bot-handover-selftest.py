@@ -196,7 +196,7 @@ text = e.run()
 check("config: the limit is context_handoff first_percent of the window",
       text is not None and "limit wins" in text, repr(text))
 for tokens, wins in ((60000, True), (59000, False)):
-    e = Env(tokens, chat_age_hours=5, model="claude-haiku-5-5")
+    e = Env(tokens, chat_age_hours=5, model="claude-haiku-4-5")
     text = e.run()
     check("a 200k-window model at %dk: limit %s" % (tokens // 1000, wins),
           text is not None and ("limit wins" in text) == wins, repr(text))
