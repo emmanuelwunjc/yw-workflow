@@ -6,7 +6,6 @@ agy hook JSON payload on stdin. Single-source guard scripts stay in their own
 files; this adapter translates payloads and dynamically dispatches repo
 .claude/settings.json hooks.
 """
-import hashlib
 import importlib.util
 import json
 import os
@@ -36,11 +35,14 @@ try:
 except BaseException as why:
     MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'repo_root.py'}: {why}"
 try:
-    from context_hook import _run_context_hook  # noqa: E402
-except BaseException as why:  # only the two invocation modes call it; each one prints this
+    from context_hook import _fast_freshness_message, _run_context_hook  # noqa: E402
+except BaseException as why:  # invocation modes and session-start call these; each prints this
     CONTEXT_FAULT = f"cannot load {HERE / 'context_hook.py'}: {why}"
 
     def _run_context_hook(*args, **kwargs):
+        raise RuntimeError(CONTEXT_FAULT)
+
+    def _fast_freshness_message(*args, **kwargs):
         raise RuntimeError(CONTEXT_FAULT)
 MAX_RULE_BYTES = 24000
 
@@ -896,60 +898,6 @@ def _repo_bridge_messages(cwd):
                 "(read SKILL.md on demand):\n" + "\n".join(lines)
             )
     return messages
-
-
-def _fast_freshness_message(p):
-    """Fast stat/hash check against sync-state.json; optional fast-forward apply."""
-    state_dir = p.get("state")
-    if not state_dir:
-        return None
-    state_path = state_dir / "sync-state.json"
-    if not state_path.is_file():
-        return None
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    watched = state.get("watched_files") or {}
-    drifted = []
-    for raw_path, meta in watched.items():
-        path = Path(raw_path).expanduser()
-        try:
-            st = path.stat()
-        except OSError:
-            if meta.get("sha256"):
-                drifted.append(raw_path)
-            continue
-        if st.st_mtime_ns == meta.get("mtime_ns") and st.st_size == meta.get("size"):
-            continue
-        try:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError:
-            drifted.append(raw_path)
-            continue
-        if digest != meta.get("sha256"):
-            drifted.append(raw_path)
-    if not drifted:
-        return None
-    sync_script = p.get("sync_script")
-    cmd_hint = f"python3 {sync_script}" if sync_script else "python3 agy/sync.py"
-    if p.get("auto_sync_fast_forward", False) and sync_script and sync_script.is_file():
-        cmd = [sys.executable, str(sync_script), "--apply", "--scope", "global",
-               "--fast-forward-only", "--json"]
-        if p.get("config_path") and p["config_path"].is_file():
-            cmd += ["--config", str(p["config_path"])]
-        try:
-            done = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=10)
-            if done.returncode == 0:
-                return f"[yw-harness] Synced global cc/agy drift automatically ({len(drifted)} file(s))."
-            if done.returncode == 2:
-                return (f"[yw-harness] Sync conflict in global config ({', '.join(drifted[:3])}). "
-                        f"Run `{cmd_hint} --check --scope global` to inspect and resolve.")
-        except (OSError, subprocess.SubprocessError):
-            pass
-    sample = ", ".join(drifted[:4]) + (f" (+{len(drifted) - 4} more)" if len(drifted) > 4 else "")
-    return (f"[yw-harness] Global cc/agy sync drift detected ({sample}). "
-            f"Run `{cmd_hint} --check --scope global` or `--apply --scope global`.")
 
 
 def _session_start_hook_output(script, cwd, session_id, env_extra=None,

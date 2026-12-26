@@ -123,6 +123,29 @@ def clone_command(plugin_dir, args):
     return f"`python3 {shlex.quote(str(script))} {args}`" if script else None
 
 
+def config_args(plugin_dir):
+    """('--config <quoted>', exists) for a non-default config_path in paths.json, else ('', True)."""
+    try:
+        paths = json.loads((Path(plugin_dir) / "paths.json").read_text(encoding="utf-8"))
+        if not isinstance(paths, dict):
+            return "", True
+        raw_cfg = paths.get("config_path")
+        if not isinstance(raw_cfg, str) or not raw_cfg:
+            return "", True
+        cfg = Path(raw_cfg).expanduser().resolve()
+        raw_sync = paths.get("sync_script")
+        default = (
+            Path(raw_sync).expanduser().resolve().parent / "harness.json"
+            if isinstance(raw_sync, str) and raw_sync
+            else None
+        )
+        if cfg == default:
+            return "", True
+        return "--config " + shlex.quote(str(cfg)), cfg.is_file()
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return "", True
+
+
 def plugin_files(agy_dir, python, spec):
     """{name: text} of the files that are installed beside hooks.json for `spec`."""
     files = {name: (agy_dir / name).read_bytes().decode("utf-8") for name in COPIED}
