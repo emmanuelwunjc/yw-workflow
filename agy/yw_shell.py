@@ -166,9 +166,14 @@ def _run_in_group(argv, input, timeout, capture_output, **kw):
     return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
+def shell_mark(payload):
+    """`payload` with the shell that reads its command. A payload that names one keeps it."""
+    return dict({"command_shell": "powershell"}, **payload)
+
+
 def decided(argv, payload, windows=os.name == "nt", **kw):  # a decision is read as UTF-8, else as the encoding of the computer
     if windows and payload.get("tool_name") == "Bash":  # agy runs its commands in PowerShell on Windows
-        payload = dict(payload, command_shell="powershell")
+        payload = shell_mark(payload)
     done = guard_run(subprocess.run, argv, input=json.dumps(payload).encode("utf-8"), capture_output=True, **kw)
     for name, raw in (("stdout", done.stdout), ("stderr", done.stderr)):
         try:

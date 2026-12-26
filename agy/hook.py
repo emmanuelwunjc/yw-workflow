@@ -23,7 +23,7 @@ try:  # first of its own modules: the total time of mode `pre` counts from here
     from yw_shell import answer_stream as _answer_stream, end_run as _end_run, start_limit  # noqa: E402
     MODULE_FAULT = start_limit() if __name__ == "__main__" and sys.argv[1:2] == ["pre"] else None
     from yw_shell import clean_payload as _clean_payload, parse_pre_output as _parse_pre_output  # noqa: E402
-    from yw_shell import decided as _decided, git_shell, guard_run as _guard_run  # noqa: E402
+    from yw_shell import decided as _decided, git_shell, guard_run as _guard_run, shell_mark as _shell_mark  # noqa: E402
 except BaseException as why:  # an exit too: pre denies each call and names the file
     MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'yw_shell.py'}: {why}"
 try:
@@ -105,7 +105,7 @@ def run_agy_model_rule(script, data):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     done = _guard_run(
         subprocess.run, [sys.executable, str(script), "--agy"],
-        input=json.dumps(data),
+        input=json.dumps(_shell_mark(data) if os.name == "nt" and call.get("name") != "invoke_subagent" else data),
         capture_output=True, encoding="utf-8", errors="replace", cwd=cwd, timeout=45, env=env,
     )
     if done.returncode != 0:

@@ -104,6 +104,26 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("blocks", "PowerShell: worker start after `&`", "model-rule",
            "git status & orca orchestration worker-start --spec x", py, tool="PowerShell")
 
+    (py / "sub").mkdir()
+    (py / "sub" / "m.txt").write_text(PRIVATE)
+    # agy on Windows: a `Bash` call with the adapter's shell mark reads as the PowerShell tool does.
+    mark = {"command_shell": "powershell"}
+    for command, cwd in ((r"Set-Location ..\main; git commit -m x", "feat"), (r"sl ..\main; git commit -m x", "feat"),
+                         ("git `\n  commit -m x", "main")):
+        blocked(True, f"marked call on {cwd}: {command!r}", command, top / cwd, extra=mark, YW_HOOK_WINDOWS="1")
+
+    def marked(want, guard, command, **env):
+        event = {"tool_name": "Bash", "session_id": "t", "cwd": str(py), "tool_input": {"command": command}, **mark}
+        expect(want, f"marked {guard}: {command[:40]!r}", guard, command, py, event=event, **env)
+
+    for command in ("if ($?) {git add .env}", "Push-Location sub; git commit -F m.txt"):
+        marked("blocks", "pii-env-guard", command)
+    if os.name != "nt":
+        # The checks pass in the session folder only, so a `Set-Location` that is not read lets the merge pass.
+        marked("blocks", "require-code-review", rf"Set-Location ..\main; {MERGE}", path_dir=gh, VERDICT="PASS",
+               MERGE_DIR=os.path.realpath(py))
+        marked("blocks", "require-code-review", f"export SKIP_REVIEW_GATE=1; {MERGE}", path_dir=gh, VERDICT="BLOCK 1")
+
     if os.name != "nt":
         for command, verdict, want in ((MERGE, f"BLOCK {CJK}", "blocks"), (MERGE, "PASS", "passes"),
                                        (f"export SKIP_REVIEW_GATE=1; {MERGE}", "BLOCK 1", "blocks")):
@@ -114,7 +134,6 @@ with tempfile.TemporaryDirectory() as tmp:
         expect("blocks", "PowerShell merge after Pop-Location", "require-code-review",
                rf"Push-Location ..\other; git pull; Pop-Location; {MERGE}", py, tool="PowerShell", path_dir=gh,
                VERDICT="PASS", MERGE_DIR=os.path.realpath(top / "other"))
-        (py / "sub").mkdir()
         for command in (f"Push-Location sub; git status; Pop-Location; {MERGE}",
                         f"Push-Location sub\ngit status\nPop-Location\n{MERGE}"):
             expect("passes", f"PowerShell reviewed merge: {command!r}", "require-code-review", command, py,

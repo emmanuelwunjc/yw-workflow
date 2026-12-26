@@ -51,7 +51,7 @@ def claude_calls(data):
             dict(base, tool_name="Edit", tool_input={
                 "file_path": wf_path, "old_string": "", "new_string": script,
             }),
-            dict(base, tool_name="Bash", tool_input={"command": script}, _from_workflow=True),
+            dict(base, tool_name="Bash", tool_input={"command": script}, _from_workflow=True, command_shell="python"),
         ]
     if name in PURE_WRITE_TOOLS:
         path = args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or name
