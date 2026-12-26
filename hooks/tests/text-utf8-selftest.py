@@ -240,10 +240,11 @@ def path_names():
     commit(repo, {name: "x\n" for name in odd})
     git(repo, "mv", "old.py", NAME + "-moved.py")
     commit(repo, {"kept.py": "a\nb\nc\nd\ne\n", NAME + "-copy.py": "a\nb\nc\nd\n"})
-    rows = probe("print(json.dumps(sorted(load('hooks/loop1-plan-guard.py').diff_rows(sys.argv[2], 'main'))))", repo)
+    parts = probe("r, p = load('hooks/loop1-plan-guard.py')._diff_parts(sys.argv[2], 'main')\n"
+                  "print(json.dumps([sorted(r), sorted(p)]))", repo)
     want = [[[name], 1] for name in odd] + [[["kept.py"], 1], [["old.py", NAME + "-moved.py"], 0],
-                                            [["kept.py", NAME + "-copy.py"], 0]]
-    check("diff_rows: each name, a rename and a copy", rows, sorted(want))
+                                            [[NAME + "-copy.py"], 4]]
+    check("_diff_parts: each name, a rename and a copy", parts, [sorted(want), [["kept.py", NAME + "-copy.py"]]])
 
     warn = ("os.chdir(sys.argv[2]); m = load('hooks/handoff-freshness.py'); m.MIN_COMMITS = 1\n"
             "print(json.dumps([k for k, _ in m.branch_warning()]))")

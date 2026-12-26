@@ -105,8 +105,11 @@ def small(use, pass_through=()):
 
 def _git_diff(cwd, args):
     try:
-        return subprocess.run(["git", "-C", cwd, "diff", *args],
-                              capture_output=True, encoding="utf-8", errors="replace")
+        return subprocess.run([
+            "git", "-C", cwd, "-c", "diff.relative=false", "-c", "diff.renames=true", "-c", "diff.renameLimit=7000",
+            "-c", "core.bigFileThreshold=512m", "-c", "core.attributesFile=" + os.devnull, "diff",
+            "--diff-algorithm=myers", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-O/dev/null", *args,
+        ], capture_output=True, encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -154,7 +157,7 @@ def _parse_copy_pairs(stdout):
 def _diff_parts(cwd, base):
     """(numstat rows, copy pairs) of `git diff <base>...HEAD`, or None when git cannot say."""
     for ref in ("refs/remotes/origin/" + base, base):
-        p = _git_diff(cwd, ["--numstat", "-z", ref + "...HEAD"])
+        p = _git_diff(cwd, ["--numstat", "-z", "-M", ref + "...HEAD"])
         if p is None:
             return None
         if p.returncode == 0:
