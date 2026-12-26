@@ -186,7 +186,8 @@ def default_base(cwd):
 
 
 def _local_review_lines(rule, rows, copies):
-    extra = [((old, new), 0) for old, new in copies if not rule.is_prose(old) and rule.is_prose(new)]
+    is_prose = rule.is_prose
+    extra = [((old, new), 0) for old, new in copies if not is_prose(old) and is_prose(new)]
     return rule.review_lines(rows + extra)
 
 
@@ -208,10 +209,8 @@ def pr_create_gate(call):
     if parts is None:
         return "cannot read `git diff --numstat` for the PR in %s, so its size is unknown" % cwd
     rows, copies = parts
-    if not rows:
-        return "the diff for the PR in %s lists 0 files, so its size is unknown" % cwd
     try:
-        if small(lambda rule: _local_review_lines(rule, rows, copies)):
+        if small(lambda rule: _local_review_lines(rule, rows, copies)) and rows:
             return None
     except NoSizeRule as e:
         return str(e)

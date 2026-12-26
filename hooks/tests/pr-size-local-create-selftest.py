@@ -115,10 +115,24 @@ def test_case_1_empty_diff():
         git_run(repo, "commit", "-qm", "empty", "--allow-empty")
 
     repo = make_repo("empty-diff", {"README.md": "hello\n"}, empty_commit)
-    expect("case 1: empty diff without ticket",
-           run_hook("gh pr create --base main --title t --body none", repo), 2, "0 files")
-    expect("case 1: empty diff with reviewed ticket",
-           run_hook("gh pr create --base main --title t --body 'Closes #5'", repo), 2, "0 files")
+    expect("case 1a: empty diff without ticket",
+           run_hook("gh pr create --base main --title t --body none", repo), 2, "Closes #")
+    expect("case 1a: empty diff with unreviewed ticket",
+           run_hook("gh pr create --base main --title t --body 'Closes #6'", repo), 2, "did not pass")
+    expect("case 1a: empty diff with reviewed ticket",
+           run_hook("gh pr create --base main --title t --body 'Closes #5'", repo), 0)
+
+    def side_commit(repo):
+        (repo / "feature.py").write_text("value = 1\n", encoding="utf-8")
+        git_run(repo, "add", "-A")
+        git_run(repo, "commit", "-qm", "add feature")
+        git_run(repo, "switch", "-q", "main")
+
+    from_main = make_repo("head-from-main", {"README.md": "hello\n"}, side_commit)
+    expect("case 1b: head branch from main without ticket",
+           run_hook("gh pr create --base main --head side --title t --body none", from_main), 2, "Closes #")
+    expect("case 1b: head branch from main with reviewed ticket",
+           run_hook("gh pr create --base main --head side --title t --body 'Closes #5'", from_main), 0)
 
 
 def test_case_2_copied_files():
@@ -262,6 +276,11 @@ def test_damaged_size_rule():
         git_run(repo, "commit", "-qm", "prose")
 
     repo = make_repo("prose-repo", {"README.md": "base\n"}, add_prose)
+
+    def empty_commit(empty):
+        git_run(empty, "commit", "-qm", "empty", "--allow-empty")
+
+    empty_repo = make_repo("empty-damaged-repo", {"README.md": "base\n"}, empty_commit)
     src_text = (ROOT / "tools" / "pr_files.py").read_text(encoding="utf-8")
     variants = {
         "missing": None,
@@ -277,6 +296,9 @@ def test_damaged_size_rule():
         broken = tk.load("plan_damaged_" + name.replace("-", "_"), copy / "hooks" / "loop1-plan-guard.py")
         expect("damaged pr_files (%s): pr create refuses" % name,
                run_hook("gh pr create --base main --title t --body none", repo, mod=broken),
+               2, "tools/pr_files.py")
+        expect("damaged pr_files (%s): empty diff with reviewed ticket refuses" % name,
+               run_hook("gh pr create --base main --title t --body 'Closes #5'", empty_repo, mod=broken),
                2, "tools/pr_files.py")
         expect("damaged pr_files (%s): non-size rule still runs" % name,
                run_hook("gh issue develop 5", repo, mod=broken), 0)
