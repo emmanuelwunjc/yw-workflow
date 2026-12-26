@@ -87,6 +87,25 @@ class BasePolicyEnforcementTests(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0, res.stdout)
                 self.assertIn("big.py", res.stderr)
 
+    def test_base_claude_and_agents_md_limits_enforced(self):
+        for fname in ("CLAUDE.md", "AGENTS.md"):
+            for head_action in ("raise", "remove"):
+                with self.subTest(fname=fname, head_action=head_action):
+                    sub = Path(self.tmp.name) / f"doc_{fname}_{head_action}"
+                    _init_repo(sub)
+                    (sub / fname).write_text("Module size limit: 150 lines\n", encoding="utf-8")
+                    base = _commit(sub, f"base {fname} 150")
+                    if head_action == "raise":
+                        (sub / fname).write_text("Module size limit: 900 lines\n", encoding="utf-8")
+                    else:
+                        (sub / fname).unlink()
+                    (sub / "mid.py").write_text(_lines(200), encoding="utf-8")
+                    _commit(sub, f"{head_action} {fname} and add 200-line file")
+                    res = _run_check(sub, "--base", base)
+                    self.assertNotEqual(res.returncode, 0, res.stdout)
+                    self.assertIn("mid.py", res.stderr)
+                    self.assertIn("150", res.stderr)
+
     def test_pr_cannot_self_exempt_legacy_same_size_edit(self):
         (self.repo / "legacy.py").write_text(_lines(500, "y"), encoding="utf-8")
         (self.repo / ".handrail.toml").write_text(
@@ -211,20 +230,23 @@ class BaseRepairFallbackAndGitErrorTests(unittest.TestCase):
         self.assertIn("Module size warning", res.stdout)
         self.assertIn(expect_token, res.stdout.lower())
 
-        # Built-in default ceiling (400) still blocks oversized new file
-        (self.repo / "too_big.py").write_text(_lines(450), encoding="utf-8")
+        # Built-in default ceiling (400) still blocks oversized new file even when HEAD raises ceiling
+        (self.repo / "too_big.py").write_text(_lines(500), encoding="utf-8")
         _commit(self.repo, "too big during repair")
         res_big = _run_check(self.repo, "--base", base_sha)
         self.assertNotEqual(res_big.returncode, 0, res_big.stdout)
         self.assertIn("too_big.py", res_big.stderr)
+        self.assertIn("400", res_big.stderr)
+        self.assertIn("Module size warning", res_big.stdout)
+        self.assertIn(expect_token, res_big.stdout.lower())
 
     def test_repair_broken_base_toml(self):
         (self.repo / ".handrail.toml").write_text("[module_size\nbad\n", encoding="utf-8")
         base_sha = _commit(self.repo, "broken base toml")
         (self.repo / ".handrail.toml").write_text(
-            "[module_size]\nhard_ceiling = 400\n", encoding="utf-8"
+            "[module_size]\nhard_ceiling = 900\n", encoding="utf-8"
         )
-        _commit(self.repo, "repair toml")
+        _commit(self.repo, "repair toml with higher head ceiling")
         self._assert_repair_warns_and_uses_defaults(base_sha, "invalid base policy")
 
     def test_repair_symlinked_base_policy(self):
@@ -244,7 +266,7 @@ class BaseRepairFallbackAndGitErrorTests(unittest.TestCase):
         (pdir / "a.txt").unlink()
         pdir.rmdir()
         (self.repo / ".handrail.toml").write_text(
-            "[module_size]\nhard_ceiling = 400\n", encoding="utf-8"
+            "[module_size]\nhard_ceiling = 900\n", encoding="utf-8"
         )
         _commit(self.repo, "replace dir with file")
         self._assert_repair_warns_and_uses_defaults(base_sha, "040000")
