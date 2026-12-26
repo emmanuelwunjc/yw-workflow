@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start the next worker where there is room.
 
-usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] [--heavy] --eg377 <start command with --on EG377> --mac <start command for this machine>
+usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] [--heavy] [--read-only] --eg377 <start command with --on EG377> --mac <start command for this machine>
 
 With `--repo`, GH_REPO is set for the hooks. With `--ticket` and `--repo`, `tools/loop1_verdict.py` must say PASS before
 placement (SKIP_LOOP1_GATE=1 skips it). When `--ticket` or `--lock-key` is given, runs `orca/loop/live_clash.py` across local and remote `--on`
@@ -41,6 +41,7 @@ PLAN_GUARD = cleanup.HERE.parents[1] / "hooks" / "loop1-plan-guard.py"
 VERDICT = cleanup.HERE.parents[1] / "tools" / "loop1_verdict.py"
 PROBE = cleanup.HERE.parents[1] / "agy" / "probe.py"
 NO_CHECK = 15  # start.sh: the worker would be antigravity, and the self-check on the --on computer failed
+NO_REMOTE_NO_GH = 16  # start.sh: writing antigravity worker cannot run on --on without no-gh support
 
 
 def refused(command, repo=""):
@@ -93,6 +94,21 @@ def antigravity(command):
     return "antigravity" in flag_values(command, "--agent")
 
 
+def is_start_sh(command):
+    return any(os.path.basename(a) == "start.sh" for a in command)
+
+
+def child_env(read_only, extra=None):
+    env = dict(os.environ)
+    if read_only:
+        env["YW_AGY_READ_ONLY"] = "1"
+    else:
+        env.pop("YW_AGY_READ_ONLY", None)
+    if extra:
+        env.update(extra)
+    return env
+
+
 def probe_refused():
     """Why no antigravity worker may start on this computer, or None. Asks agy/probe.py."""
     out = subprocess.run([sys.executable, str(PROBE)], capture_output=True, encoding="utf-8", errors="replace")
@@ -111,7 +127,7 @@ def remote_probe_passed(name):
 def start_limit(command, cfg):
     """The time limit of the start on the --on computer. start.sh can run the self-check inside it."""
     check = probe_remote.TIME_LIMIT_SECONDS + probe_remote.CLOSE_LIMIT_SECONDS
-    return cfg["eg377_start_timeout_seconds"] + check * any(os.path.basename(a) == "start.sh" for a in command)
+    return cfg["eg377_start_timeout_seconds"] + check * is_start_sh(command)
 
 
 def check_live_clash(ticket, lock_key, repo, eg377):
@@ -142,11 +158,14 @@ def check_live_clash(ticket, lock_key, repo, eg377):
 
 def parse_opts(argv):
     opts, i = {"--ticket": "", "--lock-key": "", "--repo": ""}, 0
-    heavy = False
+    heavy, read_only = False, False
     while i < len(argv) and argv[i] != "--eg377":
         arg = argv[i]
         if arg == "--heavy":
             heavy, i = True, i + 1
+            continue
+        if arg == "--read-only":
+            read_only, i = True, i + 1
             continue
         matched = False
         for flag in opts:
@@ -167,13 +186,13 @@ def parse_opts(argv):
                 break
         if not matched:
             return None, argv[i:]
-    return {**opts, "--heavy": heavy}, argv[i:]
+    return {**opts, "--heavy": heavy, "--read-only": read_only}, argv[i:]
 
 
-def run_limited(command, timeout, grace):
+def run_limited(command, timeout, grace, env=None):
     """Exit code of command. A cut run gets TERM on its whole process group, so a start script can
     free its lock, and KILL after `grace` seconds."""
-    proc = subprocess.Popen(command, start_new_session=True)
+    proc = subprocess.Popen(command, start_new_session=True, env=env)
     # The command has its own group, so pass a TERM of this process on to it.
     before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
@@ -223,7 +242,7 @@ def main(argv):
     cfg = cleanup.config()
     remote_failed = silent and not antigravity(eg377)
     # start.sh checks the wait queue itself. For another command this process does it.
-    script = any(os.path.basename(a) == "start.sh" for a in mac)
+    script = is_start_sh(mac)
     wait = {"repo": opts["--repo"], "ticket": opts["--ticket"] if opts["--repo"] else "", "lock_key": opts["--lock-key"]}
     name = flag_values(eg377, "--on")[-1]
     if silent:
@@ -234,10 +253,13 @@ def main(argv):
         log_start(cfg, name, "skipped", note)
     elif opts["--heavy"] or not mac_has_room(cfg):
         sys.stdout.flush()
-        code, failure = NO_CHECK if antigravity(eg377) and not remote_probe_passed(name) else None, None
+        if antigravity(eg377) and not opts["--read-only"] and not is_start_sh(eg377):
+            code, failure = NO_REMOTE_NO_GH, None
+        else:
+            code, failure = NO_CHECK if antigravity(eg377) and not remote_probe_passed(name) else None, None
         if code is None:
             try:
-                code = run_limited(eg377, start_limit(eg377, cfg), cfg["kill_grace_seconds"])
+                code = run_limited(eg377, start_limit(eg377, cfg), cfg["kill_grace_seconds"], env=child_env(opts["--read-only"]))
                 if code in (10, 11):
                     return code
                 failure = f"exit {code}" if code else None
@@ -245,6 +267,10 @@ def main(argv):
                 failure = str(why).split("]")[-1] if isinstance(why, OSError) else "timed out"
         if code == NO_CHECK:
             note = f"The agy self-check did not pass, so no antigravity worker starts on {name}."
+            print(note, file=sys.stderr)
+            log_start(cfg, name, "skipped", note)
+        elif code == NO_REMOTE_NO_GH:
+            note = f"Writing antigravity workers require no-GitHub-login launch, so no worker starts on {name}."
             print(note, file=sys.stderr)
             log_start(cfg, name, "skipped", note)
         elif not failure:
@@ -274,11 +300,16 @@ def main(argv):
         return code
     why = None
     if antigravity(mac):
-        why = "a --mac command with --on runs no agy self-check (no worker started)" if flag_values(mac, "--on") else probe_refused()
+        if not opts["--read-only"] and not is_start_sh(mac):
+            why = "writing antigravity workers need no GitHub login: use orca/loop/start.sh, agy/no_gh_launch.py, or --read-only (no worker started)"
+        elif flag_values(mac, "--on"):
+            why = "a --mac command with --on runs no agy self-check (no worker started)"
+        else:
+            why = probe_refused()
     if why:
         print(why, file=sys.stderr)
         return 2
-    env = {**os.environ, **({"YW_REMOTE_FAILED": "1"} if remote_failed else {})}
+    env = child_env(opts["--read-only"], {"YW_REMOTE_FAILED": "1"} if remote_failed else None)
     if not script:
         os.environ.update(env)
         if start_queue.check(writer="helper", **wait):

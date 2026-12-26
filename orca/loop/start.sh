@@ -88,10 +88,10 @@ def need(key): return projects.show(projects.dig(proj, key, "project " + name)).
 def opt(*keys, unset="", v=proj):
     for key in keys: v = v.get(key) if isinstance(v, dict) else None
     return unset if v is None else projects.show(v).replace("\n", " ")
-print("" if on else need("orca_repo_id"), need("repo"), opt("worker_rules"), opt("orca_repo_ids", on), opt("base", unset="main"), sep="\n")
+print(opt("orca_repo_ids", on) if on else need("orca_repo_id"), need("repo"), opt("worker_rules"), opt("base", unset="main"), sep="\n")
 ' "$LOOP" "$PROJECT" "$ON") || exit 2
-{ IFS= read -r REPO; IFS= read -r R; IFS= read -r RULES; IFS= read -r rid; IFS= read -r BASE; } <<<"$CFG"
-[ -n "$ON" ] || REPO=id:$REPO
+{ IFS= read -r REPO; IFS= read -r R; IFS= read -r RULES; IFS= read -r BASE; } <<<"$CFG"
+[ -z "$REPO" ] || REPO=id:$REPO
 ans=$(python3 -I "$LOOP/../../tools/local_review.py" listed "$R"); [ "$? $ans" = "1 not listed" ] || { echo "$R keeps its review reports in a local folder, or local_review is damaged (no worker started)"; exit 1; }
 case "$RULES" in "" | /*) ;; *) RULES=$BOT_HOME/$RULES ;; esac
 [ -z "$RULES" ] || [ -s "$RULES" ] || { echo "worker_rules of $PROJECT names $RULES, which is missing or empty (no worker started)"; exit 2; }
@@ -106,15 +106,14 @@ if [ -z "$ON" ]; then lim=0; python3 -I "$LOOP/../../skills/space-cleanup/live_l
 if [ -n "$DRY" ]; then echo "worker-start ${ITEM[*]} (spec $(echo "$SPEC" | wc -l) lines)"; exit 0; fi
 
 # A repo id is local to one Orca server, so a start on <env> needs that server's own id.
-if [ -n "$ON" ]; then
-  [ -n "$rid" ] || rid=$(orca repo list --environment "$ON" --json 2>/dev/null | python3 -c '
+if [ -n "$ON" ] && [ -z "$REPO" ]; then
+  rid=$(orca repo list --environment "$ON" --json 2>/dev/null | python3 -c '
 import sys, json
 want = "github.com/" + sys.argv[1].lower()
 ids = [r["id"] for r in json.load(sys.stdin.buffer)["result"]["repos"]
        if ((r.get("gitRemoteIdentity") or {}).get("canonicalKey") or "").lower() == want]
 print(ids[0] if len(ids) == 1 else "")' "$R" 2>/dev/null) || rid=
-  [ -n "$rid" ] || { echo "no Orca repo id for $R on $ON: set orca_repo_ids.$ON of project $PROJECT in projects.json. \`orca repo list --environment $ON\` did not show exactly one repo of $R (no worker started)"; exit 2; }
-  REPO=id:$rid
+  [ -z "$rid" ] || REPO=id:$rid
 fi
 
 # The sweep read the verdicts a while ago: a PR may have a newer BLOCK now.
@@ -214,7 +213,7 @@ else:
   [ "$held" = free ] || refuse "${held:-the held check printed nothing}"
 fi
 if [ -n "${TK:-}" ] || [ -n "$PR_FIX" ] || [ -n "$LOCK_KEY" ]; then
-  LC_ARGS=(--envs "local${ON:+,$ON}" --repo "$R" --repo-id "${REPO#id:}" --exclude-path "$BOT_HOME" --allow-unreachable-remote)
+  LC_ARGS=(--envs "local${ON:+,$ON}" --repo "$R" ${REPO:+--repo-id "${REPO#id:}"} --exclude-path "$BOT_HOME" --allow-unreachable-remote)
   [ -n "$ON" ] && LC_ARGS+=(--require-env "$ON")
   [ -n "${TK:-}" ] && LC_ARGS+=(--ticket "$TK")
   [ -n "$PR_FIX" ] && LC_ARGS+=(--pr "$PR_FIX")
@@ -233,7 +232,7 @@ if [ -z "$ON" ]; then q=0; python3 -I "$QUEUE" check "${QK[@]}" || q=$?; [ "$q" 
 # workspace with the CLI in a terminal, then start the worker in that terminal (--terminal keeps
 # worker_done mail and the --item link).
 # A start that does not finish drops the ticket lock (the EXIT trap), and removes the workspace it made.
-b_agent= b_model= b_effort= b_label= b_escalated=0 b_failover_won=0 b_rounds=0 b_esc_pr=- wbranch= ITEM_NUM=${1:--}
+b_agent= b_model= b_effort= b_label= b_escalated=0 b_failover_won=0 b_rounds=0 b_esc_pr=- wbranch= NO_GH_LOGIN=0 ITEM_NUM=${1:--}
 ab_log() {
   [ -n "${b_label:-}" ] || return 0
   local ab_file=${BUILDER_AB_LOG:-$BOT_HOME/logs/builder-ab.log}
@@ -255,7 +254,7 @@ fail() {
   [ "$how" != took ] || gh api -X DELETE "repos/$R/git/refs/heads/$held" >/dev/null 2>&1 || echo "could not delete $held: free #$TK by hand"
   echo "$1"; exit 1
 }
-tag=${TK:-${PRN:+pr$PRN}}; wpath= how= held=; [ -z "$tag" ] && [ -n "$PR_FIX" ] && tag="pr$PR_FIX"
+tag=${TK:-${PRN:+pr$PRN}}; wpath= how= held= CHECKOUT_BRANCH=; [ -z "$tag" ] && [ -n "$PR_FIX" ] && tag="pr$PR_FIX"
 [ -z "$tag" ] && [ -n "$LOCK_KEY" ] && tag=$(printf '%s' "$LOCK_KEY" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//;s/-$//')
 ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
 # A title never stops a start.
@@ -286,6 +285,13 @@ print("\n".join(d["flags"]))
 ROLE_FLAGS=(); { read -r b_agent b_model b_effort b_escalated b_failover_won b_rounds b_esc_pr b_label
   while IFS= read -r _f; do [ -n "$_f" ] && ROLE_FLAGS+=("$_f"); done; } <<<"$flags_out"
 [ ${#ROLE_FLAGS[@]} -gt 0 ] || fail "empty model flags for $ROLE"
+[ "$b_agent" = antigravity ] && [ "$ROLE" != reviewer ] && [ "${YW_AGY_READ_ONLY:-}" != 1 ] && NO_GH_LOGIN=1
+if [ "$NO_GH_LOGIN" = 1 ]; then
+  [ -z "$ON" ] || { echo "writing antigravity workers require no-GitHub-login launch and cannot start on $ON (no worker started)"; exit 16; }
+  SPEC="$(cat "$2"; [ -n "$RULES" ] && sed -e "s#~/.orca/bots/<bot>#$BOT_HOME#g" "$RULES"; sed -e "s#~/.orca/bots/<bot>#$BOT_HOME#g" "$LOOP/worker-rules-no-gh.txt")"
+  [ -z "$LOCK_KEY" ] || [[ "$SPEC" == *"[lock:$LOCK_KEY]"* ]] || SPEC="$SPEC"$'\n\n'"[lock:$LOCK_KEY]"
+fi
+[ -z "$ON" ] || [ -n "$REPO" ] || { echo "no Orca repo id for $R on $ON: set orca_repo_ids.$ON of project $PROJECT in projects.json. \`orca repo list --environment $ON\` did not show exactly one repo of $R (no worker started)"; exit 2; }
 # An antigravity worker starts only when the installed agy setup passes its self-check, before any branch or workspace.
 if [ "$b_agent" = antigravity ]; then
   probe=probe.py; [ -z "$ON" ] || probe=probe_remote.py
@@ -306,17 +312,27 @@ if [ -n "${TK:-}" ]; then
   # at the base branch, so the brief puts the worker on the held branch itself.
   hold=$(python3 -I "$LOOP/branch_name.py" --ensure --project "$PROJECT" --ticket "$TK") || fail "no branch for #$TK, no worker started"
   read -r how held branch <<<"$hold"
-  SPEC="$SPEC"$'\n\n'"Your branch is \`$held\`, linked to #$TK (it marks the ticket taken). Before your first edit run \`git fetch origin $held && git switch $held && git merge --ff --no-edit origin/$held\`. Push only to it and open the PR from it."
+  if [ "$NO_GH_LOGIN" = 1 ]; then
+    CHECKOUT_BRANCH=$held
+    issue_txt=$(gh issue view "$TK" -R "$R" --json title,body | python3 -I -c 'import json,sys; d=json.load(sys.stdin.buffer); print("Issue #" + sys.argv[1] + ": " + d.get("title","") + "\n\n" + d.get("body",""))' "$TK") || fail "could not read issue #$TK (no worker started)"
+    SPEC="$SPEC"$'\n\n'"$issue_txt"
+  else
+    SPEC="$SPEC"$'\n\n'"Your branch is \`$held\`, linked to #$TK (it marks the ticket taken). Before your first edit run \`git fetch origin $held && git switch $held && git merge --ff --no-edit origin/$held\`. Push only to it and open the PR from it."
+  fi
+elif [ -n "$PR_FIX" ] && [ "$NO_GH_LOGIN" = 1 ]; then
+  branch=$(gh pr view "$PR_FIX" -R "$R" --json headRefName,isCrossRepository | python3 -I -c 'import json,sys; d=json.load(sys.stdin.buffer); h=d.get("headRefName") or ""; sys.exit(1) if d.get("isCrossRepository") or not h else print(h)') || fail "PR #$PR_FIX: fork PR or unreadable branch (no worker started)"
+  CHECKOUT_BRANCH=$branch
 elif [ -n "${PRN:-}" ]; then
   branch="chore/${PRN}-review-pull-request"
 else
   branch="chore/loop-worker-task-branch"
 fi
-if [ ${#OVER[@]} -gt 0 ]; then
-  for n in "${OVER[@]}"; do
-    SPEC="$SPEC"$'\n\n'"You start from $BASE. PR #$n holds files you change and has passed review. After it merges, rebase onto $BASE before you open your own PR."
-  done
-fi
+[ "$NO_GH_LOGIN" = 1 ] && [ -n "$CHECKOUT_BRANCH" ] && SPEC="$SPEC"$'\n\n'"Your branch is \`$CHECKOUT_BRANCH\`${TK:+, linked to #$TK (it marks the ticket taken)}${PR_FIX:+ for PR #$PR_FIX}. It is already checked out here. Save your work as local commits on \`$CHECKOUT_BRANCH\` only. Report workspace path, branch \`$CHECKOUT_BRANCH\`, HEAD commit SHA, and proposed PR title and body in worker_done (kind: pr) so the coordinator can publish it."
+for n in ${OVER[@]+"${OVER[@]}"}; do
+  tail="After it merges, rebase onto $BASE before you open your own PR."
+  [ "$NO_GH_LOGIN" = 1 ] && tail="The coordinator will rebase onto $BASE during publish after PR #$n merges."
+  SPEC="$SPEC"$'\n\n'"You start from $BASE. PR #$n holds files you change and has passed review. $tail"
+done
 NAME=${NAME:-loop-${tag:+$tag-}$(date +%s)-$$}
 # After a started worker: the lock stays, and the start is logged.
 started() {
@@ -352,14 +368,19 @@ if [ -n "$ON" ]; then
   fi
   exit 0
 fi
-cr=$(orca worktree create --repo "$REPO" --name "$NAME" --branch "$branch" --no-parent \
-  "${ROLE_FLAGS[@]}" --json) || fail "worktree create failed, no worker started: $cr"
-read -r term wpath wbranch < <(python3 -c '
-import sys, json
-import os; sys.stdout.reconfigure(encoding="utf-8")
+if [ "$NO_GH_LOGIN" = 1 ]; then
+  cr=$(python3 -I "$LOOP/../../agy/no_gh_launch.py" --repo "$REPO" --name "$NAME" --branch "$branch" --model "$b_model" --effort "$b_effort" --checkout-branch "$CHECKOUT_BRANCH" --base-branch "$BASE" --format lines 2>&1) || fail "no-gh launch failed, no worker started: $cr"
+  { IFS= read -r term; IFS= read -r wpath; IFS= read -r wbranch; } <<<"$cr"
+else
+  cr=$(orca worktree create --repo "$REPO" --name "$NAME" --branch "$branch" --no-parent \
+    "${ROLE_FLAGS[@]}" --json) || fail "worktree create failed, no worker started: $cr"
+  read -r term wpath wbranch < <(python3 -c '
+import sys, json, os
+sys.stdout.reconfigure(encoding="utf-8")
 r = json.loads(os.fsencode(sys.argv[1]))["result"]; o = (r.get("launch") or {}).get("outcome") or {}
 b = (r["worktree"].get("branch") or "").removeprefix("refs/heads/")
 print(o.get("handle") if o.get("kind") == "terminal" else "-", r["worktree"]["path"], b or "-")' "$cr" 2>/dev/null)
+fi
 if [ "$wbranch" = "-" ] && [ -d "$wpath" ]; then wbranch=$(git -C "$wpath" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "-"); fi
 [ -n "$wpath" ] || fail "worktree create gave no workspace path, no worker started (check orca worktree ps): $cr"
 # Owner rule 2026-12-01: every agent is a CLI terminal. A handle that is no term_ handle (e.g. a chat
@@ -375,22 +396,4 @@ did=$(echo "$out" | grep -o 'dispatchId=[^ ]*' | head -1); did=${did#dispatchId=
 { [ -n "$did" ] && python3 -I "$LOOP/close_done.py" start "$did" "$term"; } \
   || echo "close: no watcher for $term, close it by hand after worker_done"
 
-# A brief can sit unsent in the worker's input box (3 times on 2026-11-23).
-# Read the rendered screen: the last "❯" (Claude) or ">" (Antigravity) line is the input box.
-# Text after it = unsent. A read with no rendered screen is "unknown": wait, send nothing.
-brief() { orca terminal read --terminal "$1" --screen --json 2>/dev/null | python3 -c '
-import sys, json, re
-try: t = json.load(sys.stdin.buffer)["result"]["terminal"]
-except Exception: print("unknown"); sys.exit()
-p = [l for l in t.get("tail") or [] if l.startswith("\u276f") or l == ">" or l.startswith("> ")]
-# A menu line ("❯ 1. Yes" or "> 1. Yes") is no input box: Enter would pick that option.
-print("unknown" if t.get("source") != "screen" or not p or re.match(r"\s*\d+\.", p[-1][1:]) else "unsent" if p[-1][1:].strip() else "sent")'; }
-TRIES=${SUBMIT_TRIES:-3}
-for i in $(seq 0 "$TRIES"); do
-  sleep "${SUBMIT_WAIT_SECS:-5}"
-  st=$(brief "$term")
-  [ "$st" = sent ] && { echo "brief: sent"; exit 0; }
-  [ "$i" = "$TRIES" ] && break
-  [ "$st" = unsent ] && orca terminal send --terminal "$term" --text $'\r' >/dev/null 2>&1 && echo "brief: unsent in $term, sent Enter again ($((i + 1)))"
-done
-echo "brief: still $st in $term after $TRIES retries. Check the terminal."; exit 3
+exec bash "$LOOP/brief_check.sh" "$term"

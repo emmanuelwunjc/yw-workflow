@@ -76,10 +76,10 @@ check "pinned twenty worker ignores trial and uses claude sonnet medium" \
 check "pinned twenty worker does not write builder-ab.log" \
   "$([ -f "$BOT_HOME/logs/builder-ab.log" ] && echo 1 || echo 0)" 0
 python3 "$HERE/../../tools/yw_models.py" failover worker --quota anthropic --no-automations >/dev/null
-rm -f "$T/create-args"
+rm -f "$T/create-args" "$T/term-create-args"
 bash "$HERE/start.sh" --project twenty 102 "$T/spec" >/dev/null 2>>"$T/err"
-check "failover --quota anthropic flips worker to antigravity hydrogen medium terminal" \
-  "$(tr '\n' ' ' < "$T/create-args" | grep -c -- '--agent antigravity --model gemini-4-hydrogen --effort medium --surface terminal')" 1
+check "failover --quota anthropic flips worker to no-gh antigravity hydrogen medium terminal" \
+  "$(grep -cx -- --agent "$T/create-args"):$(grep -c -- 'agy --dangerously-skip-permissions --model gemini-4-hydrogen --effort medium' "$T/term-create-args"):$(grep -c 'GH_TOKEN=dummy-no-github-login' "$T/term-create-args")" "0:1:1"
 python3 "$HERE/../../tools/yw_models.py" reset worker --no-automations >/dev/null
 python3 "$HERE/../../tools/yw_models.py" trial stop >/dev/null
 rm -f "$T/create-args" "$T/start-args" "$BOT_HOME/logs/builder-ab.log"
