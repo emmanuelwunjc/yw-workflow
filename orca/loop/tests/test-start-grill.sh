@@ -10,7 +10,7 @@ echo "$*" >> "$T/gh.log"
 if [ -f "$T/issue-json" ]; then
   cat "$T/issue-json"
 else
-  echo '{"labels":[{"name":"type:planning"}],"title":"The bot replies by mail as Twenty Bot"}'
+  echo '{"labels":[{"name":"type:planning"}],"title":"The bot replies by mail as demo-app"}'
 fi
 GH
 cat > "$T/bin/orca" <<'ORCA'
@@ -42,8 +42,8 @@ echo '{"result":{"truncated":false,"worktrees":[{"repoId":"rid-alpha","path":"/w
 # Owner HARD rule 2026-12-04: without --owner-approved, exit 1 before any orca/gh/worktree call.
 rm -f "$T/orca.log" "$T/gh.log" "$T/args"
 out=$(bash "$S" 416 2>&1); r=$?; check "without --owner-approved: exit 1" $r 1
-case "$out" in *"explicit owner go-ahead"*Matteo\ Wu*"--owner-approved"*) r=0 ;; *) r=1 ;; esac
-check "  and it names explicit owner go-ahead, Matteo Wu, and --owner-approved" $r 0
+case "$out" in *"explicit owner go-ahead"*"the boss bot"*"--owner-approved"*) r=0 ;; *) r=1 ;; esac
+check "  and it names explicit owner go-ahead, the boss bot, and --owner-approved" $r 0
 check "  and zero orca calls" "$([ -f "$T/orca.log" ] && echo ran || echo none)" none
 check "  and zero gh calls" "$([ -f "$T/gh.log" ] && echo ran || echo none)" none
 

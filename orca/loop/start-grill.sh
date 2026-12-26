@@ -2,7 +2,7 @@
 # Open a grill on a ticket of the project as its own workspace, with the active grill agent in a
 # terminal that the owner answers in (owner rule 2026-12-01: every agent the loop starts is a CLI terminal).
 # Owner HARD rule 2026-12-04: never auto-open grills; requires explicit --owner-approved after
-# explicit owner go-ahead via Matteo Wu.
+# explicit owner go-ahead via the boss bot.
 # Agent, model, effort and surface come from tools/yw_models.py (role: grill).
 # Usage: start-grill.sh --owner-approved [--project <name>] [--dry-run] <ticket> [extra topic text]
 # The repo and the Orca repo id come from projects.json (project.sh).
@@ -32,7 +32,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$owner_approved" != 1 ]; then
-  echo "refused: grills require explicit owner go-ahead (via Matteo Wu) and --owner-approved" >&2
+  echo "refused: grills require explicit owner go-ahead (via the boss bot) and --owner-approved" >&2
   exit 1
 fi
 . "$LOOP/project.sh" ${rest_args[@]+"${rest_args[@]}"}; set -- ${ARGS[@]+"${ARGS[@]}"}

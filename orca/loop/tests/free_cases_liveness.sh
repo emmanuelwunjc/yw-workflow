@@ -2,7 +2,7 @@
 # Cases of slots.py: LIVE count, DEAD tickets and start locks.
 . "$(dirname "$0")/free_test_lib.sh"
 
-# Live count (owner decision 2026-11-24): a working twenty workspace that is no review and on no TAKEN
+# Live count (owner decision 2026-11-24): a working workspace of a project repo that is no review and on no TAKEN
 # branch with no PR takes a slot. ws <name> <branch> <displayName> [state] [root] [archived] [taskTitle]
 want "LIVE: working non-review workspaces of the project on no taken branch without a PR" \
   "$(PS=$T/ps-live.json bash -c "python3 -I '$D/slots.py'" | grep '^LIVE\|^SLOTS')" "$(printf 'LIVE: 4 (a, h, i, m)\nSLOTS: 3')"
@@ -25,13 +25,13 @@ PS=$T/ps-omit-cut.json python3 -I "$D/slots.py" >/dev/null 2>&1 && { echo "FAIL:
 mkdir "$T/held6" && for i in 20 101 102 103; do mkdir "$T/held6/$i"; done
 { ws mako refs/heads/ticket-104 "Fix ticket 104" working "" "" "Repo: o/alpha (~/code/alpha). Ticket: #104 (a..."
   ws koi refs/heads/ticket-105 "Fix chat short" working "" "" "Repo: o/alpha. Ticket: #105 (short list..."
-  ws tope refs/heads/me/fix-twenty-status "Fix twenty status" working "" "" "Repo: none (bot home files under ~/.orca/bots/<bot>/skills/twen..."
+  ws tope refs/heads/me/fix-demo-repo-status "Fix demo-repo status" working "" "" "Repo: none (bot home files under ~/.orca/bots/<bot>/skills/demo..."
 } | psj > "$T/ps-dbl.json"
 want "6 taken, 3 live of which 2 are taken workers: LIVE 1, SLOTS 1" \
   "$(GQL=$T/gql-w6.json PS=$T/ps-dbl.json START_LOCKS=$T/held6 python3 -I "$D/slots.py" | grep '^DEAD\|^LIVE\|^SLOTS')" \
   "$(printf 'LIVE: 1 (tope)\nSLOTS: 1')"
 # A live bot-home helper on no taken branch counts (owner, 2026-11-24: it uses compute), next to 6 held tickets.
-ws tope refs/heads/me/fix-twenty-status "Fix twenty status" working "" "" "Repo: none (bot home files under ~/.orca/bots/<bot>/skills/twen..." \
+ws tope refs/heads/me/fix-demo-repo-status "Fix demo-repo status" working "" "" "Repo: none (bot home files under ~/.orca/bots/<bot>/skills/demo..." \
   | psj > "$T/ps-helper.json"
 want "a live bot-home helper takes a slot: 8 - 6 - 1" \
   "$(GQL=$T/gql-w6.json PS=$T/ps-helper.json START_LOCKS=$T/held python3 -I "$D/slots.py" | grep '^LIVE\|^SLOTS')" \

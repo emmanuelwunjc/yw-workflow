@@ -33,7 +33,7 @@ def stop(message):
 
 def main(argv):
     if len(argv) != 1:
-        stop("give one bot name, e.g. `setup.py twenty`")
+        stop("give one bot name, e.g. `setup.py demo-app`")
     name = argv[0]
     # the name becomes a path segment, so a name that leaves ~/.orca/bots stops
     if not name or name in (".", "..") or "/" in name or "\\" in name:

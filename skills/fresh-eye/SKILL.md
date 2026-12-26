@@ -113,7 +113,7 @@ no tier means tier 1.
   a stale output) is a nit with a ticket.
 
 **Name the repo's own rule for what blocks.** A repo can write its own rule,
-e.g. twenty's `NORTH-STAR.md` rule 10: a finding blocks only for data loss, a
+e.g. a project repo's `NORTH-STAR.md` rule 10: a finding blocks only for data loss, a
 wrong write, overspend or a missed alert. Name that file in the brief, or
 write "none". When the repo rule and the tier differ, the repo rule wins.
 
@@ -412,7 +412,7 @@ function, or line number, it belongs in Agent-facing specifics instead.
        to the render, and no CI run exists at that commit. Exception 2: when the
        repo's `CLAUDE.md` or `projects.json` `review_rules` disables local
        self-checks, `_demo` loops, and local evals in favor of CI behavior
-       tests and cloud preview checks (e.g. `twenty`), follow that rule: skip
+       tests and cloud preview checks (e.g. a project repo), follow that rule: skip
        local self-check and demo runs, and check the CI run and cloud preview
        output instead. NOTE: a check reports failures on stderr and signals with
        its exit code; do not grep stdout.

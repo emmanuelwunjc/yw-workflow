@@ -34,7 +34,7 @@ CASES = [
      'git commit -m "fix: thing\n\nCo-Authored-By: Claude Opus 5 <noreply@anthropic.com>\n'
      'Claude-Session: https://claude.ai/code/session_01ABC"'),
     # Owner decision 2026-11-15 (#108): no more Claude co-author. The match is
-    # on the address, case folded, as EdSim's tools/loop_authorship.py does.
+    # on the address, case folded, as a project repo's tools/loop_authorship.py does.
     ("commit message with only a Claude co-author trailer", BLOCK,
      'git commit -m "fix: thing\n\nCo-Authored-By: Claude <noreply@anthropic.com>"'),
     ("a Claude co-author trailer in another case", BLOCK,

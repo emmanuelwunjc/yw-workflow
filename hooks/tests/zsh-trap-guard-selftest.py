@@ -15,7 +15,7 @@ BLOCK, ALLOW = 2, 0
 
 CASES = [
     # (name, expected exit, command, text the block message must hold)
-    ("the push that failed in edsim-paper", BLOCK,
+    ("the push that failed in a project repo", BLOCK,
      'for p in "a:b"; do s=${p%%:*}; d=${p##*:}; '
      'git push -q origin origin/$s:refs/heads/$d; done', "${s}:"),
     ("a modifier at the end of a word", BLOCK, "cp $src:r/file .", "${src}:"),

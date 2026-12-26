@@ -16,7 +16,7 @@ import json, os, subprocess, sys
 #   PLAN-WAIT: #<n> (<label>)  an open ticket held on Ticket-Plan Review (e.g. needs-plan-review): never FREE
 #   BUSY: <path> <where>    a file that an open PR or a taken ticket's branch changes (the real diff)
 #   SHARED: <path> <where>  a BUSY file on the project's shared_files list: no clash. The later PR merges
-#                           main and resolves the one-line clash before review (twenty: Matteo Wu, 2026-11-24).
+#                           main and resolves the one-line clash before review (twenty: the owner, 2026-11-24).
 #   PASSED: <path> PR #<p>[, PR #<p>]  every holder of this BUSY file is an open PR whose latest verdict by the
 #                           trusted reviewer is PASS: no clash for any ticket. No taken branch holds the file.
 #   UNKNOWN: PR #<p> <why>  a merge trial or a review lookup could not run: the file rule stays for that PR
@@ -31,7 +31,7 @@ import json, os, subprocess, sys
 # A ticket is FREE when it is open, has a work label and no sub-issues (no tracker, no layer), no open
 # blocker (the GitHub link only), none of the labels.skip labels, and is not taken: no linked branch, no old
 # ticket-<n> branch and no open PR that closes it. Order: labels.first (a prefix) by number, then other work labels by number, then
-# labels.last only when nothing else is free (twenty: slice:mvp-*, other slices, slice:nits).
+# labels.last only when nothing else is free (a project repo: slice:mvp-*, other slices, slice:nits).
 # The sweep drops a FREE ticket that would change a BUSY file, unless a TRIAL-CLEAN line covers it. Which
 # files a ticket will change is known only to a reader of the ticket, so this script does not guess them.
 # A file on a PASSED line drops no ticket.

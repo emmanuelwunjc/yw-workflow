@@ -298,17 +298,17 @@ with tempfile.TemporaryDirectory() as tmp_str:
     (home / ".handrail.toml").unlink()
     (repo / ".handrail.toml").unlink()
 
-    # 8. Old ticket-<n> branches: work on an existing one passes, a new one is blocked in twenty too.
-    t = "georgetown-mdi-gates4/twenty"
-    twenty, store = tmp / "twenty", tmp / "twenty.git"
+    # 8. Old ticket-<n> branches: work on an existing one passes, a new one is blocked in demo-repo too.
+    t = "demo-owner/demo-repo"
+    demo_repo, store = tmp / "demo-repo", tmp / "demo-repo.git"
     url = f"https://github.com/{t}.git"
     subprocess.run(["git", "init", "--bare", "-q", str(store)], check=True)
-    subprocess.run(["git", "init", "-q", "-b", "main", str(twenty)], check=True)
-    git(twenty, "commit", "--allow-empty", "-m", "init")
-    git(twenty, "remote", "add", "origin", url)
-    git(twenty, "config", f"url.{store}.insteadOf", url)  # push and ls-remote stay on disk
-    git(twenty, "push", "-q", "origin", "main", "main:ticket-2670", "main:ticket-2723")
-    git(twenty, "update-ref", "-d", "refs/remotes/origin/ticket-2723")  # on the remote, not fetched
+    subprocess.run(["git", "init", "-q", "-b", "main", str(demo_repo)], check=True)
+    git(demo_repo, "commit", "--allow-empty", "-m", "init")
+    git(demo_repo, "remote", "add", "origin", url)
+    git(demo_repo, "config", f"url.{store}.insteadOf", url)  # push and ls-remote stay on disk
+    git(demo_repo, "push", "-q", "origin", "main", "main:ticket-2670", "main:ticket-2723")
+    git(demo_repo, "update-ref", "-d", "refs/remotes/origin/ticket-2723")  # on the remote, not fetched
     for cmd in (
         "git checkout -b ticket-123",
         "git switch -c ticket-123",
@@ -322,7 +322,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "gh issue develop 123 --base main --name ticket-123",
         "orca worktree create --name w --branch ticket-123",
     ):
-        check(f"new ticket branch blocked: {cmd}", cmd, True, twenty, home)
+        check(f"new ticket branch blocked: {cmd}", cmd, True, demo_repo, home)
     for cmd in (
         "git push origin ticket-2670",
         "git push -u origin HEAD:ticket-2723",
@@ -332,29 +332,29 @@ with tempfile.TemporaryDirectory() as tmp_str:
         "git checkout -b ticket-2670 refs/remotes/origin/ticket-2670",
         "git worktree add -b ticket-2670 ../wt origin/ticket-2670",
         "orca worktree create --name w --branch ticket-2670",
-        f"orca worktree create --repo path:{twenty} --branch ticket-2723",
+        f"orca worktree create --repo path:{demo_repo} --branch ticket-2723",
         "orca agent launch --agent claude --worktree branch:ticket-2670",
     ):
-        check(f"existing branch allowed: {cmd}", cmd, False, twenty, home)
+        check(f"existing branch allowed: {cmd}", cmd, False, demo_repo, home)
     # Orca selectors: the hook asks `orca repo show` for the folder. A fake orca answers for one repo.
     fake = tmp / "bin"
     fake.mkdir()
     (fake / "orca").write_text(
         "#!/bin/sh\n"
         "[ \"$1 $2 $3 $5\" = 'repo show --repo --json' ] || exit 2\n"
-        "[ \"$4\" = twenty ] || exit 1\n"
-        f"echo '{json.dumps({'result': {'repo': {'path': str(twenty)}}})}'\n",
+        "[ \"$4\" = demo-repo ] || exit 1\n"
+        f"echo '{json.dumps({'result': {'repo': {'path': str(demo_repo)}}})}'\n",
         encoding="utf-8",
     )
     (fake / "orca").chmod(0o755)
     real_path = os.environ["PATH"]
     os.environ["PATH"] = f"{fake}{os.pathsep}{real_path}"
     create = "orca worktree create --repo {} --branch {}"
-    check("orca --repo name, existing", create.format("twenty", "ticket-2670"), False, other, home)
-    check("orca --repo name, new", create.format("twenty", "ticket-123"), True, twenty, home)
-    check("orca unknown selector fails closed", create.format("nosuchrepo", "ticket-2670"), True, twenty, home)
+    check("orca --repo name, existing", create.format("demo-repo", "ticket-2670"), False, other, home)
+    check("orca --repo name, new", create.format("demo-repo", "ticket-123"), True, demo_repo, home)
+    check("orca unknown selector fails closed", create.format("nosuchrepo", "ticket-2670"), True, demo_repo, home)
     for flag in ("--project x", "--project-host-setup x", "--environment other", "--pairing-code orca://pair?x"):
-        check(f"repo not knowable here: {flag}", f"orca worktree create {flag} --branch ticket-2670", True, twenty, home)
+        check(f"repo not knowable here: {flag}", f"orca worktree create {flag} --branch ticket-2670", True, demo_repo, home)
     os.environ["PATH"] = real_path
 
     # 9. Real command line: one allow and one block through a fresh process (stdin, stderr, exit code).

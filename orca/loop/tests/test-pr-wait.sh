@@ -53,8 +53,8 @@ cat > prs.json <<J
 J
 # A real reviewer prompt: the spec cut to 200 characters. "review done: PR <n>" is far past the cut.
 long() { python3 -c 'import sys, json; print(json.dumps((sys.argv[1] + " x" * 200)[:200]))' "$1"; }   # a JSON string
-P11=$(long "Review of PR 11. Repo: twenty (~/code/twenty). You are an independent adversarial reviewer (skill yw-workflow:fresh-eye). You did not write this change. Try to break it.")
-P12=$(long "Review of PR 12. Repo: twenty (~/code/twenty). You are an independent adversarial reviewer.")
+P11=$(long "Review of PR 11. Repo: demo-repo (~/code/demo-repo). You are an independent adversarial reviewer (skill yw-workflow:fresh-eye). You did not write this change. Try to break it.")
+P12=$(long "Review of PR 12. Repo: demo-repo (~/code/demo-repo). You are an independent adversarial reviewer.")
 cat > ps.json <<J
 {"result":{"worktrees":[
  {"branch":"refs/heads/b5","displayName":"B5","agents":[{"state":"working","prompt":"x","taskTitle":"x"}]},

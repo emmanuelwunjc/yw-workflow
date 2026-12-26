@@ -34,14 +34,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hook_io  # noqa: E402
 from handoff_touch import git  # noqa: E402
 
-# EdSim: 1000 PRs took about 1s, so a lower limit could mark every branch "PR unknown".
+# In a project repo, 1000 PRs took about 1s, so a lower limit could mark every branch "PR unknown".
 GH_TIMEOUT = 3
 HEADING = "Local branches with commits that no remote and no open or merged PR has:"
 FAILED = "Could not check local branches for unpushed work: %s"
 TRUNKS = {"main", "master"}
 MAX_LINES = 10
 MORE = "  ... and %d more"
-# One gh call pages through PRs 100 at a time. EdSim had 199 PRs on
+# One gh call pages through PRs 100 at a time. A project repo had 199 PRs on
 # 2026-11-11. Past GH_TIMEOUT every branch is marked "PR unknown", so a larger
 # limit only helps until it gets too slow.
 PR_LIMIT = 1000
