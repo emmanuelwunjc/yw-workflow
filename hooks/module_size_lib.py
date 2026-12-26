@@ -158,10 +158,10 @@ def _parse_handrail_blobs(handrail_blobs: dict, source_label: str, strict: bool)
     return data
 
 
-def _working_tree_paths(root: Path, strict: bool) -> dict:
+def _working_tree_paths(root: Path, strict: bool, names=POLICY_FILES) -> dict:
     """Return {filename: Path} for present policy files; strict rejects symlinks and non-regular files."""
     checked = {}
-    for fname in POLICY_FILES:
+    for fname in names:
         fpath = root / fname
         if strict:
             try:
@@ -181,6 +181,23 @@ def _working_tree_paths(root: Path, strict: bool) -> dict:
         elif fpath.is_file():
             checked[fname] = fpath
     return checked
+
+
+def _read_doc_texts(paths: dict) -> dict:
+    doc_texts = {}
+    for fname in DOC_POLICY_FILES:
+        if fname in paths:
+            try:
+                doc_texts[fname] = paths[fname].read_bytes().decode("utf-8", errors="replace")
+            except OSError as exc:
+                raise ModuleSizeConfigError(f"cannot read {fname}: {exc}") from exc
+    return doc_texts
+
+
+def _extract_doc_limit(repo_root: Path, strict: bool = False):
+    """Parse `Module size limit: N lines` from root CLAUDE.md / AGENTS.md."""
+    paths = _working_tree_paths(Path(repo_root), strict=strict, names=DOC_POLICY_FILES)
+    return _extract_doc_limit_from_texts(_read_doc_texts(paths))
 
 
 def _clamp_split_trigger(raw_split, hard_ceiling: int) -> int:
@@ -236,17 +253,10 @@ def load_module_size_config(repo_root=None, strict: bool = False) -> ModuleSizeC
         return ModuleSizeConfig()
     root = Path(repo_root)
     paths = _working_tree_paths(root, strict=strict)
-    doc_texts = {}
-    for fname in DOC_POLICY_FILES:
-        if fname in paths:
-            try:
-                doc_texts[fname] = paths[fname].read_bytes().decode("utf-8", errors="replace")
-            except OSError as exc:
-                raise ModuleSizeConfigError(f"cannot read {fname}: {exc}") from exc
     handrail_sources = {n: paths[n] for n in handrail_config.BASENAMES if n in paths}
     return build_module_size_config(
         handrail_sources,
-        doc_texts,
+        _read_doc_texts(paths),
         source_label=handrail_config.safe_path(root),
         strict=strict,
     )
