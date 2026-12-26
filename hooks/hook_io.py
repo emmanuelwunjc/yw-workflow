@@ -143,17 +143,29 @@ def read_input() -> str:
     return stream.read().decode("utf-8-sig", errors="replace")
 
 
-# One rule for input that cannot be read: the read fails, or the text is no JSON object.
-# A hook that can refuse, before a tool call, then refuses. Each other run prints one
-# line and blocks nothing. A registration gives the event as an argument when its
-# program runs in more than one event and can refuse. No argument means PreToolUse.
+# One rule for input that cannot be read: the read fails, or the event does not match
+# the expected shape. A hook that can refuse, before a tool call, then refuses. Each
+# other run prints one line and blocks nothing. A registration gives the event as an
+# argument when its program runs in more than one event and can refuse. No argument
+# means PreToolUse.
 def parse_event(text: str):
     """The event in `text`, or None when it cannot be read."""
     try:
         event = json.loads(text)
     except Exception:
         return None
-    return event if isinstance(event, dict) else None
+    if not isinstance(event, dict):
+        return None
+    if "tool_name" in event and not isinstance(event["tool_name"], str):
+        return None
+    if "tool_input" in event:
+        tool_input = event["tool_input"]
+        if not isinstance(tool_input, dict):
+            return None
+        if (event.get("tool_name") in ("Bash", "PowerShell")
+                and "command" in tool_input and not isinstance(tool_input["command"], str)):
+            return None
+    return event
 
 
 def read_event():
@@ -188,8 +200,12 @@ def from_powershell(event: dict) -> None:
     """Turn a PowerShell event into the Bash event that the guards read."""
     if event.get("tool_name") != "PowerShell":
         return
-    tool_input = event["tool_input"]
-    command = str(tool_input.get("command") or "").replace("\r\n", "\n")
+    tool_input = event.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return
+    if "command" in tool_input and not isinstance(tool_input["command"], str):
+        return
+    command = (tool_input.get("command") or "").replace("\r\n", "\n")
     # The review override as command text is not supported from PowerShell.
     command = command.replace("SKIP_REVIEW_GATE=", "SKIP_REVIEW_GATE_FROM_POWERSHELL=")
     paired = _pairs(command)
@@ -218,13 +234,21 @@ def native_path(word: str) -> str:
     return _DRIVE.sub(r"\1:/", _TMP.sub(lambda _: tmp, word))
 
 
+def _args(event: dict) -> dict:
+    call = event.get("toolCall")
+    for candidate in (event.get("tool_input"), call.get("args") if isinstance(call, dict) else None):
+        if isinstance(candidate, dict) and candidate:
+            return candidate
+    return {}
+
+
 def _command(event: dict) -> str:
-    args = event.get("tool_input") or (event.get("toolCall") or {}).get("args") or {}
+    args = _args(event)
     return str(args.get("command") or args.get("CommandLine") or args.get("Input") or "")
 
 
 def _fork(event: dict) -> bool:
-    args = event.get("tool_input") or (event.get("toolCall") or {}).get("args") or {}
+    args = _args(event)
     return str(args.get("subagent_type") or args.get("TypeName") or "").lower() == "fork"
 
 
@@ -249,12 +273,15 @@ def run(main):
     event = {}
     try:
         event = json.loads(text)
-        from_powershell(event)
-        for args in (event.get("tool_input"), (event.get("toolCall") or {}).get("args")):
-            for key in ("command", "CommandLine", "Input"):
-                if args and isinstance(args.get(key), str):
-                    args[key] = readable(args[key])
-        text = json.dumps(event)
+        if isinstance(event, dict):
+            from_powershell(event)
+            call = event.get("toolCall")
+            for args in (event.get("tool_input"), call.get("args") if isinstance(call, dict) else None):
+                if isinstance(args, dict):
+                    for key in ("command", "CommandLine", "Input"):
+                        if isinstance(args.get(key), str):
+                            args[key] = readable(args[key])
+            text = json.dumps(event)
     except (ValueError, AttributeError, KeyError, TypeError, RecursionError):
         pass  # not an event: `main` decides, from the text as it came
     sys.stdin = io.StringIO(text)
@@ -275,6 +302,7 @@ if __name__ == "__main__":
     if event is None:
         sys.exit(1)  # the shell hook then refuses the call
     from_powershell(event)
-    tool_input = event["tool_input"]
-    tool_input["command"] = readable(tool_input.get("command") or "")
+    tool_input = event.get("tool_input")
+    if isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str):
+        tool_input["command"] = readable(tool_input["command"])
     print(json.dumps(event))

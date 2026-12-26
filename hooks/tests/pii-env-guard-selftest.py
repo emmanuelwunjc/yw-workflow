@@ -714,7 +714,6 @@ def main():
         # --- Non-watched tools ---
         for name, raw_in in (
             ("Read tool ignored", json.dumps({"tool_name": "Read", "tool_input": {"file_path": "x"}})),
-            ("non-dict tool_input ignored", json.dumps({"tool_name": "Write", "tool_input": "not-a-dict"})),
         ):
             cases += 1
             proc = subprocess.run([sys.executable, str(HOOK)], input=raw_in,

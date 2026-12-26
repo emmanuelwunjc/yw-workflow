@@ -28,14 +28,14 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="${GIT_SAFETY_PYTHON:-python3}"
 
-# True when the input cannot be read: it is no JSON object. jq says so, else
-# python3, else the outer braces. A program that is absent is not the input's fault.
+# True when the input cannot be read or does not match the expected event shape.
+# jq says so, else python3, else the outer braces. A program that is absent is not the input's fault.
 unreadable() {
   if [ "$(printf '{}' | jq -r type 2>/dev/null | tr -d '\r')" = object ]; then
-    [ "$(printf '%s' "$input" | jq -rs 'length == 1 and (.[0] | type) == "object"' 2>/dev/null | tr -d '\r')" != true ]
+    [ "$(printf '%s' "$input" | jq -rs 'length == 1 and (.[0] | type) == "object" and ((.[0] | has("tool_name") | not) or (.[0].tool_name | type) == "string") and ((.[0] | has("tool_input") | not) or ((.[0].tool_input | type) == "object" and ((.[0].tool_name != "Bash" and .[0].tool_name != "PowerShell") or (.[0].tool_input | has("command") | not) or (.[0].tool_input.command | type) == "string")))' 2>/dev/null | tr -d '\r')" != true ]
     return
   fi
-  local parse='import json,sys; sys.exit(0 if isinstance(json.loads(sys.stdin.buffer.read().decode("utf-8-sig", "replace")), dict) else 1)'
+  local parse='import json,sys; d=json.loads(sys.stdin.buffer.read().decode("utf-8-sig", "replace")); ti=d.get("tool_input") if isinstance(d, dict) else None; sys.exit(0 if isinstance(d, dict) and ("tool_name" not in d or isinstance(d["tool_name"], str)) and ("tool_input" not in d or (isinstance(ti, dict) and (d.get("tool_name") not in ("Bash", "PowerShell") or "command" not in ti or isinstance(ti["command"], str)))) else 1)'
   if printf '{}' | "$PY" -I -c "$parse" 2>/dev/null; then
     ! printf '%s' "$input" | "$PY" -I -c "$parse" 2>/dev/null
     return
@@ -75,7 +75,7 @@ fi
 # Windows jq ends lines with CRLF, so strip CR from what it prints.
 cmd="" sid="nosession" event_cwd=""
 fields="$(printf '%s' "$input" | jq -rs '
-  if length == 1 and (.[0] | type) == "object" then .[0] else error("no object") end |
+  if length == 1 and (.[0] | type) == "object" and ((.[0] | has("tool_name") | not) or (.[0].tool_name | type) == "string") and ((.[0] | has("tool_input") | not) or ((.[0].tool_input | type) == "object" and ((.[0].tool_name != "Bash" and .[0].tool_name != "PowerShell") or (.[0].tool_input | has("command") | not) or (.[0].tool_input.command | type) == "string"))) then .[0] else error("no object") end |
   @sh "cmd=\(.tool_input.command // "" | tostring)",
   @sh "sid=\(.session_id // "nosession" | tostring)",
   @sh "event_cwd=\(.cwd // "" | tostring)"' 2>/dev/null | tr -d '\r')" || refuse_unread jq
