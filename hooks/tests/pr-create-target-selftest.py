@@ -181,14 +181,40 @@ def test_fork_remote_and_default_base_fallback():
     commit_file(no_dev, "fork_only.py", BIG_CODE, "40 fork-only lines on dev")
     git_run(no_dev, "update-ref", "refs/remotes/origin/dev", "HEAD")
     git_run(no_dev, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
-    expect("no upstream/dev: 40 fork-only lines on local dev refuses without ticket",
+    git_run(no_dev, "switch", "-qc", "dev-fix", "dev")
+    commit_file(no_dev, "dev_fix.py", "d = 1\n", "1-line commit off dev")
+    expect("no upstream/dev: 1-line branch off 40-line local dev refuses without ticket",
            run_hook("gh pr create -R up/lib --title t --body none", no_dev), 2, "Closes #")
-    expect("no upstream/dev: 40 fork-only lines on local dev passes with ticket",
+    expect("no upstream/dev: 1-line branch off 40-line local dev passes with ticket",
            run_hook("gh pr create -R up/lib --title t --body 'Closes #5'", no_dev), 0)
     git_run(no_dev, "switch", "-q", "small-fix")
+    git_run(no_dev, "branch", "-D", "dev-fix")
     git_run(no_dev, "branch", "-D", "dev")
     expect("no upstream/dev and no local dev: 1-line PR against upstream/main passes",
            run_hook("gh pr create -R up/lib --title t --body none", no_dev), 0)
+
+    # Fork with origin and an unfetched upstream remote: local main is 40L ahead of origin/main
+    # and HEAD is a 1-line branch off local main; both explicit --base main and omitted --base apply pr_gate.
+    unfetched = TMP / "fork-unfetched-upstream"
+    unfetched.mkdir()
+    bare_uf_origin = init_bare("fork-uf-origin")
+    git_run(unfetched, "init", "-q", "-b", "main", "--template=")
+    commit_file(unfetched, "base.py", "base = 0\n", "base")
+    git_run(unfetched, "remote", "add", "origin", str(bare_uf_origin))
+    git_run(unfetched, "push", "-qu", "origin", "main")
+    commit_file(unfetched, "local_main.py", BIG_CODE, "local main advance")
+    git_run(unfetched, "switch", "-qc", "local-fix", "main")
+    commit_file(unfetched, "local_fix.py", "lf = 1\n", "small branch off local main")
+    git_run(unfetched, "remote", "set-url", "origin", "https://github.com/me/lib.git")
+    git_run(unfetched, "remote", "add", "upstream", "https://github.com/up/lib.git")
+    expect("unfetched upstream --base main refuses without ticket",
+           run_hook("gh pr create -R up/lib --base main --title t --body none", unfetched), 2, "Closes #")
+    expect("unfetched upstream --base main passes with ticket",
+           run_hook("gh pr create -R up/lib --base main --title t --body 'Closes #5'", unfetched), 0)
+    expect("unfetched upstream omitted --base refuses without ticket",
+           run_hook("gh pr create -R up/lib --title t --body none", unfetched), 2, "Closes #")
+    expect("unfetched upstream omitted --base passes with ticket",
+           run_hook("gh pr create -R up/lib --title t --body 'Closes #5'", unfetched), 0)
 
 
 def test_partial_clone_remotes():

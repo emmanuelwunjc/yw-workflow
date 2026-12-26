@@ -123,6 +123,19 @@ def test_head_branch_resolution_order():
     git_run(repo, "switch", "-qc", "big-local", "main")
     commit_file(repo, "local_big.py", BIG_CODE, "big local")
 
+    # Pushed 1-line branch with newer local 41-line commit extending remote.
+    git_run(repo, "switch", "-qc", "ahead", "main")
+    commit_file(repo, "ahead_base.py", "a = 1\n", "small remote ahead")
+    git_run(repo, "push", "-qu", "origin", "ahead")
+    commit_file(repo, "ahead_local.py", BIG_CODE, "newer local commits")
+
+    # Pushed 41-line branch where local branch is behind remote (ancestor of remote).
+    git_run(repo, "switch", "-qc", "behind", "main")
+    commit_file(repo, "behind_base.py", "b = 1\n", "small base")
+    commit_file(repo, "behind_big.py", BIG_CODE, "big remote")
+    git_run(repo, "push", "-qu", "origin", "behind")
+    git_run(repo, "reset", "--hard", "-q", "HEAD~1")
+
     git_run(repo, "remote", "set-url", "origin", "https://github.com/me/lib.git")
 
     git_run(repo, "switch", "-q", "main")
@@ -153,6 +166,34 @@ def test_head_branch_resolution_order():
            run_hook("gh pr create --base main --head HEAD --title t --body none", repo), 2, "Closes #")
     expect("literal --head HEAD on large branch passes with ticket",
            run_hook("gh pr create --base main --head HEAD --title t --body 'Closes #5'", repo), 0)
+
+    git_run(repo, "switch", "-q", "main")
+    expect("pushed branch with newer local commits --head refuses without ticket",
+           run_hook("gh pr create --base main --head ahead --title t --body none", repo), 2, "Closes #")
+    expect("pushed branch with newer local commits -H refuses without ticket",
+           run_hook("gh pr create --base main -H ahead --title t --body none", repo), 2, "Closes #")
+    expect("pushed branch with newer local commits --head passes with ticket",
+           run_hook("gh pr create --base main --head ahead --title t --body 'Closes #5'", repo), 0)
+    expect("pushed branch with newer local commits -H passes with ticket",
+           run_hook("gh pr create --base main -H ahead --title t --body 'Closes #5'", repo), 0)
+    expect("chained push and pr create with newer local commits refuses without ticket",
+           run_hook("git push origin ahead && gh pr create --base main --head ahead --title t --body none", repo),
+           2, "Closes #")
+    expect("chained push and pr create with newer local commits passes with ticket",
+           run_hook("git push origin ahead && gh pr create --base main --head ahead --title t --body 'Closes #5'", repo),
+           0)
+    expect("owner:branch me:ahead with newer local commits refuses without ticket",
+           run_hook("gh pr create --base main --head me:ahead --title t --body none", repo), 2, "Closes #")
+    expect("owner:branch me:ahead with newer local commits passes with ticket",
+           run_hook("gh pr create --base main --head me:ahead --title t --body 'Closes #5'", repo), 0)
+
+    expect("stale local branch behind remote refuses without ticket",
+           run_hook("gh pr create --base main --head behind --title t --body none", repo), 2, "Closes #")
+    expect("stale local branch behind remote passes with ticket",
+           run_hook("gh pr create --base main --head behind --title t --body 'Closes #5'", repo), 0)
+    git_run(repo, "switch", "-q", "behind")
+    expect("checked out stale local branch still measures remote",
+           run_hook("gh pr create --base main --head behind --title t --body none", repo), 2, "Closes #")
 
 
 def test_head_vars_owner_branch_and_unresolved():

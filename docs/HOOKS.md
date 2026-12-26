@@ -468,7 +468,8 @@ against every fetch remote of the checkout. It measures against that remote's
 base branch first. When `--base` is omitted and the matched remote has no `HEAD`
 ref, it checks the default branch of `origin`. It uses that branch when the
 matched remote has it, else `main`. When `--head` or `-H` is set, it checks the
-remote branch before the local branch. It resolves `<owner>:<branch>` through a
+remote branch first, or the local branch when local commits extend it. It
+resolves `<owner>:<branch>` through a
 checkout remote owned by `<owner>`, falling back to the local branch only when
 `origin` matches `<owner>`. Simple `$VAR` values from the same command expand
 for `-R`, `--repo`, `GH_REPO`, `--base`, and `--head`. When a `--head` value

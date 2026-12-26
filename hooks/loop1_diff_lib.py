@@ -100,7 +100,10 @@ def _diff_parts(cwd, base, head="HEAD", remote="origin"):
     empty_tree = _empty_tree_hash(cwd)
     if empty_tree is None:
         return None
-    for ref in ("refs/remotes/" + remote + "/" + base, base):
+    refs = ("refs/remotes/" + remote + "/" + base,)
+    if remote == "origin":
+        refs += (base,)
+    for ref in refs:
         rev = ref + "..." + head
         p = _git_diff(cwd, ["--numstat", "-z", "-M", rev], empty_tree=empty_tree)
         if p is None:
@@ -117,9 +120,9 @@ def _diff_parts(cwd, base, head="HEAD", remote="origin"):
 
 def diff_rows(cwd, base, head="HEAD", remote="origin"):
     """(names, changed lines) per file of `git diff <base>...<head>`, or None when git cannot say.
-    Counts against <remote>/<base> first, then the local <base>. The hook does not fetch, so
-    <remote>/<base> can be older than GitHub's base: a branch made from the newer commits counts
-    too many lines, and one that deletes or rewrites them can count too few."""
+    Counts against <remote>/<base> first, then the local <base> when remote is origin. The hook does
+    not fetch, so <remote>/<base> can be older than GitHub's base: a branch made from the newer
+    commits counts too many lines, and one that deletes or rewrites them can count too few."""
     parts = _diff_parts(cwd, base, head=head, remote=remote)
     return None if parts is None else parts[0]
 
@@ -168,6 +171,17 @@ def _ref_exists(cwd, ref):
     return p.returncode == 0
 
 
+def _is_ancestor(cwd, older, newer):
+    try:
+        p = subprocess.run(
+            ["git", "-C", str(cwd), "merge-base", "--is-ancestor", older, newer],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
 def _owner_remotes(remotes, owner, base_remote):
     want = owner.lower()
     base_repo = remotes.get(base_remote) or ""
@@ -198,12 +212,16 @@ def resolve_head_ref(cwd, head, remotes, base_remote="origin"):
         matches = _owner_remotes(remotes, owner, base_remote)
         if not matches:
             return None
-        candidates = ["refs/remotes/%s/%s" % (name, branch) for name in matches]
-        if "origin" in matches:
-            candidates.append("refs/heads/" + branch)
+        remote_refs = ["refs/remotes/%s/%s" % (name, branch) for name in matches]
+        local_ref = ("refs/heads/" + branch) if "origin" in matches else None
     else:
-        candidates = ["refs/remotes/%s/%s" % (base_remote, head), "refs/heads/" + head]
-    return next((ref for ref in candidates if _ref_exists(cwd, ref)), None)
+        remote_refs = ["refs/remotes/%s/%s" % (base_remote, head)]
+        local_ref = "refs/heads/" + head
+    remote_ref = next((ref for ref in remote_refs if _ref_exists(cwd, ref)), None)
+    has_local = bool(local_ref and _ref_exists(cwd, local_ref))
+    if remote_ref:
+        return local_ref if has_local and _is_ancestor(cwd, remote_ref, local_ref) else remote_ref
+    return local_ref if has_local else None
 
 
 def _remote_head_branch(cwd, remote):
