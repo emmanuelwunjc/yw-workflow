@@ -133,12 +133,6 @@ def _installed():
         return None
 
 
-def _clone_command(args):
-    """The installed clone command, or None."""
-    found = _installed()
-    return found[0].clone_command(found[1], args) if found else None
-
-
 def _matches_clone(installed, plugin_dir, clone):
     """True when the installed files are what `clone` installs, by its own hook spec."""
     try:
@@ -160,16 +154,19 @@ def _lag_message():
     if not differ:
         return None
     head = f"[agy-repo-bridge] WARNING: the installed agy files differ from this plugin ({', '.join(differ)})."
+    cfg_flag, cfg_ok = installed.config_args(plugin_dir)
+    cfg_suffix = f" {cfg_flag}" if cfg_flag else ""
+    missing = " (config file missing)" if cfg_flag and not cfg_ok else ""
     script = installed.clone_script(plugin_dir)
     if script and _matches_clone(installed, plugin_dir, script.parent.parent):
         if installed.version_of(script.parent.parent) < installed.version_of(AGY.parent):
-            command = installed.clone_command(plugin_dir, "--apply --scope global")
-            return f"{head} They match your clone, which is behind. Pull the clone, then run {command}."
+            command = installed.clone_command(plugin_dir, "--apply --scope global" + cfg_suffix)
+            return f"{head} They match your clone, which is behind. Pull the clone, then run {command}.{missing}"
         return f"{head} They match your clone. Update the Claude plugin, then restart the session."
-    args = "--apply --scope global --resolve prefer-cc"
+    args = "--apply --scope global --resolve prefer-cc" + cfg_suffix
     command = installed.clone_command(plugin_dir, args)
     advice = f"run {command}" if command else f"run it from your primary clone, with `{args}`"
-    return f"{head} Pull the clone, then {advice}. It also overwrites other conflicts, such as rules or MCP servers."
+    return f"{head} Pull the clone, then {advice}. It also overwrites other conflicts, such as rules or MCP servers.{missing}"
 
 
 def _freshness_message():
@@ -203,12 +200,16 @@ def _freshness_message():
     if not drifted:
         return None
     sample = ", ".join(drifted[:4]) + (f" (+{len(drifted) - 4} more)" if len(drifted) > 4 else "")
-    command = _clone_command("--check --scope global")
+    found = _installed()
+    cfg_flag, cfg_ok = found[0].config_args(found[1]) if found else ("", True)
+    cfg_suffix = f" {cfg_flag}" if cfg_flag else ""
+    command = found[0].clone_command(found[1], f"--check --scope global{cfg_suffix}") if found else None
     advice = (
-        f"Run {command} or `--apply --scope global`." if command
-        else "For `--check` or `--apply` with `--scope global`, run it from your primary clone."
+        f"Run {command} or `--apply --scope global{cfg_suffix}`." if command
+        else f"For `--check` or `--apply` with `--scope global{cfg_suffix}`, run it from your primary clone."
     )
-    return f"[agy-repo-bridge] Global cc/agy sync drift detected ({sample}). {advice}"
+    missing = " (config file missing)" if cfg_flag and not cfg_ok else ""
+    return f"[agy-repo-bridge] Global cc/agy sync drift detected ({sample}). {advice}{missing}"
 
 
 def main():
