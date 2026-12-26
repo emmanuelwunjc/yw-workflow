@@ -162,7 +162,18 @@ def find_issue_item(graphql_fn, project_id, repo, issue_number):
     return None
 
 
-def set_issue_fields(config, issue_number, track_name, phase_name, graphql_fn, fetch_meta_fn, update_gql, fail_fn):
+def set_issue_fields(
+    config,
+    issue_number,
+    track_name,
+    phase_name,
+    graphql_fn,
+    fetch_meta_fn,
+    update_gql,
+    fail_fn,
+    dry_run=False,
+    log_stream=None,
+):
     """Validate both fields and options first, then write Track and Phase on one issue item."""
     repo = config.get("repo")
     if not repo:
@@ -180,14 +191,21 @@ def set_issue_fields(config, issue_number, track_name, phase_name, graphql_fn, f
     if not item_id:
         fail_fn(f"issue {repo}#{issue_number} not found on project board", code=1)
 
-    graphql_fn(
-        update_gql,
-        {"projectId": project_id, "itemId": item_id, "fieldId": track_field_id, "optionId": track_opt_id},
-    )
-    graphql_fn(
-        update_gql,
-        {"projectId": project_id, "itemId": item_id, "fieldId": phase_field_id, "optionId": phase_opt_id},
-    )
+    if dry_run:
+        out = log_stream if log_stream is not None else sys.stdout
+        print(
+            f"[dry-run] update {repo}#{issue_number} {track_field}={track_name} {phase_field}={phase_name}",
+            file=out,
+        )
+    else:
+        graphql_fn(
+            update_gql,
+            {"projectId": project_id, "itemId": item_id, "fieldId": track_field_id, "optionId": track_opt_id},
+        )
+        graphql_fn(
+            update_gql,
+            {"projectId": project_id, "itemId": item_id, "fieldId": phase_field_id, "optionId": phase_opt_id},
+        )
     return {
         "item_id": item_id,
         "repo": repo,
@@ -203,12 +221,14 @@ def add_set_fields_subparser(subparsers):
     sf.add_argument("--issue", type=int, required=True, dest="set_issue", help="Issue number to update")
     sf.add_argument("--track", required=True, help="Exact Track option name")
     sf.add_argument("--phase", required=True, help="Exact Phase option name")
+    sf.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
     sf.add_argument("--json", action="store_true", dest="as_json", default=argparse.SUPPRESS)
     return sf
 
 
 def run_set_fields_cli(config, args, graphql_fn, fetch_meta_fn, update_gql, fail_fn):
     """Execute set-fields from CLI arguments and print text or JSON output."""
+    log_stream = sys.stderr if args.as_json else sys.stdout
     result = set_issue_fields(
         config,
         args.set_issue,
@@ -218,10 +238,12 @@ def run_set_fields_cli(config, args, graphql_fn, fetch_meta_fn, update_gql, fail
         fetch_meta_fn=fetch_meta_fn,
         update_gql=update_gql,
         fail_fn=fail_fn,
+        dry_run=args.dry_run,
+        log_stream=log_stream,
     )
     if args.as_json:
         print(json.dumps(result))
-    else:
+    elif not args.dry_run:
         print(
             f"project_sync: updated {result['repo']}#{result['number']} "
             f"{config['track_field']}={result['track']} {config['phase_field']}={result['phase']}"

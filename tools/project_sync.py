@@ -169,12 +169,6 @@ def _resolve_status_field(fields, org, number, status_field, status_names):
     return field["id"], option_ids
 
 
-def resolve_project_meta(graphql_fn, org, number, status_field, status_names):
-    project_id, fields = fetch_project_meta(graphql_fn, org, number)
-    field_id, option_ids = _resolve_status_field(fields, org, number, status_field, status_names)
-    return project_id, field_id, option_ids
-
-
 def fetch_project_items(
     graphql_fn,
     project_id,

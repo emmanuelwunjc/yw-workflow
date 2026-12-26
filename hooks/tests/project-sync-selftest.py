@@ -245,11 +245,62 @@ def test_missing_option_and_cli_config():
         check("load_config_defaults", loaded["status_field"] == "Status" and loaded["repo"] is None, loaded)
 
 
+def test_set_fields_dry_run():
+    i_target = project_sync_intake_cases.make_board_issue("i_app_10", 10, repo="org/app")
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = Path(tmp) / "cfg.json"
+        cfg_path.write_text(
+            json.dumps({"org": "org", "project_number": 1, "repo": "org/app"}),
+            encoding="utf-8",
+        )
+
+        gql_dry = project_sync_intake_cases.IntakeFakeGraphQL(pages=[[i_target]])
+        code, out, err = project_sync_intake_cases.run_cli(
+            ["--config", str(cfg_path), "--dry-run", "set-fields", "--issue", "10", "--track", "Core", "--phase", "Build"],
+            gql_dry,
+        )
+        check("set_fields_dry_run_exit0", code == 0, (code, err))
+        check("set_fields_dry_run_zero_mutations", gql_dry.mutations == [], gql_dry.mutations)
+        check(
+            "set_fields_dry_run_prints_plan",
+            "[dry-run]" in out and "org/app#10" in out and "Track=Core" in out and "Phase=Build" in out,
+            out,
+        )
+
+        gql_json = project_sync_intake_cases.IntakeFakeGraphQL(pages=[[i_target]])
+        code_j, out_j, err_j = project_sync_intake_cases.run_cli(
+            ["--config", str(cfg_path), "--dry-run", "--json", "set-fields", "--issue", "10", "--track", "Core", "--phase", "Build"],
+            gql_json,
+        )
+        parsed_j = project_sync_intake_cases._try_json(out_j)
+        check(
+            "set_fields_dry_run_json_clean",
+            code_j == 0
+            and gql_json.mutations == []
+            and isinstance(parsed_j, dict)
+            and parsed_j.get("item_id") == "i_app_10"
+            and "[dry-run]" in err_j,
+            (code_j, out_j, err_j),
+        )
+
+        gql_bad = project_sync_intake_cases.IntakeFakeGraphQL(pages=[[i_target]])
+        code_b, _, err_b = project_sync_intake_cases.run_cli(
+            ["--config", str(cfg_path), "--dry-run", "set-fields", "--issue", "10", "--track", "Core", "--phase", "Bogus"],
+            gql_bad,
+        )
+        check(
+            "set_fields_dry_run_validates_options",
+            code_b == 1 and "project_sync: unknown Phase option: Bogus" in err_b and gql_bad.mutations == [],
+            (code_b, err_b, gql_bad.mutations),
+        )
+
+
 def main():
     test_status_table_and_reversals()
     test_membership_pagination_and_scoping()
     test_dry_run_and_single_issue()
     test_missing_option_and_cli_config()
+    test_set_fields_dry_run()
     project_sync_intake_cases.run_all(check)
     project_sync_set_fields_cases.run_all(check)
     if FAILS:
