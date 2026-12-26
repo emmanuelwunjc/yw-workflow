@@ -74,6 +74,20 @@ def numstat(rows):
     return "".join(out)
 
 
+def name_status(rows):
+    """The same list as `git diff --name-status -z -C -C` writes it."""
+    codes = {"added": "A", "removed": "D", "renamed": "R100", "copied": "C100"}
+    out = []
+    for row in rows:
+        old, code = row.get("previous_filename"), codes.get(row.get("status"), "M")
+        name = row.get("filename", "")
+        if old and code[0] in ("R", "C"):
+            out.append("%s\0%s\0%s\0" % (code, old, name))
+        else:
+            out.append("%s\0%s\0" % (code if code[0] not in ("R", "C") else "M", name))
+    return "".join(out)
+
+
 def in_process(call, files, stdin="", env=None, git_fails=False):
     """call() with a stand-in for gh, git diff and the verdict tool. files None: no list."""
     api = dict(TICKETS, **{"repos/o/r/pulls/7": {"body": "none"}, "repos/o/r/issues/7/events": []})
@@ -94,6 +108,8 @@ def in_process(call, files, stdin="", env=None, git_fails=False):
         if cmd[0] == "git" and "rev-parse" in cmd:  # the config reader looks for a repo
             return done(cmd, 128, "", "")
         if cmd[0] == "git" and "diff" in cmd:
+            if "--name-status" in cmd:
+                return done(cmd, 128 if git_fails else 0, "" if files is None else name_status(files), "")
             return done(cmd, 128 if git_fails else 0, "" if files is None else numstat(files), "")
         return None
 
