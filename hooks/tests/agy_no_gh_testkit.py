@@ -172,20 +172,20 @@ def write_fake_orca(bin_dir: Path):
         "    (fix / 'term_create.json').write_text(json.dumps(args), encoding='utf-8')\n"
         "    print(json.dumps({'ok': True, 'result': {'terminal': {'handle': 'term_agy_1'}}}))\n"
         "elif args[:2] == ['terminal', 'wait']:\n"
-        "    if load('wait_trust.json', False) and not (fix / 'sent_enter').exists():\n"
+        "    if load('wait_trust.json', False):\n"
         "        print(json.dumps({'ok': True, 'result': {'wait': {'satisfied': False, 'blockedReason': 'agent-trust-workspace'}}}))\n"
         "        sys.exit(1)\n"
         "    if load('wait_fail.json', False): sys.exit(1)\n"
-        "    print(json.dumps({'ok': True}))\n"
-        "elif args[:2] == ['terminal', 'send']:\n"
-        "    (fix / 'sent_enter').write_text('1', encoding='utf-8')\n"
         "    print(json.dumps({'ok': True}))\n"
         "elif args[:2] == ['terminal', 'list']:\n"
         "    terms = [{'handle': 'term_agy_1'}]\n"
         "    if load('idle_first.json', False): terms.insert(0, {'handle': 'term_idle_shell'})\n"
         "    print(json.dumps({'ok': True, 'result': {'terminals': terms}}))\n"
         "elif args[:2] == ['terminal', 'close']:\n"
-        "    print(json.dumps({'ok': True}))\n",
+        "    print(json.dumps({'ok': True}))\n"
+        "else:\n"
+        "    sys.stderr.write(f'unexpected fake orca command: {args}\\n')\n"
+        "    sys.exit(2)\n",
         encoding="utf-8",
     )
     orca.chmod(0o755)

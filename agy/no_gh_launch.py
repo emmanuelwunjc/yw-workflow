@@ -88,12 +88,20 @@ def no_gh_env(empty_gh_dir=None, base_env=None) -> dict:
     return env
 
 
-def agy_terminal_command(model: str, effort: str = "", empty_gh_dir=None) -> str:
-    """Build one POSIX-quoted `env ... agy ...` command; fail closed on Windows."""
+def _trusted_workspace_paths(workspace_path: str) -> list[str]:
+    return list(dict.fromkeys([os.path.normpath(workspace_path), str(Path(workspace_path).resolve())]))
+
+
+def _validate_launch_args(model: str):
     if os.name == "nt":
         raise LaunchError("local Windows no-GitHub-login agy launch is not supported", code=2)
     if not model or model == "-":
         raise LaunchError("agy_terminal_command requires a model", code=2)
+
+
+def agy_terminal_command(model: str, effort: str = "", empty_gh_dir=None, workspace_path: str = "") -> str:
+    """Build one POSIX-quoted `env ... agy ...` command; fail closed on Windows."""
+    _validate_launch_args(model)
     parts = ["env"]
     for key in UNSET_VARS:
         parts.extend(["-u", key])
@@ -102,6 +110,9 @@ def agy_terminal_command(model: str, effort: str = "", empty_gh_dir=None) -> str
     parts.extend(["agy", "--dangerously-skip-permissions", "--model", model])
     if effort and effort != "-":
         parts.extend(["--effort", effort])
+    if workspace_path:
+        settings = json.dumps({"trustedWorkspaces": _trusted_workspace_paths(workspace_path)}, separators=(",", ":"))
+        parts.extend(["--settings", settings])
     return shlex.join(parts)
 
 
@@ -256,21 +267,20 @@ def _cleanup(wpath: str, common_dir, scratch_branch: str, term_handle: str):
 
 def _wait_tui_idle(term_handle: str, wait_timeout_ms: int):
     timeout = max(int(wait_timeout_ms / 1000) + 30, 90)
-    for attempt in range(2):
-        tw = _run([
-            "orca", "terminal", "wait", "--terminal", term_handle,
-            "--for", "tui-idle", "--timeout-ms", str(wait_timeout_ms), "--json",
-        ], timeout=timeout)
-        if tw.returncode == 0:
-            return
-        try:
-            blocked = ((json.loads(tw.stdout).get("result") or {}).get("wait") or {}).get("blockedReason")
-        except (ValueError, AttributeError):
-            blocked = None
-        if attempt == 0 and blocked == "agent-trust-workspace":
-            _run(["orca", "terminal", "send", "--terminal", term_handle, "--text", "\r"], timeout=20)
-            continue
-        raise LaunchError(f"orca terminal wait failed: {(tw.stdout + tw.stderr).strip()}")
+    tw = _run([
+        "orca", "terminal", "wait", "--terminal", term_handle,
+        "--for", "tui-idle", "--timeout-ms", str(wait_timeout_ms), "--json",
+    ], timeout=timeout)
+    if tw.returncode == 0:
+        return
+    try:
+        blocked = ((json.loads(tw.stdout).get("result") or {}).get("wait") or {}).get("blockedReason")
+    except (ValueError, AttributeError):
+        blocked = None
+    output = (tw.stdout + tw.stderr).strip()
+    if blocked == "agent-trust-workspace":
+        raise LaunchError(f"workspace trust prompt blocked launch (agent-trust-workspace): {output}")
+    raise LaunchError(f"orca terminal wait failed: {output}")
 
 
 def launch_worktree_terminal(
@@ -278,7 +288,7 @@ def launch_worktree_terminal(
     checkout_branch: str = "", base_branch: str = "", empty_gh_dir=None, wait_timeout_ms: int = 60000,
 ):
     """Create worktree, check out branch, launch scrubbed agy terminal, wait for tui-idle."""
-    cmd = agy_terminal_command(model, effort, empty_gh_dir)
+    _validate_launch_args(model)
     scratch = f"chore/no-gh-scratch-{os.getpid()}" if checkout_branch else ""
     res = _orca_json([
         "orca", "worktree", "create", "--repo", repo, "--name", name,
@@ -292,6 +302,7 @@ def launch_worktree_terminal(
     common_dir = _git_common_dir(wpath) if (scratch_created and Path(wpath).is_dir()) else None
     term_handle = ""
     try:
+        cmd = agy_terminal_command(model, effort, empty_gh_dir, workspace_path=wpath)
         if checkout_branch:
             _prepare_branch(wpath, checkout_branch, base_branch, scratch_created)
             scratch_created = ""

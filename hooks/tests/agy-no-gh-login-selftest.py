@@ -246,7 +246,6 @@ class WorktreeLaunchTests(unittest.TestCase):
             {"path": str(holder), "isMainWorktree": False, "liveTerminalCount": 0, "agents": [{"state": "done"}]},
         ]), encoding="utf-8")
         (self.fix / "idle_first.json").write_text("true", encoding="utf-8")
-        (self.fix / "wait_trust.json").write_text("true", encoding="utf-8")
         gh_dir = self.root / "gh"
         term, wpath, branch = no_gh_launch.launch_worktree_terminal(
             repo="id:r1", name="fix-42", branch="chore/unused", model="gemini-4-hydrogen",
@@ -259,8 +258,7 @@ class WorktreeLaunchTests(unittest.TestCase):
         self.assertIn("--keep-open", json.loads((self.fix / "term_create.json").read_text(encoding="utf-8")))
         log = (self.fix / "orca.log").read_text(encoding="utf-8")
         self.assertIn("terminal wait --terminal term_agy_1 --for tui-idle", log)
-        self.assertIn("terminal send --terminal term_agy_1 --text ", log)
-        self.assertTrue((self.fix / "sent_enter").exists())
+        self.assertNotIn("terminal send", log)
         self.assertIn("terminal close --terminal term_idle_shell --json", log)
         gh_dir.chmod(0o700)
 
