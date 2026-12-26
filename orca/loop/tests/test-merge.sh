@@ -148,7 +148,9 @@ grep -q "/reviews" "$T/log" && { echo "FAIL the check ran with review_check off"
 grep -q "merge check is off" "$T/orca.log" || { echo "FAIL the item does not say the check is off"; fail=1; }
 # The check is off, and the update gives a head with another change and no PASS (#628): stop.
 FAKE_CHANGED=1 FAKE_REVIEWS='[]' \
-  run "check off, updated head has another change and no PASS: stops" 1 "no PASS for the new head"
+  run "check off, updated head has another change and no PASS: stops" 1 "with no matching diff and no PASS for the new head"
+grep -Fq "The caller vouches for the head merge.sh reads first" <<<"$out" ||
+  { echo "FAIL stop message does not state the header rule"; fail=1; }
 grep -q "pr merge" "$T/log" && { echo "FAIL merged an updated head with no PASS"; fail=1; }
 # The check is off and the merge fails: exit 1, never a false "merged".
 FAKE_MERGE_FAIL=1 FAKE_UPDATE_OUT="! PR branch already up-to-date" FAKE_HEAD_AFTER=999 FAKE_CHECKS_AFTER=0 \

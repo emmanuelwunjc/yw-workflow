@@ -100,7 +100,7 @@ check_and_merge() {
     out=$(python3 "$LOOP/../../tools/review_verdict.py" "$PR" -R $R --head "$head" --passed "$PASSED") || {
       [ "$(head_sha)" != "$head" ] && return 1
       echo "$out"
-      echo "#$PR moved from the passed head $PASSED to $head, with no same change and no PASS for the new head: not merged. Review $head, then run merge.sh again"
+      echo "#$PR moved from the passed head $PASSED to $head, with no matching diff and no PASS for the new head: not merged. The caller vouches for the head merge.sh reads first. Review $head, then run merge.sh again."
       exit 1; }
   fi
   out=$(gh pr merge "$PR" -R $R --squash --match-head-commit "$head" 2>&1) && return 0
