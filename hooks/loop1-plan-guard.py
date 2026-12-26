@@ -185,6 +185,15 @@ def default_base(cwd):
     return p.stdout.strip().removeprefix("origin/") if p.returncode == 0 and p.stdout.strip() else "main"
 
 
+def _in_git_repo(cwd):
+    try:
+        p = subprocess.run(["git", "-C", cwd, "rev-parse", "--is-inside-work-tree"],
+                           capture_output=True, encoding="utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0 and p.stdout.strip() == "true"
+
+
 def _local_review_lines(rule, rows, copies):
     is_prose = rule.is_prose
     extra = [((old, new), 0) for old, new in copies if not is_prose(old) and is_prose(new)]
@@ -205,16 +214,21 @@ def pr_gate(repo, body, error):
 
 def pr_create_gate(call):
     cwd = call.effective_cwd
+    repo = normalize_repo(call.target_repo) or normalize_repo(call.env.get("GH_REPO"))
     parts = _diff_parts(cwd, call.base or default_base(cwd))
     if parts is None:
-        return "cannot read `git diff --numstat` for the PR in %s, so its size is unknown" % cwd
+        unknown = "cannot read `git diff --numstat` for the PR in %s, so its size is unknown" % cwd
+        if _in_git_repo(cwd):
+            return unknown
+        why = pr_gate(repo or origin_repo(cwd), call.body, call.error)
+        return None if why is None else "%s: %s" % (unknown, why)
     rows, copies = parts
     try:
         if small(lambda rule: _local_review_lines(rule, rows, copies)) and rows:
             return None
     except NoSizeRule as e:
         return str(e)
-    why = pr_gate(normalize_repo(call.target_repo) or origin_repo(cwd), call.body, call.error)
+    why = pr_gate(repo or origin_repo(cwd), call.body, call.error)
     return why and why + " (if the count looks too high, run git fetch origin and try again)"
 
 
