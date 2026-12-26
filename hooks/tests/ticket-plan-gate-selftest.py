@@ -140,7 +140,7 @@ def check_language_skill(text):
     code_lines = [re.sub(r"\s+", " ", ln).lower() for ln in (section_at("## What counts as code", text) or "").splitlines()]
     return errs + [f"language-fit: 'What counts as code' lacks {k}"
                    for k in ("workflow file with shell lines", "sql file", "generated file")
-                   if not any(re.search(rf"\b{k}\b.*\b(?:does not count|counts) as code\b", ln) for ln in code_lines)]
+                   if not any(re.search(rf"\b{k}\b[^:]*:\*{{0,2}}\s*(?:does not count|counts) as code\b", ln) for ln in code_lines)]
 
 
 def check_language_callers():
@@ -300,6 +300,7 @@ def run_negative_cases():
         ("valid language skill", check_language_skill, skill_ok, None),
         ("no small ticket row", check_language_skill, skill_ok.replace("small ticket", "other"), "small-ticket"),
         ("no workflow file", check_language_skill, skill_ok.replace("workflow file with shell lines", "ci"), "workflow file"),
+        ("workflow answer deleted with second sentence", check_language_skill, skill_ok.replace("workflow file with shell lines: does not count as code.", "workflow file with shell lines: wires commands. A script it calls counts as code."), "workflow file"),
         ("no sql file", check_language_skill, skill_ok.replace("SQL file", "db"), "sql file"),
         ("unanswered sql file", check_language_skill, skill_ok.replace("SQL file: counts as code", "SQL file: TBD"), "sql file"),
         ("no generated file", check_language_skill, skill_ok.replace("generated file", "build"), "generated file"),
