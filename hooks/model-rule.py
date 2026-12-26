@@ -58,7 +58,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "hooks"))
-sys.path.insert(0, str(ROOT / "tools")); import hook_io  # noqa: E402,E702
+sys.path.insert(0, str(ROOT / "tools"))
+try:
+    import hook_io  # noqa: E402
+except Exception as exc:
+    print(f"Blocked: model-rule.py cannot load hook_io.py ({type(exc).__name__}).", file=sys.stderr)
+    sys.exit(2)
 import handrail_config
 import yw_models
 try:

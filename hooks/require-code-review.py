@@ -54,7 +54,12 @@ import re
 import shlex
 import sys
 from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hook_io; from hook_io import SHELL_PREFIXES
+try:
+    import hook_io
+    from hook_io import SHELL_PREFIXES
+except Exception as exc:
+    print(f"Blocked: require-code-review.py cannot load hook_io.py ({type(exc).__name__}).", file=sys.stderr)
+    sys.exit(2)
 
 # Below this many changed lines outside prose, a change is treated as trivial.
 TRIVIAL_LINES = 25
