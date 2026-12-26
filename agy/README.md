@@ -261,7 +261,9 @@ on fresh secondary hosts:
   `issue_first_guard`, `handoff_freshness`, `handoff_shape`, `ste_guard`, `english_only`,
   `slack_language`). Defaults `--preset` to `agy-3tier` and `--skills` to
   `orca-bot,needs-you,eli5,need-me,handoff,grill`, skipping any skill absent
-  on disk.
+  on disk. `core-bot` does not install `language-fit`. Pass
+  `--skills orca-bot,needs-you,eli5,need-me,handoff,grill,language-fit` to add
+  it.
 
 ## Four scopes
 

@@ -30,12 +30,13 @@ LANGUAGE_SKILL = "yw-workflow:language-fit"
 
 # Read left to right, so a fence in a comment and a comment in a fence both stay inert.
 _INERT = re.compile(
-    r"^[ \t]*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*\n?(?P<code>.*?)(?:^[ \t]*(?P=fence)[`~]*[ \t]*$|\Z)"
+    r"^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*\n?(?P<code>.*?)(?:^[ \t]*(?P=fence)[`~]*[ \t]*$|\Z)"
     r"|(?P<inline>`[^`\n]+`)"
     r"|<!--.*?(?:-->|\Z)",
     re.M | re.S,
 )
 _HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*)")
+_LANG_TITLE = re.compile(r"(?:(\*\*|__)language(?::\1|\1:?)|language:?)", re.I)
 _NO_TEXT = ("", "_No response_")  # GitHub writes the second one for an empty form field
 
 
@@ -170,7 +171,7 @@ def has_language_part(body):
         heading = _HEADING.match(line)
         if heading:
             depth = len(heading.group(1))
-            if depth in (2, 3) and heading.group(2).rstrip(" \t#").lower() == "language":
+            if depth in (2, 3) and _LANG_TITLE.fullmatch(heading.group(2).rstrip(" \t#")):
                 level = depth
             elif depth <= level:
                 level = 0
