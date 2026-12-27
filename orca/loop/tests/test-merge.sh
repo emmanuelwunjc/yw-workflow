@@ -61,9 +61,10 @@ case "$1 $2" in
       */pulls/*) v='{"head":{"sha":"'$head'"},"base":{"ref":"main"}}'
         # FAKE_MOVE_IN_CHECK=reviews or pulls: a push lands right after the check reads that.
         [ "${FAKE_MOVE_IN_CHECK:-}" = pulls ] && touch "$T/moved" ;;
+      */issues/*/events) v='[]' ;;
       */compare/*) line=b  # FAKE_CHANGED=1: the new head holds another change than the old one.
         [ "${FAKE_CHANGED:-0}" = 1 ] && case "$2" in *...new) line=c ;; esac
-        v='{"files":[{"filename":"a","status":"modified","patch":"@@ -1 +1 @@\n-a\n+'$line'"}]}' ;;
+        v='{"merge_base_commit":{"sha":"m"},"files":[{"filename":"a","status":"modified","sha":"'$line'","patch":"@@ -1 +1 @@\n-a\n+'$line'"}]}' ;;
     esac
     case "$*" in *--slurp*) echo "[$v]" ;; *) echo "$v" ;; esac ;;
 esac

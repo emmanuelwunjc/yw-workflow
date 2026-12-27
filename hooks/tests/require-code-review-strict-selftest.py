@@ -54,13 +54,15 @@ def review(body, state="COMMENTED", login=BOT, commit="h1", rid=1):
 
 
 def compare(sha, line):
-    patch = {"filename": "src/app.py", "status": "modified", "patch": "@@ -1 +1 @@\n" + line}
-    return {"repos/own/repo/compare/main...%s" % sha: {"files": [patch]}}
+    patch = {"filename": "src/app.py", "status": "modified", "sha": "blob" + line,
+             "patch": "@@ -1 +1 @@\n" + line}
+    return {"repos/own/repo/compare/main...%s" % sha: {"merge_base_commit": {"sha": "m"}, "files": [patch]}}
 
 
 def world(changed, reviews, **extra):
     api = {API: {"base": {"ref": "main"}, "head": {"sha": "h1"}},
-           API + "/files": changed, API + "/reviews": reviews}
+           API + "/files": changed, API + "/reviews": reviews,
+           "repos/own/repo/issues/7/events": []}
     api.update(extra)
     return api
 

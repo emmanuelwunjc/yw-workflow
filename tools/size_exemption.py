@@ -67,8 +67,7 @@ def exempt_paths(repo, pr, head):
             return {}
         pages = review_verdict.api("repos/%s/pulls/%s/reviews" % (repo, pr), paginate=True)
         verdict = review_verdict.newest_verdict([r for page in pages for r in page])
-        if (verdict is None or review_verdict.first_line(verdict) != "PASS"
-                or verdict["commit_id"] != head):
+        if verdict is None or not review_verdict.is_pass(verdict) or verdict["commit_id"] != head:
             return {}
         accepted = _accepted(verdict["body"])
         return dict(asked[line] for line in asked if line in accepted)
