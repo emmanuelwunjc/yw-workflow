@@ -9,6 +9,7 @@ address is permitted.
 from __future__ import annotations
 
 import os, re
+from itertools import takewhile
 
 import hook_io
 from git_push_target import (CONFIG_KEY, REPO_ENV, Refused, _branch, _target, changes, dynamic, git, name_of, push,
@@ -125,15 +126,18 @@ class Scan:
 
     def shell(self, name: str, args: list, dirs: list, depth: int) -> None:
         if name in _SHELLS:
-            runs, operands = shell_operands(name, args)
-            script, stdin = operands[:1] if runs else [], not operands or _reads_stdin(args)
+            runs, hidden, words = shell_operands(name, args)
+            # When a variable hides which word is the script, each word is read as one, and a later -c counts.
+            runs = runs or hidden and any(re.fullmatch(r"[-+]\w*c\w*", text_of(w)) for w in words)
+            scripts, stdin = [[w] for w in (words if hidden else words[:runs])], not words or _reads_stdin(args)
         else:
             at = next((i for i, w in enumerate(args) if text_of(w).lower() in ("-c", "-command", "/c", "/k")), len(args))
-            script, stdin = args[at + 1:], at == len(args) and _reads_stdin(args)
-        if script:
-            if len(script) == 1 and not text_of(script[0]).strip("\"'$@*{}0123456789 ") and self.holds_push():
+            runs, scripts, stdin = at < len(args), [args[at + 1:]], at == len(args) and _reads_stdin(args)
+        for script in filter(None, scripts):
+            if runs and len(script) == 1 and not text_of(script[0]).strip("\"'$@*{}0123456789 ") and self.holds_push():
                 raise unclear("a shell runs text from a variable")
             self.text(" ".join(map(text_of, script)), dirs, depth + 1)
+        if runs and any(scripts):
             return
         prints = args and all(text_of(a) in ("--version", "--help") for a in args)  # it reads no commands
         if stdin and not prints and self.holds_push():
@@ -209,7 +213,8 @@ class Scan:
         flags, words, unknown = read_options(sub, rest)
         if sub == "subtree":
             first = words.pop(0) if words else []
-            if (unknown or dynamic(first)) and re.search(r"\bpush\b", self.whole):
+            before = takewhile(lambda w: w is not first, rest)  # a value here with no quotes can also hold `push`
+            if (unknown or dynamic(first) or any(map(splits, before))) and re.search(r"\bpush\b", self.whole):
                 raise unclear("the subtree command cannot be read")
             if text_of(first) != "push":
                 return False
@@ -221,7 +226,7 @@ class Scan:
         # With no name, send-pack pushes each branch that the remote also has.
         if "stdin" in flags or len(words) < 2:
             raise unclear("no branch is named")
-        if splits(words[0]) or (sub == "send-pack" and any(splits(w) and ":" not in text_of(w) for w in rest)):
+        if any(map(splits, rest)):
             raise unclear("a word of the push is in a variable")
         for folder in dirs:
             for parts in words[1:]:

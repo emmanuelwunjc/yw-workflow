@@ -39,31 +39,35 @@ def splits(parts: list) -> bool:
     return any(set(s) & set("$`{") if q is None else q == '"' and _LIST.search(s) for q, s in parts)
 
 
-def shell_operands(name: str, args: list) -> tuple[bool, list]:
-    """Whether a shell gets -c, and its words from the first operand on. With -c, that operand is the script."""
+def shell_operands(name: str, args: list) -> tuple[bool, bool, list]:
+    """Whether a shell gets -c, whether a variable hides which word is the script, and the words from there on.
+
+    With -c and no such variable, the first of these words is the script.
+    """
     runs, i, one_dash = False, 0, name in ("bash", "sh")  # bash reads `-norc` as a long option before short ones only
     while i < len(args):
         word = text_of(args[i])
+        if dynamic(args[i]) and word[0] in "-+$`{":  # it can hold options, also -c and ones that take a word
+            return runs, True, args[i:]
         if word in ("-", "--"):
-            return runs, args[i + 1:]
+            return runs, runs and any(map(splits, args[i + 1:i + 2])), args[i + 1:]
         if not word.startswith(("-", "+")):
-            if not runs and dynamic(args[i]):  # it can hold options, so a later -c counts
-                later = shell_operands(name, args[i + 1:])
-                return later if later[0] else (runs, args[i:])
-            return runs, args[i:]
+            return runs, False, args[i:]
         i += 1
+        value = i
         if word.startswith("--") or (one_dash and word[0] == "-" and word[1:] in _SHELL_LONG):
             i += word.lstrip("-") in _SHELL_VALUE
-            continue
-        one_dash = False
-        if name in ("zsh", "ksh"):  # the text after `o` is its value: `-oerrexit`
-            letters, o, value = word[1:].partition("o")
+        elif name in ("zsh", "ksh"):  # the text after `o` is its value: `-oerrexit`
+            letters, o, attached = word[1:].partition("o")
             runs = runs or "c" in letters
-            i += bool(o and not value)
+            i += bool(o and not attached)
         else:  # each `o` and `O` takes a word of its own: `-oO errexit extglob`
+            one_dash = False
             runs = runs or "c" in word
             i += sum(word.count(letter) for letter in "oO")
-    return runs, []
+        if any(map(splits, args[value:i])):
+            return runs, True, args[value:]
+    return runs, False, []
 
 
 def read_options(sub: str, args: list) -> tuple[set, list, str | None]:

@@ -174,9 +174,13 @@ that push. `hooks/git_push_text.py` reads their options and operands.
   `--all`, `--mirror`, `--branches`, the push settings, git aliases, and text in
   `bash -c`, `sh -c`, `eval` and `$(...)`.
 - With `-c`, the script of a shell is its first operand, after each option and
-  its value, e.g. `bash -c -o pipefail '<script>'`.
+  its value, e.g. `bash -c -o pipefail '<script>'`. When a variable can hold
+  options, e.g. `bash $OPTS '<script>'`, the guard reads each later word as a
+  script.
 - `git send-pack` and `git subtree push` follow the same destination rule.
   Name the branch: with no branch name, or with `--stdin`, they are refused.
+  Put each variable in quotes, e.g. `-P "$DIR"` and `"$SHA:refs/heads/x"`:
+  without quotes it can make more than one word, so the push is refused.
   A `git subtree` command that does not push is permitted.
 - When the guard cannot tell the destination branch, it refuses, e.g.
   `git push origin "$BRANCH"`. Give the branch name.

@@ -121,13 +121,18 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-forms-") as t
               "bash -oO errexit extglob -c", "bash --rcfile /dev/null -c", "bash --init-file /dev/null -c",
               "bash -rcfile /dev/null -c", "bash --norc -c", "bash -norc -c", "bash -noprofile -c", "dash -oc errexit",
               "zsh -oerrexit -c", "zsh -o errexit -c", "zsh -co errexit", "zsh --emulate sh -c", "ksh -oerrexit -c",
-              "sudo bash -c --", "bash +norc errexit", "bash -e -rcfile", "zsh -rcfile", "bash $OPTS -c", 'bash "$OPTS" -c --')
+              "sudo bash -c --", "bash +norc errexit", "bash -e -rcfile", "zsh -rcfile", "bash $OPTS -c", 'bash "$OPTS" -c --',
+              "bash $OPTS /dev/null -c", "bash $OPTS pipefail -c", "bash -c $OPTS", 'bash -c "$OPTS"', "bash $OPTS", 'bash "$OPTS"',
+              "bash -c $OPTS pipefail", "bash -c -$OPT pipefail", "bash -$OPT", "bash {-e,-c}", "bash -o $OPTS",
+              "bash --rcfile $FILE /dev/null -c", "bash -c -- $NONE", "zsh $OPTS errexit -c", "ksh -o $OPTS")
     refused(feat, *(f"{shell} {push_main}" for shell in before))
     permitted(feat, *(f"{shell} {push_feat}" for shell in before))
     refused(feat, f"echo {push_main} | bash -norc", f"echo {push_main} | bash -oO errexit extglob")
+    refused(feat, 'bash $OPTS -c "$1" && git push origin feat/x', 'bash -c $OPTS "$1" && git push origin feat/x')
     # After `--`, `-c` is the name of a script file. The words after a script are its arguments.
     permitted(feat, f"bash -- -c {push_main}", f"bash -e -- -c {push_main}", f"bash run.sh -c {push_main}",
-              f"bash -c true {push_main}", f"bash -C run.sh {push_main}", 'bash "$DIR/run.sh" && git push origin feat/x')
+              f"bash -c true {push_main}", f"bash -C run.sh {push_main}", 'bash "$DIR/run.sh" && git push origin feat/x',
+              f"bash run$N.sh {push_main}", f"bash -- $FILE {push_main}", 'bash "$FILE" "$1" && git push origin feat/x')
 
     print("=== group 8: each way to push has one destination rule ===")
     trunk = repo(top / "trunk", url=NET)
@@ -138,10 +143,13 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-forms-") as t
             "{feat/x,main}", "topic main")
     neither = ("feat/x", "HEAD:feat/x", "+HEAD:feat/x", ":feat/x", "0123abc:refs/heads/checked/one", "main-2",
                '"$SHA:refs/heads/checked/one"', "refs/tags/v1", "'refs/tags/*'")
+    many = ("$SHA:feat/x", "${SHA}:feat/x", "+$SHA:feat/x", "$(cat ref):feat/x", '"${refs[@]}:feat/x"', "feat/y $SHA:feat/x")
     for way in ways:
         for folder in (trunk, feat):
             refused(folder, *(f"{way} {name}" for name in both))
             permitted(folder, *(f"{way} {name}" for name in neither))
+        if not way.startswith("git push"):  # a source with no quotes can make more than one name
+            refused(feat, *(f"{way} {name}" for name in many))
         refused(trunk, f"{way} HEAD", f"{way} @", f"git switch feat/x; {way} HEAD")
         permitted(feat, f"{way} HEAD", f"{way} @", f"git checkout -b feat/y && {way} HEAD")
         refused(feat, f"git checkout main && {way} HEAD")
@@ -161,7 +169,7 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-forms-") as t
         "-f", "--no-force", "-v --thin", "--no-thin", "--signed=no", "--force-with-lease=main:0123abc", "--")),
         'git send-pack "$URL" feat/x', f"git send-pack {NET} feat/x --atomic")
     places = ("-P sub", "-Psub", "-qP sub", "--prefix=sub", "--prefix sub", "--pre sub", "-P sub -b split", "-P sub --rejoin -m text",
-              "-P sub --annotate=x --onto abc", "-P $DIR", '--prefix="$DIR"')
+              "-P sub --annotate=x --onto abc", '-P "$DIR"', '--prefix="$DIR"')
     for opts in places:
         forms = (f"git subtree {opts} push origin", f"git subtree push {opts} origin", f"git subtree push origin {opts}")
         refused(feat, *(f"{form} main" for form in forms))
@@ -171,6 +179,13 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-forms-") as t
     refused(feat, "git subtree push", "git subtree push -P sub origin", "git subtree push -P sub --unknown origin feat/x",
             "git subtree --unknown x push -P sub origin main", "git subtree push -P sub $REMOTE feat/x",
             'C=push; git subtree "$C" -P sub origin main', "git subtree -P sub push -- origin main")
+    # With no quotes, the value of an option can also hold `push`, or take the place of the next word.
+    for opts in ("-P $X", "--prefix $X", "--prefix=$X", "-P$X", "-P sub -m $X", "-P sub -b $X", "-P sub --onto $X", "-q$X"):
+        refused(feat, f"X='sub push'; git subtree {opts} origin main", f"X='sub push origin'; git subtree {opts} main",
+                f"git subtree push {opts} origin feat/x", f"git subtree push origin {opts} feat/x")
+    refused(feat, "X='sub push'; git subtree -P add -P $X add main")
+    permitted(feat, "git subtree split -P $DIR && git push origin feat/x", "git subtree -P $DIR split",
+              "git subtree add -P $DIR origin main && git push origin feat/x")
 
     print("=== group 10: send-pack and subtree push in a repository that cannot be told ===")
     for tail in (f"send-pack {NET} feat/x", "subtree push -P sub origin feat/x", "subtree -P sub push origin feat/x"):
