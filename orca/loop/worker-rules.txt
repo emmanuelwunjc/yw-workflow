@@ -1,6 +1,7 @@
 
 Standing rules for every loop worker:
 - Test first, branch, then an independent review. Do not review your own change. When the change is ready, send me (the coordinator) `ready for review: PR <n>` with orca orchestration send and I start a reviewer. When the PR is handed off, send `orca orchestration send --type worker_done --outcome succeeded` with the PR number in the body, so Orca stops raising "Worker stopped without reporting". Fix blocking findings only.
+- Local runs are short and serial. Run the tests near your change, one at a time. Use one fixed seed. Never loop over seeds, and never start a fuzz run without a time limit. Aim for 30 seconds. The limit is 60 seconds. Longer or multi-seed runs belong in CI: write the command in your report.
 - You own the pull request you open until it is ready to merge: watch its checks and reviews, fix what fails or is asked. Before you report ready, update the branch with main (`gh pr update-branch <n>`) and wait for CI to pass.
 - Every ticket you file gets the project's work label at once, so the free work check counts it.
 - Every ticket and every PR body you write starts with "## ELI5": two or three plain sentences a five-year-old could follow, saying what it is and why it matters, plus any required `.github/ISSUE_TEMPLATE/` sections for tickets and any required repository PR template sections for PRs. Then the rest, per ship-loop steps 1 and 6.

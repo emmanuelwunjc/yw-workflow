@@ -136,6 +136,7 @@ plugin path only.
 | **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` on a large PR whose head diff has no strict review (see `review-gate`). Large means 25+ changed lines outside prose, or a changed file that has no line number (see [The size of a pull request](#the-size-of-a-pull-request)). The PR is looked up in the repo the command targets (`cd`, `-R`, a PR URL, `GH_REPO`) rather than the folder the session started in. A merge it finds and cannot tie to a literal PR and repo is blocked with a request for `-R owner/repo`. It reads the merge from the command text, so a command that only mentions one with a number is judged as a merge, and a merge with no number is invisible to it (#17). Override: `export SKIP_REVIEW_GATE=1;` in front of the command, announced on stderr when honored. A repo in `[local_review]` is refused each merge, see [Local review reports](#local-review-reports). |
 | **loop1-plan-guard.py** | PreToolUse | Blocks starting work on a ticket that has not passed Loop 1 plan review, as `tools/loop1_verdict.py` decides: the ticket must be open, must not carry `needs-plan-review`, and its newest verdict comment must be a `PASS` from the Reviewer app. It checks `gh issue develop <n>`, branch or worktree creation (`git checkout -b`/`-B`, `git switch -c`/`-C`, `git worktree add -b`/`-B`, `orca worktree create`) whose name carries a ticket number, and `gh pr create` with 25+ changed lines outside prose, or with a changed file that has no line number, which must close a passing ticket in the repo of the pull request (see [The size of a pull request](#the-size-of-a-pull-request)). Text in an HTML comment closes no ticket. A second pull request for a ticket that the first one closed needs that ticket open again, or a new ticket. Docs and plan branches (`docs/handoff-*`, `chore/*-plan*`, `plan-*`, `grill-*` and similar) are exempt. Any GitHub error or odd data fails closed. `loop1-plan-guard.py check-pr <pr> [-R owner/repo]` runs the pull request rule in CI. Override: `export SKIP_LOOP1_GATE=1;` in front of the command, never honored in CI. Switch: `[rules] loop1_plan_guard`, off only from `~/.handrail.toml`; a repo `.handrail.toml` cannot turn it off. Wired into `agy` through `agy/hook.py` and the `core-bot` profile. |
 | **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs and the triage skill's AI disclaimer out of anything people read, commit messages included. Also blocks a co-author trailer at an anthropic.com address. A co-author trailer that names a person passes. It also reads the message file of a git or gh command. The file must be named after its own flag (`-F path`, `--file`, `--body-file`, `--notes-file`, or `flag=path`). The hook must also find it. It reads the file as it is before the command runs, even when the same command writes or changes it. This is a best-effort check. CI also scans some published text: see [CI guards](#ci-guards) below. |
+| **run-length-guard.py** | PreToolUse, `Bash` | Issue #1123. Refuses a command that loops over seeds, a fuzz loop, and a fuzz run with no short time limit. See [Run length](#run-length). Switch: `[rules] run_length_guard`. |
 | **zsh-trap-guard.py** | PreToolUse | The Bash tool runs commands under zsh. Blocks an unbraced `$name:` before a letter zsh reads as a modifier (`$s:refs` applies `:r`, so write `${s}:refs`), and `for v in $VAR`, which zsh does not split into words. Ignores single-quoted text and quoted heredocs. Switch: `[rules] zsh_traps`. |
 | **tmp-body-guard.py** | PreToolUse | Every session shares `/tmp`. Blocks `gh pr create\|edit\|comment\|review`, `gh issue create\|edit\|comment` and `git commit` when the `--body-file`, `-F` or `--file` path sits directly under `/tmp`, `/private/tmp` or `$TMPDIR` with no random part, e.g. `/tmp/pr.md`. Allows a `mktemp` name, an unresolved variable, a path under `/private/tmp/claude-*/`, a path outside the temp dirs, and inline text. The docstring lists what it misses. Switch: `[rules] tmp_body_path`. |
 | **issue-template-guard.py** | PreToolUse | Blocks `gh issue create\|new` and `gh api` POST `repos/.../issues` calls missing `## ELI5` or required `.github/ISSUE_TEMPLATE/` sections (`.md` headings, bold-key templates, and `.yml`/`.yaml` Issue Forms, rejecting untouched default/placeholder text). Resolves local checkouts first (`cwd`, `origin`, `projects.json`) and falls back to one bounded `gh api graphql` lookup with a 1-hour cache. Built-in exempt labels (`tracker`, `wayfinder:map`, `wayfinder:grilling`, `wayfinder:ticket`) skip template-specific sections while keeping `ELI5` mandatory. When a body includes a `## Files` or `### Files` section (outside code fences and HTML comments), also blocks issues listing more than 4 deduplicated non-test source files matching `module_size_lib.CODE_SUFFIXES` (excluding `tests/`, `test_*.py`, `*_test.py`, `*-selftest.*`, `*.test.*`, `*.spec.*`, and directories ending in `/`) unless a structured exemption (`Split exemption:`, `Cannot be split:`, `Mechanical rename:`, or `Mechanical deletion:` followed by at least 15 non-whitespace characters of rationale) is present outside fences and comments; atomicity checks skip `tracker`, `layer`, `type:tracker`, `type:layer`, `wayfinder:*`, repo `exempt_labels`, and titles starting with `Tracker:`, `Layer:`, or `Map:`. Known misses: `gh api graphql` `createIssue`, `gh issue edit --body`, scripts/aliases, `--recover`, and remote-only `.handrail.toml` settings when no local checkout exists. Settings: `[rules] issue_template_guard` and `[issue_template_guard] exempt_labels`, `label_templates`, `default_template`. |
@@ -621,6 +622,49 @@ A damaged setting never causes a post. A caller of `named` or `listed` goes on
 only on the answer `not listed` with exit 1. A table that cannot be read refuses each
 merge in each repo. The hook reads only the command that an agent types, so it
 does not stop a script, `gh api`, an alias or the button on GitHub.
+
+## Run length
+
+One worker can start hundreds of test processes with one command, and several
+workers at once then overload a shared computer. `run-length-guard.py` reads each
+`Bash` command before it runs. It exits 2 with the reason and one command that is
+allowed.
+
+It refuses:
+
+- A loop that gives a program a new seed in each round: `for`, `while`, `xargs`,
+  `parallel`, and inline Python that starts a process for each seed.
+- One command with more than `max_seeds` different seeds, e.g. `--seed 1` and then
+  `--seed 2`, or `--seeds 200`.
+- A counted or endless loop that starts a fuzz run.
+- A fuzz run of `go`, `cargo fuzz`, `afl-fuzz` or `honggfuzz` with no time flag.
+- A time flag above `max_seconds`, and a value that sets no limit: zero, a negative
+  value, text that is not a time, a shell variable, and a Go count of rounds such as
+  `-fuzztime=1000x`.
+
+A `timeout` of at most `max_seconds` in front of a fuzz run or a fuzz loop is also a
+time limit. It does not make a seed loop pass.
+
+The limits, the flags and the program names are data in
+`hooks/run_length_rules.json`. When that file cannot be read, the guard prints a
+warning and refuses nothing.
+
+| Switch | Effect |
+|---|---|
+| `run_length_guard = false` under `[rules]` in `~/.handrail.toml` | The guard is off. A repo file cannot turn it off. |
+| `YW_ALLOW_LONG_RUN=1` in the environment of the session | The owner's escape. The guard does not read it from the command text, because a worker could write it there. |
+
+What it does not see:
+
+- A loop inside a script file or a shell function, e.g. `python3 stress.py`.
+- An alias, zsh `repeat`, and inline code in a language other than Python.
+- A fuzz program with no time flag that runs one time, e.g. `./fuzz_target`.
+- An ordinary test that takes more than 60 seconds.
+- A command that the shell reader cannot follow. It passes, because this guard
+  protects speed and is no security check.
+
+The rule line in `orca/loop/worker-rules.txt`, `orca/loop/worker-rules-no-gh.txt`
+and `orca/loop/reviewer-adversarial.txt` covers these cases.
 
 ## No-write list
 

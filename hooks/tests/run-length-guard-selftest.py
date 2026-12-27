@@ -155,8 +155,9 @@ def run(event, home, hooks=HOOKS, **env):
 def refuses(label, words, *args, **kw):
     """The guard exits 2. The message holds `words` and one command that is allowed."""
     def judge(done):
-        ok = done.returncode == 2 and MARK in done.stderr and "Allowed: `" in done.stderr
-        return ok and all(w in done.stderr for w in words), f"refused: {label} (got {done.returncode} {done.stderr!r})"
+        reason, _, example = done.stderr.partition("Allowed: `")
+        ok = done.returncode == 2 and MARK in reason and bool(example)
+        return ok and all(w in reason for w in words), f"refused: {label} (got {done.returncode} {done.stderr!r})"
     later(judge, run, *args, **kw)
 
 

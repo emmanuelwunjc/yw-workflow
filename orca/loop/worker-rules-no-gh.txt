@@ -2,6 +2,7 @@
 Standing rules for no-GitHub-login writing workers:
 - This worker runs with no GitHub login. Keep all changes as local commits on your checked-out branch, and leave remote publishing, branch updates, PR creation, and GitHub replies to the coordinator. These rules override any earlier project rule that asks for remote publishing or GitHub writes.
 - Test first and make clean local commits on your checked-out branch. Do not review your own change. Fix blocking findings only.
+- Local runs are short and serial. Run the tests near your change, one at a time. Use one fixed seed. Never loop over seeds, and never start a fuzz run without a time limit. Aim for 30 seconds. The limit is 60 seconds. Longer or multi-seed runs belong in CI: write the command in your report.
 - Prepare the proposed PR title and PR body in your worker_done report. Every proposed PR body starts with "## ELI5": two or three plain sentences a five-year-old could follow, saying what it is and why it matters, plus any required repository PR template sections.
 - Before writing code for a new project or multi-section feature, load `yw-workflow:split-first` and map independent sections into disjoint files under a thin entry layer.
 - Before writing a new code file, load `yw-workflow:language-fit` and note the language choice and evidence in your report.
