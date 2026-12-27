@@ -12,56 +12,11 @@ import time
 import unittest
 from pathlib import Path
 
+from fork_start import install_fakes, run_forked
+
 HERE = Path(__file__).resolve().parent
 NOW = int(time.time() * 1000)
 OLD = NOW - 100 * 3600 * 1000  # 100 hours ago
-
-FAKE = r'''#!/usr/bin/env python3
-import json, os, subprocess, sys
-from pathlib import Path
-fix, name, args = Path(os.environ["FIX"]), Path(sys.argv[0]).name, sys.argv[1:]
-def load(f, other):
-    p = fix / f
-    return json.loads(p.read_text()) if p.exists() else other
-if name == "orca":
-    args = [a for a in args if a != "--json"]
-    key = " ".join(args[:2])
-    with (fix / "calls").open("a") as f:
-        f.write(" ".join(args) + "\n")
-    if key in load("fail.json", []):
-        sys.exit(1)
-    env = next((args[i + 1] for i, a in enumerate(args) if a == "--environment" and i + 1 < len(args)), "local")
-    result = {"worktree ps": {"worktrees": load(f"ws-{env}.json" if (fix / f"ws-{env}.json").exists() else "ws.json", []), "truncated": load("truncated.json", False), "hostScope": {"hostIds": [env], "omittedHostIds": []}},
-              "terminal list": {"terminals": load("terms.json", []), "truncated": False},
-              "automations list": {"automations": load("auto.json", [])}}.get(key, {})
-    print(json.dumps({"ok": True, "result": result}))
-elif name == "gh":  # `gh api` is Loop 1: a PASS from the Reviewer app, unless verdict.json says otherwise
-    print(json.dumps(load("prs.json", []) if args[:1] != ["api"] else load("verdict.json", [[{"id": 1, "body": "PASS", "user": {"login": "yiming-reviewer[bot]"}, "created_at": "2026-01-01T00:00:00Z"}]]) if args[1].endswith("/comments") else {"labels": [], "state": "open"}))
-elif name == "ps":
-    procs = load("procs.json", {})
-    ls = lambda p: p.get("lstart", "Mon Jan  1 00:00:00 2024")
-    if args[:1] == ["-axo"]:
-        for pid, p in procs.items():
-            print(*((pid, p["ppid"], p.get("tty", "??"), p.get("etime", "10:00:00"), ls(p), p["name"]) if "comm=" in args[1] else (pid, p.get("command", p["name"]))))
-    elif args[:1] == ["eww"]:
-        print(procs.get(args[-1], {}).get("env", ""))
-    elif args[:1] == ["-o"] and args[-1] in procs:
-        r = subprocess.run(["/bin/ps", "-o", "stat=", "-p", args[-1]], capture_output=True, text=True)
-        if r.returncode == 0 and r.stdout.strip(): print(r.stdout.split()[0], ls(procs[args[-1]]), procs[args[-1]]["name"])
-    else: os.execv("/bin/ps", ["ps", *args])
-elif name == "lsof" and "-iTCP" in args:
-    if (fix / "lsof_fail").exists():
-        sys.exit(1)
-    for pid, addresses in load("ports.json", {}).items():
-        print("\n".join(["p" + pid] + ["f1\nn" + a for a in addresses]))
-elif name == "lsof":
-    p = load("procs.json", {}).get(args[2], {})
-    print("p" + args[2] + "\nn" + p.get("cwd", "/nowhere"))
-elif name == "sysctl":
-    print(load("swap.json", "total = 100.00M  used = 1.00M") if args[-1] == "vm.swapusage" else 1000000)
-elif name == "vm_stat":
-    print("(page size of 10 bytes)\nPages occupied by compressor: 1.")
-'''
 
 
 def sh(cwd, *args):
@@ -93,9 +48,7 @@ class Base(unittest.TestCase):
         self.fix, bin_ = self.root / "fix", self.root / "bin"
         self.fix.mkdir()
         bin_.mkdir()
-        for tool in ("orca", "gh", "ps", "lsof", "sysctl", "vm_stat"):
-            (bin_ / tool).write_text(FAKE)
-            (bin_ / tool).chmod(0o755)
+        install_fakes(bin_)
         self.cfg = json.loads((HERE / "config.json").read_text())
         self.cfg.update(state_dir=str(self.root / "state"), bots_dir=str(self.root / "bots"), orca_data_dir=str(self.root / "data"), kill_grace_seconds=0.1, placement_max_load=0, storm_load_per_core=0, storm_tree_processes=0)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("ORCA_")}
@@ -142,7 +95,7 @@ class Base(unittest.TestCase):
     def run_it(self, *args):
         (self.root / "config.json").write_text(json.dumps(self.cfg))
         (self.fix / "calls").unlink(missing_ok=True)
-        out = subprocess.run([sys.executable, str(HERE / "cleanup.py"), *args], env=self.env, capture_output=True, text=True, timeout=120)
+        out = run_forked([sys.executable, str(HERE / "cleanup.py"), *args], env=self.env, capture_output=True, text=True, timeout=120)
         return out.returncode, out.stdout + out.stderr
 
     def calls(self, prefix):
@@ -453,7 +406,7 @@ class _StartBase(Placement):
         def run(*_):
             if setup: setup()
             (self.root / "config.json").write_text(json.dumps(self.cfg))
-            out = subprocess.run([sys.executable, str(HERE / "start_worker.py"), *extra, "--remote", *(remote or self.command("remote")), "--local", *self.command("mac")], env={**self.env, "HOME": str(self.root), "USERPROFILE": str(self.root)}, capture_output=True, text=True, timeout=60)
+            out = run_forked([sys.executable, str(HERE / "start_worker.py"), *extra, "--remote", *(remote or self.command("remote")), "--local", *self.command("mac")], env={**self.env, "HOME": str(self.root), "USERPROFILE": str(self.root)}, capture_output=True, text=True, timeout=60)
             return out.returncode, out.stdout + out.stderr
         code, out = self.place(run=run, **mac)
         started = self.root / "started"
