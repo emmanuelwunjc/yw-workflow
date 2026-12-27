@@ -19,23 +19,36 @@ python3 <this folder>/cleanup.py --apply     # does it
 python3 <this folder>/cleanup.py --precheck  # exit 0 when a run is worth starting
 ```
 
-Each line starts with `CLOSE`, `NUDGE`, `STOP`, `REMOVE` or `REPORT`. The last line is `SUMMARY` with the counts. Exit 1 means that an action failed, and exit 3 means that another apply runs.
+Each line starts with `CLOSE`, `NUDGE`, `STOP`, `REMOVE`, `REPORT` or `STORM`. The last line is `SUMMARY` with the counts.
+
+| Exit of `--apply` | Meaning |
+|---|---|
+| 0 | Each action worked, and there is no new storm alarm |
+| 1 | An action failed. A storm alarm in the same run does not change this code |
+| 3 | Another apply runs |
+| 4 | Nothing failed, and there is a new storm alarm |
+
+A dry run also prints each storm alarm of this moment. It records nothing and does not use exit 4.
 
 ## What it does
 
 | Action | When | Never when |
 |---|---|---|
-| Close all terminals of a workspace | It has an agent, every agent is done and it is quiet for `idle_close_hours` (default 30 minutes) | No agent (a user shell or a dev server). Bot home. An agent works or waits. A commit exists only on this machine |
+| Close all terminals of a workspace | It has an agent, every agent is done and it is quiet for `idle_close_hours` (default 30 minutes). Or it has no agent, it is quiet for the same time, and it is a git worktree with a folder name in `finished_workspace_patterns` (e.g. `review-12`) | No agent in a workspace with another name (a user shell or a dev server). Bot home. An agent works or waits. A commit exists only on this machine |
 | Nudge an agent once | Not done, not waiting, quiet for `stuck_nudge_hours` (default 72 hours) | It never closes the agent |
 | Stop a process | Orca started it, no terminal or chat holds it, idle for `orphan_idle_hours` (default 30 minutes). TERM first, KILL if it still runs | It, a parent or a child has a tty or a live chat lease. The leases cannot be read |
-| Remove a worktree (`orca worktree rm`, no `--force`) | No terminal, clean, every commit pushed, PR merged or no PR, quiet for `remove_after_days` | Main worktree. Bot home. An ignored file that is not in `disposable_ignored`. A nested worktree in `.claude/worktrees` |
+| Stop a child process that outlived its agent | Its name is in `orphan_child_names`, it is `orphan_child_hours` old (default 3), and it passes each check of the row above. It runs in a workspace or in a folder below `scratch_folder_name` | Bot home. A workspace where an agent works |
+| Remove a worktree (`orca worktree rm`, no `--force`) | No terminal, clean, every commit pushed, PR merged or no PR. A finished worktree: quiet for `finished_remove_minutes` (default 30). Each other worktree: quiet for `remove_after_days` (default 2) | Main worktree. Bot home. An ignored file that is not in `disposable_ignored`. A nested worktree in `.claude/worktrees` |
 | Report an automation | It repeats, starts a new chat each run and has no precheck | It only reports. No `orca` command closes a bot chat |
+| Give a storm alarm | The 1-minute load is above `storm_load_per_core` times the CPU cores, or one agent process has more than `storm_tree_processes` child processes | It stops no process. The same alarm comes again only after `storm_repeat_minutes` |
+
+A worktree is finished when it has an agent and every agent is done, when its folder name is in `finished_workspace_patterns`, or when its PR is merged.
 
 "Quiet" counts the workspace times and the agent state times. When every agent is done, it ignores terminal output, because a finished screen keeps redrawing. In every other workspace, output counts too.
 
 Untracked or changed files do not keep a terminal open, because a close deletes no file. An open dispatch and a missing `worker_done` do not keep it open either.
 
-"A commit exists only on this machine" means: ahead of the upstream branch. With no upstream, it means not on the default branch. A detached HEAD can also be on any remote branch. A commit that is the head of a merged PR counts as pushed.
+"A commit exists only on this machine" means: ahead of the upstream branch. With no upstream, it means not on the default branch. A detached HEAD can also be on any remote branch. A commit that is the head of a merged PR counts as pushed. On a detached HEAD, the head of an open or closed PR counts too, because GitHub keeps that commit.
 
 A live chat lease is a record in `agent-session-domain.db` (the Orca data folder) with a claim status other than `released`.
 
@@ -218,15 +231,19 @@ orca automations create --name "Space cleanup" --bot <bot> \
   --trigger "*/15 * * * *" \
   --precheck "python3 '$SC' --precheck" --precheck-timeout 300 \
   --runs-in chat \
-  --prompt "Run: python3 '$SC' --apply. It takes some minutes, so give the command a long time limit. If its exit code is 0, reply only NO_REPLY. Otherwise report each FAILED line. Do not act by hand on anything it kept."
+  --prompt "Run: python3 '$SC' --apply. It takes some minutes, so give the command a long time limit. If its exit code is 0, reply only NO_REPLY. Otherwise report each FAILED line and each STORM line. Do not act by hand on anything it kept."
 ```
 
-The precheck costs no tokens. It exits 0 only when there is something to do, and either the last apply is `min_gap_minutes` old or memory is short (`swap_used_percent`, `compressor_percent`). A report alone does not start a run.
+The precheck costs no tokens. It exits 0 only when there is something to do, and either the last apply is `min_gap_minutes` old or memory is short (`swap_used_percent`, `compressor_percent`). A new storm alarm starts a run at once, also inside `min_gap_minutes`. A report alone does not start a run.
+
+An automation from before the storm alarm has the old prompt, which reports only `FAILED` lines. Put the new prompt in it on each computer.
 
 ## Settings and records
 
-- Every number and list is in `config.json` beside this file. To keep your own values through plugin updates, copy it and set `SPACE_CLEANUP_CONFIG` to the copy.
-- The ledger is `~/.orca/space-cleanup/ledger.tsv`: time, action, target, `ok` or `failed`, note. One old file is kept.
+- Every number and list is in `config.json` beside this file. To keep your own values through plugin updates, copy it and set `SPACE_CLEANUP_CONFIG` to the copy. The copy must hold each key of `config.json`, so add the new keys after an update.
+- The value 0 turns off `orphan_child_hours`, `storm_load_per_core` or `storm_tree_processes`.
+- The ledger is `~/.orca/space-cleanup/ledger.tsv`: time, action, target, `ok`, `failed` or `alarm`, note. One old file is kept.
+- `storms.json` beside the ledger holds the time of each storm alarm. To get an alarm again now, delete the file.
 - To nudge an agent again, delete its line in `nudged.txt` beside the ledger.
 - One apply removes at most `max_removes_per_apply` worktrees. The next run takes more. A removal that fails waits `failed_retry_hours` before its next try.
 - macOS and Linux only. Orca on this machine only, so run it on each machine.
