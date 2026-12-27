@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # guard file -> seconds. One step of the review check can take 90 seconds.
 GUARDS = {
     "git-safety-guard.sh": 60,
+    "no-write-guard.py": 60,
     "pii-env-guard.py": 60,
     "require-code-review.py": 120,
 }
