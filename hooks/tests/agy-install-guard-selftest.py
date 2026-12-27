@@ -20,6 +20,16 @@ from fork_run import forker
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN = forker(tempfile.gettempdir() + "/agy-guard-pyc")  # warm forks, no interpreter start-up
+FOLDER = tempfile.TemporaryDirectory(prefix="agy-guard-")
+# Runs agy/sync.py of the folder in its first argument, without the slow self-check after an apply.
+NO_SELF_CHECK = Path(FOLDER.name) / "sync_no_self_check.py"
+NO_SELF_CHECK.write_text("""import sys
+sys.path.insert(0, sys.argv.pop(1))
+import probe
+import sync
+probe.failure = lambda plugin_dir: None
+sys.exit(sync.run())
+""", encoding="utf-8")
 LAG = "differ from this plugin"
 GLOBAL = ["--scope", "global"]
 FALLBACK = "run it from your primary clone"
@@ -28,9 +38,9 @@ RULES = ("# Rules\n- Memory: when I ask about my own notes, query it.\n"
          "- Use AskUserQuestion tool's checkbox format.\n")
 
 
-def sync(root, env, *args):
-    return RUN([sys.executable, str(root / "agy" / "sync.py"), *args, *GLOBAL],
-                          capture_output=True, text=True, env=env)
+def sync(root, env, *args, self_check=False):
+    script = [root / "agy" / "sync.py"] if self_check else [NO_SELF_CHECK, root / "agy"]
+    return RUN([sys.executable, *map(str, script), *args, *GLOBAL], capture_output=True, text=True, env=env)
 
 
 def notice(root, env):
@@ -192,7 +202,8 @@ def check_installed_files(tmp):
         restore()
         damage()
         if saved:  # apply keeps the edit, and its self-check does not pass an edited hooks.json: exit 4
-            assert sync(PLAIN, env, "--apply").returncode == (4 if name == "hooks.json" else 0), name
+            done = sync(PLAIN, env, "--apply", self_check=True)
+            assert done.returncode == (4 if name == "hooks.json" else 0), name
         before = snapshot(plugin)
         context, shown = session()
         assert context.count(LAG) == 1 and name in shown, f"{name}: {context!r}"
