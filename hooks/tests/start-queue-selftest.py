@@ -41,7 +41,7 @@ else:
         sys.exit("gh failed")
     if args[0] == "api":
         print(json.dumps([[{"id": 1, "body": "PASS", "user": {"login": "yiming-reviewer[bot]"}, "created_at": "2026-01-01T00:00:00Z"}]]
-                         if args[1].endswith("/comments") else {"labels": []}))
+                         if args[1].endswith("/comments") else {"labels": [], "state": "open"}))
     elif args[:2] == ["issue", "view"]:
         print(json.dumps(load("issue.json", {"state": "OPEN"})))
     elif args[:2] == ["pr", "view"]:

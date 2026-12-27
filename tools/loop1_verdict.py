@@ -9,8 +9,9 @@ A verdict is an issue comment whose first line is `PASS`, `BLOCK <n>` or `REVIEW
 the same grammar as tools/review_verdict.py (Loop 2 for pull requests). The check
 passes when all hold:
   1. The target is an issue, not a pull request.
-  2. It does not carry the `needs-plan-review` label.
-  3. Its newest verdict is a PASS posted by REVIEWER_LOGIN.
+  2. It is open. An answer with no `state` counts as not open.
+  3. It does not carry the `needs-plan-review` label.
+  4. Its newest verdict is a PASS posted by REVIEWER_LOGIN.
 A PASS from any other login is dropped before the newest is picked, so it never
 counts and never masks a valid PASS. A BLOCK or REVIEW from any login stays, so a
 newer stop always wins over an older PASS. Any API error or odd JSON fails closed.
@@ -35,6 +36,9 @@ def check(repo, issue):
     meta = api("repos/%s/issues/%s" % (repo, issue))
     if "pull_request" in meta:
         raise Refuse("#%s is a pull request, and Loop 1 reviews tickets" % issue)
+    state = meta.get("state")
+    if not isinstance(state, str) or state != "open":
+        raise Refuse("#%s is not open (state: %r). Reopen it or file a new ticket" % (issue, state))
     if HOLD_LABEL in [l["name"] for l in meta.get("labels") or []]:
         raise Refuse("#%s carries %s" % (issue, HOLD_LABEL))
     comments = [c for page in api("repos/%s/issues/%s/comments" % (repo, issue), paginate=True)

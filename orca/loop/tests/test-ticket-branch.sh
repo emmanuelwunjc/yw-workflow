@@ -26,7 +26,7 @@ case "$1 $2" in
   "api repos/"*)
     case "$2" in
       */issues/*/comments) echo '[[{"id":1,"created_at":"2026-01-01T00:00:00Z","user":{"login":"yiming-reviewer[bot]"},"body":"PASS"}]]' ;;
-      */issues/*) echo '{"labels":[]}' ;;
+      */issues/*) echo '{"labels":[],"state":"open"}' ;;
       */git/matching-refs/heads/*)
         [ -n "${REFS_FAIL:-}" ] && { echo "gh: boom" >&2; exit 1; }
         p=${2#*matching-refs/heads/}
