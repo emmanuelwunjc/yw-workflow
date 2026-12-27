@@ -1,7 +1,7 @@
 """Cases for no-email-send-selftest.py where the shell changes a word before a program gets it.
 
 Data only. Most EXPANDED_DENY commands ran a stub mail program in bash 5.3 or bash 3.2.
-The others need a file, a setting or an old shell that the check did not have.
+The others need a file, a setting or a program that the check did not have, or have no closing quote.
 """
 URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 CURL = f"curl -X POST {URL}"
