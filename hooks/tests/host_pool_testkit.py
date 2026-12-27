@@ -3,8 +3,9 @@
 
 Files in the fix folder drive each computer <h>: ws-<h>.json (its workspaces), silent-<h> (does not answer),
 silent-once-<h> (does not answer one time), truncated-<h> (a list that cannot be trusted), exit-<h> (the exit
-code of the start there), sleep-<h> (the start there takes long) and late-<h> (workspaces that a failed start
-leaves there)."""
+code of the start there), sleep-<h> (the start there takes long), late-<h> (workspaces that a failed start
+leaves there), host-<h>.json (the host block of `orca diagnostics memory`, over a load and memory of 0, or null for
+no block) and no-reading-<h> (that call fails)."""
 import json
 import os
 import subprocess
@@ -28,6 +29,13 @@ if (fix / f"silent-once-{env}").exists():
     sys.exit("no answer")
 if (fix / f"silent-{env}").exists():
     sys.exit("no answer")
+if args[:2] == ["diagnostics", "memory"]:
+    if (fix / f"no-reading-{env}").exists():
+        sys.exit("no reading")
+    path, idle = fix / f"host-{env}.json", {"cpuCoreCount": 8, "loadAverage1m": 0, "memoryUsagePercent": 0}
+    own = json.loads(path.read_text()) if path.exists() else {}
+    print(json.dumps({"ok": True, "result": {} if own is None else {"host": {**idle, **own}}}))
+    sys.exit()
 rows = fix / f"ws-{env}.json"
 result = {"worktrees": json.loads(rows.read_text()) if rows.exists() else [],
           "truncated": (fix / f"truncated-{env}").exists()} if args[:2] == ["worktree", "ps"] else {}

@@ -92,10 +92,13 @@ def placement(cfg):
     ports, short = agent_ports(cfg), memory_pressure(cfg)
     terminal_text = f"terminals {terminals}/{cfg['live_terminals_max']}"
     port_text = f"agent ports {ports}/{cfg['agent_ports_max']}"
+    load, max_load = os.getloadavg()[0], cfg.get("placement_max_load", 0)  # the 1-minute load. 0 means no limit
+    load_text = f"load {load:.1f}" + (f"/{max_load}" if max_load else "")
     reasons = [text for hit, text in ((short, "memory pressure is high"),
                                       (terminals >= cfg["live_terminals_max"], terminal_text),
-                                      (ports >= cfg["agent_ports_max"], port_text)) if hit]
-    counts = f"memory pressure {'high' if short else 'normal'}, {terminal_text}, {port_text}"
+                                      (ports >= cfg["agent_ports_max"], port_text),
+                                      (max_load and load > max_load, load_text)) if hit]
+    counts = f"memory pressure {'high' if short else 'normal'}, {terminal_text}, {port_text}, {load_text}"
     print(f"REMOTE: {', '.join(reasons)} ({counts})" if reasons else f"LOCAL: room ({counts})")
     return 1 if reasons else 0
 

@@ -97,7 +97,7 @@ class Base(unittest.TestCase):
             (bin_ / tool).write_text(FAKE)
             (bin_ / tool).chmod(0o755)
         self.cfg = json.loads((HERE / "config.json").read_text())
-        self.cfg.update(state_dir=str(self.root / "state"), bots_dir=str(self.root / "bots"), orca_data_dir=str(self.root / "data"), kill_grace_seconds=0.1)
+        self.cfg.update(state_dir=str(self.root / "state"), bots_dir=str(self.root / "bots"), orca_data_dir=str(self.root / "data"), kill_grace_seconds=0.1, placement_max_load=0, storm_load_per_core=0, storm_tree_processes=0)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("ORCA_")}
         self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix), SPACE_CLEANUP_CONFIG=str(self.root / "config.json"))
         self.leases({})
