@@ -5,6 +5,7 @@ The guard gets command text only. No command in this file runs.
 
 Run: python3 hooks/tests/run-length-guard-selftest.py
 """
+import atexit
 import json
 import os
 import shutil
@@ -13,12 +14,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-from guard_harness import FAILED, ROOT, check, drain, git, later
+import guard_harness
+from fork_run import forker
+from guard_harness import FAILED, ROOT, check, drain, git
+from stdin_fault import warm
 
 sys.path.insert(0, str(ROOT / "agy"))
 import installed  # noqa: E402
 
 HOOKS = ROOT / "hooks"
+PYCACHE = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, PYCACHE, True)  # a fork ends with os._exit, so only the test process does this
+FORK = forker(PYCACHE) if hasattr(os, "fork") else None  # Windows has no fork
+STARTED = set()  # the guard folders that had a real start
 MARK = "BLOCKED: run-length rule."
 SEEDS = "for s in $(seq 1 200); do python3 fuzz_parser.py --seed $s; done"
 INLINE = "import subprocess\nfor seed in range(300):\n    subprocess.run(['python3', 'test_parser.py', '--seed', str(seed)])\n"
@@ -174,10 +182,21 @@ def bash(command, **extra):
     return dict({"tool_name": "Bash", "tool_input": {"command": command}}, **extra)
 
 
+def later(judge, call, *args, **kw):
+    """With forks, run the row at once: a fork beside a thread of the pool can hang."""
+    if FORK:
+        check(*judge(call(*args, **kw)))
+    else:
+        guard_harness.later(judge, call, *args, **kw)
+
+
 def run(event, home, hooks=HOOKS, **env):
-    return subprocess.run([sys.executable, str(hooks / "run-length-guard.py")], input=json.dumps(event),
-                          env=environment(home, **env), cwd=str(home), capture_output=True, encoding="utf-8",
-                          timeout=60)
+    """The first row of each guard folder is a real start. Each later row is a fork, where the system has one."""
+    start = FORK if FORK and hooks in STARTED else subprocess.run
+    STARTED.add(hooks)
+    return start([sys.executable, str(hooks / "run-length-guard.py")], input=json.dumps(event),
+                 env=environment(home, **env), cwd=str(home), capture_output=True, encoding="utf-8",
+                 timeout=60)
 
 
 def refuses(label, words, *args, **kw):
@@ -275,6 +294,7 @@ def wiring():
 
 
 def main():
+    warm([str(HOOKS / "run-length-guard.py")], PYCACHE)
     sys.path.insert(0, str(HOOKS))
     wiring()
     with tempfile.TemporaryDirectory(prefix="run-length-") as tmp:
