@@ -3,7 +3,8 @@
 
 Run: python3 hooks/tests/no-write-guard-shell-selftest.py
 """
-from no_write_testkit import L, LISTED, O, OWNER, PLAIN, UNLISTED, URL, blocks, expect, finish, passes
+from no_write_testkit import (L, LISTED, O, OTHER_URL, OWNER, PLAIN, TOP, UNLISTED, URL, blocks, clone, expect,
+                              finish, passes)
 
 W = f"gh issue comment 1 -R {L} --body hi"
 
@@ -73,6 +74,19 @@ blocks([f"export GH_REPO={O} && {wrapper} bash -c '{C}'" for wrapper in (
             "env -iu GH_REPO", "env -vu GH_REPO", "env --unset GH_REPO", "ENV -u GH_REPO", "exec -c", "SUDO")], LISTED)
 blocks([f"ENV GH_REPO={L} bash -c '{C}'", f"ENV -C {LISTED} bash -c 'git push'", f"env -vC {LISTED} git push",
         f"env --chdir {LISTED} git push", f"GH_REPO+=x bash -c '{C}'"], UNLISTED)
+# One `env` uses only its last folder option, from the folder before it. A second `env` starts from the first.
+clone("unlisted/listed", OTHER_URL)
+clone("unlisted/sub", OTHER_URL)
+clone("listed/sub", URL)
+for tail in ("git push", "bash -c 'git push'", f"bash -c '{C}'"):
+    blocks([f"env {flags} {tail}" for flags in (
+                "-C unlisted -C listed", "-Cunlisted -Clisted", "--chdir=unlisted --chdir=listed",
+                "--chdir unlisted --chdir listed", "-C unlisted --chdir listed", "--chdir=unlisted -vC listed",
+                "-C unlisted -u FOO -C listed", "-C unlisted -C unlisted -C listed", f"-C {UNLISTED} -C listed",
+                "-C \"$D\" -C unlisted", "-C unlisted -C \"$D\"", "-C listed env -C unlisted -C sub")], TOP)
+    passes([f"env {flags} {tail}" for flags in (
+                "-C listed -C unlisted", "-C nowhere --chdir=unlisted", "-C unlisted env -C listed",
+                "-C unlisted env -C nowhere -C sub")], TOP)
 blocks([f"COMMAND cd {UNLISTED} && git push", f"env cd {UNLISTED} && git push"], LISTED)  # the shell does not move
 passes([f"{wrapper} bash -c 'gh issue comment 1 -R {O} -b hi'" for wrapper in (
             "ENV", "env -vu FOO", "env --unset FOO", "env -P /bin", "command -p", "command --", "exec -c", "exec -a sh",

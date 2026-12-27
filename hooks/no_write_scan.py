@@ -154,13 +154,16 @@ class _Prefix:
         found, self.start, known = _options(tool, words, self.start + 1)
         self.unknown |= not known
         self.gone |= tool == "sudo"  # it starts with a clean environment
+        target = ""  # one `env` goes to its last folder only
         for name, value in found:
             if tool == "env" and name in ("C", "chdir"):
-                self.chdir = join_cwd(self.chdir or ".", "\0" if value is None else value)  # "\0": no such folder
+                target = "\0" if value is None or target == "\0" else value  # "\0": no such folder
             elif tool == "env" and name in ("u", "unset") and value == "GH_REPO":
                 self.repo, self.gone = "", False
             elif (tool, name) in (("env", "i"), ("env", "ignore-environment"), ("exec", "c")) or value is None:
                 self.gone = True
+        if target:
+            self.chdir = join_cwd(self.chdir or ".", target)
         if tool == "timeout":
             self.start += 1  # its duration
 

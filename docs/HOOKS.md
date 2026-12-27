@@ -234,6 +234,7 @@ A guard that cannot run refuses each call that starts it:
 | `git-safety-guard.sh` | each `Bash` call, and each `PowerShell` call whose text holds `git` |
 | `loop1-plan-guard.py` | each `Bash` call |
 | `model-rule.py` | each `Bash`, `PowerShell` and `Agent` call |
+| `no-write-guard.py` | each `Bash` and `PowerShell` call |
 | `pii-env-guard.py` | each `Bash` and `PowerShell` call, and each file edit |
 | `require-code-review.py` | each `Bash` and `PowerShell` call |
 
@@ -665,8 +666,8 @@ folder is in a bot home. It reads git config and never runs `gh`.
   its target, each remote of its folder also counts.
 - A target that the guard cannot read is refused. E.g. `-R "$REPO"`,
   `cd "$DIR" && git push`, `gh api repositories/<id>`, a `gh api` path with
-  `..`, a flag before the `gh` subcommand, `env -C<dir>` with no space, a push
-  right after `git remote set-url` or `git checkout`.
+  `..`, a flag before the `gh` subcommand, a push right after
+  `git remote set-url` or `git checkout`.
 - Each `gh` and `git push` word must be one that the guard can follow. E.g.
   `xargs`, `eval` of built text, `bash <<EOF`, `stdbuf -oL gh ...`,
   `find -exec sh -c 'gh ...'` and an unknown option of `env` or `sudo` are
