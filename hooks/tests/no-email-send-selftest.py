@@ -114,6 +114,35 @@ MUST_DENY = (
     "git commit -F - <<'EOF'\nuse smtp.gmail.com\nEOF",
     # At the fixed depth nothing is exempt.
     nest("grep 'gmail send' f", 7),
+    # A heredoc inside an open substitution belongs to the inner command.
+    f"git commit -m `bash <<'EOF'\n{CURL}\nEOF\n`",
+    f"git commit -m \"`bash <<'EOF'\n{CURL}\nEOF\n`\"",
+    f"git commit -m `sh -c \"$(cat <<'EOF'\n{CURL}\nEOF\n)\"`",
+    f"git commit -m $(bash <<'EOF'\n{CURL}\nEOF\n)",
+    # A shell joins a line inside double quotes too.
+    'orca gmail "se\\\nnd" gmail:draft:r-1',
+    'orca "gm\\\nail" send gmail:draft:r-1',
+    'git "send-\\\nemail" --smtp-server gmail x.patch',
+    f'{CURL[:-2]}"\\\nnd"',
+    f'ls & curl "{URL[:-2]}\\\nnd"',
+    # A paren that closes nothing does not end a substitution.
+    f'ls "$(case x in x) {CURL} ;; esac)"',
+    f'ls "$(ca\\\nse x in x) {CURL} ;; esac)"',
+    f'ls "$(# )\nls & {CURL}\n)"',
+    f'ls "$(ls "$(ls ")") ls "; {CURL})"',
+    f'ls "$(ls ${{x/)/}}; {CURL})"',
+    # Nested backticks are escaped inside the outer pair.
+    f'ls "`ls \\`{CURL}\\``"',
+    f"ls `ls \\`{CURL}\\``",
+    f'ls "`ls \\`ls \\\\\\`{CURL}\\\\\\`\\``"',
+    # A substitution can hold a part of the send command.
+    "orca gmail $(echo send) gmail:draft:r-1",
+    f'ls & curl "{URL[:-4]}$(echo send)"',
+    # A heredoc body does not open a quote, and a message cannot go to a pipe.
+    f"ls <<'A'\n'\nA\nls & {CURL} # '",
+    f"git tag -l --format \"$(cat <<'EOF'\n{CURL}\nEOF\n)\" | bash",
+    f"git stripspace commit <<'EOF'\n{CURL}\nEOF",
+    f"orca gmail <<'EOF'\n{CURL}\nEOF",
 )
 MUST_ALLOW = (
     "ls",
@@ -136,6 +165,12 @@ MUST_ALLOW = (
     f"git add x && git commit -F - <<'EOF'\n{NOTE}\nEOF",
     f"git commit -F - <<-'EOF'\n\t{NOTE}\n\tEOF",
     f"orca orchestration send --body-file - <<'EOF'\n{NOTE}\nEOF",
+    f"git -C x commit -m \"$(cat <<'EOF'\n{NOTE}\nEOF\n)\" && git commit -F - <<'EOF'\n{NOTE}\nEOF",
+    "ls \"$(grep 'gmail send' f)\" `grep 'gmail send' g`",
+    'git commit -m "docs \\\ngmail note"',
+    'ls "${HOME}/x" && grep "gmail send" "$(git rev-parse --show-toplevel)/f"',
+    'orca gmail draft --account "$(cat f)" --reply-to gmail:msg:1',
+    'git commit -m "fix \\$(x) and \\`y\\` in gmail send"',
 )
 
 with tempfile.TemporaryDirectory() as tmp_str:
@@ -204,7 +239,10 @@ with tempfile.TemporaryDirectory() as tmp_str:
     # A missing shared reader denies a Bash call and leaves the other tools alone.
     lone = tmp / "lone"
     lone.mkdir()
-    for name in (HOOK.name, "hook_io.py", "handrail_config.py"):
+    for name in (HOOK.name, "hook_io.py", "handrail_config.py", "shell_text.py"):
+        if not (HOOK.parent / name).is_file():
+            failures.append(f"{name} is missing")
+            continue
         shutil.copy(HOOK.parent / name, lone / name)
     if not is_denied(run_hook(bash("ls"), home, repo, lone / HOOK.name)):
         failures.append("a missing bot_delegation_rules.py must deny a Bash call")
