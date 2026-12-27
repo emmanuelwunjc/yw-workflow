@@ -22,12 +22,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hook_io  # noqa: E402
 import handrail_config  # noqa: E402
 from bot_delegation_agy import is_agy_subagent  # noqa: E402
+from bot_delegation_shell import ORCA_CMD_RE, SHELL_NAMES  # noqa: E402
 
 RULE = "bot_relay_sync_guard"
 DEADLINE = 5.0
 MAX_PAGES = 20
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TITLE = 120
+MAX_DEPTH = 4  # `-c` strings inside `-c` strings
 SHELL_TOOLS = {"Bash": "command", "run_command": "CommandLine"}
 SUBAGENT_KEYS = ("agent_id", "agentId", "parentConversationId", "parent_conversation_id")
 PREFIX_WORDS = ("env", "command", "exec", "time", "if", "then", "do", "else", "!")
@@ -143,7 +145,67 @@ def parse_flags(words):
     return flags
 
 
-def find_relays(command, base):
+def env_option(word, rest):
+    """Take the value of one `env` option off rest. Return the folder of -C, or ""."""
+    if word.startswith("--"):
+        name, equals, value = word.partition("=")
+        if name not in ("--unset", "--chdir"):
+            return ""
+        if not equals:
+            value = rest.pop(0) if rest else ""
+        return value if name == "--chdir" else ""
+    for at, letter in enumerate(word[1:], 1):
+        if letter in "uCP":  # the letters that take a value
+            value = word[at + 1:] or (rest.pop(0) if rest else "")
+            return value if letter == "C" else ""
+    return ""
+
+
+def unwrap(words, folder):
+    """Drop what stands before the program. Return (words, the folder it runs in)."""
+    words, wrapper = list(words), ""
+    while words:
+        word = _OPENERS.sub("", words.pop(0))
+        name = os.path.basename(word)
+        if not word or _ASSIGNMENT.match(word):
+            continue
+        if name in PREFIX_WORDS:
+            wrapper = name
+        elif wrapper == "command" and word.startswith("-"):
+            if "v" in word.lower():  # -v and -V print a path and run nothing
+                return [], folder
+        elif wrapper == "env" and word.startswith("-"):
+            folder = os.path.join(folder, os.path.expanduser(env_option(word, words)))
+        else:
+            return [word] + words, folder
+    return [], folder
+
+
+def shell_script(args):
+    """The command string that a shell runs for `-c`, or ""."""
+    rest, runs_string = iter(args), False
+    for word in rest:
+        if word == "--":
+            word = next(rest, "")
+        elif word.startswith("--"):
+            continue
+        elif word.startswith(("-", "+")):
+            runs_string = runs_string or (word[0] == "-" and "c" in word)
+            if word[-1] in "oO":  # `-o pipefail` takes a value
+                next(rest, "")
+            continue
+        return word if runs_string else ""
+    return ""
+
+
+def skip_flags(words, at):
+    """The index of the first word from `at` on that is no global flag or flag value."""
+    while at < len(words) and words[at].startswith("--"):
+        at += 1 if "=" in words[at] or words[at] in BOOLEAN_FLAGS else 2
+    return at
+
+
+def find_relays(command, base, depth=0):
     """Return (flags, folder) for each send to a bot on this computer."""
     relays, folder = [], str(base)
     for segment in split_segments(command):
@@ -151,24 +213,27 @@ def find_relays(command, base):
             words = shlex.split(segment)
         except ValueError:
             continue
-        while words:
-            words[0] = _OPENERS.sub("", words[0])
-            if words[0] and words[0] not in PREFIX_WORDS and not _ASSIGNMENT.match(words[0]):
-                break
-            words.pop(0)
+        words, here = unwrap(words, folder)
+        if not words:
+            continue
         if len(words) == 2 and words[0] == "cd":
             folder = os.path.join(folder, os.path.expanduser(words[1].rstrip(")")))
-        if words[1:3] != ["orchestration", "send"]:
+        program = os.path.splitext(re.split(r"[\\/]", words[0])[-1].lower())[0]
+        if program in SHELL_NAMES and depth < MAX_DEPTH:
+            relays += find_relays(shell_script(words[1:]), here, depth + 1)
             continue
-        program = re.split(r"[\\/]", words[0])[-1].lower()
-        if (os.path.splitext(program)[0] != "orca"
-                and words[0] not in ("$ORCA_CLI_COMMAND", "${ORCA_CLI_COMMAND}")):
+        if program != "orca" and not ORCA_CMD_RE.match(words[0]):
+            continue
+        group = skip_flags(words, 1)
+        verb = skip_flags(words, group + 1)
+        if words[group:group + 1] != ["orchestration"] or words[verb:verb + 1] != ["send"]:
             continue
         words[-1] = words[-1].rstrip(")")
-        flags = parse_flags(words[3:])
+        # In command order, so a later flag wins, as in `orca`.
+        flags = parse_flags(words[1:group] + words[group + 1:verb] + words[verb + 1:])
         if (flags.get("--to", "").startswith("bot:") and flags.get("--type") != "status"
                 and not any(f in flags for f in ("--on", "--on-client", "--help"))):
-            relays.append((flags, folder))
+            relays.append((flags, here))
     return relays
 
 
