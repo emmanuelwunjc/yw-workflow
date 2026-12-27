@@ -65,33 +65,33 @@ done
 
 # 3. Live paired-server clash (exit 10)
 reset_ps
-cat > "$T/ps-EG377.json" <<'J'
-{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["EG377"],"omittedHostIds":[]},"worktrees":[
-  {"displayName":"fix-42","path":"/eg/42","repo":"alpha","hostId":"EG377",
-   "linkedIssue":{"number":42},"agents":[{"status":"running","address":"term_eg1"}]}
+cat > "$T/ps-remote-a.json" <<'J'
+{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["remote-a"],"omittedHostIds":[]},"worktrees":[
+  {"displayName":"fix-42","path":"/remote/42","repo":"alpha","hostId":"remote-a",
+   "linkedIssue":{"number":42},"agents":[{"status":"running","address":"term_remote1"}]}
 ]}}
 J
-run_lc 10 "live paired-server clash exits 10" --ticket 42 --repo o/alpha --envs local,EG377
+run_lc 10 "live paired-server clash exits 10" --ticket 42 --repo o/alpha --envs local,remote-a
 
-# 4. omittedHostSelectors deduplication (--envs local,EG377 queries eg377 once)
+# 4. omittedHostSelectors deduplication (--envs local,remote-a queries remote-a once)
 reset_ps
 cat > "$T/ps-local.json" <<'J'
-{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":["id-eg"],
-  "omittedHostSelectors":["orca worktree ps --environment eg377 --limit 100000"]},"worktrees":[]}}
+{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":["id-remote"],
+  "omittedHostSelectors":["orca worktree ps --environment remote-a --limit 100000"]},"worktrees":[]}}
 J
-run_lc 0 "omittedHostSelectors deduplicated case-insensitively" --ticket 42 --envs local,EG377
-[ "$(grep -ci '^eg377$' "$T/envs_called")" = "1" ] || { echo "FAIL eg377 queried != 1: $(cat "$T/envs_called")"; fail=1; }
+run_lc 0 "omittedHostSelectors deduplicated case-insensitively" --ticket 42 --envs local,REMOTE-A
+[ "$(grep -ci '^remote-a$' "$T/envs_called")" = "1" ] || { echo "FAIL remote-a queried != 1: $(cat "$T/envs_called")"; fail=1; }
 
-# 5. omittedHostSelectors auto-discovery (--envs local auto-queries EG377)
+# 5. omittedHostSelectors auto-discovery (--envs local auto-queries remote-a)
 reset_ps
 cat > "$T/ps-local.json" <<'J'
-{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":["id-eg"],
-  "omittedHostSelectors":["orca worktree ps --environment=EG377 --limit 100000"]},"worktrees":[]}}
+{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":["id-remote"],
+  "omittedHostSelectors":["orca worktree ps --environment=remote-a --limit 100000"]},"worktrees":[]}}
 J
-cat > "$T/ps-EG377.json" <<'J'
-{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["EG377"],"omittedHostIds":[]},"worktrees":[
-  {"name":"eg-42","path":"/eg/42","hostId":"EG377","linkedItems":[{"provider":"github","type":"issue","number":42}],
-   "agents":[{"state":"thinking","address":"term_eg2"}]}
+cat > "$T/ps-remote-a.json" <<'J'
+{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["remote-a"],"omittedHostIds":[]},"worktrees":[
+  {"name":"remote-42","path":"/remote/42","hostId":"remote-a","linkedItems":[{"provider":"github","type":"issue","number":42}],
+   "agents":[{"state":"thinking","address":"term_remote2"}]}
 ]}}
 J
 run_lc 10 "omittedHostSelectors auto-discovery catches clash" --ticket 42 --envs local
@@ -99,19 +99,19 @@ run_lc 10 "omittedHostSelectors auto-discovery catches clash" --ticket 42 --envs
 # 6. Unqueryable omittedHostIds / omittedHostSelectors fail closed (exit 11)
 reset_ps
 cat > "$T/ps-local.json" <<'J'
-{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":["id-eg"]},"worktrees":[]}}
+{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":["id-remote"]},"worktrees":[]}}
 J
 run_lc 11 "omittedHostIds without selectors fails closed" --ticket 42 --envs local
 
 cat > "$T/ps-local.json" <<'J'
-{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":["id-eg"],
-  "omittedHostSelectors":["--host id-eg"]},"worktrees":[]}}
+{"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":["id-remote"],
+  "omittedHostSelectors":["--host id-remote"]},"worktrees":[]}}
 J
 run_lc 11 "unparseable omittedHostSelector fails closed" --ticket 42 --envs local
 
 cat > "$T/ps-local.json" <<'J'
 {"ok":true,"result":{"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":["id-1","id-2"],
-  "omittedHostSelectors":["--environment EG377"]},"worktrees":[]}}
+  "omittedHostSelectors":["--environment remote-a"]},"worktrees":[]}}
 J
 run_lc 11 "fewer selectors than omittedHostIds fails closed" --ticket 42 --envs local
 
@@ -260,10 +260,10 @@ echo 2 > "$T/sleep-local"
 run_lc 11 "timeout fails closed" --ticket 42 --envs local --timeout 0.2
 
 reset_ps
-touch "$T/fail-EG377"
-run_lc 11 "unreachable remote fails closed by default" --ticket 42 --envs local,EG377
-run_lc 0 "unreachable remote allowed when --allow-unreachable-remote and local succeeded" --ticket 42 --envs local,EG377 --allow-unreachable-remote
-run_lc 11 "unreachable remote without local fails closed even with --allow-unreachable-remote" --ticket 42 --envs EG377 --allow-unreachable-remote
+touch "$T/fail-remote-a"
+run_lc 11 "unreachable remote fails closed by default" --ticket 42 --envs local,remote-a
+run_lc 0 "unreachable remote allowed when --allow-unreachable-remote and local succeeded" --ticket 42 --envs local,remote-a --allow-unreachable-remote
+run_lc 11 "unreachable remote without local fails closed even with --allow-unreachable-remote" --ticket 42 --envs remote-a --allow-unreachable-remote
 
 # 11c. A silent computer that is passed gets one warning line. --require-env makes it exit 14, under 10 and 11
 reset_ps
@@ -288,13 +288,13 @@ cat > "$T/ps-local.json" <<'J'
   {"name":"loop-42-1","path":"/w/42","linkedIssue":42,"agents":[{"state":"working","address":"term_first"}]}
 ]}}
 J
-touch "$T/fail-EG377"
-run_lc 10 "a clash before a failed host exits 10" --ticket 42 --envs local,EG377
-[[ "$LAST_OUT" == *"LIVE_CLASH:"*"term_first"*"VERIFICATION_FAILED:"*"unreachable EG377"* ]] \
+touch "$T/fail-remote-a"
+run_lc 10 "a clash before a failed host exits 10" --ticket 42 --envs local,remote-a
+[[ "$LAST_OUT" == *"LIVE_CLASH:"*"term_first"*"VERIFICATION_FAILED:"*"unreachable remote-a"* ]] \
   || { echo "FAIL clash and failure not both printed: $LAST_OUT"; fail=1; }
-rm -f "$T/fail-EG377"
-echo '{"ok":true,"result":{"truncated":false,"hostScope":{"omittedHostIds":["id-1"]},"worktrees":[]}}' > "$T/ps-EG377.json"
-run_lc 10 "a clash before a wrong host list exits 10" --ticket 42 --envs local,EG377
+rm -f "$T/fail-remote-a"
+echo '{"ok":true,"result":{"truncated":false,"hostScope":{"omittedHostIds":["id-1"]},"worktrees":[]}}' > "$T/ps-remote-a.json"
+run_lc 10 "a clash before a wrong host list exits 10" --ticket 42 --envs local,remote-a
 [[ "$LAST_OUT" == *"LIVE_CLASH:"*"term_first"*"VERIFICATION_FAILED:"* ]] \
   || { echo "FAIL clash and host list failure not both printed: $LAST_OUT"; fail=1; }
 
@@ -346,7 +346,7 @@ esac
 ORCA
   chmod +x "$T/bin/gh" "$T/bin/orca"
   echo "fix #652" > "$T/spec"; mkdir -p "$T/home" "$T/u"
-  echo '{"projects":{"alpha":{"repo":"o/alpha","orca_repo_id":"rid-a","orca_repo_ids":{"EG377":"rid-eg"}}}}' > "$T/on.json"
+  echo '{"projects":{"alpha":{"repo":"o/alpha","orca_repo_id":"rid-a","orca_repo_ids":{"remote-a":"rid-remote"}}}}' > "$T/on.json"
   srun() {
     rm -rf "$T/locks" "$T/start-args"; local rc=0
     HOME="$T/u" USERPROFILE="$T/u" BOT_HOME="$T/home" PROJECTS_JSON="$T/on.json" START_LOCKS="$T/locks" SUBMIT_WAIT_SECS=0 \
@@ -358,9 +358,9 @@ ORCA
   echo '{"result":{"truncated":false,"worktrees":[{"name":"loop-652-old","path":"/w/652","repo":"o/alpha","linkedIssue":{"number":652},"agents":[{"state":"working","address":"term_652"}]}]}}' > "$T/ps-local.json"
   chk_s "start.sh local ticket clash exits 10 and drops lock" "$(srun 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped):$([ -f "$T/start-args" ] && echo s || echo n)" "10:dropped:n"
   rm -f "$T/ps-local.json"
-  echo '{"result":{"truncated":false,"worktrees":[{"name":"eg-652","path":"/eg/652","repo":"o/alpha","linkedIssue":{"number":652},"agents":[{"state":"running","address":"term_eg652"}]}]}}' > "$T/ps-EG377.json"
-  chk_s "start.sh --on EG377 ticket clash exits 10 and drops lock" "$(srun --on EG377 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped):$([ -f "$T/start-args" ] && echo s || echo n)" "10:dropped:n"
-  rm -f "$T/ps-EG377.json"
+  echo '{"result":{"truncated":false,"worktrees":[{"name":"remote-652","path":"/remote/652","repo":"o/alpha","linkedIssue":{"number":652},"agents":[{"state":"running","address":"term_remote652"}]}]}}' > "$T/ps-remote-a.json"
+  chk_s "start.sh --on remote-a ticket clash exits 10 and drops lock" "$(srun --on remote-a 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped):$([ -f "$T/start-args" ] && echo s || echo n)" "10:dropped:n"
+  rm -f "$T/ps-remote-a.json"
   echo '{"result":{"truncated":false,"worktrees":[{"name":"fix-44","path":"/w/44","repo":"o/alpha","linkedPR":{"number":44},"agents":[{"state":"working","address":"term_pr44"}]}]}}' > "$T/ps-local.json"
   chk_s "start.sh --pr fix clash exits 10" "$(srun --pr 44 - "$T/spec"):$([ -f "$T/start-args" ] && echo s || echo n)" "10:n"
   echo '{"result":{"truncated":false,"worktrees":[{"name":"ops-sync","path":"/w/ops","agents":[{"state":"working","address":"term_ops","prompt":"Run [lock:sync-job]"}]}]}}' > "$T/ps-local.json"
@@ -374,7 +374,7 @@ ORCA
   printf '#!/bin/bash\ncase "$*" in *live_clash.py*) exit "$LC_RC" ;; esac\nexec "%s" "$@"\n' "$(command -v python3)" > "$T/bin/python3"
   chmod +x "$T/bin/python3"
   for code in 1 7; do
-    chk_s "start.sh --on: live_clash exit $code gives 11" "$(LC_RC=$code srun --on EG377 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped)" "11:dropped"
+    chk_s "start.sh --on: live_clash exit $code gives 11" "$(LC_RC=$code srun --on remote-a 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped)" "11:dropped"
   done
   rm -f "$T/bin/python3"
 fi

@@ -11,6 +11,8 @@ import time
 import unittest
 from pathlib import Path
 
+import start_queue_remote_cases as remote_cases
+
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / "skills" / "space-cleanup"
 START = ROOT / "orca" / "loop" / "start.sh"
@@ -99,7 +101,7 @@ class Base(unittest.TestCase):
 TICKET = ("--repo", "o/alpha", "--ticket", "42")
 
 
-class Check(Base):
+class Check(remote_cases.EmptyHost, Base):
     def test_high_load_and_silent_computer_wait(self):
         code, out = self.check(*TICKET)
         self.assertEqual(code, 13, out)
@@ -290,7 +292,7 @@ class Notice(Base):
         self.assertEqual(self.run_py("cleanup.py", "--precheck")[0], 1, "no room")
 
 
-class Helper(Base):
+class Helper(remote_cases.HostFlags, Base):
     """start_worker.py. No case needs placement: a silent --on computer, or --heavy."""
     def command(self, where, then=""):
         code = f"import sys; open({str(self.root / 'started')!r}, 'a').write({where!r} + ' '); {then}"
@@ -299,8 +301,8 @@ class Helper(Base):
     def helper(self, *extra, remote="", mac=None):
         (self.root / "started").unlink(missing_ok=True)
         (self.fix / "calls").unlink(missing_ok=True)
-        code, out = self.run_py("start_worker.py", *extra, "--eg377", *self.command("remote", remote),
-                                "--mac", *(mac or self.command("mac")))
+        code, out = self.run_py("start_worker.py", *extra, "--remote", *self.command("remote", remote),
+                                "--local", *(mac or self.command("mac")))
         started = self.root / "started"
         return code, started.read_text().split() if started.exists() else [], out
 

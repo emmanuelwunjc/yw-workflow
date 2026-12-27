@@ -412,16 +412,16 @@ class Placement(Base):
         return (run or self.run_it)("--placement")
 
     def test_room(self):
-        code, out = self.place(swap=90, load_hosts=("runtime:eg377",))
+        code, out = self.place(swap=90, load_hosts=("runtime:remote-a",))
         self.assertEqual(code, 0, out)
-        self.assertIn("terminals 39/40, agent ports 39/40", out)
+        self.assertRegex(out, r"^LOCAL: room \(.*terminals 39/40, agent ports 39/40")
 
     def test_each_trigger_alone(self):
         for kwargs, reason in (({"swap": 91}, "memory pressure"), ({"terminals": 40}, "terminals 40/40"),
                                ({"ports": 40}, "agent ports 40/40")):
             code, out = self.place(**kwargs)
             self.assertEqual(code, 1, out)
-            self.assertTrue(out.startswith("EG377: ") and reason in out.split(" (")[0], out)
+            self.assertTrue(out.startswith("REMOTE: ") and reason in out.split(" (")[0], out)
             self.assertEqual(out.split(" (")[0].count(","), 0, out)
 
     def test_limits_come_from_config(self):
@@ -446,14 +446,14 @@ class _StartBase(Placement):
     def command(self, where, then=""):
         mark = str(self.root / "started")
         code = f"import sys; open({mark!r}, 'a').write({where!r} + ' '); {then}"
-        return [sys.executable, "-c", code] + (["--on", "EG377"] if where == "eg377" else [])
+        return [sys.executable, "-c", code] + (["--on", "remote-a"] if where == "remote" else [])
 
-    def start(self, eg377=None, extra=(), setup=None, **mac):
+    def start(self, remote=None, extra=(), setup=None, **mac):
         (self.root / "started").unlink(missing_ok=True); (self.fix / "calls").unlink(missing_ok=True)
         def run(*_):
             if setup: setup()
             (self.root / "config.json").write_text(json.dumps(self.cfg))
-            out = subprocess.run([sys.executable, str(HERE / "start_worker.py"), *extra, "--eg377", *(eg377 or self.command("eg377")), "--mac", *self.command("mac")], env={**self.env, "HOME": str(self.root), "USERPROFILE": str(self.root)}, capture_output=True, text=True, timeout=60)
+            out = subprocess.run([sys.executable, str(HERE / "start_worker.py"), *extra, "--remote", *(remote or self.command("remote")), "--local", *self.command("mac")], env={**self.env, "HOME": str(self.root), "USERPROFILE": str(self.root)}, capture_output=True, text=True, timeout=60)
             return out.returncode, out.stdout + out.stderr
         code, out = self.place(run=run, **mac)
         started = self.root / "started"
@@ -461,43 +461,43 @@ class _StartBase(Placement):
 
 
 class Start(_StartBase):
-    """start_worker.py: EG377 when the Mac is full, and the Mac when EG377 does not work."""
+    """start_worker.py: the remote host when this machine is full, and this machine when the remote host does not work."""
     def test_room_starts_on_the_mac(self):
         self.assertEqual(self.start()[:2], (0, ["mac"]))
         self.assertEqual(self.ledger(), "")
 
-    def test_full_mac_starts_on_eg377(self):
-        self.assertEqual(self.start(terminals=40)[:2], (0, ["eg377"]))
+    def test_full_mac_starts_on_remote(self):
+        self.assertEqual(self.start(terminals=40)[:2], (0, ["remote"]))
 
-    def test_any_eg377_failure_starts_on_the_mac(self):
-        self.cfg["eg377_start_timeout_seconds"] = 0.5
-        for eg377 in (self.command("eg377", "sys.exit(1)"), self.command("eg377", "import time; time.sleep(30)"), [str(self.root / "no-such-command"), "--on", "EG377"]):
-            code, started, out = self.start(eg377, terminals=40)
+    def test_any_remote_failure_starts_on_the_mac(self):
+        self.cfg["remote_start_timeout_seconds"] = 0.5
+        for remote in (self.command("remote", "sys.exit(1)"), self.command("remote", "import time; time.sleep(30)"), [str(self.root / "no-such-command"), "--on", "remote-a"]):
+            code, started, out = self.start(remote, terminals=40)
             self.assertEqual((code, started[-1:]), (0, ["mac"]), out)
-            self.assertIn("EG377 start failed", out)
-        self.assertEqual(self.ledger().count("\tstart\tEG377\tfailed\t"), 3)
+            self.assertIn("remote-a start failed", out)
+        self.assertEqual(self.ledger().count("\tstart\tremote-a\tfailed\t"), 3)
 
-    def test_slow_eg377_start_gets_term_on_its_group(self):
-        self.cfg.update(eg377_start_timeout_seconds=0.5, kill_grace_seconds=1)  # grace: the trap needs room under load
+    def test_slow_remote_start_gets_term_on_its_group(self):
+        self.cfg.update(remote_start_timeout_seconds=0.5, kill_grace_seconds=1)  # grace: the trap needs room under load
         marker = Path(tempfile.mkdtemp()) / "term"
         self.addCleanup(shutil.rmtree, marker.parent)
         # A shell waits for its child before the trap, so the child must get TERM too.
         script = f"trap 'echo x > {marker}; exit 143' TERM; sleep 30"
-        code, started, out = self.start(["bash", "-c", script, "--on", "EG377"], terminals=40)
+        code, started, out = self.start(["bash", "-c", script, "--on", "remote-a"], terminals=40)
         self.assertEqual((code, started, marker.exists()), (0, ["mac"], True), out)
 
-    def test_unmeasured_mac_tries_eg377_then_the_mac(self):
+    def test_unmeasured_mac_tries_remote_then_the_mac(self):
         (self.fix / "lsof_fail").write_text("")
-        self.assertEqual(self.start()[1], ["eg377"])
-        self.assertEqual(self.start(self.command("eg377", "sys.exit(1)"))[1], ["eg377", "mac"])
+        self.assertEqual(self.start()[1], ["remote"])
+        self.assertEqual(self.start(self.command("remote", "sys.exit(1)"))[1], ["remote", "mac"])
 
     def test_model_rule_still_applies(self):
-        bad = ["orca", "orchestration", "worker-start", "--on", "EG377", "--agent", "nobody", "--spec", "x"]
+        bad = ["orca", "orchestration", "worker-start", "--on", "remote-a", "--agent", "nobody", "--spec", "x"]
         code, started, out = self.start(bad, terminals=40)
         self.assertEqual((code, started, self.calls("orchestration")), (2, [], []), out)
         self.assertIn("model rule", out)
 
-    def test_eg377_command_must_name_a_server(self): self.assertEqual(self.start(["true"])[:2], (2, []))
+    def test_remote_command_must_name_a_server(self): self.assertEqual(self.start(["true"])[:2], (2, []))
 
 
 class StartLiveClash(_StartBase):

@@ -346,18 +346,18 @@ def main():
             check("missing PROJECTS_JSON: the hook works, one line", rc == ALLOW and err.count("none.json") == 1, (rc, err))
             env["PROJECTS_JSON"] = str(proj_json)
             sw = subprocess.run([
-                sys.executable, START_WORKER, "--eg377",
+                sys.executable, START_WORKER, "--remote",
                 "orca", "orchestration", "worker-start", "--on", "RemoteHost", "--repo", "example-org/sample-web",
                 "--agent", "claude", "--model", "sonnet", "--effort", "high", "--spec", "x",
-                "--mac", "orca", "agent", "launch", "--repo", "example-org/sample-web",
+                "--local", "orca", "agent", "launch", "--repo", "example-org/sample-web",
                 "--agent", "claude", "--model", "sonnet", "--effort", "high", "--surface", "terminal",
             ], env=env, capture_output=True, text=True, cwd=str(tmp))
             check("start_worker pass-through allows scoped commands", sw.returncode == 0 and "Blocked by the model rule" not in sw.stderr, sw.stderr)
             sw_bad = subprocess.run([
-                sys.executable, START_WORKER, "--eg377",
+                sys.executable, START_WORKER, "--remote",
                 "orca", "orchestration", "worker-start", "--on", "RemoteHost", "--repo", "example-org/other-web",
                 "--agent", "claude", "--model", "sonnet", "--effort", "high", "--spec", "x",
-                "--mac", "orca", "agent", "launch", "--repo", "example-org/other-web",
+                "--local", "orca", "agent", "launch", "--repo", "example-org/other-web",
                 "--agent", "claude", "--model", "sonnet", "--effort", "high", "--surface", "terminal",
             ], env=env, capture_output=True, text=True, cwd=str(tmp))
             check("start_worker pass-through blocks unscoped commands", sw_bad.returncode == 2 and "Blocked by the model rule" in sw_bad.stderr, sw_bad.stderr)

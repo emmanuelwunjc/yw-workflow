@@ -14,5 +14,8 @@
     "blocked",
     "needs-owner",
     "on-hold"
-  ]
+  ],
+  "max_unassigned": 5,
+  "track_field": "Track",
+  "phase_field": "Phase"
 }

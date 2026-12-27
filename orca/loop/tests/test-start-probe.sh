@@ -22,7 +22,7 @@ wbin gh <<'GH'
 echo "$*" >> "$T/gh.log"
 exec "$T/bin/gh.base" "$@"
 GH
-echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"EG377": "rid-eg"}}}}' > "$T/on.json"
+echo '{"projects": {"alpha": {"repo": "o/alpha", "orca_repo_id": "rid-alpha", "orca_repo_ids": {"remote-a": "rid-remote"}}}}' > "$T/on.json"
 export PROJECTS_JSON=$T/on.json
 export FAKE_ORCA=$HERE/../../hooks/tests/fake_remote_orca.py FAKE_LOG=$T FAKE_REMOTE=pass
 models() { python3 "$HERE/../../tools/yw_models.py" "$@" >/dev/null; }
@@ -72,10 +72,10 @@ check "a failed worker check: no reviewer commands" "$(says 'yw_models.py')" 0
 DRY=1 start 7 "$T/spec" 652 652
 check "DRY=1 runs no check" "$RC:$(asked)" "0:no"
 fake_agy fail # the local check would refuse: with --on it does not run
-start --on EG377 7 "$T/spec" 652 652
+start --on remote-a 7 "$T/spec" 652 652
 check "--on writing antigravity: exit 16 before branch, workspace, or remote check" \
   "$RC:$(made):$(asked):$(remote 'terminal create')" "16: nothing:no:0"
-YW_AGY_READ_ONLY=1 start --on EG377 7 "$T/spec" 652 652
+YW_AGY_READ_ONLY=1 start --on remote-a 7 "$T/spec" 652 652
 check "--on read-only, a passed remote check: one worker there, no local check" \
   "$RC:$(made):$(asked):$(grep -c -x -- --on "$T/start-args")" "0: worker lock branch:no:1"
 check "--on: one remote check, and its terminal is closed" "$(remote 'terminal create'):$(remote 'terminal close')" "1:1"
@@ -83,19 +83,19 @@ check "another project: probe.py of yw-workflow runs" \
   "$(grep -c -- '^terminal create.*--worktree path:/clone/yw-workflow .*agy/probe.py' "$T/remote.log")" 1
 fake_agy
 for mode in failed badhash old silent noclone twoclones; do
-  YW_AGY_READ_ONLY=1 FAKE_REMOTE=$mode start --on EG377 7 "$T/spec" 652 652
+  YW_AGY_READ_ONLY=1 FAKE_REMOTE=$mode start --on remote-a 7 "$T/spec" 652 652
   check "--on, $mode: exit 15, nothing is made and no local check runs" "$RC:$(made):$(asked)" "15: nothing:no"
 done
 # No line in the time limit: a copy of the plugin with a short limit.
 mkdir "$T/copy" && (cd "$HERE/../.." && cp -R .claude-plugin agy hooks orca skills tools "$T/copy/")
 sed -i.bak 's/^TIME_LIMIT_SECONDS = .*/TIME_LIMIT_SECONDS = 3/' "$T/copy/agy/probe_remote.py"
-YW_AGY_READ_ONLY=1 LOOP_DIR=$T/copy/orca/loop FAKE_REMOTE=noline start --on EG377 7 "$T/spec" 652 652
+YW_AGY_READ_ONLY=1 LOOP_DIR=$T/copy/orca/loop FAKE_REMOTE=noline start --on remote-a 7 "$T/spec" 652 652
 check "--on, no line in the time limit: exit 15, nothing is made" "$RC:$(made):$(remote 'terminal close')" "15: nothing:1"
 models reset worker --no-automations
 
 # A Claude start runs no check.
 fake_agy fail
-for on in "" "--on EG377"; do
+for on in "" "--on remote-a"; do
   start $on 7 "$T/spec" 652 652
   check "a Claude start ${on:-local} runs no check" "$RC:$(asked):$(remote 'terminal create')" "0:no:0"
 done

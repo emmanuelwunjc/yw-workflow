@@ -67,15 +67,15 @@ BASH = [
      "orca orchestration worker-start --spec x; orca terminal read --terminal term_1"),
     ("worker-start with --terminal", ALLOW, 'orca orchestration worker-start --terminal term_1 --spec "$S"'),
     ("worker-start --on with matching flags", ALLOW,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent claude --model sonnet --effort medium --spec x"),
+     "orca orchestration worker-start --on remote-a --worktree id:repo-1::/path/to/w-1 --agent claude --model sonnet --effort medium --spec x"),
     ("worker-start --environment with matching flags", ALLOW,
-     "orca orchestration worker-start --environment EG377 --agent claude --model sonnet --effort medium --spec x"),
+     "orca orchestration worker-start --environment remote-a --agent claude --model sonnet --effort medium --spec x"),
     ("worker-start --on=server with = flags", ALLOW,
-     "orca orchestration worker-start --on=EG377 --agent=claude --model=sonnet --effort=medium --spec=x"),
+     "orca orchestration worker-start --on=remote-a --agent=claude --model=sonnet --effort=medium --spec=x"),
     ("worker-start --on with wrong model", BLOCK,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent claude --model opus --spec x"),
+     "orca orchestration worker-start --on remote-a --worktree id:repo-1::/path/to/w-1 --agent claude --model opus --spec x"),
     ("worker-start --on with no --agent", BLOCK,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --model sonnet --spec x"),
+     "orca orchestration worker-start --on remote-a --worktree id:repo-1::/path/to/w-1 --model sonnet --spec x"),
     ("worker-start --environment local without --terminal", BLOCK,
      "orca orchestration worker-start --environment local --agent claude --model sonnet --spec x"),
     ("worker-start --help", ALLOW, "orca orchestration worker-start --help"),
@@ -261,17 +261,17 @@ AGY_BASH = [
     ("worker-start local with matching flags still blocked", BLOCK,
      "orca orchestration worker-start --agent claude --model sonnet --effort medium --spec x"),
     ("worker-start --on with matching agy flags", ALLOW,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent claude --model sonnet --effort medium --spec x"),
+     "orca orchestration worker-start --on remote-a --worktree id:repo-1::/path/to/w-1 --agent claude --model sonnet --effort medium --spec x"),
     ("worker-start --environment with matching agy flags", ALLOW,
-     "orca orchestration worker-start --environment EG377 --agent claude --model sonnet --effort medium --spec x"),
+     "orca orchestration worker-start --environment remote-a --agent claude --model sonnet --effort medium --spec x"),
     ("worker-start --on with wrong agy model", BLOCK,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent antigravity --model gemini-4-neon --effort high --spec x"),
+     "orca orchestration worker-start --on remote-a --worktree id:repo-1::/path/to/w-1 --agent antigravity --model gemini-4-neon --effort high --spec x"),
     ("worker-start --on with no --agent", BLOCK,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --model sonnet --effort medium --spec x"),
+     "orca orchestration worker-start --on remote-a --worktree id:repo-1::/path/to/w-1 --model sonnet --effort medium --spec x"),
     ("worker-start --on missing --effort", BLOCK,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent claude --model sonnet --spec x"),
+     "orca orchestration worker-start --on remote-a --worktree id:repo-1::/path/to/w-1 --agent claude --model sonnet --spec x"),
     ("worker-start --on wrong --effort", BLOCK,
-     "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --agent claude --model sonnet --effort high --spec x"),
+     "orca orchestration worker-start --on remote-a --worktree id:repo-1::/path/to/w-1 --agent claude --model sonnet --effort high --spec x"),
     ("repo automation on orchestrator-neon", ALLOW,
      "orca automations edit bot-1 --agent antigravity " + AGY_ORCH),
     ("repo automation on neon high blocked", BLOCK,
@@ -393,11 +393,11 @@ HYBRID_BASH = [
     ("launch worker blocks agy neon", BLOCK, "orca agent launch --agent antigravity " + AGY),
     ("worker-start without terminal blocked", BLOCK, "orca orchestration worker-start --spec x"),
     ("worker-start --on blocks claude sonnet", BLOCK,
-     "orca orchestration worker-start --on EG377 --agent claude --model sonnet --spec x"),
+     "orca orchestration worker-start --on remote-a --agent claude --model sonnet --spec x"),
     ("worker-start --on allows claude sonnet medium", ALLOW,
-     "orca orchestration worker-start --on EG377 --agent claude --model sonnet --effort medium --spec x"),
+     "orca orchestration worker-start --on remote-a --agent claude --model sonnet --effort medium --spec x"),
     ("worker-start --on blocks agy neon", BLOCK,
-     "orca orchestration worker-start --on EG377 --agent antigravity --model gemini-4-neon --effort high --spec x"),
+     "orca orchestration worker-start --on remote-a --agent antigravity --model gemini-4-neon --effort high --spec x"),
     ("bot automation requires opus or bot", ALLOW, "orca automations edit bot-1 --model opus"),
     ("bot automation blocks sonnet", BLOCK, "orca automations edit bot-1 --model sonnet"),
 ]
@@ -522,7 +522,7 @@ def main():
                 or "Home Chat" not in got_send.stderr or len(got_send.stderr.strip().splitlines()) != 1):
             failures.append("send --chat new deny message: got %r" % got_send.stderr)
         extra_cases += 1
-        got_remote_claude = run("Bash", {"command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"}, real=True)
+        got_remote_claude = run("Bash", {"command": "orca orchestration worker-start --on remote-a --worktree id:repo-1::/path/to/w-1 --spec x"}, real=True)
         if got_remote_claude.returncode != BLOCK or "`--agent claude --model sonnet --effort medium`" not in got_remote_claude.stderr:
             failures.append("claude remote worker-start deny message: got %r" % got_remote_claude.stderr)
 
@@ -552,7 +552,7 @@ def main():
         for name, want, command in AGY_BASH:
             check("agy-week, %s" % name, run("Bash", {"command": command}), want)
         extra_cases += 1
-        got_remote_agy = run("Bash", {"command": "orca orchestration worker-start --on EG377 --worktree id:repo-1::/path/to/w-1 --spec x"})
+        got_remote_agy = run("Bash", {"command": "orca orchestration worker-start --on remote-a --worktree id:repo-1::/path/to/w-1 --spec x"})
         if got_remote_agy.returncode != BLOCK or "`--agent claude --model sonnet --effort medium`" not in got_remote_agy.stderr:
             failures.append("agy-week remote worker-start deny message: got %r" % got_remote_agy.stderr)
         # Synthetic catalog fixture keeps per-bot exception handling covered

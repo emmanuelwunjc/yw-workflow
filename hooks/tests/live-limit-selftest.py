@@ -126,7 +126,7 @@ class Limit(Base):
         self.assertIn("The limit is NOT checked. The start continues.", out)
 
     def test_other_hosts_do_not_count(self):
-        self.rows(row(19), row(30, host="runtime:eg377"))
+        self.rows(row(19), row(30, host="runtime:remote-a"))
         self.assertEqual(self.run_module()[0], 0)
         self.rows(row(19), row(1, host=None))
         self.assertEqual(self.run_module()[0], 12)
@@ -174,16 +174,16 @@ class Exempt(Base):
 
 
 class StartWorker(Base):
-    def start(self, room=True, extra=(), eg377_exit=0):
+    def start(self, room=True, extra=(), remote_exit=0):
         mark = self.root / "started"
         mark.unlink(missing_ok=True)
 
         def command(where, code=0):
             return ["sh", "-c", f"echo {where} >> '{mark}'; exit {code}"]
 
-        args = [*extra, "--eg377", *command("eg377", eg377_exit), "--on", "EG377", "--mac", *command("mac")]
+        args = [*extra, "--remote", *command("remote", remote_exit), "--on", "remote-a", "--local", *command("mac")]
         # The command hooks have their own tests in test_cleanup.py.
-        with mock.patch.object(start_worker, "mac_has_room", lambda cfg: room), \
+        with mock.patch.object(start_worker, "local_has_room", lambda cfg: room), \
                 mock.patch.object(start_worker, "refused", lambda *a: None):
             code, out = self.run_module(args, start_worker)
         return code, mark.read_text().split() if mark.exists() else [], out
@@ -191,21 +191,21 @@ class StartWorker(Base):
     def test_limit_stops_the_mac_start(self):
         code, started, out = self.start()
         self.assertEqual((code, started), (12, []), out)
-        code, started, out = self.start(room=False, eg377_exit=1)
-        self.assertEqual((code, started), (12, ["eg377"]), out)
+        code, started, out = self.start(room=False, remote_exit=1)
+        self.assertEqual((code, started), (12, ["remote"]), out)
 
-    def test_eg377_start_has_no_check(self):
-        self.assertEqual(self.start(room=False)[:2], (0, ["eg377"]))
+    def test_remote_start_has_no_check(self):
+        self.assertEqual(self.start(room=False)[:2], (0, ["remote"]))
 
     def test_exempt_repo_starts_on_the_mac(self):
         self.cfg["exempt_projects"] = ["own/first"]
         self.assertEqual(self.start(extra=["--repo", "Own/First"])[:2], (0, ["mac"]))
         self.assertEqual(self.start(extra=["--repo", "own/other"])[:2], (12, []))
 
-    def test_heavy_tries_eg377_first(self):
+    def test_heavy_tries_remote_first(self):
         self.rows(row(1))
-        self.assertEqual(self.start(extra=["--heavy"])[:2], (0, ["eg377"]))
-        self.assertEqual(self.start(extra=["--heavy"], eg377_exit=1)[:2], (0, ["eg377", "mac"]))
+        self.assertEqual(self.start(extra=["--heavy"])[:2], (0, ["remote"]))
+        self.assertEqual(self.start(extra=["--heavy"], remote_exit=1)[:2], (0, ["remote", "mac"]))
 
 
 if __name__ == "__main__":
