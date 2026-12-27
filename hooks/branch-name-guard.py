@@ -30,6 +30,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DATA_FILE = HERE / "branch_names.json"
 sys.path.insert(0, str(HERE)); import hook_io  # noqa: E402,E702
+from branch_cmd_reader import created_branch, split_git  # noqa: E402
 try:
     import handrail_config
 except Exception:
@@ -50,15 +51,6 @@ ORCA_VAR = re.compile(r"^\$\{?ORCA_CLI_COMMAND\b")
 VAR_REF = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 TRIGGER_HINT = re.compile(r"\b(?:git|gh|orca)\b|ORCA_CLI_COMMAND")
 
-_GIT_VFLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--config-env"}
-_BRANCH_LIST_FLAGS = {
-    "-d", "-D", "--delete", "-l", "--list", "-a", "--all", "-r", "--remotes",
-    "--show-current", "--edit-description", "--unset-upstream", "-u",
-    "--set-upstream-to", "--merged", "--no-merged", "--contains",
-    "--no-contains", "--points-at", "--sort", "--format", "-h", "--help",
-}
-_BRANCH_LIST_PFX = ("--set-upstream-to=", "--merged=", "--no-merged=", "--contains=", "--no-contains=", "--points-at=", "--sort=", "--format=")
-_BRANCH_MOVE_FLAGS = {"-m", "-M", "--move", "-c", "-C", "--copy"}
 _PUSH_VFLAGS = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 
 
@@ -280,73 +272,6 @@ def _unwrap(segment, cwd, env_vars):
     return [], cmd_cwd
 
 
-def _short_bundle_value(args, i, targets):
-    arg = args[i]
-    if not (arg.startswith("-") and not arg.startswith("--") and len(arg) >= 2):
-        return None, i
-    for idx, ch in enumerate(arg[1:], 1):
-        if ch in targets:
-            rest = arg[idx + 1:]
-            if rest:
-                return rest, i + 1
-            if i + 1 < len(args):
-                return args[i + 1], i + 2
-            return "", i + 1
-    return None, i
-
-
-def _scan_create_flag(args, long_flags, short_flags, skip_flags):
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            break
-        for flag in long_flags:
-            if a == flag and i + 1 < len(args):
-                return args[i + 1]
-            if a.startswith(flag + "="):
-                return a.split("=", 1)[1]
-        if a in skip_flags:
-            i += 2
-            continue
-        val, _ = _short_bundle_value(args, i, short_flags)
-        if val is not None:
-            return val
-        i += 1
-    return None
-
-
-def _check_branch(args):
-    is_move = False
-    pos, i = [], 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            pos.extend(args[i + 1:])
-            break
-        if a in _BRANCH_LIST_FLAGS or a.startswith(_BRANCH_LIST_PFX):
-            return None
-        if a in _BRANCH_MOVE_FLAGS:
-            is_move = True
-            i += 1
-            continue
-        if a.startswith("-") and not a.startswith("--") and len(a) > 1:
-            if any(c in "dDlaru" for c in a[1:]):
-                return None
-            if any(c in "mMcC" for c in a[1:]):
-                is_move = True
-            i += 1
-            continue
-        if a.startswith("--"):
-            i += 1
-            continue
-        pos.append(a)
-        i += 1
-    if not pos:
-        return None
-    return pos[-1] if is_move else pos[0]
-
-
 def _git_out(cwd, *args, timeout=3):
     try:
         return subprocess.run(
@@ -466,35 +391,13 @@ def _check_push(args, cwd, env_vars, spec):
 
 
 def _check_git(args, cwd, env_vars, spec):
-    i, cmd_cwd = 0, cwd
-    while i < len(args):
-        a = args[i]
-        if a == "-C" and i + 1 < len(args):
-            cmd_cwd = _resolve_dir(cmd_cwd, _expand(args[i + 1], env_vars))
-            i += 2
-        elif a.startswith("-C") and len(a) > 2:
-            cmd_cwd = _resolve_dir(cmd_cwd, _expand(a[2:], env_vars))
-            i += 1
-        elif a in _GIT_VFLAGS:
-            i += 2
-        elif a.startswith("-"):
-            i += 1
-        else:
-            break
-    if i >= len(args):
-        return None
-    sub, rest = args[i], args[i + 1:]
-    target = None
-    if sub == "checkout":
-        target = _scan_create_flag(rest, ("--orphan",), ("b", "B"), ("--conflict", "--pathspec-from-file"))
-    elif sub == "switch":
-        target = _scan_create_flag(rest, ("--create", "--force-create", "--orphan"), ("c", "C"), ("--conflict",))
-    elif sub == "branch":
-        target = _check_branch(rest)
-    elif sub == "worktree" and rest and rest[0] == "add":
-        target = _scan_create_flag(rest[1:], ("--orphan",), ("b", "B"), ("--reason",))
-    elif sub == "push":
+    sub, rest, folders = split_git(args)
+    cmd_cwd = cwd
+    for folder in folders:
+        cmd_cwd = _resolve_dir(cmd_cwd, _expand(folder, env_vars))
+    if sub == "push":
         return _check_push(rest, cmd_cwd, env_vars, spec)
+    target = created_branch(args)[0]
     if target is not None:
         resolved = _expand(target, env_vars)
         if not is_valid_branch(resolved, spec) and not _starts_from_itself(rest, cmd_cwd, resolved):

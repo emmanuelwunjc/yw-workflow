@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Parse Bash commands for `gh pr create`, `gh pr edit`, and `gh api` PR writes."""
+from __future__ import annotations
 from dataclasses import dataclass, field
+import json
 import re
 
 from gh_shell_lib import (
@@ -11,10 +13,15 @@ from gh_shell_lib import (
     take_flag,
 )
 
-_PR_CREATE_EP_RE = re.compile(r"^/?repos/([^/]+/[^/]+)/pulls/?$")
+# One segment is a repository held in one variable, e.g. repos/$REPO/pulls.
+_PR_CREATE_EP_RE = re.compile(r"^/?repos/([^/]+(?:/[^/]+)?)/pulls/?$")
 _PR_PATCH_EP_RE = re.compile(r"^/?repos/([^/]+/[^/]+)/pulls/[0-9]+/?$")
 _PR_URL_RE = re.compile(r"https?://[^/]+/([^/]+/[^/]+)/pull/[0-9]+")
 _VAR_TOKEN = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_API_VALUE_FLAGS = frozenset({
+    "-F", "--field", "-f", "--raw-field", "--input", "-H", "--header", "-q", "--jq",
+    "-t", "--template", "--hostname", "--cache", "-p", "--preview", "-X", "--method",
+})
 _CREATE_VAL_FLAGS = (
     ("-a", "--assignee"), ("-r", "--reviewer"), ("-m", "--milestone"),
     ("-p", "--project"), ("", "--recover"), ("", "--attach"),
@@ -93,8 +100,8 @@ def _default_repo(env_vars):
     return _resolve_repo_value(raw, env_vars, "GH_REPO")
 
 
-def _split_pr_subcommand(gh_args, env_vars):
-    """Scan up to `pr create`/`pr edit`, resolving leading -R/--repo and GH_REPO."""
+def _split_pr_subcommand(gh_args, env_vars, group="pr", verbs=("create", "edit")):
+    """Scan up to `<group> <verb>`, resolving leading -R/--repo and GH_REPO."""
     repo, repo_err = _default_repo(env_vars)
     stage, i = 0, 0
     while i < len(gh_args):
@@ -107,13 +114,13 @@ def _split_pr_subcommand(gh_args, env_vars):
         elif a in ("-R", "--repo"):
             repo, repo_err, i = None, "missing value for -R/--repo", i + 1
         elif stage == 0:
-            if a == "pr":
+            if a == group:
                 stage = 1
             elif not a.startswith("-"):
                 return None, [], repo, repo_err
             i += 1
         else:
-            if a in ("create", "edit"):
+            if a in verbs:
                 return a, gh_args[i + 1:], repo, repo_err
             if not a.startswith("-"):
                 return None, [], repo, repo_err
@@ -222,14 +229,85 @@ def _parse_pr_edit(args, repo, repo_err, env_vars, cwd, heredocs, hfiles, stdin_
     return PrWriteCall("gh_pr_edit", repo, cwd, title, body, labels, None, False, False, err, repo_error=repo_err)
 
 
+def read_flags(args, value_flags):
+    """Read words as `gh` (Cobra) does: yield (flag, value), and (None, word) for a positional.
+
+    A flag in value_flags takes the next word, whatever it looks like. Short flags can be
+    bundled. A flag that takes no value gets "". A value flag with no word left gets None.
+    After `--` each word is positional."""
+    i = 0
+    while i < len(args):
+        word, i = args[i], i + 1
+        if word == "--":
+            for rest in args[i:]:
+                yield None, rest
+            return
+        if word.startswith("--"):
+            flag, joined, value = word.partition("=")
+        elif word.startswith("-") and len(word) > 1:
+            for j in range(1, len(word)):
+                flag, tail = "-" + word[j], word[j + 1:]
+                if flag in value_flags or tail.startswith("="):
+                    break
+                if tail:
+                    yield flag, ""
+            joined, value = tail, tail[1:] if tail.startswith("=") else tail
+        else:
+            yield None, word
+            continue
+        if not joined and flag in value_flags:
+            value, i = (args[i], i + 1) if i < len(args) else (None, i)
+        yield flag, value
+
+
+def _api_payload(args, env_vars, cwd, heredocs, hfiles, stdin_txt):
+    """(request fields, error when the body cannot be read) of a `gh api` call.
+
+    With --input, gh sends the field flags in the query string, so only the file holds
+    the body. A file that cannot be read gives no field."""
+    fields, payload, field_err, input_err = {}, None, None, None
+    for flag, value in read_flags(args, _API_VALUE_FLAGS):
+        if value is None:
+            continue
+        if flag in ("-f", "--raw-field", "-F", "--field"):
+            key, _, val = value.partition("=")
+            val = heredocs.get(val, val)
+            if flag in ("-F", "--field") and val.startswith("@"):
+                val, err = read_body(val[1:], env_vars, cwd, hfiles, stdin_txt)
+                if key == "body":
+                    field_err = field_err or err
+            fields[key] = val
+        elif flag == "--input":
+            try:
+                raw, input_err = read_body(value, env_vars, cwd, hfiles, stdin_txt)
+                payload = json.loads(raw) if input_err is None else {}
+            except ValueError as exc:
+                payload, input_err = {}, "cannot read JSON in --input: %s" % exc
+            if not isinstance(payload, dict):
+                payload, input_err = {}, "--input JSON payload must be an object"
+    if payload is None:
+        return fields, field_err
+    return payload, input_err
+
+
 def _parse_pr_api(args, env_vars, cwd, heredocs, hfiles, stdin_txt):
     api = parse_gh_api_call(
         args, env_vars, cwd, heredocs, hfiles, stdin_txt, allowed_methods=("POST", "PATCH")
     )
     if api is None:
         return None
-    if api.method == "POST" and _PR_CREATE_EP_RE.match(api.endpoint):
-        return PrWriteCall("gh_api_create", api.repo, cwd, api.title, api.body, api.labels, None, False, False, api.error)
+    if api.method == "POST" and (hit := _PR_CREATE_EP_RE.match(api.endpoint)):
+        repo, repo_err = api.repo, None
+        if repo is None:
+            repo, repo_err = _resolve_repo_value(hit.group(1), env_vars, "gh api")
+        data, body_err = _api_payload(args, env_vars, cwd, heredocs, hfiles, stdin_txt)
+        head, base, body = data.get("head"), data.get("base"), data.get("body")
+        body = body if isinstance(body, str) else None
+        # "" keeps the local HEAD from standing in for a head that cannot be read.
+        head = _expand_shell_value(head, env_vars) or ""
+        base = (_expand_shell_value(base, env_vars) or base) if isinstance(base, str) else None
+        return PrWriteCall("gh_api_create", repo, cwd, api.title, body, api.labels, None, False, False,
+                           body_err, base, head=head, repo_error=repo_err)
     if api.method == "PATCH" and _PR_PATCH_EP_RE.match(api.endpoint):
         if not api.has_body_field and api.error is None:
             return None

@@ -159,7 +159,7 @@ def test_branches():
     hook("issue- prefix", "git checkout -b feat/issue-6-x", 2)
     hook("trailing number", "git checkout -b feat/x-6", 2)
     hook("orca loop name", "orca worktree create --name loop-pr701-1765740000-4821", 0, cwd=TMP)
-    hook("orca grill exempts the branch", "orca worktree create --name grill-706-slug --branch feat/6-slug", 0, cwd=TMP)
+    hook("orca grill name, ticket branch", "orca worktree create --name grill-706-slug --branch feat/6-slug", 2, cwd=TMP)
     hook("orca unreviewed branch", "orca worktree create --name w --branch feat/6-slug", 2, cwd=TMP)
     hook("orca issue- name", "orca worktree create --name issue-6-w", 2, cwd=TMP)
     hook("orca reviewed branch", "orca worktree create --name w --branch feat/5-slug", 0, cwd=TMP)

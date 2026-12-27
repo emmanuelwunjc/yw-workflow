@@ -4,9 +4,9 @@
 Hook mode blocks (exit 2) a command that starts work on a ticket whose newest plan
 verdict is not a PASS from the Reviewer app, as tools/loop1_verdict.py decides:
   - gh issue develop <n>                       (--list and --help are read-only)
-  - git checkout -b/-B, git switch -c/-C, git worktree add -b/-B, orca worktree create
-    when the branch or worktree name carries a ticket number
-  - gh pr create with 25+ changed lines outside prose, or with a changed file that has
+  - each git command that makes a branch (hooks/branch_cmd_reader.py) and orca worktree
+    create, when the branch or worktree name carries a ticket number
+  - gh pr create, or a `gh api` pull request POST, with 25+ changed lines outside prose, or with a changed file that has
     no line number (tools/pr_files.py), which must close a passing ticket
 Docs and review branches (docs/handoff-*, chore/*-plan*, plan-*, grill-* ...) are exempt.
 `check-pr <pr> [-R owner/repo]` runs the pull request rule in CI, and fails closed.
@@ -30,6 +30,8 @@ sys.path.insert(0, str(HERE))
 import hook_io  # noqa: E402
 import handrail_config  # noqa: E402
 import pr_cmd_parser  # noqa: E402
+from branch_cmd_reader import created_branch  # noqa: E402
+from gh_develop_parser import parse_issue_develop  # noqa: E402
 from gh_shell_lib import iter_gh_commands, join_cwd, normalize_repo, origin_repo, take_flag  # noqa: E402
 from loop1_diff_lib import (  # noqa: E402
     _diff_parts,
@@ -64,8 +66,6 @@ TYPED = re.compile(r"^[A-Za-z]+/(?:issue-)?(\d+)(?:-|$)")
 ISSUE = re.compile(r"(?:^|[-/])issue-(\d+)(?:-|$)")
 TRAILING = re.compile(r"-(\d{1,5})$")
 YEAR = re.compile(r"20\d\d")
-ISSUE_REF = re.compile(r"^(?:(\d+)|https?://[^/]+/([^/]+/[^/]+)/issues/(\d+))$")
-READ_ONLY = {"--list", "-l", "--help", "-h"}
 HINT = re.compile(r"\b(?:gh|git|orca)\b")
 
 
@@ -153,11 +153,13 @@ def _non_git_pr_gate(cwd, gate_repo, body, error):
     return None if why is None else "%s: %s" % (unknown, why)
 
 
+def repo_refusal(error):
+    return _DirectRefusal("%s. Pass a literal owner/repo value or set the variable in the command." % error)
+
+
 def pr_create_gate(call):
     if call.repo_error:
-        return _DirectRefusal(
-            "%s. Pass a literal owner/repo value or set the variable in the command." % call.repo_error
-        )
+        return repo_refusal(call.repo_error)
     cwd = call.effective_cwd
     target = normalize_repo(call.target_repo) or normalize_repo(call.env.get("GH_REPO"))
     state, gate_repo, base_remote, parts_list = select_pr_refs(cwd, target, call.head, call.base)
@@ -198,26 +200,6 @@ def ci_check(pr, repo):
     return None if size_is_small else pr_gate(repo, body, None)
 
 
-def branch_names(args, cwd):
-    """(names a git command creates, its cwd) for checkout/switch/worktree add."""
-    i = 0
-    while i < len(args) and args[i].startswith("-"):
-        cwd = join_cwd(cwd, args[i + 1]) if args[i] == "-C" and i + 1 < len(args) else cwd
-        i += 2 if args[i] in ("-C", "-c") else 1
-    sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
-    if sub == "worktree" and rest[:1] == ["add"] or sub == "checkout":
-        specs = (("-b", ""), ("-B", ""))
-    elif sub == "switch":
-        specs = (("-c", "--create"), ("-C", "--force-create"))
-    else:
-        return [], cwd
-    names, j = [], 0
-    while j < len(rest):
-        hit = next((v for s, l in specs if (v := take_flag(rest, j, s, l))[0] is not None), None)
-        names, j = (names + [hit[0]], hit[1]) if hit else (names, j + 1)
-    return names, cwd
-
-
 def orca_path(selector, cwd):
     try:
         res = subprocess.run(["orca", "repo", "show", "--repo", selector, "--json"], capture_output=True,
@@ -242,31 +224,28 @@ def collect(command, cwd):
     """[(env, check)] for every gated command in `command`; check() gives a reason or None."""
     jobs = []
     for args, env, c, *_ in iter_gh_commands(command, cwd):
-        if args[:2] != ["issue", "develop"] or READ_ONLY & set(args):
-            continue
-        repo = flag(args, "-R", "--repo")
-        for a in args[2:]:
-            if (m := ISSUE_REF.match(a)):
-                repo = repo or (m.group(2) if m.group(3) else None)
-                repo = normalize_repo(repo) or normalize_repo(env.get("GH_REPO")) or origin_repo(c)
-                jobs.append(ticket_job(repo, m.group(1) or m.group(3), env))
-                break
+        if (hit := parse_issue_develop(args, env)):
+            n, repo, error = hit
+            jobs.append((env, partial(repo_refusal, error)) if error else ticket_job(repo or origin_repo(c), n, env))
     for args, env, c, *_ in iter_gh_commands(command, cwd, want="git"):
-        names, c = branch_names(args, c)
-        for name in (n for n in names if not exempt(n) and ticket_of(n)):
-            jobs.append(ticket_job(normalize_repo(env.get("GH_REPO")) or origin_repo(c), ticket_of(name), env))
+        name, folders = created_branch(args)
+        if not name or exempt(name) or not ticket_of(name):
+            continue
+        for folder in folders:
+            c = join_cwd(c, folder)
+        jobs.append(ticket_job(normalize_repo(env.get("GH_REPO")) or origin_repo(c), ticket_of(name), env))
     for args, env, c, *_ in iter_gh_commands(command, cwd, want="orca"):
         if args[:2] != ["worktree", "create"]:
             continue
         name, branch, sel = (flag(args, "", "--name") or ""), (flag(args, "", "--branch") or ""), flag(args, "", "--repo")
-        if exempt(name) or exempt(branch):
+        if exempt(branch or name):
             continue
         found = {t for t in (ticket_of(branch), ticket_of(name, trailing=False)) if t}
         path = sel[5:] if sel and sel.startswith("path:") else (orca_path(sel, c) if sel else c)
         repo = (origin_repo(path) if path else None) or normalize_repo(env.get("GH_REPO")) or origin_repo(c)
         jobs.extend(ticket_job(repo, t, env) for t in sorted(found))
     for call in pr_cmd_parser.parse_pr_writes(command, cwd):
-        if call.kind == "gh_pr_create":
+        if call.kind in ("gh_pr_create", "gh_api_create"):
             jobs.append((call.env, partial(pr_create_gate, call)))
     return jobs
 
