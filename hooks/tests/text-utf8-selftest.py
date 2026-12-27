@@ -152,11 +152,11 @@ def decisions():
             load_as + "print(json.dumps(h.run_guard(Path(sys.argv[2]), {'cwd': ''})))", say), [None, reason])
     env = TMP / "env.py"
     env.write_text("import json, os\nvalue = os.environ.get('PYTHONUTF8')\n"
-                   "print(json.dumps({'decision': 'block', 'reason': value, 'systemMessage': value}))\n",
+                   "print(json.dumps({'decision': 'block', 'reason': value}))\n",
                    encoding="utf-8")
     check("agy: a stop script and a guard script keep the encoding setting of the computer", probe(
         "h = load('agy/hook.py'); p = Path(sys.argv[2])\n"
-        "print(json.dumps([h._run_stop_script(p, [], {}, '')[0], h.run_guard(p, {'cwd': ''})[1]]))", env), ["0", "0"])
+        "print(json.dumps([h._run_stop_script(p, [], {}, '')[0], h.run_guard(p, {'cwd': ''})[0]]))", env), ["0", "0"])
 
 
 def signed_commits():

@@ -158,6 +158,8 @@ STARTS = (
     ("await exec", "import asyncio\np = await asyncio.create_subprocess_exec('git', 'log', stdout=-1)", ["git log"]),
     ("await shell", "import asyncio\nawait asyncio.create_subprocess_shell('git log')", ["git log"]),
     ("asyncio.subprocess", "from asyncio import subprocess as s\nawait s.create_subprocess_exec('ls', '-l')", ["ls -l"]),
+    ("asyncio.subprocess with a stdin by place",
+     "import asyncio\nawait asyncio.subprocess.create_subprocess_shell('ls', -1)", ["ls"]),
     ("execv", "import os\nos.execv('/bin/git', ['x', 'log'])", ["/bin/git log"]),
     ("execvpe", "import os\nos.execvpe('git', ['x', 'log'], {})", ["git log"]),
     ("execlp", "import os\nos.execlp('git', 'x', 'log')", ["git log"]),

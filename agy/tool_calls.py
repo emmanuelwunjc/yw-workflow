@@ -263,8 +263,8 @@ def _read_start(name, node, call, cwd, moves):
     command = _command(call, *PROCESS_CALLS[name])
     if command is None:
         refuse("has a command that is not literal text")
-    if name.startswith("subprocess.") and PROCESS_CALLS[name][0] == "command" and len(call.args) > 1:
-        refuse("has options without a name")  # one of them can be another program or a folder
+    if PROCESS_CALLS[name][2] == "args" and len(call.args) > 1:
+        refuse("has options without a name")  # Popen takes another program or a folder by place
     fixed = {key: value.value for key, value in options.items() if isinstance(value, ast.Constant)}
     if fixed.get("executable", options.get("executable")) is not None:
         refuse("names another program in executable=")

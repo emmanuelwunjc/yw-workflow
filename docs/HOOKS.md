@@ -801,7 +801,8 @@ UTF-8 file of at most 1 MiB). A program start is refused when its command or
 folder is not literal text, e.g. `subprocess.run(cmd)`. Start that program with
 `run_command` instead. A script that does not parse is refused too. The names of
 the calls are in `PROCESS_CALLS`. This is a check of plain program starts and no
-sandbox: it does not follow `exec`, `getattr` or an imported file.
+sandbox: it does not follow `exec`, `getattr`, a second name for a module (`m = os`)
+or an imported file.
 
 A hook refuses a call with exit code 2, or with exit code 0 and a top-level
 `"decision"` of `block` or `deny`, or with `permissionDecision` `deny`. An answer
