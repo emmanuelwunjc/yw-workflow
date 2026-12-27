@@ -50,6 +50,7 @@ ORCA_VALUE_FLAGS = {"--environment", "--pairing-code", "--account"}
 # The orca commands that record text or read. `terminal` is not one: it can run the text.
 ORCA_PROSE = {"orchestration", "bot", "slack", "gmail", "agent", "worktree", "search", "linear", "jira"}
 PLAIN_WORD = re.compile(r"\w[\w-]*")
+GLOB = re.compile(r"[*?\[~]")
 
 GIT_FLAGS = {"-P", "--no-pager"}
 GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree"}
@@ -57,8 +58,12 @@ GIT_PROSE = {
     "add", "blame", "branch", "checkout", "commit", "diff", "fetch", "grep", "log", "merge",
     "pull", "push", "show", "status", "switch", "tag",
 }
-# An argument that names a program to run, for git (which takes short forms) and rg.
-RUNS_PROGRAM = re.compile(r"-\w*O|--op|--ex?(=|$)|--exec?(=|$)|--rece|--upl|--pre(=|$)|.*::", re.DOTALL)
+# The arguments that name a program to run. Git and sort take short forms of a long flag.
+RUNS_PROGRAM = {
+    "git": re.compile(r"-\w*O|--op|--ex?(=|$)|--exec?(=|$)|--rece|--upl|.*::", re.DOTALL),
+    "rg": re.compile(r"--pre(=|$)|--hostname-bin"),
+    "sort": re.compile(r"--co"),
+}
 # Programs that can stand beside an exempt command. The word rule still applies to them.
 HARMLESS = {"cd", "head", "sort", "tail", "uniq", "wc"}
 
@@ -75,8 +80,10 @@ MESSAGE_HEREDOC = re.compile(
     r"(?:(?![ \t]*(?P=tag))[^\n]*\n)*"
     r"(?(dash)\t*)(?P=tag)(?=\n|\Z)"
 )
-CAT_OPEN = re.compile(r'"\$\(\s*cat\s*\Z')
-CAT_CLOSE = re.compile(r'\s*\)"')
+CAT_OPEN = re.compile(r'"\$\([ \t]*cat[ \t]*\Z')
+CAT_CLOSE = re.compile(r'[ \t\n]*\)"')
+# Bash 3.2 reads the body as code, and a `)` ends the substitution there. A pair with no quote is safe.
+PAREN_PAIR = re.compile(r"""(?<!\\)\([^()'"`\\\n]*\)""")
 # Words and quotes with no expansion, separator or redirect.
 MESSAGE_ARGS = re.compile(r"""(?:[\w@%+=:,./ \t-]|'[^']*'|"(?:[^"$`\\]|\\[^\n])*")*""")
 
@@ -134,6 +141,12 @@ def blocked_segment(command):
     return None
 
 
+def _literal(word):
+    """True when the shell gives this word to the program as it is, and as one word."""
+    from shell_text import EXPANDS
+    return not (EXPANDS.search(word) or GLOB.search(word))
+
+
 def _orca_path(args):
     """Return the subcommand words that settle a mail send or its absence, else None."""
     path, args = (), iter(args)
@@ -141,7 +154,8 @@ def _orca_path(args):
         if word in ORCA_FLAGS:
             continue
         if word in ORCA_VALUE_FLAGS:
-            if next(args, None) is None:
+            value = next(args, None)
+            if value is None or not _literal(value):
                 return None
             continue
         if not PLAIN_WORD.fullmatch(word):
@@ -163,14 +177,23 @@ def _git_command(args):
     return None, args
 
 
+def _runs_program(words):
+    """True when an argument names a program to run, or an expansion can give such an argument."""
+    from shell_text import EXPANDS
+    flags = RUNS_PROGRAM.get(words[0])
+    return bool(flags) and any(flags.match(word) or EXPANDS.search(word) for word in words[1:])
+
+
 def _exempt(words):
     """True when the command only reads or records text."""
     if Path(words[0]).name == "orca":
+        if "=" in words[0] or not _literal(words[0]):  # `FOO=/orca` sets a variable
+            return False
         path = _orca_path(words[1:])
         return bool(path) and path[0] in ORCA_PROSE and path not in ORCA_MAIL_SEND
     if words[0] == "git" and _git_command(words[1:])[0] not in GIT_PROSE:
         return False
-    return words[0] in READ_ONLY and not any(RUNS_PROGRAM.match(word) for word in words[1:])
+    return words[0] in READ_ONLY and not _runs_program(words)
 
 
 def _mentions_send(text):
@@ -185,8 +208,10 @@ def _mentions_send(text):
 def records_message(command):
     """True when the full call is one git commit or orca command that records a heredoc.
 
-    The body can come from `-F - <<'EOF'` or from "$(cat <<'EOF' ... )".
+    The body can come from `-F - <<'EOF'` or from "$(cat <<'EOF' ... )". A mark stands in for
+    the second form, so a word that contains the body is not a known word.
     """
+    from shell_text import MARK
     match = MESSAGE_HEREDOC.match(command, max(command.find("<<"), 0))
     if not match:
         return False
@@ -194,13 +219,15 @@ def records_message(command):
     opened = CAT_OPEN.search(before)
     if opened:
         closed = CAT_CLOSE.match(after)
-        if not closed:
+        if not closed or ")" in PAREN_PAIR.sub("", match[0] + after[closed.end():]):
             return False
         before, after = before[:opened.start()], after[closed.end():]
-    before, after = before.strip(), after.strip()
+    after = after.rstrip(" \t\n")  # any other new line starts a second command
     if (after and not opened) or not all(MESSAGE_ARGS.fullmatch(part) for part in (before, after)):
         return False
-    words = shlex.split(before) + ([""] if opened else []) + shlex.split(after)
+    words = shlex.split(before + (MARK if opened else "") + after)
+    if not words:
+        return False
     if words[0] != "git":
         return _exempt(words) and Path(words[0]).name == "orca"
     name, args = _git_command(words[1:])
@@ -226,7 +253,9 @@ def blocked_call(command):
     except ValueError:  # not simple: one piece with no exemption
         return command.strip() if _mentions_send(command) else None
     # An unknown program can change what a name runs, e.g. alias.
-    known = all(words[0] in HARMLESS or _exempt(words) for words, _ in segments)
+    known = all(
+        _exempt(words) or (words[0] in HARMLESS and not _runs_program(words)) for words, _ in segments
+    )
     for words, depth in segments:
         text = expand(" ".join(words), commands)
         if _sends_mail(text, known and depth < MAX_NESTING and _exempt(words)):
