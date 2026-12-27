@@ -177,6 +177,26 @@ FILE_CASES += [(command, ALLOW, FOOTER, command) for command in (
     "git commit -F - <<msg.txt\nfix: x\nmsg.txt",
 )]
 
+# Redirect forms: more operators, a file descriptor joined to its operator, and
+# a quoted ">" that is only text.
+FILE_CASES += [(command, BLOCK, FOOTER, command) for command in (
+    "git commit -F - <> msg.txt",
+    "git commit -F - 0<>msg.txt",
+    "gh pr create --title x --body-file - <> msg.txt",
+    "git commit -F - 3<&0 < msg.txt",
+    "git commit 3<&0 -F msg.txt",
+    "git commit -F 0<msg.txt -",
+    "git commit -F 2>/dev/null - < msg.txt",
+    'gh pr create --title ">" --body-file - < msg.txt',
+    'gh api repos/a/b/issues --header ">" --input msg.txt',
+)]
+# A command in $(...), in a heredoc for a shell, or after a bad line is read.
+FILE_CASES += [(command, BLOCK, FOOTER, command) for command in (
+    'url="$(gh pr create --title t --body-file msg.txt)"',
+    "bash <<EOF\ngit commit -F msg.txt\nEOF",
+    "echo don't\ngit commit -F msg.txt",
+)]
+
 # The same, with the file in a folder below the temp folder (#109 round 1).
 # The command may name {tmp}. The hook runs with HOME set to the temp folder.
 # Past sessions name the file through a variable most of all.
@@ -218,6 +238,8 @@ DIR_CASES = [
      "S={tmp}/sub && gh issue comment 1 --body-file - < $S/msg.txt"),
     ("a redirect on cd does not hide the folder", BLOCK,
      "cd sub </dev/null && git commit -F msg.txt"),
+    ("a numbered redirect on cd does not hide the folder", BLOCK,
+     "cd sub 2>/dev/null && git commit -F - < msg.txt"),
 ]
 
 
