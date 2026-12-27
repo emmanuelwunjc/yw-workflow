@@ -45,6 +45,10 @@ try:
 except BaseException as why:
     MODULE_FAULT = MODULE_FAULT or f"BLOCKED: the agy guard adapter cannot load {HERE / 'repo_hooks.py'}: {why}"
 try:
+    from pre_dispatch import bot_delegation_payload as _bot_delegation_payload, end_batch, start_batch  # noqa: E402
+except BaseException as why:
+    MODULE_FAULT = MODULE_FAULT or f"BLOCKED: the agy guard adapter cannot load {HERE / 'pre_dispatch.py'}: {why}"
+try:
     from context_hook import _fast_freshness_message, _run_context_hook  # noqa: E402
 except BaseException as why:  # invocation modes and session-start call these; each prints this
     CONTEXT_FAULT = f"cannot load {HERE / 'context_hook.py'}: {why}"
@@ -87,7 +91,7 @@ def run_guard(script, payload, env_extra=None):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     if env_extra:
         env.update(env_extra)
-    done = _decided(interpreter + [str(script)], _clean_payload(payload), cwd=cwd, timeout=20, env=env)
+    done = _decided(interpreter + [str(script)], _clean_payload(payload), cwd=cwd, timeout=20, env=env, shared=True)
     return _parse_pre_output(script.name, done)
 
 
@@ -106,7 +110,7 @@ def run_agy_model_rule(script, data):
     done = _guard_run(
         subprocess.run, [sys.executable, str(script), "--agy"],
         input=json.dumps(_shell_mark(data) if os.name == "nt" and call.get("name") != "invoke_subagent" else data),
-        capture_output=True, encoding="utf-8", errors="replace", cwd=cwd, timeout=45, env=env,
+        capture_output=True, encoding="utf-8", errors="replace", cwd=cwd, timeout=45, env=env, shared=True,
     )
     if done.returncode != 0:
         raise RuntimeError(f"{script.name} exited {done.returncode}: {done.stderr[-300:]}")
@@ -223,30 +227,6 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
     return guards
 
 
-def _bot_delegation_payload(data, call):
-    """Build a normalized PreToolUse payload for hooks/bot-delegation-guard.py."""
-    args = call.get("args") or {}
-    session_cwd = data.get("cwd") or os.getcwd()
-    payload = {
-        "session_id": data.get("conversationId", "nosession"),
-        "cwd": session_cwd,
-        "hook_event_name": "PreToolUse",
-        "tool_name": call.get("name", ""),
-        "tool_input": args,
-    }
-    if args.get("Cwd"):
-        payload["tool_cwd"] = args["Cwd"]
-    if isinstance(data.get("transcriptPath"), str) and data["transcriptPath"]:
-        payload["transcript_path"] = data["transcriptPath"]
-    agent_id = data.get("agent_id") or data.get("agentId")
-    if agent_id:
-        payload["agent_id"] = agent_id
-    for key in ("parentConversationId", "parent_conversation_id"):
-        if data.get(key):
-            payload[key] = data[key]
-    return payload
-
-
 def pre(data):
     """Deny, or say nothing. Never return 'allow' (that would skip agy prompts)."""
     if MODULE_FAULT:
@@ -263,6 +243,7 @@ def pre(data):
         hooks_dir = p.get("hooks")
         if hooks_dir and not hooks_dir.is_dir():
             raise FileNotFoundError(f"hooks directory missing: {hooks_dir}")
+        start_batch(hooks_dir)  # one worker runs the Python guards of this folder
         policy_cache = {}
         if isinstance(call, dict) and call.get("name") and hooks_dir:
             bdg = hooks_dir / "bot-delegation-guard.py"
@@ -313,6 +294,8 @@ def pre(data):
     except BaseException as err:  # fail closed, on an exit too: an unchecked write must not pass
         return {"decision": "deny",
                 "reason": f"BLOCKED: the agy guard adapter failed: {err}"}
+    finally:
+        end_batch()
     return None
 
 

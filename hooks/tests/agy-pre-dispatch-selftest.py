@@ -116,13 +116,16 @@ def guard_ends(tmp):
     for label, code, parts in (("raises", "raise RuntimeError('yw-raised')\n", ("yw-raised",)),
                                ("exits with a text", "import sys\nsys.exit('yw-text')\n", ("yw-text", "exited 1")),
                                ("exits with status 3", "import sys\nsys.exit(3)\n", ("exited 3",)),
-                               ("is interrupted", "raise KeyboardInterrupt\n", ("KeyboardInterrupt",)),
-                               ("writes half a character to stderr",
-                                "import sys\nsys.stderr.write('yw-\\udc80')\nsys.exit(2)\n", ("yw-\\udc80",))):
+                               ("is interrupted", "raise KeyboardInterrupt\n", ("KeyboardInterrupt",))):
         case = Case(tmp, "guard " + label)
         case.guard(SECOND, code)
         answer, done = case.answer()
         check(f"a guard {label}: deny", is_deny(answer, *parts), done)
+    case = Case(tmp, "guard-half")
+    case.guard(SECOND, "import sys\nsys.stderr.write('yw-\\udc80')\nsys.exit(2)\n")
+    answer, done = case.answer()
+    check("half a character on stderr: the text arrives, escaped",
+          answer == {"decision": "deny", "reason": "yw-\\udc80"}, done)
     case = Case(tmp, "guard-none")
     case.pid_guard(SECOND, "import sys\nsys.exit(None)\n")
     case.pid_guard(THIRD, "import sys\nsys.exit(0)\n")
@@ -170,6 +173,22 @@ def isolation(tmp):
         "__main__"], state)
     ids = [case.pid(name) for name in (FIRST, SECOND, THIRD)]
     check("the three guards ran in one process", None not in ids and len(set(ids)) == 1, ids)
+
+
+def put_back(tmp):
+    """The worker itself is as it was after a guard, not only what the next request sets again."""
+    case = Case(tmp, "back")
+    case.guard(SECOND, SPOIL)
+    script = str(case.hooks / SECOND)
+    code = ("import json, os, sys, pre_dispatch\n"
+            "state = lambda: [dict(os.environ), os.getcwd(), sys.path, sys.argv, sys.stdin, sys.stdout, sys.stderr]\n"
+            "before = [x.copy() if isinstance(x, (dict, list)) else x for x in state()]\n"
+            f"done = pre_dispatch._run_guard([{script!r}], '', {str(case.folder)!r}, dict(os.environ, YW_NEW='1'))\n"
+            "print(done['status'], state() == before)\n")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, encoding="utf-8", timeout=60,
+                          env=dict(os.environ, PYTHONPATH=str(case.plugin), HOME=str(case.folder)))
+    check("a guard ends: the environment, the folder, the path and the streams are put back",
+          done.stdout.split() == ["0", "True"], done)
 
 
 def own_process(tmp):
@@ -235,6 +254,17 @@ def in_this_process(tmp):
     check("a usual end: the worker ends by itself", worker.returncode == 0 and not yw_shell._groups,
           (worker.returncode, yw_shell._groups))
 
+    usual, pre_dispatch.WORKER = pre_dispatch.WORKER, [sys.executable, "-c", "import time; time.sleep(20)"]
+    began, why = time.monotonic(), None
+    try:  # more text than a pipe holds
+        pre_dispatch.GuardBatch(case.hooks).run([sys.executable, str(case.hooks / SECOND)], b"x" * 1000000, 1)
+    except subprocess.TimeoutExpired as limit:
+        why = limit
+    finally:
+        pre_dispatch.WORKER = usual
+    check("a worker that reads nothing: the limit of the guard still holds",
+          why is not None and time.monotonic() - began < 5 and not yw_shell._groups, (why, time.monotonic() - began))
+
 
 def sleeper(case):
     """A guard in the worker that starts a program that sleeps, and waits for it."""
@@ -288,7 +318,7 @@ def parity(tmp):
 
 
 def main():
-    cases = [module, broken_worker, guard_ends, isolation, own_process, in_this_process, at_a_limit, parity]
+    cases = [module, broken_worker, guard_ends, isolation, put_back, own_process, in_this_process, at_a_limit, parity]
     with tempfile.TemporaryDirectory(prefix="yw-batch-", ignore_cleanup_errors=True) as tmp:
         def one(case):
             try:

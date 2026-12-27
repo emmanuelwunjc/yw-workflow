@@ -23,6 +23,7 @@ _guard_timed_out = False  # a guard reached its own limit
 _answering = threading.Lock()  # who writes the one answer. Never released: the process ends
 _starting = threading.Lock()  # a guard is started and recorded in one step
 _groups = set()  # Linux and macOS: the process group of each guard that runs now
+batch = None  # the pre_dispatch.GuardBatch of this tool call, while its guards run
 _signal = None  # a signal that arrived while a guard was started: it ends the adapter after the record
 
 
@@ -107,6 +108,10 @@ def start_limit():
     return _join_job()
 
 
+def armed():
+    return _armed
+
+
 def answer_stream():
     """Where the one answer goes. While a time limit runs, the timer can write no answer after this."""
     if not _armed:
@@ -135,11 +140,13 @@ def git_shell(name, windows=os.name == "nt", git=None):
     raise FileNotFoundError(f"no Git Bash was found: no bin\\{name}.exe in the folder of git ({git or 'not on PATH'})")
 
 
-def guard_run(plain, argv, *, input=None, timeout=None, **kw):
+def guard_run(plain, argv, *, input=None, timeout=None, shared=False, **kw):
     """`plain(argv, ...)`, which is subprocess.run. While a time limit runs on Linux and macOS, each guard
-    gets its own process group, which its own limit and the total one end."""
+    gets its own process group, which its own limit and the total one end. With `shared`, `batch` may run it."""
     global _guard_timed_out
     try:
+        if shared and batch and batch.takes(argv):
+            return batch.run(argv, input, timeout, **kw)
         if not _armed or os.name == "nt":  # Windows: the job object holds each process
             return plain(argv, input=input, timeout=timeout, **kw)
         return _run_in_group(argv, input, timeout, **kw)
@@ -148,21 +155,45 @@ def guard_run(plain, argv, *, input=None, timeout=None, **kw):
         raise
 
 
-def _run_in_group(argv, input, timeout, capture_output, **kw):
+def open_group_process(argv, stderr=subprocess.PIPE, **kw):
+    """Start `argv` with pipes, in its own recorded process group. On Windows the job object holds it."""
     pipe = subprocess.PIPE
+    if os.name == "nt":
+        return subprocess.Popen(argv, stdin=pipe, stdout=pipe, stderr=stderr, **kw)
     with _starting:
-        process = subprocess.Popen(argv, stdin=pipe, stdout=pipe, stderr=pipe, start_new_session=True, **kw)
+        process = subprocess.Popen(argv, stdin=pipe, stdout=pipe, stderr=stderr, start_new_session=True, **kw)
         _groups.add(process.pid)
     if _signal:
         _end_by(_signal)
+    return process
+
+
+def close_group_process(process, kill=False):
+    """Wait for the end of `process`. With `kill`, or after 2 s, end it and the rest of its own group."""
+    try:
+        if not kill:
+            try:
+                process.wait(timeout=2)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+        if os.name == "nt":  # end_run ends what it started
+            process.kill()
+        else:
+            _end_group(process.pid)
+        process.wait()
+    finally:
+        _groups.discard(process.pid)
+
+
+def _run_in_group(argv, input, timeout, capture_output, **kw):
+    process = open_group_process(argv, **kw)
     try:
         out, err = process.communicate(input, timeout=timeout)
     except BaseException:
-        _end_group(process.pid)  # the group of this guard only
-        process.wait()
+        close_group_process(process, kill=True)
         raise
-    finally:
-        _groups.discard(process.pid)
+    close_group_process(process)
     return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
