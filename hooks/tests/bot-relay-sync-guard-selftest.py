@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,8 @@ REAL_GIT_ROOT = guard.handrail_config._git_root
 ENV = ("HOME", "USERPROFILE", "YW_BOSS_BOT", "ORCA_CLI_COMMAND", "ORCA_TASK_ID",
        "ORCA_TERMINAL_ID")
 SEND = "orca orchestration send --to bot:peer --type handoff --subject s"
+REST = SEND[len("orca "):]  # the words after the program, `{}` in the templates
+BETWEEN = SEND.replace("orchestration ", "orchestration %s ")  # flags between the two
 BOSS = '[orca_bot]\nboss_bot = "chief"\n'
 
 
@@ -166,6 +169,102 @@ class GuardTests(unittest.TestCase):
         self.assertIsNone(self.check("cd sub && %s --body-file n.md" % SEND))
         self.link(self.bot / "link.md", note)
         self.assertDenied(self.check(SEND + " --body-file link.md"))
+
+    def check_each(self, verdict, templates):
+        """Check each template. `{}` stands for the words after `orca` in SEND."""
+        for template in templates:
+            with self.subTest(template):
+                verdict(self.check(template.format(REST)))
+
+    def test_program_spellings(self):
+        self.check_each(self.assertDenied, (
+            '"${{ORCA_CLI_COMMAND:-orca}}" {}', "${{ORCA_CLI_COMMAND:-orca}} {}",
+            '"${{ORCA_CLI_COMMAND:-/opt/bin/orca}}" {}', "command -- orca {}",
+            "command -p orca {}", "env -u FOO orca {}", "env -uFOO BAR=1 orca {}",
+            "env --unset FOO orca {}", "env --unset=FOO -i orca {}", "env -i - orca {}",
+            "env -- BAR=1 orca {}", "env -iu FOO orca {}", "/usr/bin/env -u FOO orca {}",
+            "command env -u FOO -- orca {}", "(env -u FOO orca {})",
+            "if command -- orca {}; then true; fi"))
+        self.check_each(self.assertIsNone, (
+            "command -v orca {}", "command -V orca {}", "command -pv orca {}",
+            "env -u orca {}", '"${{OTHER:-orca}}" {}'))
+
+    def test_global_flags(self):
+        self.check_each(self.assertDenied, (
+            "orca --json {}", "orca --environment lab {}", "orca --environment=lab {}",
+            "orca --pairing-code c1 {}", "orca --json --pairing-code=c1 --environment lab {}",
+            "env -u FOO orca --json {}", "orca --help=false {}", "orca --help --help=false {}",
+            "orca {} --help=false", BETWEEN % "--help=false", BETWEEN % "--json --environment lab"))
+        for command in ("orca --help " + REST, "orca --json bot " + REST,
+                        "orca --environment " + REST,
+                        BETWEEN % "--help",
+                        "orca --help=false --help " + REST, SEND + " --help=False"):
+            with self.subTest(command):
+                cli = FakeCli(page(7))
+                self.assertIsNone(self.check(command, cli))
+                self.assertEqual(cli.calls, [])
+
+    def test_leading_server_flags_reach_the_lookup(self):
+        def server(command):
+            cli = FakeCli(page(7))
+            self.assertDenied(self.check(command, cli), "item 7:")
+            argv = cli.calls[0][0]
+            return argv[argv.index("100") + 1:]
+
+        for name in ("--environment", "--pairing-code"):
+            for form in ("%s v1", "%s=v1"):
+                with self.subTest(name=name, form=form):
+                    self.assertEqual(server("orca %s %s" % (form % name, REST)), [name, "v1"])
+        between = BETWEEN % "--environment mid"
+        self.assertEqual(server("orca --environment first " + between[len("orca "):]),
+                         ["--environment", "mid"])
+        self.assertEqual(server(between + " --environment last"), ["--environment", "last"])
+        self.assertEqual(server("orca --environment first %s --environment last" % REST),
+                         ["--environment", "last"])
+
+    def test_shell_command_strings(self):
+        self.check_each(self.assertDenied, (
+            "bash -c 'orca {}'", 'sh -c "orca {}"', "zsh -c 'orca {}'",
+            "bash -lc 'orca {}'", "sh -eu -c 'orca {}'", "bash -euo pipefail -c 'orca {}'",
+            "bash -c -l 'orca {}'", "bash -c -- 'orca {}'", "/bin/bash -c 'orca {}'",
+            "/usr/bin/env bash -c 'orca {}'", "env -u FOO bash -c 'orca {}'",
+            "command -- sh -c 'true && orca {}'", "(bash -c 'orca {}')",
+            "bash --norc -c 'orca --json {}'",
+            "bash -c '\"${{ORCA_CLI_COMMAND:-orca}}\" {}'"))
+        self.check_each(self.assertIsNone, (
+            "bash 'orca {}'", "bash run.sh -c 'orca {}'", "python3 -c 'orca {}'",
+            "bash -c 'echo \"orca {}\"'", "bash -c"))
+
+    def test_option_words_before_the_command_string(self):
+        self.check_each(self.assertDenied, (
+            "bash -oc pipefail -c 'orca {}'", "bash -Oc extglob -c 'orca {}'",
+            "bash -eoc pipefail -c 'orca {}'", "sh -oc errexit -c 'orca {}'",
+            "bash -oo errexit pipefail -c 'orca {}'", "sh -oo errexit nounset -c 'orca {}'",
+            "bash --rcfile /dev/null -c 'orca {}'", "bash --init-file /dev/null -c 'orca {}'",
+            "bash --rcfile=/dev/null -c 'orca {}'", "zsh -oerrexit -c 'orca {}'",
+            "zsh -eoerrexit -c 'orca {}'", "zsh -o errexit -c 'orca {}'"))
+
+    def test_body_file_folder_in_wrappers(self):
+        sub = self.bot / "sub"
+        sub.mkdir()
+        self.write(sub / "n.md", "item 7")
+        self.write(sub / "none.md", "no number")
+        named, unnamed = (SEND + " --body-file " + name for name in ("n.md", "none.md"))
+        for template in ("bash -c 'cd sub && {}'", "cd sub && bash -c '{}'", "env -C sub {}",
+                         "env --chdir=sub {}", "env --chdir sub bash -c '{}'"):
+            with self.subTest(template):
+                self.assertIsNone(self.check(template.format(named)))
+                self.assertDenied(self.check(template.format(unnamed)), "item 7: title 7")
+        for command in ("bash -c 'cd sub'; " + named, "env -C sub true; " + named):
+            with self.subTest(command):
+                self.assertDenied(self.check(command))
+
+    def test_nesting_is_capped(self):
+        command = SEND
+        for level in range(1, 6):
+            command = "bash -c " + shlex.quote(command)
+            with self.subTest(level=level):
+                self.assertEqual(self.check(command) is None, level > 4)
 
     def test_query(self):
         cli = FakeCli(page(3, cursor="c2"), page(12))
