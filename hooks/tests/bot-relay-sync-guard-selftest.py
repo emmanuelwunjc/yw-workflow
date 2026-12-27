@@ -184,7 +184,7 @@ class GuardTests(unittest.TestCase):
             "env --unset FOO orca {}", "env --unset=FOO -i orca {}", "env -i - orca {}",
             "env -- BAR=1 orca {}", "env -iu FOO orca {}", "/usr/bin/env -u FOO orca {}",
             "command env -u FOO -- orca {}", "(env -u FOO orca {})",
-            "if command -- orca {}; then true; fi"))
+            "if command -- orca {}; then true; fi", '"${{ORCA_CLI_COMMAND-orca}}" {}'))
         self.check_each(self.assertIsNone, (
             "command -v orca {}", "command -V orca {}", "command -pv orca {}",
             "env -u orca {}", '"${{OTHER:-orca}}" {}'))

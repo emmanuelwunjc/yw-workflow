@@ -9,10 +9,12 @@ from bot_delegation_allowlist import (
     is_allowlisted_orca, is_allowlisted_script, is_safe_pipe_filter,
     mutating_write_targets,
 )
-from bot_delegation_lex import find_script_arg, read_command
+from bot_delegation_lex import read_command
+from bot_delegation_options import find_script_arg
 from bot_delegation_pywrite import python_may_write
+from bot_delegation_quote import UnreadableText
 
-ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::-[^}]*)?\}?$")
+ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::?-[^}]*)?\}?$")
 KEYWORDS = frozenset(
     "! { } if then elif else fi while until do done case esac "
     "time nohup command exec builtin env sudo nice caffeinate timeout xargs".split()
@@ -126,7 +128,10 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
     if depth > 4 or not cmd.strip():
         return ("other", None)
     *_, extract_subshells, mask_process_subs, tokenize_shell, split_segments = helpers
-    readings, nested, heredocs = read_command(cmd, extract_subshells, mask_process_subs, tokenize_shell)
+    try:
+        readings, nested, heredocs = read_command(cmd, extract_subshells, mask_process_subs, tokenize_shell)
+    except UnreadableText:
+        return ("deny_write", "command text that the guard cannot read")
     for head, bodies in heredocs:
         if os.path.basename((tokenize_shell(head) or [""])[0]) in SHELL_NAMES:
             nested += bodies
