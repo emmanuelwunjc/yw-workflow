@@ -105,6 +105,25 @@ class GateRefs(unittest.TestCase):
                 self.gate(body, NO_TICKET)
         self.gate("<!-- note -->```\ncode\n```\nCloses #5")
 
+    def test_a_quoted_or_indented_fence_after_a_comment_hides_its_rows(self):
+        for body in ("> <!-- note -->```\n> Closes #5\n> ```", "> <!-- note -->~~~\n> Closes #5\n> ~~~",
+                     "> <!--\n> x\n> -->```\n> Closes #5\n> ```", "> <!-- note --> > ```\n> > Closes #5\n> > ```",
+                     "    <!-- x -->```\nCloses #5\n```"):
+            with self.subTest(body=body):
+                self.gate(body, NO_TICKET)
+
+    def test_a_comment_does_not_change_how_a_fence_or_code_span_reads(self):
+        for body in ("> <!-- x --> ```\n> Closes #5\n> ```", "> ```\n> a\n> ```<!-- x -->\n> ```\n> Closes #5\n> ```",
+                     "> ``<!-- x -->`\n> Closes #5\n> ```", "    <!-- x -->~~~\nCloses #5",
+                     "a \\`<!-- x -->` Closes #5 ``", "en\u2028> <!-- x -->```\n> Closes #5\n> ```"):
+            with self.subTest(body=body):
+                self.gate(body, NO_TICKET)
+        for body in ("> <!-- x -->```\n> code\n> ```\n\nCloses #5", "    <!-- x -->```\n    code\n    ```\n\nCloses #5",
+                     "- item\n\n      ```\n      code\n      ```\n\nCloses #5", "> <!-- x --> text\n> Closes #5",
+                     "```foo``` is code\n\nCloses #5", "> ```foo``` is code\n> Closes #5"):
+            with self.subTest(body=body):
+                self.gate(body)
+
     def test_a_word_or_number_that_a_comment_splits_is_no_reference(self):
         for body in ("en<!-- -->Closes #5", "en<!--\n-->Closes #5", "en<!-- --><!-- -->Closes #5",
                      "Closes #5<!-- -->0", "Closes #<!-- -->5", "Closes #5<!-- -->_",

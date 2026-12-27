@@ -42,7 +42,7 @@ from loop1_diff_lib import (  # noqa: E402
     diff_rows,
     select_pr_refs,
 )
-from text_reader import strip_html_comments_and_fences  # noqa: E402
+from text_reader import strip_for_closing_refs  # noqa: E402
 
 
 def _load(name, path):
@@ -67,8 +67,6 @@ YEAR = re.compile(r"20\d\d")
 ISSUE_REF = re.compile(r"^(?:(\d+)|https?://[^/]+/([^/]+/[^/]+)/issues/(\d+))$")
 READ_ONLY = {"--list", "-l", "--help", "-h"}
 HINT = re.compile(r"\b(?:gh|git|orca)\b")
-CUT = "\0"  # stands where an HTML comment was, so the text on its two sides does not join
-SPLIT_WORD = re.compile(r"(?<!\w)\w+(?:\0\w+)+")  # a word with a comment in it counts as no word
 
 
 def exempt(name):
@@ -124,8 +122,7 @@ def pr_gate(repo, body, error):
         return "a PR with %s needs a readable body that closes a reviewed ticket (%s)" % (
             LARGE, error or "the body is empty")
     repo = repo or ""
-    shown = SPLIT_WORD.sub(CUT, strip_html_comments_and_fences(body, mark=CUT))
-    refs = no_close.find_close_refs(shown, repo)
+    refs = no_close.find_close_refs(strip_for_closing_refs(body), repo)
     if not any(r.casefold() == repo.casefold() for r, _ in refs):
         return "a PR with %s must close a ticket in %s (e.g. `Closes #5`) that passed Loop 1" % (
             LARGE, repo or "its own repository")

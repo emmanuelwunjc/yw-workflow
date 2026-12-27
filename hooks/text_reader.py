@@ -7,6 +7,13 @@ _HEADING_RE = re.compile(r" {0,3}#{1,6}(\s|$)")
 _START_RE = re.compile(r"[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)*<!--")
 _BLOCK_PREFIX_RE = re.compile(r" {0,3}(?:>[ \t]{0,4}|(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})*")
 
+CUT = "\0"
+_BEFORE_WORD_RE = re.compile(r"^\W+")
+_NO_FENCE_ROW_RE = re.compile(r"^([\s>]*)(?=`{3,}[^`]+`)")
+_CUT_TICKS_RE = re.compile(r"(?<=`)\0+(?=`)")
+_SPLIT_WORD_RE = re.compile(r"(?<!\w)\w+(?:\0+\w+)+")
+_MARK_RUN_RE = re.compile(r"`{3,}|~{3,}")
+
 
 def _fence_open(line: str):
     """Return (mark, length) when a row starts a fence, else None."""
@@ -201,3 +208,24 @@ def strip_html_comments_and_fences(text: str, mark: str = "") -> str:
         if prefix and _fence_open(prefix) is None:
             out.append(_with_marks(prefix, prefix_src, mark))
     return "\n".join(out)
+
+
+def strip_for_closing_refs(text: str) -> str:
+    """Return the text in which a gate may look for closing references.
+
+    CUT stands where a comment was, so the text on its two sides does not join. A word
+    that a comment splits counts as no word. The caller strips quoted and indented fences
+    and code spans after this, so CUT must not change how they read:
+    - No CUT stays before the first word of a line, where a fence mark can stand. A
+      reference starts with a word, so none can span that place.
+    - No CUT stays between two backticks.
+    - A row of backticks with one more backtick after them starts no fence. A CUT in
+      front of it says so to the caller.
+    - Two last lines close a fence that is still open, so its rows stay hidden.
+    """
+    lines = strip_html_comments_and_fences(text, mark=CUT).splitlines()
+    lines = [_BEFORE_WORD_RE.sub(lambda m: m.group().replace(CUT, ""), line, count=1) for line in lines]
+    lines = [_NO_FENCE_ROW_RE.sub(r"\1" + CUT, _CUT_TICKS_RE.sub("", line)) for line in lines]
+    shown = _SPLIT_WORD_RE.sub(CUT, "\n".join(lines))
+    longest = max(map(len, _MARK_RUN_RE.findall(shown)), default=3)
+    return "\n".join((shown, "`" * longest, "~" * longest))
