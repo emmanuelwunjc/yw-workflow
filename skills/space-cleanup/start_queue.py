@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wait notes for starts that find this computer busy while the remote host does not answer.
+"""Wait notes for starts that find this computer busy while no remote host can take them.
 
 usage: start_queue.py check|done [--repo <owner/name>] [--ticket <n|pr-<n>>] [--pr <n>] [--spec <file>]
                                  [--lock-key <key>] [--bot-home <folder>]

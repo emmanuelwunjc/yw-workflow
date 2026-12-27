@@ -104,7 +104,7 @@ List your hosts in `~/.orca/space-cleanup/config.local.json`. `config.json` ship
 | `max_live_agents` | 0 (no limit) | The host is full when this many agents are in work there |
 | `start_timeout_seconds` | `remote_start_timeout_seconds` | The time limit of a start there |
 
-A bad entry starts nothing (exit 2).
+A bad entry, or a `config.local.json` that cannot be read, starts nothing through the helper (exit 2).
 
 How you call the helper picks the hosts:
 
