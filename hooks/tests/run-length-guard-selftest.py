@@ -56,6 +56,22 @@ REFUSED = [
     ("python3 test_parser.py --seed 1 & python3 test_parser.py --seed 2 &", "seed"),
     ("python3 test_parser.py --seeds 200", "seed"),
     ("python3 test_parser.py --seeds 1,2,3", "seed"),
+    # what `echo` and `printf` print can be more than one value, also from one quoted argument
+    ("echo '1 2 3' | xargs -n1 python3 test_parser.py --seed", "seed"),
+    ('echo "1 2 3" | xargs -n1 -I{} python3 test_parser.py --seed {}', "seed"),
+    ("printf '1\\n2\\n3\\n' | while read -r s; do python3 test_parser.py --seed $s; done", "seed"),
+    ("echo -e '1\\n2' | while read -r s; do python3 test_parser.py --seed $s; done", "seed"),
+    ("printf '1\n2\n' | xargs -n1 python3 test_parser.py --seed", "seed"),
+    ("printf '1 2' | parallel python3 test_parser.py --seed {}", "seed"),
+    ('echo "$SEEDS" | xargs -n1 python3 test_parser.py --seed', "seed"),
+    ('echo "7 $(seq 1 1)" | xargs -n1 python3 test_parser.py --seed', "seed"),
+    ("printf '%s\\n' 1 2 3 | xargs -n1 ./fuzz_target", "fuzz"),
+    ("echo '1 2 3' | xargs -n1 ./fuzz_target", "fuzz"),
+    ("for i in $(echo 1 2 3); do ./fuzz_target; done", "fuzz"),
+    # `-c` in a group of flags or after a flag with a value, and an exported seed
+    ("bash -ce '" + SEEDS + "'", "seed"),
+    ("bash -o pipefail -c '" + SEEDS + "'", "seed"),
+    ("for s in 1 2 3; do export SEED=$s; python3 test_parser.py; done", "seed"),
     # other fuzz loops
     ("for i in $(seq 1 200); do ./fuzz_target; done", "fuzz"),
     ("for i in $(seq 200); do go test -fuzz=FuzzParse -fuzztime=10s ./parser; done", "fuzz"),
@@ -66,6 +82,7 @@ REFUSED = [
     ("python3 - <<'PY'\nimport subprocess\nfrom multiprocessing import Pool\ndef one(seed):\n"
      "    subprocess.run(['./t', str(seed)])\nwith Pool(8) as p:\n    p.map(one, range(99))\nPY", "Python"),
     ("python3 - <<'PY'\nimport subprocess\nwhile True:\n    subprocess.run(['./fuzz_target'])\nPY", "Python"),
+    ("python3 -c 'import subprocess\n[subprocess.run([f, str(seed)]) for f in [\"./t\"] for seed in range(99)]'", "Python"),
     # time values that set no limit, or that the guard cannot read
     ("go test -fuzz=FuzzParse -fuzztime=0 ./parser", "limit"),
     ("go test -fuzz=FuzzParse -fuzztime=0s ./parser", "limit"),
@@ -82,6 +99,7 @@ REFUSED = [
     ("timeout 0 go test -fuzz=FuzzParse ./parser", "-fuzztime"),
     ("cargo fuzz run parse", "-max_total_time"),
     ("afl-fuzz -i in -o out ./target", "-V"),
+    ("afl-fuzz -V600 -i in -o out ./target", "60"),
     ("env GOFLAGS=-v go test -fuzz=FuzzParse ./parser", "-fuzztime"),
     ("YW_ALLOW_LONG_RUN=1 go test -fuzz=FuzzParse ./parser", "-fuzztime"),
     ("export YW_ALLOW_LONG_RUN=1; " + SEEDS, "seed"),
@@ -106,6 +124,12 @@ ALLOWED = [
     "ls *_test.py | xargs -n1 -I{} python3 {} --seed 7",
     "python3 test_parser.py --seeds 1",
     "while ! python3 test_parser.py --seed 7; do sleep 5; done",
+    "echo 7 | xargs -n1 python3 test_parser.py --seed",
+    "echo -n '7' | xargs -n1 python3 test_parser.py --seed",
+    "printf '7\\n' | while read -r s; do python3 test_parser.py --seed $s; done",
+    "printf '%s\\n' 7 | xargs -n1 python3 test_parser.py --seed",
+    "for s in $(echo 7); do python3 test_parser.py --seed $s; done",
+    "export SEED=7; python3 test_parser.py",
     # a seed of a database, and text about seeds
     "for seed in db/seeds/*.sql; do psql -f $seed; done",
     "for seed in 1 2 3; do echo $seed; done",
@@ -116,6 +140,7 @@ ALLOWED = [
     "go test -fuzz=FuzzParse -fuzztime=1m ./parser",
     "go test -run=FuzzParse ./parser",
     "timeout 30 go test -fuzz=FuzzParse ./parser",
+    "afl-fuzz -V30 -i in -o out ./target",
     "timeout 30 bash -c 'while true; do ./fuzz_target; done'",
     "./fuzz_target -max_total_time=60",
     "cargo fuzz run parse -- -max_total_time=30",
@@ -249,6 +274,8 @@ def main():
     wiring()
     with tempfile.TemporaryDirectory(prefix="run-length-") as tmp:
         top = Path(tmp).resolve()
+        # A live agent session can hold this variable, and agy/hook.py then reads it before paths.json.
+        os.environ["AGY_HOOKS"] = str(folder(top, "hooks-of-the-session"))
         home = folder(top, "home")
         for command, word in REFUSED:
             refuses(command, [word], bash(command), home)
