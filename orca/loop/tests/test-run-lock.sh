@@ -16,11 +16,11 @@ export PROJECTS_JSON=$T/projects.json PATH="$T/bin:$PATH"
 # Short waits for the test: the .take retry and the TERM-to-KILL grace. run-lock.sh keeps 0.2 and 5 when unset.
 export RUN_LOCK_RETRY_SECS=0.02 LOOP_KILL_GRACE_SECS=1
 # The fake gh and orca answer with empty lists. FAKE_SLEEP makes each call wait first (a slow or hung call).
-# While $BOT_HOME/hold exists, each call also waits (9 to 10 s at most), so a run keeps its lock.
+# While $BOT_HOME/hold exists, each call also waits (29 to 30 s at most), so a run keeps its lock.
 cat > bin/gh <<'SH'
 #!/bin/bash
 echo "gh $*" >> "$BOT_HOME/calls"; sleep "${FAKE_SLEEP:-0}"
-while [ -e "$BOT_HOME/hold" ] && [ $SECONDS -lt 10 ]; do sleep 0.05; done
+while [ -e "$BOT_HOME/hold" ] && [ $SECONDS -lt 30 ]; do sleep 0.05; done
 echo '[]'
 SH
 cat > bin/orca <<'SH'
@@ -34,7 +34,7 @@ if [ -n "${FAKE_STUBBORN:-}" ]; then
   trap '' TERM; for _ in $(seq 1 100); do sleep 0.2; done; exit 1
 fi
 sleep "${FAKE_SLEEP:-0}"
-while [ -e "$BOT_HOME/hold" ] && [ $SECONDS -lt 10 ]; do sleep 0.05; done
+while [ -e "$BOT_HOME/hold" ] && [ $SECONDS -lt 30 ]; do sleep 0.05; done
 echo '{"result":{"truncated":false,"worktrees":[],"workers":[],"messages":[],"bots":[],"items":[],"scope":{"source":"all"},"page":{"hasMore":false}}}'
 SH
 chmod +x bin/*
@@ -65,8 +65,11 @@ SH
 chmod +x "$T"/psshim/ps "$T"/shim/readlink "$T"/racymkdir/mkdir "$T"/pyfail/python3
 # race <script>: 6 runs at once. It prints "<winners>:<busy>" (exit 0 and exit 3). PATH_PREFIX goes in front of PATH.
 race() {
-  rm -f "$G"/race*
-  for i in 1 2 3 4 5 6; do (PATH="${PATH_PREFIX:+$PATH_PREFIX:}$PATH" bash "$HERE/$1.sh" --project alpha >/dev/null 2>&1; echo $? > "$G/race$i") & done; wait
+  local i
+  rm -f "$G"/race* "$BOT_HOME/calls"; touch "$BOT_HOME/hold"
+  for i in 1 2 3 4 5 6; do (PATH="${PATH_PREFIX:+$PATH_PREFIX:}$PATH" bash "$HERE/$1.sh" --project alpha >/dev/null 2>&1; echo $? > "$G/race$i") & done
+  while [ "$(cat "$G"/race* 2>/dev/null | grep -c .)" -lt 5 ] && [ "$(cat "$BOT_HOME/calls" 2>/dev/null | grep -c .)" -lt 2 ]; do sleep 0.02; done
+  rm -f "$BOT_HOME/hold"; wait
   echo "$(cat "$G"/race* | grep -c '^0$'):$(cat "$G"/race* | grep -c '^3$')"
 }
 
@@ -132,32 +135,31 @@ g_two() { # Two real runs at once: the second exits at once, the first goes on.
   for _ in $(seq 1 250); do [ -L "$L/pr_wait-alpha" ] && break; sleep 0.02; done
   start=$SECONDS; out=$(bash "$HERE/pr_wait.sh" --project alpha 2>&1); rc=$?
   check "two runs at once: the second exits 3" "$rc" 3
-  # Allow 4-core CI scheduling delay while staying well under the 10 s hold cap.
+  # Allow 4-core CI scheduling delay while staying well under the 30 s hold cap.
   check "two runs at once: the second exits at once" "$([ $((SECONDS - start)) -le 5 ] && echo fast || echo slow)" fast
   check "two runs at once: the second says BUSY" "$(grep -c '^BUSY pr_wait.sh --project alpha' <<<"$out")" 1
   rm -f "$BOT_HOME/hold"; wait
   check "two runs at once: the first run ends with exit 0" "$(cat "$G/first.rc")" 0
   check "two runs at once: no lock is left" "$(ls "$L")" ""
 }
-# Many runs race for one lock: exactly one wins. The winner must hold its lock while the others try,
-# well above the 0.02 s .take retry. FAKE_SLEEP makes every fake call wait that long.
-g_race_free() { FAKE_SLEEP=0.3; export FAKE_SLEEP
+# Many runs race for one lock: exactly one wins. race() holds the winner in its first fake call until
+# the other five runs end, so a late run finds the lock held. A second call means two winners.
+g_race_free() {
   check "6 runs at once: exactly one runs" "$(race pr_wait)" 1:5
 }
-g_race_stale() { FAKE_SLEEP=0.3; export FAKE_SLEEP
+g_race_stale() {
   ln -sfn "$STALE" "$L/pr_wait-alpha"
   check "6 runs at once on a stale lock: exactly one runs" "$(race pr_wait)" 1:5
 }
 g_racy() { # Atomic os.mkdir regression (#483): a racy mkdir in PATH (exiting 0 on existing dirs) cannot break .take exclusion.
   local out rc
-  FAKE_SLEEP=0.3; export FAKE_SLEEP
   ln -sfn "$STALE" "$L/pr_wait-alpha"; mkdir -p "$L/pr_wait-alpha.take"
   out=$(PATH="$T/racymkdir:$PATH" bash "$HERE/pr_wait.sh" --project alpha 2>&1); rc=$?
   check "racy mkdir in PATH: held .take still blocks stale lock takeover (exit 3)" "$rc:$(grep -c 'could not take' <<<"$out")" "3:1"
   rmdir "$L/pr_wait-alpha.take"
   check "racy mkdir in PATH: 6 runs at once on a stale lock, exactly one wins" "$(PATH_PREFIX=$T/racymkdir race pr_wait)" "1:5"
 }
-g_race_cleanup() { FAKE_SLEEP=0.3; export FAKE_SLEEP  # Concurrent stale lock contention under set -euo pipefail (cleanup.sh).
+g_race_cleanup() { # Concurrent stale lock contention under set -euo pipefail (cleanup.sh).
   ln -sfn "$STALE" "$L/cleanup-alpha"
   check "6 cleanup.sh runs (set -euo pipefail) on a stale lock: one wins" "$(race cleanup)" "1:5"
 }
