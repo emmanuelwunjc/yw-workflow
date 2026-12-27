@@ -210,6 +210,23 @@ def test_input_body(both):
     hook("body from the file", api + "--input closes.json -f body='no ref'", 0, both)
 
 
+def test_field_body(both):
+    """The body comes from the field flags as gh reads them: not from a flag value, not after --."""
+    (both / "closes.md").write_text("Closes #5\n", encoding="utf-8")
+    api = "gh api repos/acme/demo/pulls -X POST -f title=t -f head=big -f base=main -f body='no ref' "
+    for extra in ("-it -fbody='Closes #5'", "-iq -fbody='Closes #5'", "-iH -fbody='Closes #5'",
+                  "-ip -fbody='Closes #5'", "-it --input=closes.json", "-- -f body='Closes #5'"):
+        hook("not the body: " + extra, api + extra, 2, both, "Closes #")
+    post = "gh api repos/acme/demo/pulls -X POST -f head=big "
+    for extra in ("-if body='Closes #5'", "-F body=@closes.md", "--field=body=@closes.md",
+                  "-f body='no ref' -F body='Closes #5'"):
+        hook("field body: " + extra, post + extra, 0, both)
+    hook("field body on stdin", "printf 'Closes #5' | " + post + "-F body=@-", 0, both)
+    for extra in ("-F body=@missing.md", "-F body=@-", "-F body=@missing.md -f body='Closes #5'",
+                  "--input missing.json -f body='Closes #5'"):
+        hook("body that cannot be read: " + extra, post + extra, 2, both, "cannot read")
+
+
 def test_develop_flags(big):
     develop = "gh issue develop "
     hook("last -R wins", develop + "6 -R acme/passing -R acme/demo", 2, big, "in acme/demo")
@@ -225,6 +242,12 @@ def test_develop_flags(big):
         hook("bare trailing " + flag, develop + "5 " + flag, 2, big, "missing value")
     for flag in ("-cl", "--list=true"):
         hook("read-only " + flag, develop + flag + " 6", 0, big)
+    # A repeated boolean flag is last-wins, and --list and --help are two flags.
+    for flags in ("--list --list=false", "-l --list=false", "--help --help=false", "--list=true --list=false",
+                  "--list --list=0", "--list --list=f"):
+        hook("read-only cleared: " + flags, develop + flags + " 6", 2, big, "ticket #6")
+    for flags in ("--list --help=false", "--help --list=false", "--list=false --list"):
+        hook("still read-only: " + flags, develop + flags + " 6", 0, big)
 
 
 def test_orca(big):
@@ -249,6 +272,7 @@ if __name__ == "__main__":
     test_orca(BIG)
     test_flag_values(BOTH)
     test_input_body(BOTH)
+    test_field_body(BOTH)
     test_develop_flags(BIG)
     print("\n".join(FAILS + ["%d of %d checks failed" % (len(FAILS), len(CHECKS))]) if FAILS
           else "loop1-start-forms-selftest: all %d checks passed" % len(CHECKS))

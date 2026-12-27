@@ -261,11 +261,11 @@ def read_flags(args, value_flags):
 
 
 def _api_payload(args, env_vars, cwd, heredocs, hfiles, stdin_txt):
-    """(request fields, True when they come from --input) of a `gh api` call.
+    """(request fields, error when the body cannot be read) of a `gh api` call.
 
     With --input, gh sends the field flags in the query string, so only the file holds
-    the body. A file that cannot be read gives no fields."""
-    fields, payload = {}, None
+    the body. A file that cannot be read gives no field."""
+    fields, payload, field_err, input_err = {}, None, None, None
     for flag, value in read_flags(args, _API_VALUE_FLAGS):
         if value is None:
             continue
@@ -273,16 +273,21 @@ def _api_payload(args, env_vars, cwd, heredocs, hfiles, stdin_txt):
             key, _, val = value.partition("=")
             val = heredocs.get(val, val)
             if flag in ("-F", "--field") and val.startswith("@"):
-                val = read_body(val[1:], env_vars, cwd, hfiles, stdin_txt)[0]
+                val, err = read_body(val[1:], env_vars, cwd, hfiles, stdin_txt)
+                if key == "body":
+                    field_err = field_err or err
             fields[key] = val
         elif flag == "--input":
             try:
-                payload = json.loads(read_body(value, env_vars, cwd, hfiles, stdin_txt)[0] or "")
-            except ValueError:
-                payload = {}
+                raw, input_err = read_body(value, env_vars, cwd, hfiles, stdin_txt)
+                payload = json.loads(raw) if input_err is None else {}
+            except ValueError as exc:
+                payload, input_err = {}, "cannot read JSON in --input: %s" % exc
+            if not isinstance(payload, dict):
+                payload, input_err = {}, "--input JSON payload must be an object"
     if payload is None:
-        return fields, False
-    return payload if isinstance(payload, dict) else {}, True
+        return fields, field_err
+    return payload, input_err
 
 
 def _parse_pr_api(args, env_vars, cwd, heredocs, hfiles, stdin_txt):
@@ -295,15 +300,14 @@ def _parse_pr_api(args, env_vars, cwd, heredocs, hfiles, stdin_txt):
         repo, repo_err = api.repo, None
         if repo is None:
             repo, repo_err = _resolve_repo_value(hit.group(1), env_vars, "gh api")
-        data, from_input = _api_payload(args, env_vars, cwd, heredocs, hfiles, stdin_txt)
-        head, base, body = data.get("head"), data.get("base"), api.body
-        if from_input:
-            body = data["body"] if isinstance(data.get("body"), str) else None
+        data, body_err = _api_payload(args, env_vars, cwd, heredocs, hfiles, stdin_txt)
+        head, base, body = data.get("head"), data.get("base"), data.get("body")
+        body = body if isinstance(body, str) else None
         # "" keeps the local HEAD from standing in for a head that cannot be read.
         head = _expand_shell_value(head, env_vars) or ""
         base = (_expand_shell_value(base, env_vars) or base) if isinstance(base, str) else None
         return PrWriteCall("gh_api_create", repo, cwd, api.title, body, api.labels, None, False, False,
-                           api.error, base, head=head, repo_error=repo_err)
+                           body_err, base, head=head, repo_error=repo_err)
     if api.method == "PATCH" and _PR_PATCH_EP_RE.match(api.endpoint):
         if not api.has_body_field and api.error is None:
             return None
