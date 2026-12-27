@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 from fork_run import forker
-from inprocess_hook_testkit import load
+from stdin_fault import fault_command, needs_real_start, warm
 
 ROOT = Path(__file__).resolve().parents[2]
 SHELL_HOOK = ROOT / "hooks" / "git-safety-guard.sh"
@@ -27,7 +27,8 @@ TMP = Path(os.path.realpath(FOLDER.name))
 HOME, CWD, STUBS = TMP / "home", TMP / "cwd", TMP / "stubs"
 PYC = str(TMP / "pyc")  # one bytecode cache for real starts and forks. The checkout gets none.
 FORK = forker(PYC)  # call it with no other thread running: it uses os.fork
-# The agy rows with a real start. In `table`, `starter` picks which of these rows get one.
+# These rows start each command as it is written, so its first line and its execute bit count.
+# `agy` starts all of them. `table` starts the ones that `needs_real_start` picks.
 REAL_START = ("empty", "write-only stdin", "closed stdin")
 # What a hook can get in place of its event. The last two make the read itself fail.
 UNREADABLE = {
@@ -42,6 +43,7 @@ UNREADABLE = {
     "write-only stdin": "write-only",
     "closed stdin": "closed",
 }
+# Additional event shapes follow the same unreadable-input rule.
 FIELD_SHAPE = {
     "bash input text": json.dumps({"tool_name": "Bash", "tool_input": "git status"}).encode(),
     "bash input empty": json.dumps({"tool_name": "Bash", "tool_input": ""}).encode(),
@@ -105,15 +107,9 @@ def forked(argv, stdin):
     return run(argv, stdin, start=FORK)
 
 
-def starter(argv, event, case, begun):
-    """`run`, the command as written, for "empty" and the first Python row of an event that fails to read."""
-    first = argv[0].endswith(".py") and begun.setdefault((event, case), argv) is argv
-    return run if case == "empty" or (first and case in REAL_START) else forked
-
-
 def fed(argv, stdin, kw, start):
     if start is FORK and argv[0] == sys.executable and isinstance(stdin, str):
-        return start([sys.executable, f"{ROOT}/hooks/tests/stdin_fault.py", stdin, *argv[1:]], input=b"", **kw)
+        return start(fault_command(argv, stdin), input=b"", **kw)
     if stdin == "closed":
         return subprocess.run(argv, preexec_fn=lambda: os.close(0), **kw)
     if stdin == "write-only":
@@ -172,22 +168,15 @@ def registrations():
     return [(event, shlex.split(command.replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)))) for event, command in rows]
 
 
-def warm():
-    """Import each Python hook once: a fork inherits its standard modules and patterns, not its repo modules."""
-    sys.pycache_prefix = PYC
-    path = list(sys.path)  # each hook adds folders to it
-    for script in sorted({argv[0] for _, argv in registrations() if argv[0].endswith(".py")}):
-        load("warm_" + Path(script).stem, script)
-    sys.path[:] = path
-
-
 def table():
-    ran, begun = 0, {}
+    ran = 0
+    begun = {}
     for event, argv in registrations():
         name = Path(argv[0]).stem
         problem = refusal_problem if event == "PreToolUse" else line_problem
         for case, stdin in UNREADABLE.items():
-            done = starter(argv, event, case, begun)(argv, stdin)
+            start = run if needs_real_start(argv, event, stdin, begun) else forked
+            done = start(argv, stdin)
             check("%s %s %s, %s" % (event, name, argv[1:], case), problem(done, name), done)
             ran += 1
     return ran
@@ -338,7 +327,7 @@ def hook_io_helpers():
 
 
 setup()
-warm()
+warm((argv[0] for _, argv in registrations()), PYC)
 ran = table() + field_shape()
 a_report_stays()
 agy()
