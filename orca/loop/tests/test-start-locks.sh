@@ -94,4 +94,42 @@ check "python3 fails: no start" "$( [ -f "$T/starts" ] && echo started || echo n
 check "python3 fails: no lock left" "$( [ -d "$T/locks/652" ] && echo kept || echo dropped)" dropped
 rm -f "$T/bin/python3"
 
+# The ticket argument is a positive whole number, else exit 2 before any lock. The folder beside $LOCKS stays.
+rm -f "$T/comments"
+bad_ticket() { # $1 = ticket, $2 = SKIP_LOOP1_GATE. Prints the exit code, the worker and the two old folders.
+  local rc=0
+  rm -rf "$T/starts" "$T/locks" "$T/victim"; mkdir -p "$T/locks/keep" "$T/victim"
+  touch -t 202601010000 "$T/locks/keep" "$T/locks" "$T/victim"
+  SKIP_LOOP1_GATE=$2 START_LOCKS="$T/locks" bash "$HERE/start.sh" 7 "$T/spec" "$1" 280 >/dev/null 2>&1 || rc=$?
+  echo "$rc:$([ -f "$T/starts" ] && echo started || echo none):$([ -d "$T/victim" ] && echo kept || echo gone):$(ls "$T/locks" | tr '\n' ' ')"
+}
+for n in ../victim keep/../../victim . .. keep 0 007 652x '##652' '652 ' $'652\n..' pr-0; do
+  for skip in 0 1; do check "ticket '$n' (skip $skip): exit 2, nothing changes" "$(bad_ticket "$n" $skip)" "2:none:kept:keep "; done
+done
+for n in 652 '#652'; do
+  rm -rf "$T/starts" "$T/locks"
+  START_LOCKS="$T/locks" bash "$HERE/start.sh" 7 "$T/spec" "$n" 280 >/dev/null 2>>"$T/err"
+  check "ticket '$n' still starts" "$( [ -f "$T/starts" ] && echo started || echo none)" started
+done
+
+# drop_unchanged_lock removes only a direct child of $LOCKS whose mtime did not change.
+drop() { # $1 = $LOCKS, $2 = folder, $3 = mtime (default: now on disk). Prints the exit code and what is left.
+  local rc=0
+  LOCKS=$1 bash -c '. "$1/start_lock.sh" && drop_unchanged_lock "$2" "$3"' _ "$HERE" "$2" "${3:-$(date -r "$2" +%s)}" >/dev/null 2>&1 || rc=$?
+  echo "$rc:$(cd "$T/drop" && find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')"
+}
+drop_setup() { rm -rf "$T/drop"; mkdir -p "$T/drop/locks/652" "$T/drop/out"; }
+all="./locks ./locks/652 ./out "
+D=$T/drop
+drop_setup; check "drop: a lock in \$LOCKS goes" "$(drop "$D/locks" "$D/locks/652")" "0:./locks ./out "
+drop_setup; check "drop: a changed mtime stays" "$(drop "$D/locks" "$D/locks/652" 1)" "1:$all"
+for p in out locks locks/. locks/.. locks/652/ locks/652/.. locks/../out; do
+  drop_setup; check "drop: $p stays" "$(drop "$D/locks" "$D/$p")" "1:$all"
+done
+drop_setup; check "drop: an empty \$LOCKS removes nothing" "$(drop "" "$D/locks/652")" "1:$all"
+drop_setup; ln -s . "$D/locks/self"
+check "drop: a link to \$LOCKS itself stays" "$(drop "$D/locks" "$D/locks/self")" "1:./locks ./locks/652 ./locks/self ./out "
+drop_setup; ln -s locks "$D/alias"
+check "drop: \$LOCKS through a link still drops its lock" "$(drop "$D/alias" "$D/locks/652")" "0:./alias ./locks ./out "
+
 [ $fail = 0 ] || [ ! -f "$T/err" ] || cat "$T/err"; exit $fail
