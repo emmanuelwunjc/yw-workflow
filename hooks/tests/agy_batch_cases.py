@@ -152,6 +152,8 @@ def cases(w):
         ("a workflow that runs git status", None, workflow("import subprocess\nsubprocess.run(['git', 'status'])")),
         ("a forced push in a workflow", "git-safety-guard.sh",
          workflow("import os\nos.system('git push --force origin main')")),
+        ("a worker start in a workflow", "model-rule.py",
+         workflow("import os\nos.system('orca orchestration worker-start --agent claude --spec x')")),
         ("a branch with no plan in a workflow", "loop1-plan-guard.py",
          workflow("import subprocess as s\ns.run(['git', 'checkout', '-b', 'fix/6-short-branch-name'])")),
         ("a forced push", "git-safety-guard.sh", shell("git push --force origin main")),

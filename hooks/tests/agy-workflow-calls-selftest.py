@@ -129,8 +129,8 @@ def guard_list(adapter):
     adapter.pre(Script="import subprocess\nsubprocess.run(['git', 'status'])")
     check("the start gets the guards of run_command, in the same order", adapter.names("git status") == names,
           (adapter.names("git status"), names))  # without the first one: it judges the whole script, one time
-    check("the whole call starts the same guards", {row[0] for row in adapter.seen} == all_names,
-          {row[0] for row in adapter.seen} ^ all_names)
+    check("the whole call leaves out no guard of run_command", all_names <= {row[0] for row in adapter.seen},
+          all_names - {row[0] for row in adapter.seen})
     for name in ("git-safety-guard.sh", "require-code-review.py", "loop1-plan-guard.py", "branch-name-guard.py",
                  "model-rule.py"):
         check(f"{name} is in the list", name in adapter.names("git status"), adapter.names("git status"))

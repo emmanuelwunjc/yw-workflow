@@ -792,6 +792,21 @@ so a command cannot name another folder there.
 
 Before dispatching a Loop 1 plan review round, dispatchers run `python3 tools/loop1_rounds.py check-dispatch <owner/repo> <issue_number>` (or via `${CLAUDE_PLUGIN_ROOT}`). Exit `0` permits dispatch; exit `2` forbids dispatch (including GitHub API errors, which fail closed). It also exits `2` for a ticket with no PASS yet and no `## Language` heading with text below it, and names skill `yw-workflow:language-fit`. Round caps are defined in `tools/loop1_tiers.json`: `2` rounds for `loop1:routine` (applied only to routine UI, copy, and small fixes with no hook, guard, data, or spend effect) and `4` rounds by default for `complex`. Posting `LOOP1_PIVOT` as the whole first line of an issue comment after a change of direction resets only the 3-round non-falling streak, never the round cap. At the cap, the dispatcher splits the plan or asks the owner through `/yw-workflow:need-me`, and posts `LOOP1_OWNER_RESOLVED` as the whole first line ONLY to record an owner answer (permitting one verification round). A `fresh-eye` Loop 1 round posts no Reviewer-app (`yiming-reviewer[bot]`) comment, so `tools/loop1_rounds.py` does not count it.
 
+## Antigravity workflow scripts
+
+Before `agy` runs a `run_workflow` call, `agy/tool_calls.py` reads the Python
+script and gives each program that it starts to the guards of `run_command`.
+The script comes from `Script`, or from the file in `ScriptPath` (a regular
+UTF-8 file of at most 1 MiB). A program start is refused when its command or
+folder is not literal text, e.g. `subprocess.run(cmd)`. Start that program with
+`run_command` instead. A script that does not parse is refused too. The names of
+the calls are in `PROCESS_CALLS`. This is a check of plain program starts and no
+sandbox: it does not follow `exec`, `getattr` or an imported file.
+
+A hook refuses a call with exit code 2, or with exit code 0 and a top-level
+`"decision"` of `block` or `deny`, or with `permissionDecision` `deny`. An answer
+that is not a JSON object refuses the call.
+
 ## Antigravity repo hook trust
 
 `agy/hook.py` dispatches repository `.claude/settings.json` hooks (`PreToolUse`,

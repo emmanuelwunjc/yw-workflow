@@ -228,6 +228,10 @@ def parse_pre_output(script_name, done):
     if not done.stdout.strip():
         return None, None
     parsed = json.loads(done.stdout)
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"{script_name} returned non-object JSON")
+    if str(parsed.get("decision")).lower() in ("block", "deny"):
+        return str(parsed.get("reason") or f"{script_name} blocked this call"), None
     out = parsed.get("hookSpecificOutput") or {}
     if str(out.get("permissionDecision")).lower() == "deny":
         return out.get("permissionDecisionReason") or f"{script_name} blocked this call", None
