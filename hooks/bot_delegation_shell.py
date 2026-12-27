@@ -9,6 +9,7 @@ from bot_delegation_allowlist import (
     is_allowlisted_orca, is_allowlisted_script, is_safe_pipe_filter,
     mutating_write_targets,
 )
+from bot_delegation_lex import find_script_arg, read_command
 from bot_delegation_pywrite import python_may_write
 
 ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::-[^}]*)?\}?$")
@@ -36,6 +37,7 @@ READ_CMDS = frozenset(
     "stat file wc du diff cmp sed awk jq yq strings xxd hexdump od readlink realpath".split()
 )
 SHELL_NAMES = frozenset({"bash", "sh", "zsh"})
+# Used by bot-needs-you-guard.py. loose_heredocs() in bot_delegation_heredoc.py follows the same rules.
 HEREDOC_RE = re.compile(
     r"^(?P<head>[^\n]*?)<<-?\s*[\\'\"]?(?P<tag>\w+)['\"]?(?P<tail>[^\n]*)\n"
     r"(?P<body>.*?)^\s*(?P=tag)\s*$",
@@ -116,57 +118,38 @@ def _skip_wrappers(words, seg_cwd, resolve_path):
     return words[i:], git_dirs
 
 
-def _find_script_arg(args, is_shell=False):
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            return (args[i + 1] if i + 1 < len(args) else None), False, None
-        if a == "-c" or (a.startswith("-") and not a.startswith("--") and "c" in a[1:]):
-            return None, True, (args[i + 1] if i + 1 < len(args) else "")
-        if is_shell and a in ("-o", "+o") and i + 1 < len(args):
-            i += 2
-        elif not is_shell and a == "-m":
-            return None, False, None
-        elif a.startswith("-"):
-            i += 1
-        else:
-            return a, False, None
-    return None, False, None
-
-
 def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
-    """Analyze a shell command -> ('allowlist'|'deny_write'|'repo_read'|'other', detail)."""
+    """Analyze a shell command -> ('allowlist'|'deny_write'|'repo_read'|'other', detail).
+
+    A command can have more than one reading. The strictest answer counts.
+    """
     if depth > 4 or not cmd.strip():
         return ("other", None)
-    (
-        resolve_path, is_under, croot, is_mem_scratch, is_read_allow,
-        extract_subshells, mask_process_subs, tokenize_shell, split_segments,
-    ) = helpers
-    body_scripts = []
-
-    def _strip_heredoc(match):
-        head, body = match.group("head"), match.group("body")
-        hw = tokenize_shell(head)
-        if hw and os.path.basename(hw[0]) in SHELL_NAMES:
-            body_scripts.append(body)
-        return head + match.group("tail")
-
-    stripped = HEREDOC_RE.sub(_strip_heredoc, cmd)
-    seg_cwd, all_allow, has_repo_read = str(effective_cwd), True, False
-    for sub in list(extract_subshells(stripped)) + body_scripts:
+    *_, extract_subshells, mask_process_subs, tokenize_shell, split_segments = helpers
+    readings, nested, heredocs = read_command(cmd, extract_subshells, mask_process_subs, tokenize_shell)
+    for head, bodies in heredocs:
+        if os.path.basename((tokenize_shell(head) or [""])[0]) in SHELL_NAMES:
+            nested += bodies
+    found = set()
+    for sub in dict.fromkeys(nested):
         cat, reason = analyze_shell(sub, bot_dir, effective_cwd, helpers, depth + 1)
         if cat == "deny_write":
             return (cat, reason)
-        has_repo_read = has_repo_read or cat == "repo_read"
-        all_allow = all_allow and cat == "allowlist"
+        found.add(cat)
+    for words in readings:
+        cat, reason = _analyze_segments(split_segments(words), cmd, bot_dir, effective_cwd, helpers, depth)
+        if cat == "deny_write":
+            return (cat, reason)
+        found.add(cat)
+    return ("repo_read" if "repo_read" in found else "other" if "other" in found else "allowlist", None)
 
-    masked, unclosed_procsub = mask_process_subs(stripped)
-    if unclosed_procsub:
-        return ("repo_read", None) if has_repo_read else ("other", None)
 
+def _analyze_segments(segments, cmd, bot_dir, effective_cwd, helpers, depth):
+    """Analyze the simple commands of one reading of `cmd`. Same result as analyze_shell."""
+    resolve_path, is_under, croot, is_mem_scratch, is_read_allow, *_ = helpers
+    seg_cwd, all_allow, has_repo_read = str(effective_cwd), True, False
     prev_piped_allow = False
-    for raw_words, out_r, in_r, sep_before in split_segments(tokenize_shell(masked)):
+    for raw_words, out_r, in_r, sep_before in segments:
         is_piped_from_allow = sep_before == "|" and prev_piped_allow
         seg_allow = True
         out_allow = bool(out_r)
@@ -205,7 +188,7 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
             if base == "eval":
                 is_c, inline, script_arg = True, " ".join(args), None
             else:
-                script_arg, is_c, inline = _find_script_arg(args, is_shell=True)
+                script_arg, is_c, inline = find_script_arg(args, base)
             if is_c:
                 cat, reason = analyze_shell(inline or "", bot_dir, seg_cwd, helpers, depth + 1)
                 if cat == "deny_write":
@@ -219,7 +202,7 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
             continue
 
         if base == "python" or base.startswith("python3"):
-            script_arg, is_c, inline = _find_script_arg(args, is_shell=False)
+            script_arg, is_c, inline = find_script_arg(args)
             targets_code = (
                 is_under(resolve_path(".", seg_cwd), croot)
                 or CODE_REF_RE.search(inline or "")
