@@ -113,12 +113,16 @@ blocks([f"export GH_REPO={O} && {tail}" for tail in (
                 "--unset GH_REPO", "--uns=GH_REPO", "-u \"$V\"", "-u FOO -uGH_REPO")),
             "sudo gh issue comment 1", "declare +x GH_REPO && gh issue comment 1",
             "typeset +x GH_REPO && gh issue comment 1", f"declare +gx GH_REPO={O} && gh issue comment 1",
+            *(f"{setter} && gh issue comment 1" for setter in (
+                "declare GH_REPO=", "typeset GH_REPO=", "readonly GH_REPO=", "declare -g GH_REPO=''", "local GH_REPO=",
+                "declare -r GH_REPO=\"\"", "local GH_REPO", "printf -v GH_REPO ''", "read -r GH_REPO")),
             "GH_REPO= && gh issue comment 1", "GH_REPO= gh issue comment 1")]
        + [f"GH_REPO={O} env -i gh issue comment 1"], LISTED)
 blocks([f"export GH_REPO={L} && unset -f GH_REPO && gh issue comment 1",  # only a function of that name
         f"export GH_REPO={L} && env -i A=1 gh issue comment 1", f"env -i GH_REPO={L} gh issue comment 1"], UNLISTED)
 passes([f"env -i GH_REPO={O} gh issue comment 1", f"export GH_REPO={O} && env -u FOO gh issue comment 1",
-        f"export GH_REPO={O} && env A=1 gh issue comment 1", f"declare -x GH_REPO={O} && gh issue comment 1"], LISTED)
+        f"export GH_REPO={O} && env A=1 gh issue comment 1", f"declare -x GH_REPO={O} && gh issue comment 1",
+        f"export GH_REPO={O} && readonly GH_REPO && gh issue comment 1"], LISTED)
 passes([f"export GH_REPO={O} && gh issue comment 1", f"GH_REPO={O} gh issue comment 1",
         f"gh issue comment https://github.com/{O}/issues/1 -b hi"], LISTED)
 blocks(["gh api -X POST repos/{owner}/{repo}/issues/1/comments -f body=hi",

@@ -668,7 +668,8 @@ folder is in a bot home. It reads git config and never runs `gh`.
   `..`, a flag before the `gh` subcommand, `env -C<dir>` with no space, a push
   right after `git remote set-url` or `git checkout`.
 - Each `gh` and `git push` word must be one that the guard can follow. E.g.
-  `xargs`, `eval` of built text, `bash <<EOF` and `stdbuf -oL gh ...` are
+  `xargs`, `eval` of built text, `bash <<EOF`, `stdbuf -oL gh ...`,
+  `find -exec sh -c 'gh ...'` and an unknown option of `env` or `sudo` are
   refused, also for a read or an unlisted repo. Run the two parts as two
   commands. A `gh` in a quoted sentence, a comment or a heredoc body is text.
 - A program name counts in any letter case, e.g. `GH`. A lone single quote
@@ -717,7 +718,7 @@ so a command cannot name another folder there.
   `curl`, a `gh` alias or extension, or a git alias.
 - A command name built from a variable or a substitution.
 - Command text run by a program that the guard does not know as a runner, e.g.
-  `tmux send-keys`, `python3 -c`, or `find -exec sh -c`.
+  `tmux send-keys` or `python3 -c`.
 - A `gh issue` or `gh pr` target that a variable holds as a plain argument,
   e.g. `gh pr comment "$URL"` in an unlisted folder.
 - A `GH_REPO` or `GIT_DIR` that an earlier call left in a shell that keeps

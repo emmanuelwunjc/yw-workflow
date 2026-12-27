@@ -57,6 +57,28 @@ blocks([f"env GH_REPO={L} bash -c '{C}'", f"env -C {LISTED} bash -c 'git push'",
         f"A=1 eval 'cd {LISTED}' && git push", f"A=1 eval 'export GH_REPO={L}' && {C}"], UNLISTED)
 blocks([f"export GH_REPO={O} && env {flags} bash -c '{C}'" for flags in ("-u GH_REPO", "-uGH_REPO", "-i")], LISTED)
 passes([f"env -C {UNLISTED} bash -c 'git push'", f"env GH_REPO={O} bash -c '{C}'"], LISTED)
+# The options of a wrapper, and a wrapper name in capitals, do not hide the shell after it.
+T = f"bash -c '{W}'"
+blocks([f"{wrapper} {T}" for wrapper in (
+            "ENV", "SUDO", "/usr/bin/ENV A=1", "NOHUP", "NICE -n 5", "COMMAND", "env -vu FOO", "env -vuFOO", "env --unset FOO",
+            "env --unset=FOO", "env --unset echo", "env -u sh", "env --", "env -P /bin", "env -iP/bin", "env --chdir .",
+            "env --frobnicate", "env $OPTS", "env -$OPTS", "command -p", "command --", "command -p --", "exec -c",
+            "exec -a sh", "exec -cla sh", "exec -l", "exec --", "nohup --", "builtin -- command", "nice -5",
+            "nice --adjustment=5", "nice --adjustment 5", "timeout -k 5 -s KILL 5", "timeout -k5 5", "timeout --signal KILL 5",
+            "timeout --foreground 5", "time -p", "sudo -n", "sudo -Eu someone", "sudo -s", "sudo --user someone",
+            "env -v nice -n 5 nohup", "stdbuf -oL", "coproc NAME", "find . -exec")], PLAIN)
+blocks([f"ENV -S '{W}'", f"env -vS '{W}'", f"env -vS'{W}'", f"stdbuf -oL env -S '{W}'", f"stdbuf -oL bash <<EOF\n{W}\nEOF",
+        f"function f {{ {T}; }}; f"], PLAIN)
+blocks([f"export GH_REPO={O} && {wrapper} bash -c '{C}'" for wrapper in (
+            "env -iu GH_REPO", "env -vu GH_REPO", "env --unset GH_REPO", "ENV -u GH_REPO", "exec -c", "SUDO")], LISTED)
+blocks([f"ENV GH_REPO={L} bash -c '{C}'", f"ENV -C {LISTED} bash -c 'git push'", f"env -vC {LISTED} git push",
+        f"env --chdir {LISTED} git push", f"GH_REPO+=x bash -c '{C}'"], UNLISTED)
+blocks([f"COMMAND cd {UNLISTED} && git push", f"env cd {UNLISTED} && git push"], LISTED)  # the shell does not move
+passes([f"{wrapper} bash -c 'gh issue comment 1 -R {O} -b hi'" for wrapper in (
+            "ENV", "env -vu FOO", "env --unset FOO", "env -P /bin", "command -p", "command --", "exec -c", "exec -a sh",
+            "nohup --", "nice -5", "timeout -k 5 5", "time -p", "sudo -n")], PLAIN)
+passes([f"env -C{UNLISTED} git push", f"command cd {UNLISTED} && git push", "git commit -m 'gh fix' -- bash",
+        "echo bash 'gh issue close 1'", "command -pv gh", "env -v ls && gh issue view 1"], LISTED)
 # bash and zsh read a single quote in "${...}" in two ways, so only a plain pair is accepted.
 blocks([f"echo \"${{x:-'}}\" && {W} && echo \"'}}\"", f"echo \"${{x#'}}\" && {W} && echo \"'}}\"",
         f"echo \"${{x:-${{y:-'}}}}\" && {W} && echo \"'}}}}\"", f"echo \"${{x:-'$({W})'}}\"",

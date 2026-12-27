@@ -8,10 +8,11 @@ The tokens come from hooks/no_write_lex.py.
 """
 import json
 import re
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
-from gh_shell_lib import join_cwd, unwrap_cmd
+from gh_shell_lib import join_cwd
 from hook_io import SHELL_PREFIXES
 from no_write_lex import MAX_DEPTH, ScanError, lex
 
@@ -22,11 +23,6 @@ _GIT_ENV = re.compile(r"^GIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*)$")
 _GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
                       "--super-prefix", "--attr-source")
 _OUTSIDE = ("env", "nice", "timeout", "sudo", "nohup")  # a `cd` behind one does not move the shell
-# Options before the command that leave its folder alone. Another one can move it.
-_SAFE_OPTIONS = {
-    "env": re.compile(r"-|--|-[iv0]+|-[iv0]*u.*|-C|--chdir=.*|--ignore-environment|--unset=.*|--null|--debug"),
-    "sudo": re.compile(r"--|-[AEHPknS]+|-[ug].*|--preserve-env.*")}
-_KEEPS_REPO = re.compile(r"-C|--chdir=.*|-u|--unset=(?!GH_REPO$).*|-[v0]*u(?!GH_REPO$).+|-[v0]+|--null|--debug|--")
 # Program names in any letter case: Windows and a usual macOS disk find `GH` too.
 _GH_TEXT = re.compile(r"(?<![\w.-])gh(?![\w-])", re.IGNORECASE)
 _GIT_TEXT = re.compile(r"(?<![\w.-])git(?![\w-])", re.IGNORECASE)
@@ -63,11 +59,6 @@ class _Value:
     def all(self):
         return self.new | self.old if self.broken else self.new
 
-    def copy(self):
-        other = _Value(None)
-        other.new, other.old, other.broken = set(self.new), set(self.old), self.broken
-        return other
-
 
 class _State:
     def __init__(self, cwd, inherited):
@@ -75,12 +66,14 @@ class _State:
         self.extra = {inherited} if inherited else set()  # values that only add a name
         self.cds, self.lost, self.git_env = [], False, False
 
+    def assign(self, value):
+        """GH_REPO gets a value with no `export`. An exported one keeps its mark, so "" empties it."""
+        self.extra.add(value)
+        if value == "":
+            self.repo.new.add("")
+
     def copy(self):
-        other = _State("", "")
-        other.folder, other.repo = self.folder.copy(), self.repo.copy()
-        other.extra, other.cds = set(self.extra), list(self.cds)
-        other.lost, other.git_env = self.lost, self.git_env
-        return other
+        return deepcopy(self)
 
 
 def git_split(args):
@@ -101,35 +94,75 @@ def program_name(word):
     return word.rsplit("/", 1)[-1].lower().removesuffix(".exe")
 
 
-def _option_effects(prefix):
-    """(GH_REPO can be gone, the folder can differ) from the `env` and `sudo` options in `prefix`."""
-    tool, gone, moved = "", False, False
-    for word in prefix:
-        if program_name(word) in _OUTSIDE:
-            tool = program_name(word)
-            gone |= tool == "sudo"  # it starts with a clean environment
-        elif word.startswith("GH_REPO="):
-            gone = False
-        elif tool in _SAFE_OPTIONS and (word.startswith("-") or (word.dyn and "=" not in word)):
-            gone |= not _KEEPS_REPO.fullmatch(word)
-            moved |= not _SAFE_OPTIONS[tool].fullmatch(word)
-    return gone, moved
+def _value(word, found):
+    """The value of an assignment, or None when the text is not the value."""
+    return None if word.dyn or word[found.end(1)] == "+" else found[2]
 
 
-def _strip(words):
-    """The program and its arguments, the assignments before it, and `env -C` as a folder."""
-    lookup = next((j for j, w in enumerate(words[:-1])
-                   if w == "command" and re.fullmatch(r"-p*[vV]p*", words[j + 1])), None)
-    if lookup is not None and not _strip(words[:lookup])[0]:
-        return words[lookup:], {}, ""
-    rest, env, chdir = words, {"GH_REPO": "\0"}, ""
-    while True:
-        before = len(rest)
-        while rest and (rest[0] in SHELL_PREFIXES or rest[0] == "coproc"):
-            rest = rest[1:]
-        rest, env, chdir = unwrap_cmd(rest, env, chdir or ".")
-        if len(rest) == before:
-            return rest, env, "" if chdir == "." else chdir
+def _options(tool, words, i):
+    """The options of a wrapper at `i`: ([(name, value)], the index after them, True when all are known)."""
+    flags, takes, long_flags, long_takes = DATA["wrappers"][tool]
+    found, known = [], True
+    while i < len(words) and words[i].startswith("-"):
+        word, i = words[i], i + 1
+        if word == "--":
+            break
+        if word == "-":
+            word = "-i"  # `env -` is `env -i`
+        if word.startswith("--"):
+            name, attached, value = word[2:].partition("=")
+            wants = name in long_takes
+            known &= wants or name in long_flags
+        else:  # a bundle: flags, then at most one option with a value
+            tail = word[1:].lstrip(flags)
+            found += [(flag, "") for flag in word[1:len(word) - len(tail)]]
+            name, attached, value = tail[:1], tail[1:], tail[1:]
+            wants = bool(name) and name in takes
+            known &= wants or not name
+        if wants and not attached:
+            value, i = words[i] if i < len(words) else "", i + 1
+        found.append((name, None if any(getattr(part, "dyn", False) for part in (word, value)) else str(value)))
+    return found, i, known
+
+
+class _Prefix:
+    """What stands before a program: keywords, assignments and wrappers. `start` is the program."""
+
+    def __init__(self, words):
+        self.start, self.chdir = 0, ""
+        self.repo = "\0"  # the GH_REPO that is set here. "": taken away. None: it cannot be read
+        self.gone = self.git_env = self.outside = self.unknown = False
+        while self.start < len(words):
+            word = words[self.start]
+            tool, found = program_name(word), _ASSIGN.match(word)
+            if found:
+                self.git_env |= bool(_GIT_ENV.match(found[1]))
+                if found[1] == "GH_REPO":
+                    self.repo, self.gone = _value(word, found), False
+                self.start += 1
+            elif tool in DATA["wrappers"]:
+                if tool == "command" and re.fullmatch(r"-p*[vV]p*", "".join(words[self.start + 1:self.start + 2])):
+                    break  # a lookup runs nothing
+                self.wrapper(tool, words)
+                self.outside |= tool in _OUTSIDE or word != tool  # `COMMAND` is a program on the disk
+            elif word in SHELL_PREFIXES or word == "coproc":
+                self.start += 1
+            else:
+                break
+
+    def wrapper(self, tool, words):
+        found, self.start, known = _options(tool, words, self.start + 1)
+        self.unknown |= not known
+        self.gone |= tool == "sudo"  # it starts with a clean environment
+        for name, value in found:
+            if tool == "env" and name in ("C", "chdir"):
+                self.chdir = join_cwd(self.chdir or ".", "\0" if value is None else value)  # "\0": no such folder
+            elif tool == "env" and name in ("u", "unset") and value == "GH_REPO":
+                self.repo, self.gone = "", False
+            elif (tool, name) in (("env", "i"), ("env", "ignore-environment"), ("exec", "c")) or value is None:
+                self.gone = True
+        if tool == "timeout":
+            self.start += 1  # its duration
 
 
 class _Walk:
@@ -166,28 +199,25 @@ class _Walk:
         for word in (item[2] for item in redirects if item[1] != "<<"):
             if program_name(word) == "gh":
                 self.refuse("a redirection writes to a file named gh")
-        rest, env, chdir = _strip(words)
-        start = len(words) - len(rest)
-        stripped = [program_name(w) for w in words[:start]]
-        if "env" in stripped and any(re.match(r"--split-string|-\w*S", w) for w in words[:start]):
-            self.refuse("`env -S` builds the command from one string")
+        prefix = _Prefix(words)
+        start, rest = prefix.start, words[prefix.start:]
+        if prefix.unknown:  # e.g. `env -S`, which builds the command from one string
+            self.refuse(f"`{words[0]} ...` has an option that the guard does not know")
         self.account(words, rest, start)
-        dyn = {w.partition("=")[0] for w in words[:start] if w.dyn}
         if not rest:  # assignments alone
-            for name, value in env.items():
-                if name == "GH_REPO" and value != "\0":
-                    state.extra.add(None if name in dyn else value)
-                    if not value:
-                        state.repo.new.add("")
-                state.git_env |= bool(_GIT_ENV.match(name))
+            if prefix.repo != "\0":
+                state.assign(prefix.repo)
+            state.git_env |= prefix.git_env
             return
         program, args = program_name(rest[0]), rest[1:]
         sure = not (real and real[-1] in ("||", "|")) and "!" not in words[:start] and after != "|"
-        if program in ("cd", "pushd", "popd") and not set(stripped) & set(_OUTSIDE):
+        if program in ("cd", "pushd", "popd") and not prefix.outside:
             self.change_folder(program, args, state, sure and rest[0] == program)
         elif program in ("export", "declare", "typeset", "readonly", "unset", "local"):
             self.declare(program, args, state, sure)
-        child = self.child(words[:start], env, chdir, dyn, state)
+        elif program in ("read", "printf", "for", "select") and "GH_REPO" in args:
+            state.assign(None)
+        child = self.child(prefix, state)
         self.commands.append(Command(
             list(rest), str(words[0]), (*sorted(child.folder.all()), *([None] if child.lost else [])),
             tuple(child.cds), tuple((child.repo.all() | child.extra) - {""}), "" not in child.repo.all(),
@@ -229,26 +259,25 @@ class _Walk:
                 continue
             state.git_env |= bool(_GIT_ENV.match(name))
             if found and name == "GH_REPO":
-                value = None if arg.dyn else found[2]
+                value = _value(arg, found)
                 if exported:
                     state.repo.replace({value}, sure)
                 else:
-                    state.extra.add(value)
+                    state.assign(value)
+            elif name == "GH_REPO" and not exported and program != "readonly":
+                state.assign("")  # in a function, this is a new and empty variable
 
-    def child(self, prefix, env, chdir, dyn, state):
+    def child(self, prefix, state):
         """The state that the command sees: `state` with what stands before the command."""
         child = state.copy()
-        gone, moved = _option_effects(prefix)
-        if chdir:
-            child.folder.replace({join_cwd(f, chdir) for f in state.folder.all()}, True)
+        if prefix.chdir:
+            child.folder.replace({join_cwd(f, prefix.chdir) for f in state.folder.all()}, True)
             child.cds += sorted(child.folder.all())
-        own = env.get("GH_REPO", "")  # `env -u` takes the name away
-        if own != "\0":
-            child.repo.replace({None if "GH_REPO" in dyn else own}, True)
-        if gone:
+        if prefix.repo != "\0":
+            child.repo.replace({prefix.repo}, True)
+        if prefix.gone:
             child.repo.new.add("")
-        child.lost |= moved
-        child.git_env |= any(_GIT_ENV.match(name) for name in env)
+        child.git_env |= prefix.git_env
         return child
 
     def inside(self, program, args, redirects, state, child, depth):
@@ -272,7 +301,7 @@ class _Walk:
             self.shell(args, child, depth)
         elif program in ("source", ".") and args and (args[0].proc or args[0] == "/dev/stdin"):
             self.refuse("a sourced stream runs text that the guard cannot read")
-        elif self.runs_text(program, args) and holds_text(" ".join([*args, fed])):
+        elif (self.runs_text(program, args) or self.names_runner(program, args)) and holds_text(" ".join([*args, fed])):
             self.refuse(f"`{program}` runs a command from its own arguments")
 
     def shell(self, args, state, depth):
@@ -290,6 +319,11 @@ class _Walk:
             self.run(lex(script, depth + 1), state.copy(), depth + 1)
         elif takes_c or script is None or script.proc or script in ("-", "/dev/stdin") or "-s" in args[:i]:
             self.refuse("a shell runs text that the guard cannot read")
+
+    def names_runner(self, program, args):
+        """True when an argument is a shell or another runner, and `program` is not known to only read it."""
+        return program not in ("gh", "git", *DATA["text_only"]) and any(
+            program_name(a) in ("eval", *DATA["shells"], *DATA["text_runners"], *DATA["wrappers"]) for a in args)
 
     def runs_text(self, program, args):
         if program == "su":
