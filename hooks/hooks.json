@@ -57,6 +57,12 @@
           },
           {
             "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/no-write-guard.py",
+            "timeout": 60,
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/branch-name-guard.py"
           },
           {
@@ -112,6 +118,12 @@
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/git-safety-guard.sh",
             "if": "PowerShell(*git*)",
+            "timeout": 60,
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/no-write-guard.py",
             "timeout": 60,
             "onFailure": "block"
           },

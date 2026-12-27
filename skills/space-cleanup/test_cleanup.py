@@ -36,7 +36,7 @@ if name == "orca":
               "automations list": {"automations": load("auto.json", [])}}.get(key, {})
     print(json.dumps({"ok": True, "result": result}))
 elif name == "gh":  # `gh api` is Loop 1: a PASS from the Reviewer app, unless verdict.json says otherwise
-    print(json.dumps(load("prs.json", []) if args[:1] != ["api"] else load("verdict.json", [[{"id": 1, "body": "PASS", "user": {"login": "yiming-reviewer[bot]"}, "created_at": "2026-01-01T00:00:00Z"}]]) if args[1].endswith("/comments") else {"labels": []}))
+    print(json.dumps(load("prs.json", []) if args[:1] != ["api"] else load("verdict.json", [[{"id": 1, "body": "PASS", "user": {"login": "yiming-reviewer[bot]"}, "created_at": "2026-01-01T00:00:00Z"}]]) if args[1].endswith("/comments") else {"labels": [], "state": "open"}))
 elif name == "ps":
     procs = load("procs.json", {})
     ls = lambda p: p.get("lstart", "Mon Jan  1 00:00:00 2024")
@@ -97,7 +97,7 @@ class Base(unittest.TestCase):
             (bin_ / tool).write_text(FAKE)
             (bin_ / tool).chmod(0o755)
         self.cfg = json.loads((HERE / "config.json").read_text())
-        self.cfg.update(state_dir=str(self.root / "state"), bots_dir=str(self.root / "bots"), orca_data_dir=str(self.root / "data"), kill_grace_seconds=0.1)
+        self.cfg.update(state_dir=str(self.root / "state"), bots_dir=str(self.root / "bots"), orca_data_dir=str(self.root / "data"), kill_grace_seconds=0.1, placement_max_load=0, storm_load_per_core=0, storm_tree_processes=0)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("ORCA_")}
         self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix), SPACE_CLEANUP_CONFIG=str(self.root / "config.json"))
         self.leases({})

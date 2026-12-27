@@ -66,7 +66,7 @@ def comment(cid, body, login=BOT, url=True):
 
 
 def issue(n, comments, labels=(), pr=False):
-    meta = {"labels": [{"name": l} for l in labels]}
+    meta = {"labels": [{"name": l} for l in labels], "state": "open"}
     if pr:
         meta["pull_request"] = {}
     return {"repos/%s/issues/%s" % (REPO, n): meta, "repos/%s/issues/%s/comments" % (REPO, n): comments}

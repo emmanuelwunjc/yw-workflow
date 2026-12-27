@@ -1,4 +1,4 @@
-"""Rule 4: agent processes that no terminal and no Orca chat holds.
+"""Rule 4: agent processes, and child processes they left behind, that no terminal and no Orca chat holds.
 
 How a held process is told apart from an orphan. A process is held, and never touched, when any of
 these is true of it, of a parent or of a child:
@@ -7,7 +7,10 @@ these is true of it, of a parent or of a child:
 A candidate must also be started by Orca (ORCA_AGENT_SESSION_ID or ORCA_TERMINAL_HANDLE in its
 environment), have a released lease or a gone terminal, run inside a workspace, and hang from pid 1
 or the Orca provider wrapper. When the leases cannot be read, nothing is stopped.
+A child process (orphan_child_names) passes the same checks and is orphan_child_hours old. It can also run in a
+scratch folder outside each workspace, and it never runs in a bot home or beside an agent in work.
 """
+import fnmatch
 import json
 import os
 import re
@@ -16,7 +19,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from workspaces import HOUR, agents, all_done, quiet_hours, run
+from workspaces import HOUR, agents, all_done, bot_home, quiet_hours, run
 
 
 def etime_seconds(text):
@@ -109,12 +112,19 @@ def orphans(snap, cfg):
             return True
         return row["name"] == "node" and any(m in row["command"] for m in cfg["node_command_markers"])
 
+    def is_child(pid):
+        return cfg["orphan_child_hours"] > 0 and any(
+            fnmatch.fnmatch(procs[pid]["name"], p) for p in cfg["orphan_child_names"])
+
     def is_held(pid):
         return pid in owners or pid in mine or bool(procs[pid]["tty"])
 
     out = []
     for pid, row in procs.items():
-        if not is_agent(pid) or row["tty"] or row["age"] < cfg["orphan_idle_hours"] * HOUR:
+        child = not is_agent(pid)  # first: a plugin server is a node process too, and keeps orphan_idle_hours
+        if child and not is_child(pid):
+            continue
+        if row["tty"] or row["age"] < cfg["orphan_child_hours" if child else "orphan_idle_hours"] * HOUR:
             continue
         parent = procs.get(row["ppid"])
         wrapped = bool(parent) and parent["name"] in cfg["wrapper_process_names"]
@@ -128,7 +138,9 @@ def orphans(snap, cfg):
             continue
         cwd = cwd_of(pid)
         w = cwd and workspace_of(cwd, snap["worktrees"])
-        if not w:
+        if not w and not (child and cwd and cfg["scratch_folder_name"] in Path(cwd).parts):
+            continue
+        if child and (bot_home({"path": cwd}, cfg) or w and (bot_home(w, cfg) or not all_done(w))):
             continue
         if sid:
             claim, _, updated = held.get(sid, (None, None, None))
@@ -136,10 +148,12 @@ def orphans(snap, cfg):
             if claim != "released" or not updated or any(a.get("state") != "done" for a in rows):
                 continue
             idle = (time.time() - updated / 1000) / HOUR
-        else:
+        elif w:
             idle = quiet_hours(w, snap) if all_done(w) else None
+        else:
+            idle = row["age"] / HOUR
         if idle is not None and idle >= cfg["orphan_idle_hours"]:
-            out.append((pid, [(p, (procs[p]["lstart"], procs[p]["comm"])) for p in pids], w["path"]))
+            out.append((pid, [(p, (procs[p]["lstart"], procs[p]["comm"])) for p in pids], w["path"] if w else cwd))
     return out
 
 
