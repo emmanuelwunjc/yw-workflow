@@ -160,6 +160,10 @@ plugin path only.
 Two companion guard scripts live in `hooks/` for non-plugin callers rather than `hooks/hooks.json`:
 
 - **no-email-send.py** (`agy` PreToolUse via `agy/hook.py` and `agy/sync_global.py`): blocks MCP mail send tools, Gmail SMTP hosts, and Gmail send commands in Bash (`gws gmail +reply`, `messages/send`) while allowing drafts, searches, and reads. Honors `[rules] no_email_send` in `.handrail.toml` (only `~/.handrail.toml` can switch it off).
+  - Issue #1088. The guard reads a Bash call as a shell does, with the reader in `hooks/bot_delegation_rules.py`. An exempt first word (`grep`, `rg`, `ls`, `git`, `orca`) covers its own command only. The guard also checks each command after `&`, and each command in `$(...)`, `<(...)` and backticks, to a depth of 5.
+  - The mail send commands of the `orca` CLI are the data in `ORCA_MAIL_SEND`. `orca gmail draft` (also with `--reply-to` or `--forward`), `search`, `read` and message text stay allowed. An unknown flag before the subcommand, or a flag that lacks its value, ends the exemption.
+  - Text that the guard cannot read, e.g. an unclosed quote, gets no exemption. A missing `hooks/bot_delegation_rules.py` denies each Bash call.
+  - A message heredoc can mention a mail send, e.g. `git commit -F - <<'EOF'` or `git commit -m "$(cat <<'EOF' ... )"`. The end word must be quoted, stand last on its line, and close the body alone on its own line. The command must be one in `MESSAGE_COMMANDS`. The SMTP host rule still reads the body.
 - **no-close-needs-owner.py** (`.github/actions/guards/`): blocks PR bodies that use GitHub auto-closing keywords (`close`, `fix`, `resolve`) against tickets carrying `needs-owner`, `wayfinder:grilling` or `needs-plan-review`.
 
 ## The push rule
