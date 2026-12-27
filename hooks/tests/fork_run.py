@@ -60,6 +60,7 @@ def _child(code_obj, argv, files, cwd, env, timeout, pycache):
             open(fd, mode, encoding="utf-8", closefd=False) for fd, mode in ((0, "r"), (1, "w"), (2, "w")))
         os.environ.clear()
         os.environ.update(env)
+        tempfile.tempdir = None  # else the fork keeps the folder of the parent and ignores its own TMPDIR
         os.chdir(cwd or os.getcwd())
         sys.argv = list(argv)
         # A fresh interpreter has not imported this repo's modules yet.
