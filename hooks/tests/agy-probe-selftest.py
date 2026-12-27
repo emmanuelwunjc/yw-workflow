@@ -23,7 +23,7 @@ REMOTE = ROOT / "agy" / "probe_remote.py"
 FAKE_ORCA = ROOT / "hooks" / "tests" / "fake_remote_orca.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "agy"))
-from installed import HOOK_KEY, hook_spec  # noqa: E402
+from installed import COPIED, HOOK_KEY, hook_spec  # noqa: E402
 
 FAILS = []
 
@@ -44,11 +44,8 @@ def set_command(plugin, command):
 def good_plugin(plugin):
     """The adapter of this repo, installed with the guards of this repo."""
     set_command(plugin, hook_spec(sys.executable)["PreToolUse"][0]["hooks"][0]["command"])
-    (plugin / "yw_shell.py").write_bytes((ROOT / "agy" / "yw_shell.py").read_bytes())
-    (plugin / "tool_calls.py").write_bytes((ROOT / "agy" / "tool_calls.py").read_bytes())
-    (plugin / "repo_root.py").write_bytes((ROOT / "agy" / "repo_root.py").read_bytes())
-    (plugin / "repo_hooks.py").write_bytes((ROOT / "agy" / "repo_hooks.py").read_bytes())
-    (plugin / "hook.py").write_bytes((ROOT / "agy" / "hook.py").read_bytes())
+    for name in COPIED:
+        (plugin / name).write_bytes((ROOT / "agy" / name).read_bytes())
     (plugin / "paths.json").write_text(json.dumps({"hooks": str(ROOT / "hooks")}), encoding="utf-8")
 
 
