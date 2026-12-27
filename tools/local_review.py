@@ -39,7 +39,9 @@ TABLE = "local_review"
 REPO_NAME = re.compile(r"[\w.-]+/[\w.-]+")
 PR_URL = re.compile(r"^https?://[^/\s]+/([\w.-]+/[\w.-]+)/pull/(\d+)")
 # Every `gh pr merge`: a number, a URL, a branch name or no argument.
-_FLAGS = r"(?:-[\w-]+(?:=[^\s;|&]+)?[ \t]+(?:[\w./:@][^\s;|&]*[ \t]+)?)*"
+# A flag's value is one shell word, read the way the review hook reads it.
+_WORD = r"""(?:"(?:\\.|[^"\\])*"|\$'(?:\\.|[^'\\])*'|'[^']*'|\\.|(?!\$')[^\s;|&"'\\])+"""
+_FLAGS = r"""(?:-[\w-]+(?:(?:=|(?=["']))%s)?[ \t]+(?:(?![-#<>()])%s[ \t]+)?)*""" % (_WORD, _WORD)
 ANY_MERGE = re.compile(r"\bgh\s+" + _FLAGS + r"pr\s+merge(?![\w-])")
 REFUSAL = "BLOCKED: %s is merged only with its own tool."
 UNREADABLE = "BLOCKED: the local_review setting in %s cannot be read. Repair the file."
@@ -242,7 +244,7 @@ def merge_refusal(cmd: str, start: str, walk):
     text = cmd.replace("\\\n", " ")
     # -R or --repo between `pr` and `merge` is read as if it stood before `pr`.
     text = re.sub(r"""\bpr\s+((?:(?:-R|--repo)(?:=|\s*)["']?[\w./:-]+["']?\s+)+)merge\b""",
-                  lambda m: re.sub("[\"']", "", m[1]) + "pr merge", text)
+                  r"\1pr merge", text)
     merges = len(ANY_MERGE.findall(text))
     if not merges:
         return None
