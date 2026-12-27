@@ -125,6 +125,10 @@ def write(path, text):
     return {"name": "write_file", "args": {"Path": str(path), "Content": text}}
 
 
+def workflow(script):
+    return {"name": "run_workflow", "args": {"Script": script}}
+
+
 def cases(w):
     """(label, the guard that must deny or None for an allow, the call, its folder)."""
     repo, bot = w.repo, w.bot
@@ -137,14 +141,19 @@ def cases(w):
         ("a plain commit", None, shell('git commit -m "x"')),
         ("a tool with no guard of its own", None, {"name": "view_file", "args": {"Path": "a.py"}}),
         ("a mail search", None, {"name": "mcp__gmail__search_threads", "args": {"q": "x"}}),
-        ("a plain workflow", None, {"name": "run_workflow", "args": {"Script": "print(1)"}}),
+        ("a plain workflow", None, workflow("print(1)")),
         ("a plain file", None, write(repo / "a.py", "x = 1\n")),
         ("a plain style file", None, write(repo / "a.css", f"/* {HAN} */")),
         ("a fork", "model-rule.py", {"name": "invoke_subagent", "args": {"TypeName": "fork", "Prompt": HAN}}),
         ("a footer", footer, shell(f'git commit -m "{FOOTER}"')),
         ("a footer in a file, split program name", footer, shell("g''it commit -F msg.txt")),
         ("a footer, split subcommand", footer, shell(f"git c''ommit -m '{FOOTER}'")),
-        ("a footer in a workflow", footer, {"name": "run_workflow", "args": {"Script": f"git commit -m '{FOOTER}'"}}),
+        ("a footer in a workflow", footer, workflow(f"git commit -m '{FOOTER}'")),
+        ("a workflow that runs git status", None, workflow("import subprocess\nsubprocess.run(['git', 'status'])")),
+        ("a forced push in a workflow", "git-safety-guard.sh",
+         workflow("import os\nos.system('git push --force origin main')")),
+        ("a branch with no plan in a workflow", "loop1-plan-guard.py",
+         workflow("import subprocess as s\ns.run(['git', 'checkout', '-b', 'fix/6-short-branch-name'])")),
         ("a forced push", "git-safety-guard.sh", shell("git push --force origin main")),
         ("a forced push on line two", "git-safety-guard.sh", shell("git status\ngit push --force origin main")),
         ("a bad branch name", "branch-name-guard.py", shell("git checkout -b Bad_Name")),

@@ -66,8 +66,9 @@ case("no payload cwd", True, {"CommandLine": YES, "Cwd": str(OWNER)}, None,
      env={"CLAUDE_PROJECT_DIR": str(OWNER)})
 case("payload cwd in the bot home", False, {"CommandLine": YES}, OWNER)
 case("payload cwd in the bot home, no yes", True, {"CommandLine": WRITE}, OWNER)
-# A workflow script is Python text: the guard must not start for it.
-case("a _from_workflow payload", False, {"Script": WRITE}, PLAIN, name="run_workflow")
+# A workflow script is Python text: the guard judges each program that it starts, and no other text in it.
+case("a workflow that names a write", False, {"Script": f"x = {WRITE!r}"}, PLAIN, name="run_workflow")
+case("a workflow that starts a write", True, {"Script": f"import os\nos.system({WRITE!r})"}, PLAIN, name="run_workflow")
 drain()
 
 registered = (ROOT / "agy" / "sync_global.py").read_text(encoding="utf-8")
