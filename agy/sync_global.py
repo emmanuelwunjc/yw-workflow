@@ -39,6 +39,7 @@ PORTABLE_CLAUDE_HOOKS = {
     "english-only.py",
     "no-ai-attribution.py",
     "git-safety-guard.sh",
+    "no-write-guard.py",
     "branch-name-guard.py",
     "no-email-send.py",
     "require-code-review.py",

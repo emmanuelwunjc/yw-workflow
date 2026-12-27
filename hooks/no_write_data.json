@@ -1,0 +1,33 @@
+{
+  "read_commands": [
+    "issue view", "issue list", "issue status",
+    "pr view", "pr list", "pr diff", "pr checks", "pr status", "pr checkout",
+    "repo view", "repo list", "repo clone",
+    "run view", "run list", "run watch", "run download",
+    "workflow view", "workflow list",
+    "release view", "release list", "release download",
+    "label list", "auth status", "gist view", "gist list", "cache list",
+    "ruleset view", "ruleset list", "ruleset check",
+    "secret list", "variable list", "variable get",
+    "project view", "project list", "project item-list", "project field-list",
+    "org list", "extension list", "extension search", "alias list", "config get", "config list"
+  ],
+  "read_groups": ["help", "version", "search", "status", "browse"],
+  "api_bool_flags": ["-i", "--include", "-s", "--silent", "--paginate", "--slurp", "--verbose"],
+  "api_write_flags": ["-f", "--raw-field", "-F", "--field", "--input"],
+  "api_value_flags": ["-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"],
+  "text_only": ["cat", "cd", "echo", "grep", "ls", "printf", "rg", "type", "which"],
+  "wrappers": {
+    "env": ["0iv", "uCP", ["ignore-environment", "null", "debug"], ["unset", "chdir"]],
+    "sudo": ["AbEHknPS", "ug", ["non-interactive", "set-home", "background", "preserve-env"], ["user", "group"]],
+    "nice": ["0123456789", "n", [], ["adjustment"]],
+    "timeout": ["fpv", "ks", ["foreground", "preserve-status", "verbose"], ["kill-after", "signal"]],
+    "nohup": ["", "", [], []],
+    "command": ["p", "", [], []],
+    "builtin": ["", "", [], []],
+    "exec": ["cl", "a", [], []],
+    "time": ["ahlpv", "o", [], []]
+  },
+  "shells": ["sh", "bash", "zsh", "dash", "ksh"],
+  "text_runners": ["trap", "watch", "ssh", "su", "iex", "invoke-expression", "cmd", "pwsh", "powershell"]
+}

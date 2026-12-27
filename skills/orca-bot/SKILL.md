@@ -351,7 +351,8 @@ because its note said "at most once every 4 hours") and #458 (2026-12-04).
 
 ### 7. No-write list
 
-This is a written rule with no hard stop: nothing blocks a write. The words:
+The plugin hook `no-write-guard.py` refuses a `gh` or `git push` write to a
+listed repo. It cannot see each way to write, so keep the rule. The words:
 
 ```markdown
 Some public repos are on this computer's no-write list. In a listed repo no bot

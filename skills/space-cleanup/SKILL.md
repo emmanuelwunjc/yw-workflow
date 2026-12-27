@@ -116,14 +116,20 @@ List your hosts in `~/.orca/space-cleanup/config.local.json`. `config.json` ship
 | `enabled` | true | `false`: no start from the pool. The clash check still reads the host |
 | `max_live_agents` | 0 (no limit) | The host is full when this many agents are in work there |
 | `start_timeout_seconds` | `remote_start_timeout_seconds` | The time limit of a start there |
+| `max_load_per_core` | `remote_max_load_per_core` (2) | The host is busy when its 1-minute load for each core is above this |
+| `max_memory_percent` | `remote_max_memory_percent` (85) | The host is busy when more of its memory is in use than this |
 
-A bad entry, or a `config.local.json` that cannot be read, starts nothing through the helper (exit 2).
+A bad entry, a bad limit, or a `config.local.json` that cannot be read, starts nothing through the helper (exit 2).
+
+A busy host gets no start, also when it is below its `max_live_agents`. The helper reads the load and the memory with one `orca diagnostics memory --environment <host> --json` call, directly before a start there. `config.local.json` can change the two `remote_max_*` keys. A limit of 0 is off. With both limits off, there is no call.
+
+A value that cannot be read gives one `WARNING` line with the host name and does not stop the start. The other value still counts. A Windows host can report a load of 0, so give it a `max_live_agents` too.
 
 How you call the helper picks the hosts:
 
 | You pass | Hosts that can get the worker |
 |---|---|
-| One `--remote <command with --on h>` | `h` only, with no probe |
+| One `--remote <command with --on h>` | `h` only. Its load and memory are read, and its agents are not counted |
 | `--remote` two or more times, each with its own `--on` | The named hosts, ranked. A named host is used also with `enabled: false` |
 | `--remote-template <command>` | The enabled hosts of `remote_hosts`, ranked. With an empty list, `queue_remote_environment` |
 | Both forms, neither form, or one host two times | None (exit 2) |
@@ -141,10 +147,11 @@ The order of a start:
 1. The model rule and the Loop 1 plan guard check each remote command and the local command.
 2. With `--ticket` or `--lock-key`, the clash check reads this machine, each host in `remote_hosts`, `queue_remote_environment` and each `--on` host. A target host that does not answer gets no start, also when it answers later.
 3. With two or more `--remote`, or a template, the helper counts the agents on each target host. It drops full and silent hosts. It sorts the others by `priority`, then agent count, then name. A list that cannot be trusted stops the start (exit 11).
-4. After a failed start, the helper reads all the hosts again. A late worker stops the start (exit 10). A list that cannot be trusted ends the remote tries. Else the next host gets the worker.
-5. When no host takes it, the worker starts on this machine.
+4. Directly before each start, the helper reads the load and the memory of that host. A busy host gets a log line with each value above its limit, and the next host gets its turn.
+5. After a failed start, the helper reads all the hosts again. A late worker stops the start (exit 10). A list that cannot be trusted ends the remote tries. Else the next host gets the worker.
+6. When no host takes it, the worker starts on this machine.
 
-A host that the antigravity rules skip (exit 15 or 16, or a writing command outside `start.sh`) is not a failed host. `YW_REMOTE_FAILED=1` is set only when each target host failed, did not answer or was full.
+A host that the antigravity rules skip (exit 15 or 16, or a writing command outside `start.sh`) is not a failed host. `YW_REMOTE_FAILED=1` is set only when each target host failed, did not answer, was busy or was full.
 
 ## The wait queue
 
@@ -165,7 +172,7 @@ A start on this computer waits when all of these are so, in this order:
 1. The project is not in `exempt_projects`.
 2. Space cleanup is alive: its last precheck is newer than `queue_drain_max_age_minutes`. Else there is a warning and the start continues.
 3. The 5-minute load for each core is above `queue_load_per_core` (0 turns the queue off).
-4. Each enabled remote host is full, does not answer, or gives a list that cannot be trusted. Or the helper's remote starts all failed (`YW_REMOTE_FAILED=1`).
+4. Each enabled remote host is full, is busy, does not answer, or gives a list that cannot be trusted. Or the helper's remote starts all failed (`YW_REMOTE_FAILED=1`).
 5. The start has a key: a PR with its spec file, a ticket with its repo, or a lock key. Else there is a warning.
 
 The start then exits 13, and no worker starts. It keeps a note in `<state_dir>/queue/`. The note holds no command. Space cleanup sends the bot one `Room now` message for each run. It goes to the note with the highest-ranked label in `queue_priority_labels` first, then to the oldest. A PR note uses the best label of the tickets it closes. A note with no ticket and no PR, no repo, no label from the list, or a failed read goes behind the ranked notes. A note whose message failed goes behind the others, and only that note does not start a run for `queue_resend_hours`. Failed notes go by failure time, with no priority. The bot does its normal start. A caller that is not a bot (no `bot.json`) gets `REFUSED` and must start again later.
@@ -189,10 +196,12 @@ python3 <this folder>/cleanup.py --placement
 | Exit | Meaning | The helper starts the worker |
 |---|---|---|
 | 0 | There is room | On this machine |
-| 1 | Memory pressure is high, or live terminals reach `live_terminals_max`, or agent ports reach `agent_ports_max` | On the remote host, else on this machine |
+| 1 | Memory pressure is high, or live terminals reach `live_terminals_max`, or agent ports reach `agent_ports_max`, or the 1-minute load is above `placement_max_load` | On the remote host, else on this machine |
 | 2 | A count failed. The reason is on stderr | On the remote host, else on this machine |
 
-It prints the reason and all three readings. It counts only this machine. Memory pressure is the same test as in the precheck (`swap_used_percent`, `compressor_percent`). Agent ports are the listening TCP ports of `port_process_names`. The 1-minute load does not count.
+It prints the reason and all four readings. It counts only this machine. Memory pressure is the same test as in the precheck (`swap_used_percent`, `compressor_percent`). Agent ports are the listening TCP ports of `port_process_names`.
+
+`placement_max_load` is 20, and 0 turns it off. The helper gives no load limit to a project in `exempt_projects`, so that project is not sent away for the load. With no known repo and a list that is not empty, the project counts as exempt. The other limits still apply to it. The helper reads `placement_max_load` and `exempt_projects` from `config.local.json` too. `cleanup.py --placement` alone reads only `config.json`.
 
 ## The limit on agents in work
 
