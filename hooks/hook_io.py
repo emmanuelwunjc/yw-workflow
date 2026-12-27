@@ -197,20 +197,34 @@ def event_or_exit(hook: str, event: str = "PreToolUse") -> dict:
 
 
 def from_powershell(event: dict) -> None:
-    """Turn a PowerShell event into the Bash event that the guards read."""
-    if event.get("tool_name") != "PowerShell":
+    """Turn a PowerShell call into the Bash text that the guards read.
+
+    The tool name `PowerShell` or the agy adapter's `command_shell` mark says that
+    the text is PowerShell. A mark is read one time.
+    """
+    tool = event.get("tool_name") == "PowerShell"
+    if not tool and event.get("command_shell") != "powershell":
         return
-    tool_input = event.get("tool_input")
-    if not isinstance(tool_input, dict):
+    call = event.get("toolCall")
+    found = [args for args in (event.get("tool_input"), call.get("args") if isinstance(call, dict) else None)
+             if isinstance(args, dict)]
+    texts = [(args, key) for args in found for key in ("command", "CommandLine", "Input") if key in args]
+    # All values are checked before one changes, so an event is never left half read.
+    if not found or not all(isinstance(args[key], str) for args, key in texts):
         return
-    if "command" in tool_input and not isinstance(tool_input["command"], str):
-        return
-    command = (tool_input.get("command") or "").replace("\r\n", "\n")
+    for args, key in texts:
+        args[key] = _bash_text(args[key])
+    event.pop("command_shell", None)
+    if tool:
+        event["tool_name"] = "Bash"
+
+
+def _bash_text(command: str) -> str:
+    command = command.replace("\r\n", "\n")
     # The review override as command text is not supported from PowerShell.
     command = command.replace("SKIP_REVIEW_GATE=", "SKIP_REVIEW_GATE_FROM_POWERSHELL=")
     paired = _pairs(command)
-    tool_input["command"] = _POWERSHELL.sub(lambda m: _as_bash(m, paired), command)
-    event["tool_name"] = "Bash"
+    return _POWERSHELL.sub(lambda m: _as_bash(m, paired), command)
 
 
 def temp_dir() -> str:

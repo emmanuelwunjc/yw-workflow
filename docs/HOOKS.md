@@ -187,9 +187,6 @@ that push. `hooks/git_push_target.py` decides what each push changes.
   folder is that folder or is inside it.
 - On Windows, give the address as `C:/...`. A `/tmp/...` or `/c/...` address is
   refused.
-- Under `agy`, a PowerShell command reaches the guard as Bash text, so an
-  unquoted backslash path, e.g. `git -C C:\code\x push`, is refused. Write the
-  path with `/`.
 - `git --git-dir`, `--work-tree`, `--namespace`, `--config-env`, `--repo` and a
   `GIT_DIR` or `GIT_CONFIG*` variable refuse a push. Use `git -C <folder>`.
 
@@ -316,15 +313,24 @@ It reads these forms: `Set-Location`, `sl`, `chdir`, `Push-Location` and
 operator `&`, the braces of `if ($?) { ... }`, a backtick at the end of a line,
 `` `n ``, `` `t `` and `` `r ``, here-strings and comments.
 
+Under `agy` on Windows, a shell call has the tool name `Bash`, and its text is
+PowerShell. The adapter marks the call with `command_shell: powershell`, also
+for `model-rule.py --agy`. `hook_io.py` then reads the text in the same way, one
+time, and the five guards see it. A workflow script is marked
+`command_shell: python`, and its text stays as written. The other guards read
+the text of a marked call as written.
+
 Limits:
 
 - It does not parse PowerShell. A brace ends a command, but it does not follow
   variables, script blocks or your own aliases.
-- `SKIP_REVIEW_GATE=1` in the command text does nothing from PowerShell. Set the
-  variable in the environment that starts Claude Code.
+- `SKIP_REVIEW_GATE=1` in the command text does nothing from PowerShell, also
+  under `agy` on Windows. Set the variable in the environment that starts Claude
+  Code or `agy`.
 - The git guard starts for each command whose text holds `git`. A PowerShell
   variable in a push destination refuses the push.
-- The other blocking hooks do not run for PowerShell (#843).
+- In Claude Code, the other blocking hooks do not run for the `PowerShell` tool
+  (#843).
 
 ## Self-tests
 
