@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared helpers for the self-tests of the push rule.
 
-Each case sends one event to the guard. No case runs a push.
+Each case sends one event to the guard, or asks its plan first. No case runs a push.
 """
 import json
 import os
@@ -12,6 +12,7 @@ from pathlib import Path
 
 from guard_harness import BASH, GUARD, ROOT, git, later
 
+sys.path.insert(0, str(ROOT / "hooks"))  # for `plan_first`
 WINDOWS = os.name == "nt"
 # There a file name has no letter case, so `GIT` starts git.
 NOCASE = WINDOWS or sys.platform == "darwin"
@@ -44,8 +45,12 @@ FOLDERS = {}
 
 
 def use_folders(home, temp):
-    """The home folder and the temp folder of each guard that `run` starts."""
+    """The home folder and the temp folder of each guard and each plan. Call it before the first case."""
     FOLDERS.update(HOME=str(home), USERPROFILE=str(home), TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp))
+    # `plan_first` reads the environment of this process.
+    os.environ.update(FOLDERS)
+    for name in ("YW_HOOK_WINDOWS", "OSTYPE"):
+        os.environ.pop(name, None)
 
 
 def run(command, cwd, tool="Bash", event_cwd=None, **env):
@@ -59,17 +64,28 @@ def run(command, cwd, tool="Bash", event_cwd=None, **env):
     return done.returncode, done.stdout
 
 
-def expect(want, command, cwd, label="", **kw):
+def plan_first(command, cwd):
+    """The answer of `run`. The guard refuses each `deny` plan, so it starts only for another plan."""
+    # hook_io.py reads YW_HOOK_WINDOWS at its import, so the import comes after `use_folders`.
+    import git_push_rule
+    import git_safety_path
+    if git_safety_path.analyze_command(command, str(cwd))["action"] == "deny" or git_push_rule.check(command, str(cwd)):
+        return 0, '"deny"'
+    return run(command, cwd)
+
+
+def expect(want, command, cwd, label="", ask=run, **kw):
     def judge(got):
         code, out = got
         verdict = "refused" if code == 2 or '"deny"' in out else "permitted" if code == 0 else f"exit {code}"
         return verdict == want, f"{want} on {Path(cwd).name}: {command!r}{label} (got {verdict})"
-    later(judge, run, command, cwd, **kw)
+    later(judge, ask, command, cwd, **kw)
 
 
 def refused(cwd, *commands, **kw):
-    for command in commands:
-        expect("refused", command, cwd, **kw)
+    """The first command always starts the guard, to prove that it obeys the plan."""
+    for i, command in enumerate(commands):
+        expect("refused", command, cwd, ask=run if i == 0 or kw or WINDOWS else plan_first, **kw)
 
 
 def permitted(cwd, *commands, **kw):
