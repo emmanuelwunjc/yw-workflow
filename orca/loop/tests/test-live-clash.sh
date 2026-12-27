@@ -73,6 +73,11 @@ cat > "$T/ps-remote-a.json" <<'J'
 J
 run_lc 10 "live paired-server clash exits 10" --ticket 42 --repo o/alpha --envs local,remote-a
 
+# 3b. --require-env repeats, and each silent one gets an UNSEEN_ENV line (#1108).
+reset_ps; touch "$T/fail-remote-a" "$T/fail-remote-b"
+run_lc 14 "two silent required hosts exit 14" --ticket 42 --envs local,remote-a,remote-b --allow-unreachable-remote --require-env remote-a --require-env remote-b
+[[ "$LAST_OUT" == *"UNSEEN_ENV: remote-a"*"UNSEEN_ENV: remote-b"* ]] || { echo "FAIL missing UNSEEN_ENV lines: $LAST_OUT"; fail=1; }
+
 # 4. omittedHostSelectors deduplication (--envs local,remote-a queries remote-a once)
 reset_ps
 cat > "$T/ps-local.json" <<'J'

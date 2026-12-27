@@ -7,8 +7,8 @@ Exits 0 when clean, 10 on a live-terminal clash (also when a later host then fai
 and 11 when verification fails and no clash was found.
 
 `--allow-unreachable-remote` passes a paired computer that does not answer, with one WARNING line. A list that
-it answers and that cannot be trusted still gives 11. With `--require-env <name>`, a passed computer of that name
-gives 14 when all that was read is clean.
+it answers and that cannot be trusted still gives 11. With `--require-env <name>` (it repeats), a passed computer of
+that name gets an `UNSEEN_ENV: <env>` line on stderr, and gives 14 when all that was read is clean.
 """
 import argparse
 import json
@@ -208,7 +208,7 @@ def parse_args(argv):
     p.add_argument("--envs", default="local")
     p.add_argument("--timeout", type=float, default=float(os.environ.get("LIVE_CLASH_TIMEOUT") or 20))
     p.add_argument("--allow-unreachable-remote", action="store_true")
-    p.add_argument("--require-env", default="")
+    p.add_argument("--require-env", action="append", default=[])
     try:
         return p.parse_args(argv)
     except SystemExit as exc:
@@ -226,6 +226,7 @@ def main(argv=None):
     if (ticket and not ticket.isdigit()) or (pr and not pr.isdigit()) or not (ticket or pr or lock_key):
         return _fail("provide valid --ticket, --pr, or --lock-key")
     excluded = {norm_path(p) for p in args.exclude_path if p}
+    required = {e.lower() for e in args.require_env}
     queue, seen = deque(), set()
     for raw in [e.strip() for e in (args.envs or "local").split(",") if e.strip()] or ["local"]:
         if raw.lower() not in seen:
@@ -240,8 +241,10 @@ def main(argv=None):
         if err:
             if not is_local and retryable and args.allow_unreachable_remote:
                 remote_errs.append(err)
-                unseen = unseen or env.lower() == args.require_env.lower()
                 print(f"WARNING: {env} does not answer. Live workers there are not checked for {target}.", file=sys.stderr)
+                if env.lower() in required:
+                    unseen = True
+                    print(f"UNSEEN_ENV: {env}", file=sys.stderr)
                 continue
             failure = err
             break
