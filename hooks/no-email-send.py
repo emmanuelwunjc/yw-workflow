@@ -286,7 +286,7 @@ def main():
         else:
             what = tool if blocked_tool(tool) else None
     except Exception as err:  # fail closed: unreadable payload must not pass
-        what = f"(the hook could not read this call: {err.__class__.__name__})"
+        what = f"(no-email-send could not read this call: {err.__class__.__name__})"
     if not what:
         return
     if not _enabled(cwd):
