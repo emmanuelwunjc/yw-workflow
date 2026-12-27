@@ -79,8 +79,8 @@ class Base(unittest.TestCase):
         (bin_ / "orca").chmod(0o755)
         self.cfg = json.loads((SKILL / "config.json").read_text())
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ORCA_", "YW_"))}
-        self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix), HOME=str(self.root),
-                        USERPROFILE=str(self.root), SPACE_CLEANUP_CONFIG=str(self.root / "config.json"))
+        self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix),
+                        HOME=str(self.root), USERPROFILE=str(self.root), SPACE_CLEANUP_CONFIG=str(self.root / "config.json"))
         self.settings(state_dir=str(self.root / "state"), queue_load_per_core=0, kill_grace_seconds=0.1)
 
     def settings(self, **values):
