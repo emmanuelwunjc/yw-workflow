@@ -10,11 +10,13 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fork_run import background, forker  # noqa: E402
 
-PROBE = """import os, sys, time
+PROBE = """import os, sys, tempfile, time
 if __name__ == "__main__":
     text = sys.stdin.read()
     print(text, os.environ.get("PROBE"), os.path.basename(os.getcwd()), sys.argv[1:])
     print("warn", file=sys.stderr)
+    if text == "temp":
+        print(tempfile.gettempdir())
     if text == "hang":
         time.sleep(5)
     if text == "raise":
@@ -32,8 +34,11 @@ with tempfile.TemporaryDirectory() as tmp:
     probe = Path(tmp) / "probe.py"
     probe.write_text(PROBE, encoding="utf-8")
     run = forker(os.path.join(tmp, "pyc"))
-    for text in ("ok", "zero", "two", "message", "raise"):
-        kw = dict(input=text, capture_output=True, text=True, cwd=tmp, env=dict(os.environ, PROBE="set"), timeout=5)
+    scratch = os.path.join(tmp, "scratch")  # a TMPDIR other than the folder that this process already read
+    os.mkdir(scratch)
+    for text in ("ok", "zero", "two", "message", "raise", "temp"):
+        kw = dict(input=text, capture_output=True, text=True, cwd=tmp, timeout=5,
+                  env=dict(os.environ, PROBE="set", TMPDIR=scratch))
         real, fake = (f([sys.executable, str(probe), "a"], **kw) for f in (subprocess.run, run))
         assert (fake.returncode, fake.stdout) == (real.returncode, real.stdout), (text, real, fake)
         assert fake.stderr.splitlines()[-1] == real.stderr.splitlines()[-1], (text, real, fake)
