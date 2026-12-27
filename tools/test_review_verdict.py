@@ -234,6 +234,22 @@ def unreadable_cases():
             ("stderr of None", gives(1, "", None))]
 
 
+def slow_gh_problem():
+    """What is wrong when gh does not answer in time, or "" when api() ends the call."""
+    real, limit = subprocess.run, getattr(review_verdict, "API_SECONDS", None)
+    subprocess.run = lambda cmd, **kw: real([sys.executable, "-c", "import time; time.sleep(5)"], **kw)
+    review_verdict.API_SECONDS = 0.2
+    try:
+        review_verdict.api("repos/o/r")
+    except review_verdict.CallFailed as e:
+        return "" if "gh api repos/o/r failed: no answer in 0.2 seconds" in str(e) else str(e)
+    except Exception as e:  # any other exception is the fault under test
+        return "raised %r" % e
+    finally:
+        subprocess.run, review_verdict.API_SECONDS = real, limit
+    return "no exception"
+
+
 def refusal(stand_in):
     real = subprocess.run
     subprocess.run = stand_in
@@ -271,6 +287,11 @@ def main():
         ok = "not UTF-8" in got
         print(("ok   " if ok else "FAIL ") + "%s: api refuses" % name + ("" if ok else ": %s" % got))
         fail |= not ok
+    for name, problem in (("a gh that does not answer: api ends the call", slow_gh_problem()),
+                          ("one gh call gets 60 seconds", "" if getattr(review_verdict, "API_SECONDS", None) == 60
+                           else "no such limit")):
+        print(("FAIL %s: %s" % (name, problem)) if problem else "ok   " + name)
+        fail |= bool(problem)
     # Bad arguments: a usage line and exit 2.
     for args in ([], [PR, "-R", REPO, "--head", ""], [PR, "-R", REPO, "--hed", "h0"],
                  [PR, "-R", REPO, "--head"], ["-R", REPO, PR]):

@@ -332,4 +332,4 @@ def ci(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(ci(sys.argv[2:]) if sys.argv[1:2] == ["check-pr"] else hook())
+    sys.exit(ci(sys.argv[2:]) if sys.argv[1:2] == ["check-pr"] else hook_io.run(hook))
