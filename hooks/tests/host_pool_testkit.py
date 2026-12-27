@@ -6,16 +6,25 @@ silent-once-<h> (does not answer one time), truncated-<h> (a list that cannot be
 code of the start there), sleep-<h> (the start there takes long), late-<h> (workspaces that a failed start
 leaves there), host-<h>.json (the host block of `orca diagnostics memory`, over a load and memory of 0, or null for
 no block) and no-reading-<h> (that call fails)."""
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+import fork_run
+
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / "skills" / "space-cleanup"
+REAL, OWNER, STARTED = subprocess.run, os.getpid(), set()
+PYCACHE = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, PYCACHE, True)  # a fork ends with os._exit, so only the test process does this
+FORK = fork_run.forker(PYCACHE)
+OPTIONS = {"input", "capture_output", "text", "encoding", "errors", "cwd", "env", "timeout"}
 
 ORCA = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -61,6 +70,28 @@ sys.exit(int(code.read_text()) if code.exists() else 0)
 '''
 
 
+def run_forked(cmd, **kw):
+    """`subprocess.run` that forks a captured Python script, and in it each script and fake tool that it captures.
+
+    The first start of each script is a real one. Any other command is always a real one, and so is a call with an
+    option that fork_run.py does not copy, e.g. `check=True`."""
+    path = (kw.get("env") or os.environ).get("PATH")
+    fake = shutil.which(f"{cmd[0]}.py", path=path)  # <tool>.py is a link to the fake <tool>
+    full = [sys.executable, fake, *cmd[1:]] if fake else cmd
+    script = str(full[1]) if len(full) > 1 else ""  # e.g. ["vm_stat"] has one word
+    first = os.getpid() == OWNER and script not in STARTED
+    STARTED.add(script)
+    if first or full[0] != sys.executable or not script.endswith(".py") or not kw.get("capture_output") or set(kw) - OPTIONS:
+        return REAL(cmd, **kw)
+    if kw.get("encoding"):
+        kw["text"] = True
+    before, subprocess.run = subprocess.run, run_forked  # the child inherits it
+    try:
+        return FORK(full, **kw)
+    finally:
+        subprocess.run = before
+
+
 def command(host, *flags):
     """A start command for `host`: ... --on <host>, and the host name again as the last argument."""
     return [sys.executable, "-c", START, *flags] + (["--on", host, host] if host != "mac" else ["mac"])
@@ -85,6 +116,7 @@ class Base(unittest.TestCase):
             folder.mkdir()
         (bin_ / "orca").write_text(ORCA)
         (bin_ / "orca").chmod(0o755)
+        (bin_ / "orca.py").symlink_to("orca")  # run_forked reads this name
         self.cfg = json.loads((SKILL / "config.json").read_text())
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ORCA_", "YW_"))}
         self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix),
@@ -118,8 +150,8 @@ class Base(unittest.TestCase):
         """(exit code, the computers that got a start, the output)."""
         for path in (self.fix / "started", self.fix / "calls"):
             path.unlink(missing_ok=True)
-        out = subprocess.run([sys.executable, str(SKILL / "start_worker.py"), *args], env=self.env,
-                             capture_output=True, text=True, timeout=120, cwd=self.root)
+        out = run_forked([sys.executable, str(SKILL / "start_worker.py"), *args], env=self.env,
+                         capture_output=True, text=True, timeout=120, cwd=self.root)
         started = self.fix / "started"
         return out.returncode, started.read_text().split() if started.exists() else [], out.stdout + out.stderr
 

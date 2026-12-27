@@ -3,8 +3,6 @@
 start_worker.py and cleanup.py. Fake orca and gh. Offline. PC2 is an invented computer name."""
 import json
 import os
-import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -13,6 +11,7 @@ from pathlib import Path
 
 import start_queue_pool_cases as pool_cases
 import start_queue_remote_cases as remote_cases
+from host_pool_testkit import run_forked
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / "skills" / "space-cleanup"
@@ -22,7 +21,7 @@ HIGH, NORMAL = -1, 1e9  # queue_load_per_core values that any real load is above
 FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
-fix, name, args = Path(os.environ["FIX"]), Path(sys.argv[0]).name, sys.argv[1:]
+fix, name, args = Path(os.environ["FIX"]), Path(sys.argv[0]).stem, sys.argv[1:]
 with (fix / "calls").open("a") as f:
     f.write(name + " " + " ".join(args) + "\n")
 def load(f, other):
@@ -63,6 +62,7 @@ class Base(unittest.TestCase):
         for tool in ("orca", "gh"):
             (bin_ / tool).write_text(FAKE)
             (bin_ / tool).chmod(0o755)
+            (bin_ / f"{tool}.py").symlink_to(tool)  # run_forked reads this name
         (self.root / "bot" / "bot.json").write_text('{"name": "alpha-bot"}')
         self.cfg = json.loads((SKILL / "config.json").read_text())
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ORCA_", "YW_"))}
@@ -84,8 +84,8 @@ class Base(unittest.TestCase):
         (self.fix / name).write_text(json.dumps(value))
 
     def run_py(self, script, *args, env=None):
-        out = subprocess.run([sys.executable, str(SKILL / script), *args], env={**self.env, **(env or {})},
-                             capture_output=True, text=True, timeout=60, cwd=self.root)
+        out = run_forked([sys.executable, str(SKILL / script), *args], env={**self.env, **(env or {})},
+                         capture_output=True, text=True, timeout=60, cwd=self.root)
         return out.returncode, out.stdout + out.stderr
 
     def check(self, *args, env=None):

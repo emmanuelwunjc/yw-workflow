@@ -90,15 +90,20 @@ def mask_process_subs(text):
     return "".join(out), False
 
 
-def tokenize_shell(text):
-    """Tokenize shell text with shlex, falling back to whitespace split."""
+def tokenize_shell(text, strict=False):
+    """Tokenize shell text with shlex, falling back to whitespace split.
+
+    strict=True raises ValueError on an unclosed quote and keeps `#` text as words.
+    """
     try:
         lx = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
         lx.whitespace = " \t\r"
         lx.whitespace_split = True
-        lx.commenters = "#"
+        lx.commenters = "" if strict else "#"
         raw = list(lx)
     except ValueError:
+        if strict:
+            raise
         raw = text.split()
     tokens = []
     for tok in raw:
