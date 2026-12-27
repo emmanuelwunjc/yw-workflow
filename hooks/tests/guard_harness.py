@@ -75,7 +75,7 @@ def repo(path, branch):
 
 def stand_in(folder, name, body):
     folder.mkdir()
-    (folder / name).write_text(f"#!/bin/sh\n{body}\n", newline="\n")
+    (folder / name).write_bytes(f"#!/bin/sh\n{body}\n".encode())
     (folder / name).chmod(0o755)
     return folder
 

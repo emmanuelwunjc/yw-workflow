@@ -13,13 +13,13 @@ import os
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import agy_batch_cases
 from agy_plain_copy import ROOT
+from inprocess_hook_testkit import temp_dir
 
 sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location("limits", ROOT / "hooks" / "tests" / "agy-time-limit-selftest.py")
@@ -324,7 +324,7 @@ def parity(tmp):
 
 def main():
     cases = [module, broken_worker, guard_ends, isolation, put_back, own_process, in_this_process, at_a_limit, parity]
-    with tempfile.TemporaryDirectory(prefix="yw-batch-", ignore_cleanup_errors=True) as tmp:
+    with temp_dir("yw-batch-") as tmp:
         def one(case):
             try:
                 case(Path(tmp).resolve())

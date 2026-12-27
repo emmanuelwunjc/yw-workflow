@@ -13,11 +13,11 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 from agy_adapter_faults import check_adapter_faults, make_repo, one_answer, quiet_guards
 from agy_plain_copy import ROOT
+from inprocess_hook_testkit import temp_dir
 
 WINDOWS = os.name == "nt"
 MODES = {"SessionStart": "session-start", "PreInvocation": "pre-invocation", "PostInvocation": "post-invocation",
@@ -303,7 +303,7 @@ def check_cmd_runs(env, plugin, sync):
 
 
 def main():
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw:
+    with temp_dir() as raw:
         tmp = Path(raw).resolve()
         check_hook_command(tmp)
         check_git_shell(tmp)

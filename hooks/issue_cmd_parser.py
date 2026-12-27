@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Parse Bash commands for `gh issue create|new` and `gh api` issue creation."""
+from __future__ import annotations
 from dataclasses import dataclass, field
 import re
 

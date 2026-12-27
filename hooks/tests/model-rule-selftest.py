@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from inprocess_hook_testkit import patch_run  # noqa: E402
+from inprocess_hook_testkit import chdir, patch_run  # noqa: E402
 from model_rule_testkit import fake_tools  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -452,7 +452,7 @@ def in_process(entry, argv, env, cwd, text=""):
     """Run a CLI entry point here as a child process with this env, cwd and stdin would."""
     out, err, code = io.StringIO(), io.StringIO(), 1
     with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "stdin", io.StringIO(text)), \
-            contextlib.chdir(cwd), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            chdir(cwd), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             code = entry(argv) or 0
         except SystemExit as exc:
