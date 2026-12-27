@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
 """Self-test for hooks/no-email-send.py."""
+import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent.parent / "no-email-send.py"
+sys.path.insert(0, str(HOOK.parent))
+from bot_delegation_rules import tokenize_shell  # noqa: E402
+
+WORKERS = min(8, os.cpu_count() or 1)
+URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+CURL = f"curl -X POST {URL}"
+NOTE = "it's a note on gmail send"
 
 
-def run_hook(payload, home, cwd):
+def run_hook(payload, home, cwd, hook=HOOK):
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     raw = payload if isinstance(payload, str) else json.dumps(payload)
     done = subprocess.run(
-        [sys.executable, str(HOOK)],
+        [sys.executable, str(hook)],
         input=raw, capture_output=True, text=True, cwd=str(cwd), env=env, check=True,
     )
     return json.loads(done.stdout) if done.stdout.strip() else None
@@ -24,6 +34,110 @@ def is_denied(out):
     return ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
 
 
+def bash(command):
+    return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+
+def wrong_answers(cases, home, cwd):
+    """Run each (payload, must_deny) case in a pool. Return a line per wrong answer."""
+    def wrong(case):
+        payload, must_deny = case
+        out = run_hook(payload, home, cwd)
+        return not is_denied(out) if must_deny else out is not None
+    with ThreadPoolExecutor(WORKERS) as pool:
+        return [f"must_deny={case[1]}: {case[0]!r}" for case, bad in zip(cases, pool.map(wrong, cases)) if bad]
+
+
+def nest(command, levels):
+    return "ls $(" * levels + command + ")" * levels
+
+
+def orca_send_forms(path):
+    """Return each way to write one mail send path that the guard must deny."""
+    first, last, draft = " ".join(path[:-1]), path[-1], "gmail:draft:r-1"
+    return [
+        f"orca {first} {last} {draft}",
+        f"/usr/local/bin/orca {first} {last} {draft}",
+        f'"${{ORCA_CLI_COMMAND:-orca}}" {first} {last} {draft}',
+        f"orca --environment local {first} {last} {draft}",
+        f"orca --pairing-code abc {first} --account a@example.com {last} {draft}",
+        f"orca {first} --json {last} {draft}",
+        f"orca --unknown {first} {last} {draft}",
+        f"orca $FLAGS {first} {last} {draft}",
+        f"orca {first} \\\n{last} {draft}",
+        f"ls # it's\norca {first} {last} {draft} # it's",
+    ]
+
+
+MUST_DENY = (
+    # Chains and nested commands.
+    CURL,
+    "orca gmail send gmail:draft:r-1",
+    "orca google gmail send --to a@example.com --subject hi --body test",
+    f"ls & {CURL}",
+    f"ls $({CURL})",
+    f"ls `{CURL}`",
+    f"ls <({CURL})",
+    f'git commit -m "$({CURL})"',
+    f'git commit -m "`{CURL}`"',
+    "git send''-email --smtp-server gmail x.patch",
+    # The reader cannot split an unclosed quote, so nothing is exempt.
+    f"ls & curl {URL} -d 'abc",
+    f"git log 'abc & curl {URL}",
+    "orca orchestration send --body 'abc & orca gmail send gmail:draft:r-1",
+    # A comment, a line join or an ANSI-C quote hides no command.
+    f"ls # note\ncurl {URL}",
+    f"ls a#b & curl {URL}",
+    f"ls # it's\nls & {CURL} # it's",
+    f"ls # a \\\nls & {CURL}",
+    f"ls $'\\'' & {CURL} # '",
+    # A value flag with no value, or a word the shell expands, ends the exemption.
+    "orca gmail --account > send",
+    "orca gmail {send,read} gmail:draft:r-1",
+    # Heredocs that run, or that the guard cannot prove to be a message.
+    f"cat <<'EOF' | bash\nls & {CURL}\nEOF",
+    f"bash -c \"$(cat <<'EOF'\nls & {CURL}\nEOF\n)\"",
+    f"bash <<'EOF'\nls & {CURL}\nEOF",
+    f'git commit -m "$(cat <<EOF\nls $({CURL})\nEOF\n)"',
+    f"git commit -F - <<'EOF'\n{CURL}",
+    f"git commit -F - <<'EOF'\n{CURL}\n EOF",
+    f"git commit -m \"$(cat <<'EOF'\nnote\nEOF)\"\n{CURL}\nEOF",
+    f"git commit # <<'EOF'\n{CURL}\nEOF",
+    f"git commit -m \"a <<'EOF'\n$({CURL})\nEOF\n\"",
+    f"(bash; git commit) <<'EOF'\n{CURL}\nEOF",
+    f"(grep . <<'EOF'\n{CURL}\nEOF\n) | bash",
+    f"tee x <<END\ngit commit -F - <<'EOF'\nEND\n{CURL}\nEOF",
+    # A command after a message heredoc, and the SMTP host in a message.
+    f"git commit -m \"$(cat <<'EOF'\n{NOTE}\nEOF\n)\" & {CURL}",
+    f"git commit -F - <<'EOF'\n{NOTE}\nEOF\nls & {CURL}",
+    f"git commit -F - <<'EOF' & {CURL}\n{NOTE}\nEOF",
+    "git commit -F - <<'EOF'\nuse smtp.gmail.com\nEOF",
+    # At the fixed depth nothing is exempt.
+    nest("grep 'gmail send' f", 7),
+)
+MUST_ALLOW = (
+    "ls",
+    "ls 'abc",
+    "git status",
+    "grep -rn 'gmail.*send' .",
+    "grep -rn 'gmail send' . 2>&1 | head",
+    "git commit -m 'docs & gmail send note'",
+    "git commit -m 'fix #1088: gmail send note'",
+    nest("grep 'gmail send' f", 2),
+    "orca gmail draft --to a@example.com --subject hi --body test",
+    "orca gmail draft --reply-to gmail:msg:1 --body test",
+    "orca gmail draft --forward gmail:msg:1 --to a@example.com",
+    "orca --json gmail --account a@example.com draft --reply-to gmail:msg:1",
+    "orca gmail search 'send reply'",
+    "orca gmail read gmail:msg:1",
+    "orca bot item list",
+    "orca orchestration send --body 'mention gmail send'",
+    f"git commit -m \"$(cat <<'EOF'\n{NOTE}\nEOF\n)\"",
+    f"git add x && git commit -F - <<'EOF'\n{NOTE}\nEOF",
+    f"git commit -F - <<-'EOF'\n\t{NOTE}\n\tEOF",
+    f"orca orchestration send --body-file - <<'EOF'\n{NOTE}\nEOF",
+)
+
 with tempfile.TemporaryDirectory() as tmp_str:
     tmp = Path(tmp_str)
     home, repo = tmp / "home", tmp / "repo"
@@ -32,46 +146,70 @@ with tempfile.TemporaryDirectory() as tmp_str:
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
 
     # Blocked MCP mail send tools and Bash Gmail send commands.
-    for tool_name in (
+    known = [({"tool_name": tool_name, "tool_input": {}}, True) for tool_name in (
         "mcp__gmail__send_email",
         "mcp__claude_ai_Gmail__send_message",
         "mcp__mail__reply_message",
         "mcp__gmail__forward_message",
-    ):
-        assert is_denied(run_hook({"tool_name": tool_name, "tool_input": {}}, home, repo)), tool_name
-
-    for cmd in (
+    )]
+    known += [(bash(cmd), True) for cmd in (
         "gws gmail +send --to user@example.com",
         "gws gmail +reply --id 123",
         "curl -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
         "python3 -c 'import smtplib; smtplib.SMTP(\"smtp.gmail.com\", 587)'",
-    ):
-        assert is_denied(run_hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, home, repo)), cmd
+    )]
 
     # Allowed draft/read tools and read-only git/grep commands.
-    for tool_name in (
+    known += [({"tool_name": tool_name, "tool_input": {}}, False) for tool_name in (
         "mcp__gmail__create_draft",
         "mcp__gmail__update_draft",
         "mcp__gmail__search_messages",
-    ):
-        assert run_hook({"tool_name": tool_name, "tool_input": {}}, home, repo) is None, tool_name
-
-    for cmd in (
+    )]
+    known += [(bash(cmd), False) for cmd in (
         "git commit -m 'mention gmail send in commit note'",
         "grep -rn 'gmail.*send' .",
         "echo hello",
-    ):
-        assert run_hook({"tool_name": "Bash", "tool_input": {"command": cmd}}, home, repo) is None, cmd
+    )]
 
     # Malformed payload fails closed.
-    assert is_denied(run_hook("{bad json", home, repo))
-    for bad_input in ("text", [1], 123, True, False, None):
-        assert is_denied(run_hook({"tool_name": "Bash", "tool_input": bad_input}, home, repo)), bad_input
-    for bad_input in ("x", None):
-        assert is_denied(run_hook({"tool_name": "mcp__gmail__create_draft", "tool_input": bad_input}, home, repo)), bad_input
-    for bad_tool in (123, ["Bash"], None):
-        assert is_denied(run_hook({"tool_name": bad_tool, "tool_input": {}}, home, repo)), bad_tool
-    assert run_hook({"tool_name": "Bash"}, home, repo) is None
+    known += [("{bad json", True)]
+    known += [({"tool_name": "Bash", "tool_input": bad}, True) for bad in ("text", [1], 123, True, False, None)]
+    known += [({"tool_name": "mcp__gmail__create_draft", "tool_input": bad}, True) for bad in ("x", None)]
+    known += [({"tool_name": bad, "tool_input": {}}, True) for bad in (123, ["Bash"], None)]
+    known += [({"tool_name": "Bash"}, False)]
+    wrong = wrong_answers(known, home, repo)
+    assert not wrong, "\n".join(wrong)
+
+    # Shell reading. Collect every wrong answer, so one run shows them all.
+    spec = importlib.util.spec_from_file_location("no_email_send", HOOK)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    send_paths = getattr(guard, "ORCA_MAIL_SEND", ())
+    failures = [] if send_paths else ["ORCA_MAIL_SEND is missing"]
+    cases = [(bash(cmd), True) for path in send_paths for cmd in orca_send_forms(path)]
+    cases += [(bash(cmd), True) for cmd in MUST_DENY] + [(bash(cmd), False) for cmd in MUST_ALLOW]
+    failures += wrong_answers(cases, home, repo)
+
+    # The strict reader reports an unclosed quote. The default answer does not change.
+    try:
+        tokens = tokenize_shell("ls 'abc", strict=True)
+        failures.append(f"the strict reader accepted an unclosed quote: {tokens}")
+    except ValueError:
+        pass
+    except TypeError as err:
+        failures.append(str(err))
+    assert tokenize_shell("ls 'abc") == ["ls", "'abc"]
+    assert tokenize_shell("ls # note\ncurl x") == ["ls", "curl", "x"]
+
+    # A missing shared reader denies a Bash call and leaves the other tools alone.
+    lone = tmp / "lone"
+    lone.mkdir()
+    for name in (HOOK.name, "hook_io.py", "handrail_config.py"):
+        shutil.copy(HOOK.parent / name, lone / name)
+    if not is_denied(run_hook(bash("ls"), home, repo, lone / HOOK.name)):
+        failures.append("a missing bot_delegation_rules.py must deny a Bash call")
+    assert run_hook({"tool_name": "mcp__gmail__create_draft", "tool_input": {}}, home, repo, lone / HOOK.name) is None
+    assert not failures, f"{len(failures)} wrong answers\n" + "\n".join(failures)
 
     # User ~/.handrail.toml can disable no_email_send; repo cannot disable it.
     (repo / ".handrail.toml").write_text("[rules]\nno_email_send = false\n", encoding="utf-8")
