@@ -17,8 +17,11 @@ import tempfile
 from pathlib import Path
 
 from agy_plain_copy import ROOT
+
+sys.path.insert(0, str(ROOT / "agy"))
+from installed import COPIED  # noqa: E402
+
 SYNC_PY = ROOT / "agy" / "sync.py"
-HOOK_SRC = ROOT / "agy" / "hook.py"
 REPO = "o/r"
 COMMAND = "git checkout -b feat/7-add-new-thing"
 FAKE_GH = r'''
@@ -78,11 +81,8 @@ def reason_of(result):
 def hook_cases(tmp, home, env):
     plugin = tmp / "plugin"
     plugin.mkdir()
-    (plugin / "yw_shell.py").write_bytes((ROOT / "agy" / "yw_shell.py").read_bytes())
-    (plugin / "tool_calls.py").write_bytes((ROOT / "agy" / "tool_calls.py").read_bytes())
-    (plugin / "repo_root.py").write_bytes((ROOT / "agy" / "repo_root.py").read_bytes())
-    (plugin / "repo_hooks.py").write_bytes((ROOT / "agy" / "repo_hooks.py").read_bytes())
-    (plugin / "hook.py").write_text(HOOK_SRC.read_text(encoding="utf-8"), encoding="utf-8")
+    for name in COPIED:
+        (plugin / name).write_bytes((ROOT / "agy" / name).read_bytes())
     paths = {"hooks": str(ROOT / "hooks"), "claude_hooks_dir": str(tmp / "no-claude-hooks"),
              "state": str(tmp / "state")}
     (plugin / "paths.json").write_text(json.dumps(paths), encoding="utf-8")
