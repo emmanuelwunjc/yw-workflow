@@ -143,6 +143,41 @@ MUST_DENY = (
     f"git tag -l --format \"$(cat <<'EOF'\n{CURL}\nEOF\n)\" | bash",
     f"git stripspace commit <<'EOF'\n{CURL}\nEOF",
     f"orca gmail <<'EOF'\n{CURL}\nEOF",
+    f"git -c core.editor=bash commit -e -F - <<'EOF'\n{CURL}\nEOF",
+    # A `#` inside a word starts no comment, and arithmetic has no comment.
+    f"ls <(echo a)#`{CURL}`",
+    f"ls >(cat)#`{CURL}`",
+    f"ls \r#`{CURL}`",
+    f"ls <(echo a)#'\nls '$({CURL}) # '",
+    f"ls \r#'\nls '$({CURL}) # '",
+    f"ls $(( ls #`{CURL}`\n))",
+    f"ls & a[ & ls #`{CURL}`\n]=1",
+    f"ls $(( '$({CURL})' ))",
+    f"ls $[ '$({CURL})' ]",
+    # Operators in an expansion, a quote or an escape split no command.
+    "orca ${x:+&ls<} gmail send gmail:draft:r-1",
+    f"ls & ${{x:+&ls<}} {CURL}",
+    f"ls $(${{x:+&ls<}} {CURL})",
+    f"ls & curl '&' ls {URL}",
+    f'ls & curl "&" ls {URL}',
+    f"ls & curl \\& ls {URL}",
+    f"ls & curl '(' ls {URL}",
+    f"ls & a=(ls {URL}) && curl $a",
+    # A line join can split an opener, and `$$` opens no ANSI-C quote.
+    f'ls "$\\\n(\nls & {CURL})"',
+    'ls "$\\\n(\nls & orca gmail send gmail:draft:r-1)"',
+    'ls "$\\\n(\nls & gws gmail +send --to user@example.com)"',
+    f"ls $\\\n'\\'' & {CURL} # '",
+    f"ls $$'\\' & {CURL} '\\'",
+    f"ls & git $'send\\x2demail' --smtp-server gmail x.patch",
+    "ls & orca gmail $'\\163end' gmail:draft:r-1",
+    # zsh reads one redirect here.
+    f"ls & curl >>| ls {URL}",
+    f"ls & curl &>| ls {URL}",
+    # Text that the reader cannot follow is one piece.
+    "orca google gmail --account 'a;b' send --to a@example.com \"${x:-\"test\"}\"",
+    "orca google gmail --account 'a|b' send --to a@example.com \"${x:-\"test\"}\"",
+    "orca google gmail --account 'a\nb' send --to a@example.com \"${x:-\"test\"}\"",
 )
 MUST_ALLOW = (
     "ls",
@@ -171,6 +206,9 @@ MUST_ALLOW = (
     'ls "${HOME}/x" && grep "gmail send" "$(git rev-parse --show-toplevel)/f"',
     'orca gmail draft --account "$(cat f)" --reply-to gmail:msg:1',
     'git commit -m "fix \\$(x) and \\`y\\` in gmail send"',
+    "grep -rn 'gmail send' . | grep -v '|' # skip tables",
+    "git log --grep 'a & (b) gmail send' > /tmp/log.$$",
+    "ls <(ls) && git commit -m $'gmail\\nsend'",
 )
 
 with tempfile.TemporaryDirectory() as tmp_str:
@@ -236,17 +274,14 @@ with tempfile.TemporaryDirectory() as tmp_str:
     assert tokenize_shell("ls 'abc") == ["ls", "'abc"]
     assert tokenize_shell("ls # note\ncurl x") == ["ls", "curl", "x"]
 
-    # A missing shared reader denies a Bash call and leaves the other tools alone.
-    lone = tmp / "lone"
-    lone.mkdir()
-    for name in (HOOK.name, "hook_io.py", "handrail_config.py", "shell_text.py"):
-        if not (HOOK.parent / name).is_file():
-            failures.append(f"{name} is missing")
-            continue
-        shutil.copy(HOOK.parent / name, lone / name)
-    if not is_denied(run_hook(bash("ls"), home, repo, lone / HOOK.name)):
-        failures.append("a missing bot_delegation_rules.py must deny a Bash call")
-    assert run_hook({"tool_name": "mcp__gmail__create_draft", "tool_input": {}}, home, repo, lone / HOOK.name) is None
+    # A missing reader module denies a Bash call and leaves the other tools alone.
+    for missing in ("bot_delegation_rules.py", "shell_text.py"):
+        lone = tmp / missing
+        shutil.copytree(HOOK.parent, lone, ignore=shutil.ignore_patterns(missing, "tests", "__pycache__"))
+        if not is_denied(run_hook(bash("ls"), home, repo, lone / HOOK.name)):
+            failures.append(f"a missing {missing} must deny a Bash call")
+        draft = {"tool_name": "mcp__gmail__create_draft", "tool_input": {}}
+        assert run_hook(draft, home, repo, lone / HOOK.name) is None, missing
     assert not failures, f"{len(failures)} wrong answers\n" + "\n".join(failures)
 
     # User ~/.handrail.toml can disable no_email_send; repo cannot disable it.
