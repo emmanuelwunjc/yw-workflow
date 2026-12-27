@@ -5,7 +5,8 @@ Scope: Write, Edit, MultiEdit and NotebookEdit on MEMORY.md in a bot home.
 Bash is out of scope, so `orca bot memory forget` and reads are never touched.
 
 The hook simulates the file after the call. Every existing bullet must survive
-(Orca restores lines deleted on disk). Every new bullet must pass length, work
+(Orca restores lines deleted on disk). Every new bullet (`-`, `*` or `+`), and
+every new plain line that reads as a rule or work state, must pass length, work
 state, prefix and provenance checks.
 
 Off switch (user config only): `[rules] memory_write_guard = false`. Boss bot
@@ -25,6 +26,7 @@ sys.path.insert(1, str(HERE.parent / "skills" / "orca-bot"))
 import hook_io  # noqa: E402
 
 import handrail_config  # noqa: E402
+from bot_handover_turn import _MAIL_HEADER_RE, _ORCA_NOTICE_PREFIXES  # noqa: E402
 from memory_hygiene_lib import is_dated_handover_pointer, normalize_fact  # noqa: E402
 
 RULE = "memory_write_guard"
@@ -36,7 +38,8 @@ TAIL_BYTES = 64 * 1024
 OWNER_CONFIRM_MARKER = "[owner-confirmed]"
 HANDOVER_LINE = "- Current Home Chat handover: memory/HANDOFF.md"
 
-_BULLET = re.compile(r"^\s*-\s+")
+_BULLET = re.compile(r"^\s*[-*+]\s+")
+_RELAY_MARKS = ("[Orca",) + _ORCA_NOTICE_PREFIXES
 _PROVENANCE = re.compile(r"\s*·\s*from:[^·]{0,%d}$" % MAX_PROVENANCE)
 _TRANSIENT = (
     ("a message id", re.compile(r"msg_[0-9a-f]+", re.I)),
@@ -173,6 +176,18 @@ def _bullets(text):
     return [line for line in text.split("\n") if _BULLET.match(line)]
 
 
+def _plain_claims(text):
+    """Lines with no bullet marker that read as a rule or work state."""
+    # _RULE_BULLET also matches every _GLOBAL_RULE line.
+    return [line for line in text.split("\n") if not _BULLET.match(line) and (
+        _RULE_BULLET.search(line) or any(p.search(line) for _, p in _TRANSIENT))]
+
+
+def _is_relayed(text):
+    """True when `text` holds Orca mail or an Orca notice the owner did not type."""
+    return bool(_MAIL_HEADER_RE.search(_lf(text))) or any(m in text for m in _RELAY_MARKS)
+
+
 def _transcript_texts(path):
     """Yield (is_owner_prompt, text) for user and tool entries in the last 64 KB."""
     with open(path, "rb") as fh:
@@ -191,15 +206,22 @@ def _transcript_texts(path):
         if not isinstance(entry, dict):
             continue
         kind = entry.get("type")
-        owner = not (entry.get("isSidechain") or entry.get("isMeta"))
+        owner = not (entry.get("isSidechain") or entry.get("isMeta")
+                     or entry.get("isCompactSummary"))
         if kind == "USER_INPUT":
-            yield owner, str(entry.get("content") or "")
+            content = str(entry.get("content") or "")
+            yield owner and not _is_relayed(content), content
         elif kind in ("GENERIC", "tool_result"):
             yield False, str(entry.get("content"))
         elif kind == "user":
             message = entry.get("message")
             content = message.get("content") if isinstance(message, dict) else None
-            for block in content if isinstance(content, list) else [content]:
+            blocks = content if isinstance(content, list) else [content]
+            # One relayed block makes the whole entry relayed.
+            typed = [b if isinstance(b, str) else str(b.get("text")) for b in blocks
+                     if isinstance(b, str) or (isinstance(b, dict) and b.get("type") == "text")]
+            owner = owner and not _is_relayed("\n".join(typed))
+            for block in blocks:
                 if isinstance(block, str):
                     yield owner, block
                 elif isinstance(block, dict) and block.get("type") == "text":
@@ -225,18 +247,18 @@ def transcript_tainted(path):
 
 
 def check_bullet(line, is_boss, tainted):
-    """Return why a newly added bullet is refused, or None."""
+    """Return why a newly added memory line is refused, or None."""
     body = _BULLET.sub("", line)
     if len(_PROVENANCE.sub("", line)) > MAX_BULLET:
-        return ("a bullet is over %d characters. Put the details in memory/<topic>.md "
+        return ("a line is over %d characters. Put the details in memory/<topic>.md "
                 "and add a one-line pointer." % MAX_BULLET)
     for label, pattern in _TRANSIENT:
         if pattern.search(line):
-            return "a bullet holds %s. Work state does not belong in MEMORY.md." % label
+            return "a line holds %s. Work state does not belong in MEMORY.md." % label
     if is_dated_handover_pointer(line):
-        return "a bullet points at a non-canonical handover. Use only: %s" % HANDOVER_LINE
+        return "a line points at a non-canonical handover. Use only: %s" % HANDOVER_LINE
     if line.rstrip() != HANDOVER_LINE and not _PREFIX.match(body):
-        return ("a new bullet has no allowed prefix. Start it with `Rule (<scope>):`, "
+        return ("a new line has no allowed prefix. Start it with `Rule (<scope>):`, "
                 "`Rule:`, `HARD`, `[STAGED->repo#N]`, `[FACT]`, `[TEMP:YYYY-MM-DD]` or "
                 "`YYYY-MM-DD `.")
     if _RULE_BULLET.search(body):
@@ -300,6 +322,7 @@ def evaluate(payload, cwd=None):
                 "would restore it. Keep existing lines as they are. To drop one, first run "
                 "`orca bot memory forget --fact %s`." % shlex.quote(normalize_fact(lost[0])))
     added = list((now - before).elements())
+    added += (Counter(_plain_claims(after)) - Counter(_plain_claims(current))).elements()
     is_boss = not boss_names or bool(boss_names & _bot_names(home))
     tainted = transcript_tainted(payload.get("transcript_path") or payload.get("transcriptPath"))
     for line in added:

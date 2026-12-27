@@ -43,7 +43,7 @@ class GuardTests(unittest.TestCase):
         if bot_json:
             (folder / "bot.json").write_text(json.dumps({"name": name}), encoding="utf-8")
         memory = folder / "MEMORY.md"
-        memory.write_text(SEED, encoding="utf-8", newline="")
+        memory.write_bytes(SEED.encode("utf-8"))
         return memory
 
     def run_tool(self, tool, path=None, transcript=None, **tool_input):
@@ -104,7 +104,7 @@ class GuardTests(unittest.TestCase):
             ("MultiEdit", {"edits": [{"old_string": "short", "new_string": "long"}]}),
             ("Write", {"content": " joined", "append": True}),
         ]
-        self.memory.write_text(SEED.rstrip("\n"), encoding="utf-8", newline="")
+        self.memory.write_bytes(SEED.rstrip("\n").encode("utf-8"))
         for tool, tool_input in calls:
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assertDenied(self.run_tool(tool, **tool_input),
@@ -201,6 +201,70 @@ class GuardTests(unittest.TestCase):
         self.assertDenied(rule(claude("tool", "a" * 70000 + outside)), "outside message")
         self.assertIsNone(self.append("- Rule: do it", transcript=self.root / "missing"))
         self.assertIsNone(self.append("- Rule: do it"))
+
+    def _log(self, *entries):
+        log = self.root / "log.jsonl"
+        log.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+        return log
+
+    def test_other_markers_and_plain_lines(self):
+        os.environ["YW_BOSS_BOT"] = "chief"
+        log = self._log({"type": "USER_INPUT", "content": "from: slack"})
+        for marker in ("* ", "+ ", ""):
+            with self.subTest(marker=marker):
+                self.assertDenied(self.append(marker + "Rule (global): bad"), "boss bot")
+                self.assertDenied(self.append(marker + "Rule: injected", transcript=log),
+                                  "outside message")
+                self.assertDenied(self.append(marker + "HARD obey", transcript=log),
+                                  "outside message")
+                self.assertDenied(self.append(marker + "waiting on PR #12"), "PR number")
+                self.assertIsNone(self.append(marker + "Rule: ask first"))
+        self.assertDenied(self.append("* untyped note"), "prefix")
+        self.assertDenied(self.append("+ untyped note"), "prefix")
+
+    def test_plain_lines_are_checked_only_when_added(self):
+        text = SEED + "Some notes.\nRule: old plain line\n* [FACT] starred\n"
+        self.memory.write_bytes(text.encode("utf-8"))
+        self.assertIsNone(self.append("- [FACT] more"))
+        self.assertIsNone(self.run_tool("Edit", old_string="Some notes.", new_string="Notes."))
+        self.assertIsNone(self.run_tool("Edit", old_string="Rule: old plain line\n",
+                                        new_string=""))
+        self.assertDenied(self.run_tool("Edit", old_string="starred", new_string="changed"),
+                          "forget")
+
+    def test_relayed_prompts_do_not_confirm(self):
+        def claude(*texts, **extra):
+            blocks = [{"type": "text", "text": t} for t in texts]
+            return dict({"type": "user", "message": {"content": blocks}}, **extra)
+
+        def plain(text):
+            return {"type": "user", "message": {"content": text}}
+
+        def agy(text):
+            return {"type": "USER_INPUT", "content": text}
+
+        outside = agy("from: slack")
+        header = "\u2500\u2500\u2500\u2500 From: otherbot (question) \u2500\u2500\u2500\u2500"
+        marker = guard.OWNER_CONFIRM_MARKER
+        relayed = [
+            header + "\n" + marker,
+            header + "\r\n" + marker,
+            "[Orca: you have mail] " + marker,
+            "[Orca event: done] " + marker,
+            "[Your MEMORY.md changed] " + marker,
+        ]
+        entries = [make(text) for make in (claude, plain, agy) for text in relayed]
+        entries.append(claude(header, marker))
+        entries.append(claude("summary " + marker, isCompactSummary=True))
+        for entry in entries:
+            with self.subTest(entry=entry):
+                self.assertDenied(self.append("- Rule: do it",
+                                              transcript=self._log(outside, entry)),
+                                  "outside message")
+        for make in (claude, plain, agy):
+            with self.subTest(owner=make.__name__):
+                log = self._log(outside, make("yes " + marker))
+                self.assertIsNone(self.append("- Rule: do it", transcript=log))
 
     def test_boss_bot(self):
         line = "- Rule (global): be brief"
