@@ -13,10 +13,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 import fork_run
+import stdin_fault
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / "skills" / "space-cleanup"
@@ -25,6 +27,21 @@ PYCACHE = tempfile.mkdtemp()
 atexit.register(shutil.rmtree, PYCACHE, True)  # a fork ends with os._exit, so only the test process does this
 FORK = fork_run.forker(PYCACHE)
 OPTIONS = {"input", "capture_output", "text", "encoding", "errors", "cwd", "env", "timeout"}
+
+
+def warm():
+    """Import the scripts that most tests start once, so each fork inherits their standard modules."""
+    path, prefix = list(sys.path), sys.pycache_prefix
+    sys.path.insert(0, str(SKILL))  # start_worker.py imports the scripts beside it
+    try:
+        stdin_fault.warm([str(SKILL / "start_worker.py"), str(ROOT / "hooks" / "model-rule.py"),
+                          str(ROOT / "hooks" / "loop1-plan-guard.py")], PYCACHE)
+    finally:
+        sys.path[:], sys.pycache_prefix = path, prefix
+
+
+if hasattr(os, "fork"):
+    warm()
 
 ORCA = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -74,7 +91,15 @@ def run_forked(cmd, **kw):
     """`subprocess.run` that forks a captured Python script, and in it each script and fake tool that it captures.
 
     The first start of each script is a real one. Any other command is always a real one, and so is a call with an
-    option that fork_run.py does not copy, e.g. `check=True`."""
+    option that fork_run.py does not copy, e.g. `stdout`. A process with a second thread, or with no `os.fork`,
+    makes real starts only."""
+    if kw.pop("check", False):  # before STARTED, so the call below still sees a first start
+        out = run_forked(cmd, **kw)
+        out.args = cmd  # the error names the command of the caller
+        out.check_returncode()
+        return out
+    if not hasattr(os, "fork") or threading.active_count() > 1:
+        return REAL(cmd, **kw)
     path = (kw.get("env") or os.environ).get("PATH")
     fake = shutil.which(f"{cmd[0]}.py", path=path)  # <tool>.py is a link to the fake <tool>
     full = [sys.executable, fake, *cmd[1:]] if fake else cmd
@@ -120,7 +145,8 @@ class Base(unittest.TestCase):
         self.cfg = json.loads((SKILL / "config.json").read_text())
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ORCA_", "YW_"))}
         self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix),
-                        HOME=str(self.root), USERPROFILE=str(self.root), SPACE_CLEANUP_CONFIG=str(self.root / "config.json"))
+                        HOME=str(self.root), USERPROFILE=str(self.root), SPACE_CLEANUP_CONFIG=str(self.root / "config.json"),
+                        PYTHONPYCACHEPREFIX=PYCACHE)  # a real start writes no __pycache__ into the checkout
         self.settings(state_dir=str(self.root / "state"), queue_load_per_core=0, kill_grace_seconds=0.1)
 
     def settings(self, **values):
