@@ -1,19 +1,16 @@
 """Fake tools and quick script starts for test_cleanup.py (POSIX only).
 
 `install_fakes(folder)` writes a fake orca, gh, ps, lsof, sysctl and vm_stat. Files in the folder $FIX drive them.
-`run_forked` is `subprocess.run`, but it forks this warm Python for a script that already had one real start.
+`run_forked` comes from hooks/tests/host_pool_testkit.py. Here it never forks in a process that started a thread.
 """
-import atexit
 import os
-import shutil
-import subprocess
 import sys
-import tempfile
 import threading
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "hooks" / "tests"))
-import fork_run  # noqa: E402
+import host_pool_testkit as testkit  # noqa: E402
+from host_pool_testkit import run_forked  # noqa: E402, F401
 
 FAKE = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -64,21 +61,7 @@ elif name == "vm_stat":
 
 TOOLS = ("orca", "gh", "ps", "lsof", "sysctl", "vm_stat")
 
-REAL, OWNER, STARTED = subprocess.run, os.getpid(), set()
-PYCACHE = tempfile.mkdtemp()
-atexit.register(shutil.rmtree, PYCACHE, True)  # a fork ends with os._exit, so only the test process does this
-FORK = fork_run.forker(PYCACHE)
-THREADED, START_THREAD = set(), threading.Thread.start  # the pids of the processes that started a thread
-OPTIONS = {"input", "capture_output", "text", "encoding", "errors", "cwd", "env", "timeout"}  # what FORK can copy
-
-
-def start_thread(thread):
-    """`Thread.start` that records the process. `active_count()` is 1 while the last thread still ends."""
-    THREADED.add(os.getpid())
-    START_THREAD(thread)
-
-
-threading.Thread.start = start_thread  # each fork inherits it
+FORK, THREADED, START_THREAD = testkit.FORK, set(), threading.Thread.start  # THREADED: pids that started a thread
 
 
 def install_fakes(folder):
@@ -89,24 +72,20 @@ def install_fakes(folder):
         (folder / f"{tool}.py").symlink_to(tool)
 
 
-def run_forked(cmd, **kw):
-    """`subprocess.run` that forks a captured Python script, and in it each script and fake tool that it captures.
+def start_thread(thread):
+    """`Thread.start` that records the process. `active_count()` is 1 while the last thread still ends."""
+    THREADED.add(os.getpid())
+    START_THREAD(thread)
 
-    The first start of each script is a real one. Any other command is always a real one. So is each start in a
-    process that started a thread, e.g. the pool of cleanup.py: a fork there can wait on a lock without end."""
-    path = (kw.get("env") or os.environ).get("PATH")
-    fake = shutil.which(f"{cmd[0]}.py", path=path)  # <tool>.py is a link to the fake <tool>
-    full = [sys.executable, fake, *cmd[1:]] if fake else cmd
-    script = str(full[1]) if len(full) > 1 else ""  # e.g. ["vm_stat"] has one word
-    first = os.getpid() == OWNER and script not in STARTED
-    STARTED.add(script)
-    copied = kw.get("capture_output") and not set(kw) - OPTIONS and kw.get("encoding") in (None, "utf-8")
-    if first or os.getpid() in THREADED or full[0] != sys.executable or not script.endswith(".py") or not copied:
-        return REAL(cmd, **kw)
-    before, subprocess.run = subprocess.run, run_forked  # the child inherits it
-    try:
-        out = FORK(full, **kw)
-        assert "DeprecationWarning" not in str(out.stderr), out.stderr  # e.g. a fork in a process with threads
-        return out
-    finally:
-        subprocess.run = before
+
+def fork(cmd, **kw):
+    """The fork step of `run_forked`. It is a real start in a process that started a thread, e.g. the pool of
+    cleanup.py, because a fork there can wait on a lock without end. An encoding other than utf-8 is one too."""
+    if os.getpid() in THREADED or kw.get("encoding") not in (None, "utf-8"):
+        return testkit.REAL(cmd, **kw)
+    out = FORK(cmd, **kw)
+    assert "DeprecationWarning" not in str(out.stderr), out.stderr  # e.g. a fork in a process with threads
+    return out
+
+
+threading.Thread.start, testkit.FORK = start_thread, fork  # each fork inherits both
