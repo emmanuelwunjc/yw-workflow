@@ -49,7 +49,7 @@ python3 <this folder>/start_worker.py [--read-only] \
   --local <your start command for this machine>
 ```
 
-`remote-a` is the Orca name of your remote host. `--mac` is another name for `--local`.
+`remote-a` is the Orca name of your remote host. `--mac` is another name for `--local`. For more than one remote host, see "A pool of remote hosts".
 
 When the remote host is offline, or its start fails or takes more than `remote_start_timeout_seconds`, the helper checks once more for a late worker. It then starts the worker on this machine and logs a line. It does not wait for the remote host, but see "The wait queue" for a busy machine.
 
@@ -86,9 +86,56 @@ For heavy work (e.g. a worker that runs test suites), add `--heavy` before `--re
 
 The model rule applies to both commands. A refused command starts nothing (exit 2).
 
+## A pool of remote hosts
+
+List your hosts in `~/.orca/space-cleanup/config.local.json`. `config.json` ships `remote_hosts` as `[]`.
+
+```json
+{"remote_hosts": [{"name": "remote-a", "priority": 10, "max_live_agents": 4},
+                  {"name": "remote-b", "start_timeout_seconds": 180},
+                  {"name": "remote-c", "enabled": false}]}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | The Orca name of the host (letters, digits, `.`, `_`, `-`) |
+| `priority` | 100 | A lower number is tried first |
+| `enabled` | true | `false`: no start from the pool. The clash check still reads the host |
+| `max_live_agents` | 0 (no limit) | The host is full when this many agents are in work there |
+| `start_timeout_seconds` | `remote_start_timeout_seconds` | The time limit of a start there |
+
+A bad entry, or a `config.local.json` that cannot be read, starts nothing through the helper (exit 2).
+
+How you call the helper picks the hosts:
+
+| You pass | Hosts that can get the worker |
+|---|---|
+| One `--remote <command with --on h>` | `h` only, with no probe |
+| `--remote` two or more times, each with its own `--on` | The named hosts, ranked. A named host is used also with `enabled: false` |
+| `--remote-template <command>` | The enabled hosts of `remote_hosts`, ranked. With an empty list, `queue_remote_environment` |
+| Both forms, neither form, or one host two times | None (exit 2) |
+
+In a template, `{host}` in an argument becomes the host name. With no `{host}`, the helper appends `--on <host>`. With no enabled host, the helper prints a warning and starts on this machine.
+
+```bash
+python3 <this folder>/start_worker.py --ticket 652 --repo <owner/name> \
+  --remote-template bash "$LOOP/start.sh" --project <p> --name "$NAME" <item> <spec-file> 652 652 \
+  --local bash "$LOOP/start.sh" --project <p> --name "$NAME" <item> <spec-file> 652 652
+```
+
+The order of a start:
+
+1. The model rule and the Loop 1 plan guard check each remote command and the local command.
+2. With `--ticket` or `--lock-key`, the clash check reads this machine, each host in `remote_hosts`, `queue_remote_environment` and each `--on` host. A target host that does not answer gets no start, also when it answers later.
+3. With two or more `--remote`, or a template, the helper counts the agents on each target host. It drops full and silent hosts. It sorts the others by `priority`, then agent count, then name. A list that cannot be trusted stops the start (exit 11).
+4. After a failed start, the helper reads all the hosts again. A late worker stops the start (exit 10). A list that cannot be trusted ends the remote tries. Else the next host gets the worker.
+5. When no host takes it, the worker starts on this machine.
+
+A host that the antigravity rules skip (exit 15 or 16, or a writing command outside `start.sh`) is not a failed host. `YW_REMOTE_FAILED=1` is set only when each target host failed, did not answer or was full.
+
 ## The wait queue
 
-`config.json` ships `queue_remote_environment` as `""`. Put the Orca name of your remote host in `~/.orca/space-cleanup/config.local.json`. With no name, `start_queue.py` prints one `WARNING` line and the start continues. The one exception is a start after a failed remote start, which can still wait.
+`config.json` ships `queue_remote_environment` as `""`. Put the Orca name of your remote host in `~/.orca/space-cleanup/config.local.json`. With no name and no enabled host in `remote_hosts`, `start_queue.py` prints one `WARNING` line and the start continues. The one exception is a start after a failed remote start, which can still wait.
 
 Moving from a version that set the name in `config.json`: write the name **before** you run `claude plugin update yw-workflow`. Also write it before a `git pull` of a checkout that a bot runs scripts from. Replace `remote-a` with your name. The command keeps the other keys of the file.
 
@@ -98,14 +145,14 @@ python3 -c 'import json,pathlib,sys; p=pathlib.Path.home()/".orca/space-cleanup/
 
 The old host-specific flag of `start_worker.py` is gone and has no alias. A caller that still passes it gets exit 2, and nothing starts. Change it to `--remote`.
 
-A new agent waits when the remote host (`queue_remote_environment`) does not answer and this computer is busy. `start_queue.py` holds the logic. The owner rule of 2026-12-24 replaces the earlier "start at once" rule for this case only.
+A new agent waits when no enabled remote host can take it and this computer is busy. The enabled hosts are those of `remote_hosts`, else `queue_remote_environment`. `start_queue.py` holds the logic. The owner rule of 2026-12-24 replaces the earlier "start at once" rule for this case only.
 
 A start on this computer waits when all of these are so, in this order:
 
 1. The project is not in `exempt_projects`.
 2. Space cleanup is alive: its last precheck is newer than `queue_drain_max_age_minutes`. Else there is a warning and the start continues.
 3. The 5-minute load for each core is above `queue_load_per_core` (0 turns the queue off).
-4. The remote host does not answer.
+4. Each enabled remote host is full, does not answer, or gives a list that cannot be trusted. Or the helper's remote starts all failed (`YW_REMOTE_FAILED=1`).
 5. The start has a key: a PR with its spec file, a ticket with its repo, or a lock key. Else there is a warning.
 
 The start then exits 13, and no worker starts. It keeps a note in `<state_dir>/queue/`. The note holds no command. Space cleanup sends the bot one `Room now` message for each run. It goes to the note with the highest-ranked label in `queue_priority_labels` first, then to the oldest. A PR note uses the best label of the tickets it closes. A note with no ticket and no PR, no repo, no label from the list, or a failed read goes behind the ranked notes. A note whose message failed goes behind the others, and only that note does not start a run for `queue_resend_hours`. Failed notes go by failure time, with no priority. The bot does its normal start. A caller that is not a bot (no `bot.json`) gets `REFUSED` and must start again later.

@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """Start the next worker where there is room.
 
-usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] [--heavy] [--read-only] --remote <start command with --on <host>> --local <start command for this machine>
+usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] [--heavy] [--read-only]
+       (--remote <start command with --on <host>> [--remote ...] | --remote-template <start command>)
+       --local <start command for this machine>
 
+One --remote uses its host only. Repeated --remote ranks the named hosts. --remote-template ranks the enabled
+hosts of remote_hosts (config.local.json), else queue_remote_environment: `{host}` in an argument is replaced,
+else `--on <host>` is appended. With no enabled host it logs a warning and runs --local. host_pool.py holds the pool.
 With `--repo`, GH_REPO is set for the hooks. With `--ticket` and `--repo`, `tools/loop1_verdict.py` must say PASS before
-placement (SKIP_LOOP1_GATE=1 skips it). When `--ticket` or `--lock-key` is given, runs `orca/loop/live_clash.py` across local and remote `--on`
-hosts before placement and propagates exit 10/11 without falling back to `--local`. `--mac` is another name for `--local`.
-When the --on computer does not answer that check, the --remote command does not run: log a line and run --local.
-This machine has room (cleanup.py --placement): run the --local command. Else run the --remote command, and
-when that fails or takes too long (TERM, then KILL), check again for a late worker (`--ticket`, and `--lock-key` or else
-the `--name` of the --remote command). A clash exits 10. Else run the --local command and log a line. Only the wait queue
-below holds a start back when the remote host does not answer (owner, 2026-12-24). `--heavy` tries --remote first also when this machine has room: the caller decides that the
-work is heavy. Before each --local run, live_limit.py applies the limit on agents in work (exit 12). After it,
-start_queue.py can make the start wait (exit 13): a --local command that runs start.sh asks there itself, and gets
-YW_REMOTE_FAILED=1 when the --on computer did not answer or the start there failed.
+placement (SKIP_LOOP1_GATE=1 skips it). When `--ticket` or `--lock-key` is given, runs `orca/loop/live_clash.py` across
+this machine, each configured host and each `--on` host before placement, and propagates exit 10/11 without falling
+back to `--local`. `--mac` is another name for `--local`.
+A host that does not answer that check gets no start: log a line and go on.
+This machine has room (cleanup.py --placement): run the --local command. Else run the remote command of the best host,
+and when that fails or takes too long (TERM, then KILL), check again for a late worker (`--ticket`, and `--lock-key` or
+else the `--name` of that command). A clash exits 10. Else try the next host, then --local. Only the wait queue
+below holds a start back when no remote host can take it (owner, 2026-12-24). `--heavy` tries a remote host first also
+when this machine has room: the caller decides that the work is heavy. Before each --local run, live_limit.py applies
+the limit on agents in work (exit 12). After it, start_queue.py can make the start wait (exit 13): a --local command
+that runs start.sh asks there itself, and gets YW_REMOTE_FAILED=1 when each target host did not answer, was full or
+its start failed.
 An antigravity worker starts only after the agy self-check. A --local command with `--agent antigravity` first runs it here
-(agy/probe.py), and a failed check starts nothing. A --remote command with `--agent antigravity` first runs it there
+(agy/probe.py), and a failed check starts nothing. A remote command with `--agent antigravity` first runs it there
 (agy/probe_remote.py). After a failed check that command does not run, and one that ends with 15 (start.sh: the check
 there failed) counts as not tried. Exit code: that of the last command (or 10/11 on clash/verification failure).
 2: nothing was started.
@@ -29,8 +36,10 @@ import sys
 from pathlib import Path
 
 import cleanup
+import host_pool
 import live_limit
 import start_queue
+from host_pool import NO_CHECK, NO_REMOTE_NO_GH, flag_values
 
 sys.path.insert(0, str(cleanup.HERE.parents[1] / "agy"))
 import probe_remote  # noqa: E402
@@ -40,8 +49,6 @@ LIVE_CLASH = Path(__file__).resolve().parents[2] / "orca" / "loop" / "live_clash
 PLAN_GUARD = cleanup.HERE.parents[1] / "hooks" / "loop1-plan-guard.py"
 VERDICT = cleanup.HERE.parents[1] / "tools" / "loop1_verdict.py"
 PROBE = cleanup.HERE.parents[1] / "agy" / "probe.py"
-NO_CHECK = 15  # start.sh: the worker would be antigravity, and the self-check on the --on computer failed
-NO_REMOTE_NO_GH = 16  # start.sh: writing antigravity worker cannot run on --on without no-gh support
 
 
 def refused(command, repo=""):
@@ -73,21 +80,6 @@ def local_has_room(cfg):
     except Exception as why:  # not measured: try the remote host first
         print(f"placement failed: {why}", file=sys.stderr)
         return False
-
-
-def flag_values(command, flag):
-    """Each value of `flag x` or `flag=x` in command."""
-    values, i = [], 0
-    while i < len(command):
-        if command[i] == flag and i + 1 < len(command):
-            values.append(command[i + 1])
-            i += 2
-        elif command[i].startswith(flag + "="):
-            values.append(command[i].split("=", 1)[1])
-            i += 1
-        else:
-            i += 1
-    return values
 
 
 def antigravity(command):
@@ -124,42 +116,42 @@ def remote_probe_passed(name):
     return not out.returncode
 
 
-def start_limit(command, cfg):
-    """The time limit of the start on the --on computer. start.sh can run the self-check inside it."""
+def start_limit(command, seconds):
+    """The time limit of the start on a remote host. start.sh can run the self-check inside it."""
     check = probe_remote.TIME_LIMIT_SECONDS + probe_remote.CLOSE_LIMIT_SECONDS
-    return cfg["remote_start_timeout_seconds"] + check * is_start_sh(command)
+    return seconds + check * is_start_sh(command)
 
 
-def check_live_clash(ticket, lock_key, repo, remote):
-    """Run live_clash.py across local + remote --on hosts."""
+def check_live_clash(ticket, lock_key, repo, hosts, required):
+    """(exit code, lower case names of the required hosts that did not answer) of live_clash.py across this
+    machine and `hosts`. None with no ticket and no lock key: nothing to check."""
     if not ticket and not lock_key:
-        return 0
-    envs, seen, on = [], set(), flag_values(remote, "--on")
-    for env in ["local"] + on:
-        if env and env.lower() not in seen:
-            seen.add(env.lower())
-            envs.append(env)
+        return None
+    envs = ["local", *(h for h in hosts if h.lower() != "local")]
     per_host = float(os.environ.get("LIVE_CLASH_TIMEOUT") or 20)
-    cmd = [sys.executable, str(LIVE_CLASH), "--envs", ",".join(envs), "--timeout", str(per_host),
-           "--allow-unreachable-remote", "--require-env", on[-1]]
-    if ticket:
-        cmd += ["--ticket", ticket]
-    if lock_key:
-        cmd += ["--lock-key", lock_key]
-    if repo:
-        cmd += ["--repo", repo]
+    cmd = [sys.executable, str(LIVE_CLASH), "--envs", ",".join(envs), "--timeout", str(per_host), "--allow-unreachable-remote"]
+    for flag, value in (("--ticket", ticket), ("--lock-key", lock_key), ("--repo", repo),
+                        *(("--require-env", name) for name in required)):
+        if value:
+            cmd += [flag, value]
+    sys.stdout.flush()
     try:
-        proc = subprocess.run(cmd, timeout=max(per_host * max(len(envs), 2) + 10, 60))
+        proc = subprocess.run(cmd, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+                              timeout=max(per_host * max(len(envs), 2) + 10, 60))
     except (OSError, subprocess.TimeoutExpired) as why:
         print(f"live clash check failed: {why}", file=sys.stderr)
-        return 11
-    return proc.returncode if proc.returncode in (0, 10, 11, 14) else 11
+        return 11, set()
+    sys.stderr.write(proc.stderr)
+    unseen = {line.split(":", 1)[1].strip().lower() for line in proc.stderr.splitlines() if line.startswith("UNSEEN_ENV:")}
+    if proc.returncode == 14 and not unseen:  # no name: trust none of them
+        unseen = {name.lower() for name in required}
+    return (proc.returncode if proc.returncode in (0, 10, 11, 14) else 11), unseen
 
 
 def parse_opts(argv):
     opts, i = {"--ticket": "", "--lock-key": "", "--repo": ""}, 0
     heavy, read_only = False, False
-    while i < len(argv) and argv[i] != "--remote":
+    while i < len(argv) and argv[i] not in ("--remote", "--remote-template"):
         arg = argv[i]
         if arg == "--heavy":
             heavy, i = True, i + 1
@@ -170,7 +162,7 @@ def parse_opts(argv):
         matched = False
         for flag in opts:
             if arg == flag:
-                if i + 1 >= len(argv) or not argv[i + 1] or argv[i + 1] in ("--remote", "--local", "--mac"):
+                if i + 1 >= len(argv) or not argv[i + 1] or argv[i + 1] in ("--remote", "--remote-template", "--local", "--mac"):
                     return None, argv[i:]
                 opts[flag] = argv[i + 1]
                 i += 2
@@ -222,11 +214,21 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     split = next((i for i, a in enumerate(rest) if a in ("--local", "--mac")), 0)
-    remote, local = rest[1:split], rest[split + 1:]
-    if rest[:1] != ["--remote"] or not local or not any(a == "--on" or a.startswith("--on=") for a in remote):
+    parsed, local = host_pool.parse_remote_args(rest[:split]), rest[split + 1:]
+    if not parsed or not local:
         print(__doc__, file=sys.stderr)
         return 2
-    for command in (remote, local):
+    mode, commands = parsed
+    cfg = cleanup.config()
+    try:
+        pool = start_queue.settings(cfg)
+        found = host_pool.targets(pool, mode, commands)
+        cli_hosts = [] if mode == "template" else [v for c in commands for v in flag_values(c, "--on")]
+        hosts = host_pool.all_configured_hosts(pool, cli_hosts)
+    except (OSError, ValueError) as why:
+        print(f"remote hosts not read: {why} (no worker started)", file=sys.stderr)
+        return 2
+    for command in [*(c for _, c in found), local]:
         why = refused(command, opts["--repo"])
         if why:
             print(why, file=sys.stderr)
@@ -235,66 +237,57 @@ def main(argv):
     if why:
         print(why, file=sys.stderr)
         return 2
-    clash_code = check_live_clash(opts["--ticket"], opts["--lock-key"], opts["--repo"], remote)
-    silent = clash_code == 14  # the --on computer does not answer: all that was read is clean
-    if clash_code and not silent:
+    ticket, lock_key, repo = opts["--ticket"], opts["--lock-key"], opts["--repo"]
+    clash_code, unseen = check_live_clash(ticket, lock_key, repo, hosts, [h.name for h, _ in found]) or (0, set())
+    if clash_code and clash_code != 14:  # 14: a target host does not answer, and all that was read is clean
         return clash_code
-    cfg = cleanup.config()
-    remote_failed = silent and not antigravity(remote)
     # start.sh checks the wait queue itself. For another command this process does it.
     script = is_start_sh(local)
-    wait = {"repo": opts["--repo"], "ticket": opts["--ticket"] if opts["--repo"] else "", "lock_key": opts["--lock-key"]}
-    name = flag_values(remote, "--on")[-1]
-    if silent:
-        target = " ".join(x for x in (opts["--ticket"] and f"#{opts['--ticket'].lstrip('#')}",
-                                      opts["--lock-key"] and f"lock:{opts['--lock-key']}") if x)
-        note = f"{name} does not answer. Live workers there are not checked for {target}. No start there."
-        print(note, file=sys.stderr)
-        log_start(cfg, name, "skipped", note)
-    elif opts["--heavy"] or not local_has_room(cfg):
+    wait = {"repo": repo, "ticket": ticket if repo else "", "lock_key": lock_key}
+
+    def note(name, text, outcome="skipped"):
+        print(f"{name} start failed: {text}" if outcome == "failed" else text, file=sys.stderr)
+        log_start(cfg, name, outcome, text)
+
+    def start(host, command):
         sys.stdout.flush()
-        if antigravity(remote) and not opts["--read-only"] and not is_start_sh(remote):
-            code, failure = NO_REMOTE_NO_GH, None
-        else:
-            code, failure = NO_CHECK if antigravity(remote) and not remote_probe_passed(name) else None, None
-        if code is None:
+        if antigravity(command) and not opts["--read-only"] and not is_start_sh(command):
+            return NO_REMOTE_NO_GH
+        if antigravity(command) and not remote_probe_passed(host.name):
+            return NO_CHECK
+        limit = start_limit(command, host.start_timeout_seconds or cfg["remote_start_timeout_seconds"])
+        try:
+            return run_limited(command, limit, cfg["kill_grace_seconds"], env=child_env(opts["--read-only"]))
+        except (OSError, subprocess.TimeoutExpired) as why:
+            return str(why).split("]")[-1] if isinstance(why, OSError) else "timed out"
+
+    def late_check(command, names):
+        key = lock_key or (flag_values(command, "--name") or [""])[-1]
+        return check_live_clash(ticket, key, repo, hosts, names)
+
+    outcomes = {}
+    target = " ".join(x for x in (ticket and f"#{ticket.lstrip('#')}", lock_key and f"lock:{lock_key}") if x)
+    for host, command in found:
+        if host.name.lower() in unseen:
+            outcomes[host.name] = "skipped" if antigravity(command) else "unreachable"
+            note(host.name, f"{host.name} does not answer. Live workers there are not checked for {target}. No start there.")
+    if not found:
+        print(f"WARNING: {host_pool.no_hosts(pool)}, so no remote start. Set a host in {pool['state_dir']}/config.local.json.",
+              file=sys.stderr)
+    left = [t for t in found if t[0].name not in outcomes]
+    if left and (opts["--heavy"] or not local_has_room(cfg)):
+        if mode != "single":  # one --remote starts with no probe
             try:
-                code = run_limited(remote, start_limit(remote, cfg), cfg["kill_grace_seconds"], env=child_env(opts["--read-only"]))
-                if code in (10, 11):
-                    return code
-                failure = f"exit {code}" if code else None
-            except (OSError, subprocess.TimeoutExpired) as why:
-                failure = str(why).split("]")[-1] if isinstance(why, OSError) else "timed out"
-        if code == NO_CHECK:
-            note = f"The agy self-check did not pass, so no antigravity worker starts on {name}."
-            print(note, file=sys.stderr)
-            log_start(cfg, name, "skipped", note)
-        elif code == NO_REMOTE_NO_GH:
-            note = f"Writing antigravity workers require no-GitHub-login launch, so no worker starts on {name}."
-            print(note, file=sys.stderr)
-            log_start(cfg, name, "skipped", note)
-        elif not failure:
-            if not script:
-                start_queue.done(**wait)
-            return 0
-        else:
-            remote_failed = True
-            # A start that failed or timed out can still arrive there, so look again before the local start.
-            lock_key = opts["--lock-key"] or (flag_values(remote, "--name") or [""])[-1]
-            sys.stdout.flush()
-            late = check_live_clash(opts["--ticket"], lock_key, opts["--repo"], remote)
-            if late == 10:
-                note = f"{failure}. A late worker runs, so it was not started on this machine."
-            else:
-                note = f"{failure}. Started on this machine. Check {name} for a late worker."
-                if not opts["--ticket"] and not lock_key:
-                    note += " No ticket, lock key or name: no late worker check."
-                elif late:
-                    note += " The late worker check was not possible."
-            print(f"{name} start failed: {note}", file=sys.stderr)
-            log_start(cfg, name, "failed", note)
-            if late == 10:
-                return late
+                left = host_pool.ranked(left, start_queue.timeout(pool), note, outcomes)
+            except host_pool.VerificationError as why:
+                print(f"VERIFICATION_FAILED: {why} (no worker started)", file=sys.stderr)
+                return 11
+        code = host_pool.failover(left, start, late_check, note, outcomes)
+        if code == 0 and not script:
+            start_queue.done(**wait)
+        if code is not None:
+            return code
+    remote_failed = host_pool.all_failed(found, outcomes)
     code = live_limit.check(opts["--repo"])
     if code:
         return code
