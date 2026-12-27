@@ -69,7 +69,7 @@ done
 set -- ${POS[@]+"${POS[@]}"}
 if [ -n "$PR_FIX" ]; then
   case "$PR_FIX" in ''|*[!0-9]*|0) echo "--pr needs a positive PR number, got: $PR_FIX" >&2; exit 2 ;; esac
-  if [[ "${3:-}" =~ ^pr-[0-9]+$ ]]; then
+  if [[ "${3:-}" =~ ^pr-[1-9][0-9]*$ ]]; then
     echo "--pr cannot be combined with reviewer mode ($3)" >&2; exit 2
   fi
 fi
@@ -79,7 +79,8 @@ for n in ${OVER[@]+"${OVER[@]}"}; do
 done
 [ -n "$2" ] || { echo "usage: start.sh [--project <name>] [--on <env>] [--name <workspace>] [--pr <n>] [--over <n>]... <item> <spec-file> [<ticket> <lane> | pr-<n>]"; exit 2; }
 [ -s "$2" ] || { echo "spec file is missing or empty: $2 (no worker started)"; exit 2; }
-[ -z "$3" ] || [ -n "$4" ] || [[ "$3" =~ ^pr-[0-9]+$ ]] || { echo "a ticket needs its lane: start.sh <item> <spec> <ticket> <lane>"; exit 2; }
+[[ "${3:-}" =~ ^(#?[1-9][0-9]*|pr-[1-9][0-9]*)?$ ]] || { echo "a ticket is a positive whole number, and a reviewer start is pr-<n>, got: $3" >&2; exit 2; }
+[ -z "$3" ] || [ -n "$4" ] || [[ "$3" =~ ^pr-[1-9][0-9]*$ ]] || { echo "a ticket needs its lane: start.sh <item> <spec> <ticket> <lane>"; exit 2; }
 # Every project key, one Python process, one per line. orca_repo_id (unless --on) and repo are required.
 CFG=$(python3 -I -c '
 import sys; sys.path.insert(0, sys.argv[1]); import projects; sys.stdout.reconfigure(encoding="utf-8", newline="\n")
@@ -122,23 +123,14 @@ for n in ${OVER[@]+"${OVER[@]}"}; do
     || { echo "PR #$n: its latest trusted verdict is not PASS, or its reviews cannot be read (no worker started)"; exit 1; }
 done
 
-. "$LOOP/atomic-mkdir.sh"
+. "$LOOP/atomic-mkdir.sh"; . "$LOOP/start_lock.sh"
 # The lock this run holds with no started worker. Empty after the start, so the lock then stays.
 HELD_LOCK=
 trap '[ -z "$HELD_LOCK" ] || rm -rf "$HELD_LOCK"' EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
-take_lock() { # $1 = lock dir, $2 = busy label, $3 = spec file
-  local rc=0
-  atomic_mkdir "$1" || rc=$?
-  case $rc in
-    0) HELD_LOCK=$1; echo "$3 $(date -u +%FT%TZ) pid $$" > "$1/owner" ;;
-    2) echo "$2: locked by $(cat "$1/owner" 2>/dev/null) (no worker started)"; exit 1 ;;
-    *) echo "$2: could not take lock (no worker started)"; exit 1 ;;
-  esac
-}
 
-if [[ "${3:-}" =~ ^pr-[0-9]+$ ]]; then
+if [[ "${3:-}" =~ ^pr-[1-9][0-9]*$ ]]; then
   PRN=${3#pr-}; K=$(basename "$2" .txt); L="$LOCKS/pr-$PRN-$K"
   mkdir -p "$LOCKS"
   if [ -d "$L" ]; then
@@ -148,9 +140,7 @@ if [[ "${3:-}" =~ ^pr-[0-9]+$ ]]; then
     newer=$(python3 -c 'import sys, datetime as d; print(1 if sys.argv[1] and d.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")).timestamp() > int(sys.argv[2]) else "")' "$newest" "$m") \
       || { echo "PR $PRN: the lock check failed (no worker started)"; exit 1; }
     if [ -n "$newer" ] || [ $(( $(date +%s) - m )) -gt $(( LOCK_MIN * 60 )) ]; then
-      # ponytail: a 1-second window between the mtime read and rm remains, so two sweeps that both
-      # see a stale lock can both start (2 starts in 2 of 30 forced races). Sweeps are minutes apart.
-      [ "$(date -r "$L" +%s 2>/dev/null)" = "$m" ] && rm -rf "$L"
+      drop_unchanged_lock "$L" "$m"
     fi
   fi
   take_lock "$L" "PR $PRN $K" "$2"
@@ -165,7 +155,6 @@ elif [ -n "$3" ]; then
   comments=$(gh issue view "$4" -R $R --json comments --jq '.comments[] | "\(.createdAt) \(.body | split("\n")[0])"') \
     || { echo "#$TK: could not read lane $4 comments (no worker started)"; exit 1; }
   # Drop a lock that is old or whose worker posted "done" after it was taken.
-  # Remove it only if its mtime is unchanged, so a lock another sweep just took survives.
   if [ -d "$L" ]; then
     m=$(date -r "$L" +%s)
     done_after=$(python3 -c '
@@ -176,8 +165,7 @@ for line in sys.stdin.buffer:
     if re.match(rf"Ticket #{t}\b.*\bdone\b", body) and datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() > m:
         print(1); break' "$TK" "$m" <<<"$comments")
     if [ -n "$done_after" ] || [ $(( $(date +%s) - m )) -gt $(( LOCK_MIN * 60 )) ]; then
-      # ponytail: a 1-second window between the mtime read and rm remains; locks are minutes apart in practice.
-      [ "$(date -r "$L" +%s 2>/dev/null)" = "$m" ] && rm -rf "$L"
+      drop_unchanged_lock "$L" "$m"
     fi
   fi
   take_lock "$L" "#$TK" "$2"
@@ -256,7 +244,7 @@ fail() {
 }
 tag=${TK:-${PRN:+pr$PRN}}; wpath= how= held= CHECKOUT_BRANCH=; [ -z "$tag" ] && [ -n "$PR_FIX" ] && tag="pr$PR_FIX"
 [ -z "$tag" ] && [ -n "$LOCK_KEY" ] && tag=$(printf '%s' "$LOCK_KEY" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//;s/-$//')
-ROLE=worker; [[ "${3:-}" =~ ^pr-[0-9]+$ ]] && ROLE=reviewer
+ROLE=worker; [[ "${3:-}" =~ ^pr-[1-9][0-9]*$ ]] && ROLE=reviewer
 # A title never stops a start.
 TT=(); t=$(python3 -I "$LOOP/task_title.py" make --role "$ROLE" --spec-file "$2" --title="$TITLE" --ticket="${TK:-}" --repo="$R" --pr="${PRN:-$PR_FIX}") \
   && [ -n "$t" ] && TT=(--task-title "$t") || echo "WARNING: no task title, the worker starts without one" >&2
@@ -317,7 +305,7 @@ if [ -n "${TK:-}" ]; then
     issue_txt=$(gh issue view "$TK" -R "$R" --json title,body | python3 -I -c 'import json,sys; d=json.load(sys.stdin.buffer); print("Issue #" + sys.argv[1] + ": " + d.get("title","") + "\n\n" + d.get("body",""))' "$TK") || fail "could not read issue #$TK (no worker started)"
     SPEC="$SPEC"$'\n\n'"$issue_txt"
   else
-    SPEC="$SPEC"$'\n\n'"Your branch is \`$held\`, linked to #$TK (it marks the ticket taken). Before your first edit run \`git fetch origin $held && git switch $held && git merge --ff --no-edit origin/$held\`. Push only to it and open the PR from it."
+    SPEC="$SPEC"$'\n\n'"Your branch is \`$held\`, linked to #$TK (it marks the ticket taken). Before your first edit run \`git fetch -- origin '$held' && git switch -- '$held' && git merge --ff --no-edit -- 'origin/$held'\`. Push only to it and open the PR from it."
   fi
 elif [ -n "$PR_FIX" ] && [ "$NO_GH_LOGIN" = 1 ]; then
   branch=$(gh pr view "$PR_FIX" -R "$R" --json headRefName,isCrossRepository | python3 -I -c 'import json,sys; d=json.load(sys.stdin.buffer); h=d.get("headRefName") or ""; sys.exit(1) if d.get("isCrossRepository") or not h else print(h)') || fail "PR #$PR_FIX: fork PR or unreadable branch (no worker started)"

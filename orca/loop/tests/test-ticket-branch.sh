@@ -81,7 +81,7 @@ check "start with no hold: from the base branch, in the project repo" \
 check "start: worktree --branch conforms" "$(arg --branch)" "$B"
 check "start: the free check reads the ticket as taken" "$(taken 7)" "TAKEN: #7 $B"
 check "start: the ticket is no longer FREE" "$(free 7)" 0
-switch="git fetch origin $B && git switch $B && git merge --ff --no-edit origin/$B"
+switch="git fetch -- origin '$B' && git switch -- '$B' && git merge --ff --no-edit -- 'origin/$B'"
 check "start: the brief puts the worker on the held branch" "$(grep -c -F "\`$switch\`" "$T/start-args")" 1
 check "start: the brief omits the obsolete claim step" "$(grep -c -F "Skip the claim step" "$T/start-args")" 0
 check "hook passes: gh issue develop" "$(guard "$(cat "$T/develop.log")")" 0
@@ -144,7 +144,7 @@ check "an unreadable ref list stops the free check" "$(REFS_FAIL=1 bash "$HERE/f
 
 reset; mkdir -p "$T/refs/ticket-8"; echo ticket-8 > "$T/linked/8"
 check "old linked ticket-<n>: taken, one line" "$(taken 8)" "TAKEN: #8 ticket-8"
-check "old linked ticket-<n>: a start keeps it" "$(start 8):$(developed):$(grep -c 'git switch ticket-8 ' "$T/start-args")" "0:0:1"
+check "old linked ticket-<n>: a start keeps it" "$(start 8):$(developed):$(grep -c "git switch -- 'ticket-8' " "$T/start-args")" "0:0:1"
 check "old linked ticket-<n>: worktree --branch still conforms" "$(arg --branch)" "fix/8-missing-data-line"
 
 reset
@@ -157,6 +157,16 @@ reset
 echo '[{"number":61,"headRefName":"x;id","closingIssuesReferences":[{"number":7}],"isCrossRepository":true,"files":[],"isDraft":false}]' > "$T/prs.json"
 check "a fork PR's branch never reaches the brief" \
   "$(start 7):$(arg --branch):$(grep -c 'x;id' "$T/start-args")" "0:$B:0"
+
+# A held name that is no safe git argument starts nothing, and the ticket's lock drops.
+for bad in '--upload-pack=id' 'x;id' 'fix/7-a..b'; do
+  reset; echo "$bad" > "$T/linked/7"
+  python3 -I "$HERE/branch_name.py" --ensure --project alpha --ticket 7 >/dev/null 2>"$T/err"
+  check "held branch '$bad': ensure exits 1 and asks for a rename" "$?:$(grep -c 'rename the branch' "$T/err")" 1:1
+  check "held branch '$bad': no worker, no workspace, no lock" \
+    "$(start 7):$(worker):$([ -f "$T/create-args" ] && echo made || echo none):$([ -d "$T/locks/7" ] && echo kept || echo dropped)" "1:none:none:dropped"
+  check "held branch '$bad': the hold stays" "$(cat "$T/linked/7")" "$bad"
+done
 
 reset; mkdir -p "$T/refs/$B"
 check "the derived name already on GitHub: take refuses, so no work is reset" "$(take 7 >/dev/null; echo $?):$(developed)" "1:0"

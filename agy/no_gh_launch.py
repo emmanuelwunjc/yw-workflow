@@ -6,6 +6,7 @@ prepares the target branch in a fresh Orca worktree, starts `agy` via
 `orca terminal create --keep-open`, and waits for `tui-idle`.
 """
 import argparse
+import importlib.util
 import json
 import os
 import shlex
@@ -14,6 +15,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+# An explicit path: orca/loop/start.sh runs this file with python3 -I.
+_SPEC = importlib.util.spec_from_file_location(
+    "branch_name", Path(__file__).resolve().parents[1] / "orca" / "loop" / "branch_name.py")
+branch_name = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(branch_name)
 
 PLACEHOLDER_TOKEN = "dummy-no-github-login"
 UNSET_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK")
@@ -30,6 +37,13 @@ class LaunchError(Exception):
     def __init__(self, message: str, code: int = 1):
         super().__init__(message)
         self.code = code
+
+
+def _safe_ref(name: str) -> str:
+    try:
+        return branch_name.safe_ref(name)
+    except RuntimeError as exc:
+        raise LaunchError(str(exc)) from exc
 
 
 def _chmod_ro(path: Path) -> Path:
@@ -208,7 +222,7 @@ def _check_holder(holder: Path, main_wt, branch: str, base_ref: str):
 
 def _prepare_branch(wpath: str, checkout_branch: str, base_branch: str, scratch_branch: str):
     for ref in [checkout_branch, *([base_branch] if base_branch else [])]:
-        res = _git(wpath, "fetch", "origin", ref)
+        res = _git(wpath, "fetch", "--", "origin", ref)
         if res.returncode != 0:
             raise LaunchError(f"git fetch origin {ref} failed: {res.stderr.strip()}")
     base_ref = _default_base(wpath, base_branch)
@@ -228,10 +242,10 @@ def _prepare_branch(wpath: str, checkout_branch: str, base_branch: str, scratch_
     sw = _git(wpath, "switch", "-C", checkout_branch, "--track", f"origin/{checkout_branch}")
     if sw.returncode != 0:
         if holder is not None:
-            _git(holder, "switch", checkout_branch)
+            _git(holder, "switch", "--", checkout_branch)
         raise LaunchError(f"could not switch {wpath} to {checkout_branch}: {sw.stderr.strip()}")
     if scratch_branch:
-        _git(wpath, "branch", "-D", scratch_branch)
+        _git(wpath, "branch", "-D", "--", scratch_branch)
 
 
 def _close_idle_terminals(wpath: str, keep_handle: str, create_res: dict):
@@ -262,7 +276,7 @@ def _cleanup(wpath: str, common_dir, scratch_branch: str, term_handle: str):
             _git(wpath, "switch", "--detach")
         _run(["orca", "worktree", "rm", "--worktree", f"path:{wpath}", "--force"], timeout=60)
     if common_dir and scratch_branch:
-        _run(["git", "--git-dir", str(common_dir), "branch", "-D", scratch_branch], timeout=20)
+        _run(["git", "--git-dir", str(common_dir), "branch", "-D", "--", scratch_branch], timeout=20)
 
 
 def _wait_tui_idle(term_handle: str, wait_timeout_ms: int):
@@ -289,6 +303,8 @@ def launch_worktree_terminal(
 ):
     """Create worktree, check out branch, launch scrubbed agy terminal, wait for tui-idle."""
     _validate_launch_args(model)
+    for ref in [checkout_branch or branch, *([base_branch] if base_branch else [])]:
+        _safe_ref(ref)
     scratch = f"chore/no-gh-scratch-{os.getpid()}" if checkout_branch else ""
     res = _orca_json([
         "orca", "worktree", "create", "--repo", repo, "--name", name,
@@ -298,10 +314,12 @@ def launch_worktree_terminal(
     actual_branch = ((res.get("worktree") or {}).get("branch") or "").removeprefix("refs/heads/")
     if not wpath:
         raise LaunchError("orca worktree create returned no worktree path")
-    scratch_created = actual_branch if scratch else ""
-    common_dir = _git_common_dir(wpath) if (scratch_created and Path(wpath).is_dir()) else None
+    scratch_created = ""
+    common_dir = _git_common_dir(wpath) if (scratch and actual_branch and Path(wpath).is_dir()) else None
     term_handle = ""
     try:
+        if scratch and actual_branch:
+            scratch_created = _safe_ref(actual_branch)
         cmd = agy_terminal_command(model, effort, empty_gh_dir, workspace_path=wpath)
         if checkout_branch:
             _prepare_branch(wpath, checkout_branch, base_branch, scratch_created)

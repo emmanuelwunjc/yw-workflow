@@ -1,0 +1,84 @@
+# Template: copy to .github/workflows/project-sync.yml in the repo that owns the issues.
+# Ask the owner first, and do the setup in project-sync.md (next to this file).
+name: project-sync
+
+on:
+  issues:
+    types: [opened, reopened, closed, labeled, unlabeled]
+  pull_request:
+    types: [opened, reopened, closed, edited, ready_for_review, converted_to_draft]
+  pull_request_review:
+    types: [submitted, dismissed]
+  workflow_dispatch:
+  # A scheduled full sync spends Actions minutes. Ask the owner before you turn it on.
+  # schedule:
+  #   - cron: "17 6 * * *"
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+# Each waiting run is for a different issue, so none may replace another.
+concurrency:
+  group: project-sync-${{ github.repository }}
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # GitHub gives no secret to a fork or Dependabot pull request, so those runs skip.
+    # The event name comes first: other events carry no pull request to compare.
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (!startsWith(github.event_name, 'pull_request') ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the config from the default branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: repo
+          persist-credentials: false
+
+      - name: Check out the sync tool at a pinned commit
+        uses: actions/checkout@v7
+        with:
+          repository: emmanuelwunjc/yw-workflow
+          ref: 0cf64b4728011a387f5cd4794263ca730830e407
+          path: yw-workflow
+          persist-credentials: false
+
+      - name: Find the issues to sync
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          numbers="$ISSUE"
+          if [ -n "$PR" ]; then
+            numbers="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json closingIssuesReferences --jq '
+              [.closingIssuesReferences[]
+               | select((.repository.owner.login + "/" + .repository.name | ascii_downcase)
+                        == (env.GITHUB_REPOSITORY | ascii_downcase))
+               | .number] | join(" ")')"
+          fi
+          echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
+
+      - name: Sync the board
+        env:
+          GH_TOKEN: ${{ secrets.PROJECTS_SYNC_TOKEN }}
+          NUMBERS: ${{ steps.find.outputs.numbers }}
+        run: |
+          sync() {
+            python3 yw-workflow/tools/project_sync.py --config repo/.github/project-sync.json "$@"
+          }
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch | schedule) sync ;;
+            *)
+              for number in $NUMBERS; do sync --issue "$number"; done
+              echo "Synced issues: ${NUMBERS:-none}"
+              ;;
+          esac

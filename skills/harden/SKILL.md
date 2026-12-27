@@ -3,7 +3,7 @@ name: harden
 description: Set up CI, pre-commit hooks, a PR template, and GitHub branch protection for a repo, so its review gate holds where the work runs rather than only on one laptop. Use when the user asks to "set up CI", "add branch protection", "bootstrap this repo", "add git hygiene", "harden this repo's git workflow", or when starting real work in a repo that has none of this yet.
 origin: authored
 tags: [git, ci, github-actions, pre-commit, branch-protection, bootstrap]
-version: 1.0.4
+version: 1.0.5
 ---
 
 # Harden
@@ -343,6 +343,10 @@ python3 tools/label_sync.py --repo <owner/repo> --areas <csv> --prune-retired --
 ```
 
 Add `--retire-legacy` once existing `bug`, `enhancement`, `documentation`, and `housekeeping` issues are migrated to `type:*`, and run `--audit --strict` to verify open issues each carry one Priority, one Type, and one Area.
+
+### Project board sync
+
+When the repo's issues are on an organization project board, ask the owner whether to install the sync workflow. It updates the board's Status column when an issue or a pull request changes. Copy `references/project-sync.yml` and follow `references/project-sync.md` for the config file, the token and the limits.
 
 ## Step 7: Scope discipline
 
