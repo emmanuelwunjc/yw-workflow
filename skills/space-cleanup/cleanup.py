@@ -23,6 +23,7 @@ sys.path[:0] = [str(HERE), str(HERE.parents[1] / "orca" / "loop")]
 import processes  # noqa: E402
 import start_queue  # noqa: E402
 import state_io  # noqa: E402
+import storm  # noqa: E402
 import workspaces as ws  # noqa: E402
 from close_done import Wait, orca  # noqa: E402
 
@@ -92,18 +93,19 @@ def placement(cfg):
     ports, short = agent_ports(cfg), memory_pressure(cfg)
     terminal_text = f"terminals {terminals}/{cfg['live_terminals_max']}"
     port_text = f"agent ports {ports}/{cfg['agent_ports_max']}"
+    load, max_load = os.getloadavg()[0], cfg.get("placement_max_load", 0)  # the 1-minute load. 0 means no limit
+    load_text = f"load {load:.1f}" + (f"/{max_load}" if max_load else "")
     reasons = [text for hit, text in ((short, "memory pressure is high"),
                                       (terminals >= cfg["live_terminals_max"], terminal_text),
-                                      (ports >= cfg["agent_ports_max"], port_text)) if hit]
-    counts = f"memory pressure {'high' if short else 'normal'}, {terminal_text}, {port_text}"
+                                      (ports >= cfg["agent_ports_max"], port_text),
+                                      (max_load and load > max_load, load_text)) if hit]
+    counts = f"memory pressure {'high' if short else 'normal'}, {terminal_text}, {port_text}, {load_text}"
     print(f"REMOTE: {', '.join(reasons)} ({counts})" if reasons else f"LOCAL: room ({counts})")
     return 1 if reasons else 0
 
 
 def _closable_no_gh(w, snap, cfg):
-    quiet = ws.quiet_hours(w, snap)
-    if (not w.get("liveTerminalCount") or ws.bot_home(w, cfg) or not any(ws.agents(w))
-            or not ws.all_done(w) or quiet is None or quiet < cfg["idle_close_hours"]):
+    if not ws.finished_and_quiet(w, snap, cfg):
         return False
     if w.get("workspaceKind") != "git":
         return True
@@ -125,6 +127,8 @@ def precheck(cfg):
             return 0
     except Exception as why:
         print(f"queue check failed: {why}", file=sys.stderr)
+    if storm.find(cfg, storm.recorded(cfg)):  # also inside min_gap_minutes. Only --apply records it
+        return 0
     if time.time() - state_io.last_apply(cfg) < cfg["min_gap_minutes"] * 60 and not memory_pressure(cfg):
         return 1
     snap = snapshot()
@@ -143,7 +147,7 @@ def precheck(cfg):
 
 class Run:
     def __init__(self, cfg, apply):
-        self.cfg, self.apply, self.counts, self.failed = cfg, apply, {}, 0
+        self.cfg, self.apply, self.counts, self.failed, self.storms = cfg, apply, {}, 0, []
 
     def act(self, action, target, detail, do):
         """Print the plan. With --apply, call do() and write the ledger. do() returns (ok, note)."""
@@ -165,6 +169,19 @@ class Run:
         print(f"{action.upper()} FAILED {why}")
         if self.apply:
             state_io.safe_log(self.cfg, action, "-", "failed", str(why))
+
+    def alarm(self):
+        """Report each new alarm once. A dry run reports each alarm of this moment and records nothing."""
+        self.storms = storm.find(self.cfg, storm.recorded(self.cfg) if self.apply else ())
+        for key, text in self.storms:
+            print(f"STORM {text}")
+            if self.apply:
+                state_io.safe_log(self.cfg, "storm", key, "alarm", text)
+        if self.apply and self.storms:
+            try:
+                storm.record(self.cfg, [key for key, _ in self.storms])
+            except OSError as why:
+                self.fail("storm", f"{storm.FILENAME}: {why}")
 
     def close(self, snap=None):
         snap = snap or snapshot()  # rules 1 and 2
@@ -261,6 +278,7 @@ def main(argv):
                 start_queue.notice(cfg)
             except Exception as why:
                 work.fail("queue", why)
+        work.alarm()  # before the cleanup steps, because they add load
         try:
             snap = snapshot()
             if work.close(snap) and work.apply:
@@ -278,7 +296,7 @@ def main(argv):
         print(start_queue.waiting(cfg))
     counts = " ".join(f"{k}={work.counts.get(k, 0)}" for k in ("close", "nudge", "stop", "remove", "report"))
     print(f"SUMMARY {'apply' if work.apply else 'dry-run'} {counts} failed={work.failed}")
-    return 1 if work.failed else 0
+    return 1 if work.failed else 4 if work.apply and work.storms else 0
 
 
 if __name__ == "__main__":

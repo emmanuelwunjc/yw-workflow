@@ -8,7 +8,7 @@ usage: start_queue.py check|done [--repo <owner/name>] [--ticket <n|pr-<n>>] [--
 with a warning. A note holds no command: cleanup.py sends the bot a message, and the bot does the start.
 Callers apply the limit on agents in work (live_limit.py, exit 12) first, and only for a start on this computer.
 Settings: queue_* in config.json, with config.local.json over it. `queue_load_per_core` 0 turns the queue off.
-A start waits when no enabled host of host_pool.py can take work: each is full, silent or unreadable.
+A start waits when no enabled host of host_pool.py can take work: each is full, busy, silent or unreadable.
 With no enabled host (`remote_hosts` and `queue_remote_environment`), `check` warns and continues, except after a
 failed remote start.
 """
