@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "hooks" / "tests"))
@@ -81,19 +82,21 @@ def install_fakes(folder):
 def run_forked(cmd, **kw):
     """`subprocess.run` that forks a captured Python script, and in it each script and fake tool that it captures.
 
-    The first start of each script is a real one. Any other command is always a real one."""
+    The first start of each script is a real one. Any other command is always a real one. So is each start in a
+    process with more than one thread, e.g. the pool of cleanup.py: a fork there can wait on a lock without end."""
     path = (kw.get("env") or os.environ).get("PATH")
     fake = shutil.which(f"{cmd[0]}.py", path=path)  # <tool>.py is a link to the fake <tool>
     full = [sys.executable, fake, *cmd[1:]] if fake else cmd
     script = str(full[1]) if len(full) > 1 else ""  # e.g. ["vm_stat"] has one word
     first = os.getpid() == OWNER and script not in STARTED
     STARTED.add(script)
-    if first or full[0] != sys.executable or not script.endswith(".py") or not kw.get("capture_output") or set(kw) - OPTIONS:
+    copied = kw.get("capture_output") and not set(kw) - OPTIONS and kw.get("encoding") in (None, "utf-8")
+    if first or threading.active_count() > 1 or full[0] != sys.executable or not script.endswith(".py") or not copied:
         return REAL(cmd, **kw)
-    if kw.get("encoding"):
-        kw["text"] = True
     before, subprocess.run = subprocess.run, run_forked  # the child inherits it
     try:
-        return FORK(full, **kw)
+        out = FORK(full, **kw)
+        assert "DeprecationWarning" not in str(out.stderr), out.stderr  # e.g. a fork in a process with threads
+        return out
     finally:
         subprocess.run = before
