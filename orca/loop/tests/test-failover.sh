@@ -9,7 +9,7 @@ HERE=$(cd "$TESTS/.." && pwd)
 
 export ALLOW_FAILOVER_MUTATIONS=1
 export HOME="$T/user-home" USERPROFILE="$T/user-home"
-export SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=60
+export SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=1
 mkdir -p "$HOME" "$T/home/locks"
 
 # Real git worktree for git status/branch/log checks
