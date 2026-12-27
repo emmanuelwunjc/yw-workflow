@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
+import start_queue_pool_cases as pool_cases
 import start_queue_remote_cases as remote_cases
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,9 +30,9 @@ def load(f, other):
 if name == "orca":
     key = " ".join(args[:2])
     env = args[args.index("--environment") + 1] if "--environment" in args else "local"
-    if (env == "PC2" and (fix / "silent").exists()) or {key, *args} & set(load("fail.json", [])):
+    if (env == "PC2" and (fix / "silent").exists()) or (fix / f"silent-{env}").exists() or {key, *args} & set(load("fail.json", [])):
         sys.exit("no answer")
-    result = {"worktree ps": {"worktrees": load("ws.json", []), "truncated": False},
+    result = {"worktree ps": {"worktrees": load(f"ws-{env}.json", load("ws.json", [])), "truncated": (fix / f"truncated-{env}").exists()},
               "terminal list": {"terminals": [], "truncated": False},
               "automations list": {"automations": []}}.get(key, {})
     print(json.dumps({"ok": True, "result": result}))
@@ -101,7 +102,7 @@ class Base(unittest.TestCase):
 TICKET = ("--repo", "o/alpha", "--ticket", "42")
 
 
-class Check(remote_cases.EmptyHost, Base):
+class Check(pool_cases.PoolHolds, remote_cases.EmptyHost, Base):
     def test_high_load_and_silent_computer_wait(self):
         code, out = self.check(*TICKET)
         self.assertEqual(code, 13, out)

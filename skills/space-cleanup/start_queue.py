@@ -8,7 +8,9 @@ usage: start_queue.py check|done [--repo <owner/name>] [--ticket <n|pr-<n>>] [--
 with a warning. A note holds no command: cleanup.py sends the bot a message, and the bot does the start.
 Callers apply the limit on agents in work (live_limit.py, exit 12) first, and only for a start on this computer.
 Settings: queue_* in config.json, with config.local.json over it. `queue_load_per_core` 0 turns the queue off.
-With an empty `queue_remote_environment`, `check` warns and continues, except after a failed remote start.
+A start waits when no enabled host of host_pool.py can take work: each is full, silent or unreadable.
+With no enabled host (`remote_hosts` and `queue_remote_environment`), `check` warns and continues, except after a
+failed remote start.
 """
 import argparse
 import json
@@ -21,6 +23,7 @@ from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "orca" / "loop")]
+import host_pool  # noqa: E402
 import live_limit  # noqa: E402
 import state_io  # noqa: E402
 from close_done import orca  # noqa: E402
@@ -102,9 +105,10 @@ def bot_name(bot_home):
 
 
 def silent(cfg):
-    if os.environ.get("YW_REMOTE_FAILED") == "1":
-        return True
-    return bool(live_limit.live_clash.query_host(cfg["queue_remote_environment"], timeout(cfg))[2])
+    """Why no remote host can take work, or "" when one can."""
+    if os.environ.get("YW_REMOTE_FAILED") == "1":  # first: no host is asked again
+        return f"{cfg.get('queue_remote_environment') or 'the remote host'} does not answer"
+    return host_pool.all_remotes_unavailable(cfg, timeout(cfg))
 
 
 def _check(writer, bot_home, fields):
@@ -112,9 +116,8 @@ def _check(writer, bot_home, fields):
     limit = cfg.get("queue_load_per_core", 0)
     if not limit:
         return 0
-    host = cfg.get("queue_remote_environment")
-    if not host and os.environ.get("YW_REMOTE_FAILED") != "1":
-        print(f"WARNING: queue_remote_environment is empty, so no wait for a busy computer. Set it in {cfg['state_dir']}/config.local.json.")
+    if os.environ.get("YW_REMOTE_FAILED") != "1" and not host_pool.enabled_hosts(cfg):
+        print(f"WARNING: {host_pool.no_hosts(cfg)}, so no wait for a busy computer. Set a host in {cfg['state_dir']}/config.local.json.")
         return 0
     repo = fields.get("repo") or os.environ.get("GH_REPO") or ""
     exempt = {e.lower() for e in cfg.get("exempt_projects", [])}
@@ -130,13 +133,14 @@ def _check(writer, bot_home, fields):
             print(waiting(cfg))
         return 0
     busy = load()
-    if busy <= limit or not silent(cfg):
+    why = silent(cfg) if busy > limit else ""
+    if not why:
         return 0
     key, note = identify(**fields)
     if not key:
         print("WARNING: no key for a wait. The start continues.")
         return 0
-    reason = f"load {busy:.1f} for each core (limit {limit}) and {host or 'the remote host'} does not answer"
+    reason = f"load {busy:.1f} for each core (limit {limit}) and {why}"
     bot = bot_name(bot_home)
     if not bot:
         print(f"REFUSED (exit {WAIT}): {reason}. No note is kept and nothing starts this by itself. Start it again later.")
