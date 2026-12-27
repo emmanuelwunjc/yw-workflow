@@ -1,19 +1,34 @@
-"""agy harness checks that own their HOME, so they run beside the main cases.
+"""The adapter loader of `agy-harness-selftest.py`, and its checks that own their HOME.
 
-`agy-harness-selftest.py` passes in its adapter loader and hook runner.
+Those checks run beside the main cases. `agy-harness-selftest.py` passes in its hook runner.
 """
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 from agy_plain_copy import ROOT
+from host_pool_testkit import run_forked
+
+# `subprocess` for the adapter: the first start of each Python guard is a real one, and the later ones are forks.
+guard_run = types.SimpleNamespace(**dict(vars(subprocess), run=run_forked))
 
 
-def hung_orca_check(tmp, load_adapter, hook_raw):
+def load_adapter(path, name):
+    """Import the `hook.py` at `path`. Each of its modules that starts a guard gets `guard_run`."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.subprocess = sys.modules["yw_shell"].subprocess = sys.modules["context_hook"].subprocess = guard_run
+    return module
+
+
+def hung_orca_check(tmp, hook_raw):
     """A hung orca CLI fails open. Own HOME and plugin copy: it runs beside cases that edit both."""
     home = tmp / "hang_home"
     bot = home / ".orca" / "bots" / "demo-bot"
@@ -32,7 +47,7 @@ def hung_orca_check(tmp, load_adapter, hook_raw):
 
 
 # 6. End-to-end zero-Claude core-bot runtime enforcement (Blocking 1 & 2).
-def core_bot_checks(cb_str, load_adapter, hook_raw):
+def core_bot_checks(cb_str, hook_raw):
     cb_home = Path(cb_str)
     cb_repo = cb_home / "workspace"
     subprocess.run(["git", "init", "-q", "-b", "main", str(cb_repo)], check=True)
@@ -123,7 +138,7 @@ def core_bot_checks(cb_str, load_adapter, hook_raw):
         cb_paths_file.write_text(cb_paths_saved, encoding="utf-8")
 
 
-def isolated_checks(tmp, load_adapter, hook_raw):
-    hung_orca_check(tmp, load_adapter, hook_raw)
+def isolated_checks(tmp, hook_raw):
+    hung_orca_check(tmp, hook_raw)
     with tempfile.TemporaryDirectory() as cb_dir:
-        core_bot_checks(cb_dir, load_adapter, hook_raw)
+        core_bot_checks(cb_dir, hook_raw)
