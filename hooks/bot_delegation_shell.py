@@ -5,21 +5,17 @@ import re
 from pathlib import Path
 
 from bot_delegation_allowlist import (
-    PIPE_FILTER_CMDS, classify_read_cmd, is_allowlisted_gh,
-    is_allowlisted_orca, is_allowlisted_script, is_safe_pipe_filter,
+    PIPE_FILTER_CMDS, is_allowlisted_gh,
+    is_allowlisted_orca, is_safe_pipe_filter,
     mutating_write_targets,
 )
 from bot_delegation_lex import read_command
-from bot_delegation_options import find_script_arg
-from bot_delegation_pywrite import python_may_write
+from bot_delegation_options import Scan, Stdin, find_script_arg
+from bot_delegation_pywrite import program_writes, python_may_write
 from bot_delegation_quote import UnreadableText
+from bot_delegation_wrappers import skip_wrappers, splitters
 
 ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::?-[^}]*)?\}?$")
-KEYWORDS = frozenset(
-    "! { } if then elif else fi while until do done case esac "
-    "time nohup command exec builtin env sudo nice caffeinate timeout xargs".split()
-)
-ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=(.*)$")
 GIT_WRITE_SUBS = frozenset(
     "commit push add checkout switch merge rebase cherry-pick reset clean "
     "apply stash rm mv pull tag am revert restore init clone".split()
@@ -102,59 +98,61 @@ def _is_git_branch_write(sub_args):
     return bool(pos) and not any(a in GIT_BRANCH_READ_FLAGS for a in sub_args)
 
 
-def _skip_wrappers(words, seg_cwd, resolve_path):
-    git_dirs, i = [], 0
-    while i < len(words):
-        w = words[i]
-        m = ASSIGN_RE.match(w)
-        if m:
-            if w.split("=", 1)[0] in ("GIT_DIR", "GIT_WORK_TREE"):
-                d = resolve_path(m.group(1), seg_cwd)
-                if d is not None:
-                    git_dirs.append(d)
-            i += 1
-        elif w in KEYWORDS or os.path.basename(w) in KEYWORDS:
-            i += 2 if (os.path.basename(w) == "timeout" and i + 1 < len(words) and words[i + 1].lstrip("-").isdigit()) else 1
-        else:
-            break
-    return words[i:], git_dirs
-
-
-def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
+def analyze_shell(cmd, bot_dir, effective_cwd, helpers):
     """Analyze a shell command -> ('allowlist'|'deny_write'|'repo_read'|'other', detail).
 
     A command can have more than one reading. The strictest answer counts.
     """
-    if depth > 4 or not cmd.strip():
-        return ("other", None)
-    *_, extract_subshells, mask_process_subs, tokenize_shell, split_segments = helpers
     try:
-        readings, nested, heredocs = read_command(cmd, extract_subshells, mask_process_subs, tokenize_shell)
+        return _analyze(cmd, Scan(bot_dir, helpers), str(effective_cwd), Stdin(), 0)
     except UnreadableText:
         return ("deny_write", "command text that the guard cannot read")
+
+
+def _analyze(cmd, scan, cwd, stdin, depth):
+    """Analyze a command or an inner command. Same result as analyze_shell."""
+    if depth > 4 or not cmd.strip():
+        return ("other", None)
+    *_, extract_subshells, mask_process_subs, tokenize_shell, split_segments = scan.helpers
+    readings, nested, heredocs = read_command(cmd, extract_subshells, mask_process_subs, tokenize_shell)
     for head, bodies in heredocs:
         if os.path.basename((tokenize_shell(head) or [""])[0]) in SHELL_NAMES:
             nested += bodies
-    found = set()
-    for sub in dict.fromkeys(nested):
-        cat, reason = analyze_shell(sub, bot_dir, effective_cwd, helpers, depth + 1)
-        if cat == "deny_write":
-            return (cat, reason)
-        found.add(cat)
+    if heredocs:
+        stdin = Stdin((body for _, bodies in heredocs for body in bodies), stdin.bodies)
+    found, folders = set(), {cwd: None}  # each folder that the command goes to, in order
     for words in readings:
-        cat, reason = _analyze_segments(split_segments(words), cmd, bot_dir, effective_cwd, helpers, depth)
-        if cat == "deny_write":
-            return (cat, reason)
-        found.add(cat)
+        segments = split_segments(words)
+        for split in splitters(words):
+            cat, reason = _analyze_segments(segments, cmd, scan, cwd, stdin, depth, folders, split)
+            if cat == "deny_write":
+                return (cat, reason)
+            found.add(cat)
+    for sub in dict.fromkeys(nested):
+        for folder in folders:  # the inner command runs in one of them
+            if sub in stdin.bodies and ("shell", folder, depth) in stdin.done:
+                continue
+            if folder != cwd:
+                scan.repeat(len(sub))
+            cat, reason = _analyze(sub, scan, folder, stdin, depth + 1)
+            if cat == "deny_write":
+                return (cat, reason)
+            if folder == cwd:  # in the other folders only a write counts
+                found.add(cat)
     return ("repo_read" if "repo_read" in found else "other" if "other" in found else "allowlist", None)
 
 
-def _analyze_segments(segments, cmd, bot_dir, effective_cwd, helpers, depth):
-    """Analyze the simple commands of one reading of `cmd`. Same result as analyze_shell."""
+def _analyze_segments(segments, cmd, scan, cwd, stdin, depth, folders, split):
+    """Analyze the simple commands of one reading of `cmd`. Same result as analyze_shell.
+
+    Adds each folder that the command goes to. split: how to read wrappers, see skip_wrappers().
+    """
+    bot_dir, helpers = scan.bot_dir, scan.helpers
     resolve_path, is_under, croot, is_mem_scratch, is_read_allow, *_ = helpers
-    seg_cwd, all_allow, has_repo_read = str(effective_cwd), True, False
+    shell_cwd, all_allow, has_repo_read = cwd, True, False
     prev_piped_allow = False
     for raw_words, out_r, in_r, sep_before in segments:
+        seg_cwd = shell_cwd
         is_piped_from_allow = sep_before == "|" and prev_piped_allow
         seg_allow = True
         out_allow = bool(out_r)
@@ -171,7 +169,7 @@ def _analyze_segments(segments, cmd, bot_dir, effective_cwd, helpers, depth):
             if not is_read_allow(src, sres, bot_dir, seg_cwd) and is_under(sres, croot):
                 has_repo_read, all_allow, seg_allow = True, False, False
 
-        words, git_env_dirs = _skip_wrappers(raw_words, seg_cwd, resolve_path)
+        words, git_env_dirs, seg_cwd, in_shell = skip_wrappers(raw_words, seg_cwd, resolve_path, split)
         if not words:
             prev_piped_allow = False
             continue
@@ -182,26 +180,35 @@ def _analyze_segments(segments, cmd, bot_dir, effective_cwd, helpers, depth):
             target = next((a for a in args if not a.startswith("-")), None)
             if target and target != "-":
                 res = resolve_path(target, seg_cwd)
-                if res is not None:
-                    seg_cwd = str(res)
+                if res is not None and in_shell:
+                    shell_cwd = str(res)
+                    folders[shell_cwd] = None
                     if is_under(res, croot):
                         all_allow, seg_allow = False, False
             prev_piped_allow = False
             continue
+
+        if base in (".", "source"):  # `. /dev/stdin <<E`. Only a write counts here, the file itself is judged below
+            for body in stdin.programs(scan, find_script_arg(args, "bash")[0], "shell", seg_cwd, depth):
+                cat, reason = _analyze(body, scan, seg_cwd, Stdin(), depth + 1)
+                if cat == "deny_write":
+                    return (cat, reason)
 
         if base == "eval" or base in SHELL_NAMES:
             if base == "eval":
                 is_c, inline, script_arg = True, " ".join(args), None
             else:
                 script_arg, is_c, inline = find_script_arg(args, base)
-            if is_c:
-                cat, reason = analyze_shell(inline or "", bot_dir, seg_cwd, helpers, depth + 1)
+            programs = [(inline or "", stdin)] if is_c else []
+            programs += [(body, Stdin()) for body in stdin.programs(scan, script_arg, "shell", seg_cwd, depth)]
+            for program, its_stdin in programs:
+                cat, reason = _analyze(program, scan, seg_cwd, its_stdin, depth + 1)
                 if cat == "deny_write":
                     return (cat, reason)
                 has_repo_read = has_repo_read or cat == "repo_read"
                 all_allow = all_allow and cat == "allowlist"
                 seg_allow = seg_allow and cat == "allowlist"
-            elif not is_allowlisted_script(script_arg, seg_cwd, bot_dir, resolve_path):
+            if not is_c and not scan.is_script(script_arg, seg_cwd):
                 all_allow, seg_allow = False, False
             prev_piped_allow = seg_allow
             continue
@@ -215,12 +222,15 @@ def _analyze_segments(segments, cmd, bot_dir, effective_cwd, helpers, depth):
             )
             if is_c and inline and targets_code and python_may_write(args, inline, cmd if depth == 0 else ""):
                 return ("deny_write", "inline python write targeting ~/code/*")
-            if is_c or not is_allowlisted_script(script_arg, seg_cwd, bot_dir, resolve_path):
+            bodies = stdin.programs(scan, script_arg, "python", seg_cwd, *args)
+            if program_writes(bodies, args, seg_cwd, helpers):
+                return ("deny_write", "python heredoc write targeting ~/code/*")
+            if is_c or not scan.is_script(script_arg, seg_cwd):
                 all_allow, seg_allow = False, False
             prev_piped_allow = seg_allow
             continue
 
-        if is_allowlisted_script(cmd_word, seg_cwd, bot_dir, resolve_path):
+        if scan.is_script(cmd_word, seg_cwd):
             prev_piped_allow = seg_allow
             continue
         if base == "orca" or ORCA_CMD_RE.match(cmd_word):
@@ -265,7 +275,7 @@ def _analyze_segments(segments, cmd, bot_dir, effective_cwd, helpers, depth):
         if is_piped_from_allow and base in PIPE_FILTER_CMDS:
             fcat = is_safe_pipe_filter(args, seg_cwd, bot_dir, resolve_path, is_read_allow)
         elif base in READ_CMDS:
-            fcat = classify_read_cmd(args, seg_cwd, bot_dir, resolve_path, is_read_allow, out_allow)
+            fcat = scan.read_cmd(tuple(args), seg_cwd, out_allow)
         else:
             fcat = None
         if fcat is not None:
