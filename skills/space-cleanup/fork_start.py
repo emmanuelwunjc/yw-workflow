@@ -68,7 +68,17 @@ REAL, OWNER, STARTED = subprocess.run, os.getpid(), set()
 PYCACHE = tempfile.mkdtemp()
 atexit.register(shutil.rmtree, PYCACHE, True)  # a fork ends with os._exit, so only the test process does this
 FORK = fork_run.forker(PYCACHE)
+THREADED, START_THREAD = set(), threading.Thread.start  # the pids of the processes that started a thread
 OPTIONS = {"input", "capture_output", "text", "encoding", "errors", "cwd", "env", "timeout"}  # what FORK can copy
+
+
+def start_thread(thread):
+    """`Thread.start` that records the process. `active_count()` is 1 while the last thread still ends."""
+    THREADED.add(os.getpid())
+    START_THREAD(thread)
+
+
+threading.Thread.start = start_thread  # each fork inherits it
 
 
 def install_fakes(folder):
@@ -83,7 +93,7 @@ def run_forked(cmd, **kw):
     """`subprocess.run` that forks a captured Python script, and in it each script and fake tool that it captures.
 
     The first start of each script is a real one. Any other command is always a real one. So is each start in a
-    process with more than one thread, e.g. the pool of cleanup.py: a fork there can wait on a lock without end."""
+    process that started a thread, e.g. the pool of cleanup.py: a fork there can wait on a lock without end."""
     path = (kw.get("env") or os.environ).get("PATH")
     fake = shutil.which(f"{cmd[0]}.py", path=path)  # <tool>.py is a link to the fake <tool>
     full = [sys.executable, fake, *cmd[1:]] if fake else cmd
@@ -91,7 +101,7 @@ def run_forked(cmd, **kw):
     first = os.getpid() == OWNER and script not in STARTED
     STARTED.add(script)
     copied = kw.get("capture_output") and not set(kw) - OPTIONS and kw.get("encoding") in (None, "utf-8")
-    if first or threading.active_count() > 1 or full[0] != sys.executable or not script.endswith(".py") or not copied:
+    if first or os.getpid() in THREADED or full[0] != sys.executable or not script.endswith(".py") or not copied:
         return REAL(cmd, **kw)
     before, subprocess.run = subprocess.run, run_forked  # the child inherits it
     try:
