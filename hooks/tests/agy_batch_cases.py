@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Parity cases for agy-pre-dispatch-selftest.py: one call, with the shared worker and without it.
+"""Parity cases for agy-pre-dispatch-selftest.py: one call, with the shared worker and with one process for each guard.
+
+The rows in REAL get the second way from the off switch: each guard is a new Python. The other rows get it
+from agy_fork_worker.py: each guard is a fork of a warm Python, which is much faster. Windows has no fork,
+so there each row uses the off switch.
 
 The hooks folder is a copy of the real one. Each Python guard in the copy gets one
 more line that writes its name and process ID to a log. HOME, the repos, `gh` and
@@ -23,6 +27,9 @@ GUARDS = {  # each Python guard that mode `pre` starts from the hooks folder
     "require-code-review.py", "slack-language.py", "zsh-trap-guard.py", "tmp-body-guard.py",
     "issue-template-guard.py", "pr-template-guard.py", "pii-env-guard.py", "bot-handover.py", "loop1-plan-guard.py",
     "bot-relay-sync-guard.py", "no-email-send.py", "light-mode-only.py", "memory-write-guard.py", "run-length-guard.py"}
+REAL = {  # the rows that start each guard as a new Python. Together they start each guard of the list
+    "a text outside ASCII", "a fork", "a dark theme", "a bad memory line", "a Slack post, the repo turns the rule on"}
+FORK_WORKER = Path(__file__).resolve().with_name("agy_fork_worker.py")
 MAIN = '\nif __name__ == "__main__":\n'
 LOG = """    import os
     with open(os.environ['YW_TEST_LOG'], 'a') as _log:
@@ -102,15 +109,22 @@ class World:
                    YW_PR_TEMPLATE_NO_REMOTE="1", PATH=str(self.tmp / "bin") + os.pathsep + env.get("PATH", ""))
         return dict(env, **extra)
 
-    def run(self, folder, call, cwd, **extra):
+    def forks(self):
+        """The command of mode `pre` with agy_fork_worker.py as its worker."""
+        hook, worker = str(self.plugin / "hook.py"), [sys.executable, str(FORK_WORKER), str(self.tmp / "bytecode")]
+        return [sys.executable, "-c", f"import runpy, sys; sys.path[0] = {str(self.plugin)!r}; import pre_dispatch; "
+                f"pre_dispatch.WORKER = {worker!r}; sys.argv = [{hook!r}, 'pre']; "
+                f"runpy.run_path({hook!r}, run_name='__main__')"]
+
+    def run(self, folder, call, cwd, command=None, **extra):
         """One run of mode `pre`: (what it answers, the log of the guards, the ID of the adapter)."""
         shutil.rmtree(folder, ignore_errors=True)  # the state of a bot chat is new in each run
         folder.mkdir(parents=True)
         data = {"conversationId": "t", "cwd": str(cwd), "toolCall": call,
                 "transcriptPath": str(self.tmp / "turn.jsonl")}
-        with subprocess.Popen([sys.executable, str(self.plugin / "hook.py"), "pre"], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.environment(folder, **extra),
-                              cwd=str(self.tmp)) as adapter:
+        command = command or [sys.executable, str(self.plugin / "hook.py"), "pre"]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=self.environment(folder, **extra), cwd=str(self.tmp)) as adapter:
             out, err = adapter.communicate(json.dumps(data).encode("utf-8"), timeout=90)
         log = folder / "log"
         started = [line.split() for line in log.read_text().splitlines()] if log.exists() else []
@@ -203,27 +217,33 @@ def wanted(guard, run):
 
 
 def parity(tmp, check):
-    """Each case: the same bytes both ways, one process with the worker, one for each guard without it."""
+    """Each case: the same bytes both ways, one process with the worker, then one process for each guard."""
     world = World(tmp)
     table = cases(world)
-    seen = set()
 
     def one(numbered):
+        """Check one row: (the guards that ran, those of them that had a real start of their own)."""
         number, (label, guard, call, cwd) = numbered
         folder = tmp / f"case-{number}"
         batch = world.run(folder, call, cwd)
-        alone = world.run(folder, call, cwd, YW_AGY_SUBPROCESS_GUARDS="1")
+        off = label in REAL or os.name == "nt"
+        if off:
+            alone = world.run(folder, call, cwd, YW_AGY_SUBPROCESS_GUARDS="1")
+        else:
+            alone = world.run(folder, call, cwd, command=world.forks())
         check(f"parity, {label}: {'allow' if guard is None else 'deny by ' + guard}", wanted(guard, alone), alone)
         check(f"parity, {label}: the same status and bytes", batch[0] == alone[0], (batch[0], alone[0]))
         names, ids = [name for name, _ in batch[1]], {pid for _, pid in batch[1]}
         check(f"parity, {label}: the same guards in the same order", names == [name for name, _ in alone[1]],
               (batch[1], alone[1]))
         check(f"parity, {label}: the guards share one process", len(ids) == 1 and str(batch[2]) not in ids, batch[1])
-        check(f"parity, {label}: with the off switch each guard has its own process",
+        check(f"parity, {label}: {'with the off switch ' if off else ''}each guard has its own process",
               len({pid for _, pid in alone[1]}) == len(alone[1]) > 0, alone[1])
-        seen.update(names)
+        return set(names), {name for name, _ in alone[1]} if off else set()
 
     with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
-        list(pool.map(one, enumerate(table)))
+        rows = list(pool.map(one, enumerate(table)))
+    seen, real = (set().union(*names) for names in zip(*rows))
     check("parity: at least 25 cases", len(table) >= 25, len(table))
     check("parity: each guard of the list ran", seen == GUARDS, GUARDS ^ seen)
+    check("parity: each guard of the list had a real start of its own", real == GUARDS, GUARDS ^ real)
