@@ -1,10 +1,12 @@
 #!/bin/bash
 # Self-tests for orca/loop/live_clash.py against a fake orca binary (no network).
+# The first case is a real start of live_clash.py. The other cases run in forks of one warm Python
+# (fork_script.py), or as real starts where Python has no os.fork. test-live-clash-start.sh tests start.sh.
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 LC="$HERE/live_clash.py"
 if command -v cygpath >/dev/null 2>&1; then LC=$(cygpath -m "$LC"); fi
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d); trap 'exec 7>&-; wait; rm -rf "$T"' EXIT  # closing fd 7 ends the warm Python
 mkdir -p "$T/bin"
 cat > "$T/bin/orca" <<'ORCA'
 #!/bin/bash
@@ -28,12 +30,27 @@ if command -v cygpath >/dev/null 2>&1; then
 fi
 export T PATH="$T/bin:$PATH" MSYS_NO_PATHCONV=1
 fail=0
+WARM=""  # set when the warm Python runs
+
+start_warm() {
+  python3 -c 'import os; os.fork' 2>/dev/null || return 0
+  mkfifo "$T/ask" "$T/answer"
+  python3 "$HERE/tests/fork_script.py" "$LC" "$T" < "$T/ask" > "$T/answer" &
+  exec 7> "$T/ask" 8< "$T/answer"
+  WARM=1
+}
 
 run_lc() {
   local want=$1 name=$2; shift 2
   rm -f "$T/envs_called" "$T/orca_calls"
   local out rc=0
-  out=$(python3 "$LC" "$@" 2>&1) || rc=$?
+  if [ -n "$WARM" ]; then
+    printf '%s\0' "$@" > "$T/args"
+    : > "$T/out"; echo >&7; read -r rc <&8 || rc="no answer"
+    out=$(cat "$T/out")
+  else
+    out=$(python3 "$LC" "$@" 2>&1) || rc=$?
+  fi
   if [ "$rc" = "$want" ]; then
     echo "ok   $name"
   else
@@ -49,6 +66,7 @@ reset_ps() { rm -f "$T"/ps-*.json "$T"/fail-* "$T"/sleep-*; }
 reset_ps
 run_lc 0 "clean start exits 0" --ticket 42 --repo o/alpha --envs local
 grep -q -- '--limit 100000' "$T/orca_calls" || { echo "FAIL missing --limit 100000"; fail=1; }
+start_warm
 
 # 2. Live local clash (exit 10) with diagnostic fields
 reset_ps
@@ -323,66 +341,6 @@ cat > "$T/ps-local.json" <<'J'
 ]}}
 J
 run_lc 10 "(?:^|/) branch regex matches fix/42-edge-case" --ticket 42 --repo o/alpha --envs local
-
-# 13. start.sh integration (POSIX only: requires fcntl for yw_models/start.sh)
-if python3 -c "import fcntl" 2>/dev/null; then
-  cat > "$T/bin/gh" <<'GH'
-#!/bin/bash
-case " $* " in
-  *" api repos/"*"/issues/"*) case "$*" in *comments*) echo '[[{"id":1,"created_at":"2026-01-01T00:00:00Z","user":{"login":"yiming-reviewer[bot]"},"body":"PASS"}]]' ;; *) echo '{"labels":[],"state":"open"}' ;; esac ;;
-  *" pr list "* | *"/git/matching-refs/"*) echo '[]' ;;
-  *" --json labels,title "*) echo '{"labels":[{"name":"type:feature"}],"title":"Live clash check"}' ;;
-  *" --json body "*) echo '{"body":""}' ;;
-  *"/pulls/"*"/reviews "*) echo '[]' ;;
-esac
-GH
-  cat > "$T/bin/orca" <<'ORCA'
-#!/bin/bash
-case "$1 $2" in
-  "worktree create") echo '{"result":{"worktree":{"path":"/w/y"},"launch":{"outcome":{"kind":"terminal","handle":"term_t"}}}}' ;;
-  "worktree ps")
-    env=local; prev=
-    for a in "$@"; do [ "$prev" = --environment ] && { env=$a; break; }; prev=$a; done
-    [ -f "$T/ps-$env.json" ] && cat "$T/ps-$env.json" || echo '{"result":{"worktrees":[],"truncated":false}}' ;;
-  "terminal read") echo '{"result":{"terminal":{"source":"screen","tail":["\u276f"]}}}' ;;
-  "bot item") ;;
-  "orchestration worker-start") printf '%s\n' "$@" > "$T/start-args"; echo "dispatchId=d workspace=id::/w/y" ;;
-esac
-ORCA
-  chmod +x "$T/bin/gh" "$T/bin/orca"
-  echo "fix #652" > "$T/spec"; mkdir -p "$T/home" "$T/u"
-  echo '{"projects":{"alpha":{"repo":"o/alpha","orca_repo_id":"rid-a","orca_repo_ids":{"remote-a":"rid-remote"}}}}' > "$T/on.json"
-  srun() {
-    rm -rf "$T/locks" "$T/start-args"; local rc=0
-    HOME="$T/u" USERPROFILE="$T/u" BOT_HOME="$T/home" PROJECTS_JSON="$T/on.json" START_LOCKS="$T/locks" SUBMIT_WAIT_SECS=0 CLOSE_POLL_SECS=1 \
-      bash "$HERE/start.sh" "$@" > "$T/sout" 2>&1 || rc=$?
-    echo "$rc"
-  }
-  chk_s() { [ "$2" = "$3" ] && echo "ok   $1" || { echo "FAIL $1: want $3, got $2"; fail=1; }; }
-  reset_ps
-  echo '{"result":{"truncated":false,"worktrees":[{"name":"loop-652-old","path":"/w/652","repo":"o/alpha","linkedIssue":{"number":652},"agents":[{"state":"working","address":"term_652"}]}]}}' > "$T/ps-local.json"
-  chk_s "start.sh local ticket clash exits 10 and drops lock" "$(srun 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped):$([ -f "$T/start-args" ] && echo s || echo n)" "10:dropped:n"
-  rm -f "$T/ps-local.json"
-  echo '{"result":{"truncated":false,"worktrees":[{"name":"remote-652","path":"/remote/652","repo":"o/alpha","linkedIssue":{"number":652},"agents":[{"state":"running","address":"term_remote652"}]}]}}' > "$T/ps-remote-a.json"
-  chk_s "start.sh --on remote-a ticket clash exits 10 and drops lock" "$(srun --on remote-a 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped):$([ -f "$T/start-args" ] && echo s || echo n)" "10:dropped:n"
-  rm -f "$T/ps-remote-a.json"
-  echo '{"result":{"truncated":false,"worktrees":[{"name":"fix-44","path":"/w/44","repo":"o/alpha","linkedPR":{"number":44},"agents":[{"state":"working","address":"term_pr44"}]}]}}' > "$T/ps-local.json"
-  chk_s "start.sh --pr fix clash exits 10" "$(srun --pr 44 - "$T/spec"):$([ -f "$T/start-args" ] && echo s || echo n)" "10:n"
-  echo '{"result":{"truncated":false,"worktrees":[{"name":"ops-sync","path":"/w/ops","agents":[{"state":"working","address":"term_ops","prompt":"Run [lock:sync-job]"}]}]}}' > "$T/ps-local.json"
-  chk_s "start.sh --lock-key clash exits 10" "$(srun --lock-key sync-job - "$T/spec"):$([ -f "$T/start-args" ] && echo s || echo n)" "10:n"
-  rm -f "$T/ps-local.json"
-  chk_s "start.sh clean --lock-key starts and tags spec" "$(srun --lock-key sync-job - "$T/spec"):$(grep -c '\[lock:sync-job\]' "$T/start-args")" "0:1"
-  echo '{"result":{"truncated":true,"worktrees":[]}}' > "$T/ps-local.json"
-  chk_s "start.sh truncated ps exits 11 and drops lock" "$(srun 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped)" "11:dropped"
-  # A crash or an unknown exit code of live_clash.py is no silent computer: start.sh still exits 11.
-  rm -f "$T/ps-local.json"
-  printf '#!/bin/bash\ncase "$*" in *live_clash.py*) exit "$LC_RC" ;; esac\nexec "%s" "$@"\n' "$(command -v python3)" > "$T/bin/python3"
-  chmod +x "$T/bin/python3"
-  for code in 1 7; do
-    chk_s "start.sh --on: live_clash exit $code gives 11" "$(LC_RC=$code srun --on remote-a 7 "$T/spec" 652 652):$([ -d "$T/locks/652" ] && echo kept || echo dropped)" "11:dropped"
-  done
-  rm -f "$T/bin/python3"
-fi
 
 [ $fail = 0 ] && echo "ALL test-live-clash CHECKS PASSED"
 exit $fail
