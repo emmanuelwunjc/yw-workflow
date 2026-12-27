@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Self-test for agy/: hook adapter, rules generator, and installer wrapper."""
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -9,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import types
 from pathlib import Path
 
 from agy_plain_copy import ROOT
@@ -21,8 +19,8 @@ sys.path.insert(0, str(ROOT / "hooks"))
 import handrail_config  # noqa: E402
 import install  # noqa: E402
 import rules  # noqa: E402
-from agy_isolated_checks import isolated_checks  # noqa: E402
-from fork_run import background, call_main, forker  # noqa: E402
+from agy_isolated_checks import isolated_checks, load_adapter  # noqa: E402
+from fork_run import background, call_main  # noqa: E402
 from bot_handover_testkit import NEW_CHAT_MATCH_CASES, NEW_CHAT_NOMATCH_CASES  # noqa: E402
 
 with tempfile.TemporaryDirectory() as tmp_str:
@@ -178,15 +176,6 @@ with tempfile.TemporaryDirectory() as tmp_str:
     # 3. Hook adapter PreToolUse tests.
     # Default: run the installed adapter in-process (same main()) and fork its Python guards.
     # e2e=True: real `python hook.py MODE` subprocess; asserts exit 0 and parses the JSON.
-    guard_run = types.SimpleNamespace(run=forker(str(tmp / "pyc")), SubprocessError=subprocess.SubprocessError)
-
-    def load_adapter(path, name):
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        module.subprocess = guard_run
-        return module
-
     plugin_hook = load_adapter(tmp / "plugin" / "hook.py", "agy_plugin_hook")
 
     def hook_raw(mode, payload, env_extra=None, e2e=False, adapter=plugin_hook, base_env=None):
@@ -231,7 +220,7 @@ with tempfile.TemporaryDirectory() as tmp_str:
             else:
                 toml.write_text(saved, encoding="utf-8")
 
-    join_isolated = background(isolated_checks, tmp, load_adapter, hook_raw)
+    join_isolated = background(isolated_checks, tmp, hook_raw)
 
     def call(name, _e2e=False, **args):
         return hook("pre", {"conversationId": "t", "cwd": str(repo),
