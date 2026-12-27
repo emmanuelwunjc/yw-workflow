@@ -48,6 +48,13 @@ for t in adversarial; do
   check "plain $t: GCP self-documentation check and no forbidden placeholders" \
     "$(grep -c 'BLOCK.*the git repository.*gs://<bucket>/README.md' "$T/plain/$t.txt"):$(grep -c '<branch>\|<commit>\|<n>\|pasted in\|<repo>\|<project>\|<git_dir>\|<review_rules>' "$T/plain/$t.txt")" "1:0"
 done
+# #1178: each reviewer brief orders the load of the review skill, and the skill names the loop brief's exception.
+for f in "$T/plain/adversarial.txt" "$HERE/../../agents/reviewer.md"; do
+  check "${f##*/}: orders the load of the review skill" "$(grep -ciE 'load (the )?skill .{0,20}fresh-eye' "$f")" 1
+  check "${f##*/}: the reader is the reviewer" "$(grep -c 'You are the reviewer. Do not start a different one.' "$f")" 1
+done
+check "loop brief: the review done line" "$(grep -c 'Send "review done: PR 701 adversarial <PASS|BLOCK n|REVIEW n>"' "$T/plain/adversarial.txt")" 1
+check "skill: names the loop brief as the exception" "$(grep -c 'orca/loop/reviewer-adversarial.txt' "$HERE/../../skills/fresh-eye/SKILL.md")" 1
 bash "$HERE/review-spec.sh" --fix abc1234 --finding "the log drops a row" 701 700 "$T/fix" >/dev/null; check "fix spec: written" $? 0
 for t in adversarial; do
   check "fix $t: the FIX ROUND line comes first" "$(head -1 "$T/fix/$t.txt")" "$FIX"

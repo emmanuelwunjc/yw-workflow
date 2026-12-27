@@ -3,7 +3,7 @@ name: fresh-eye
 description: Dispatch an independent adversarial reviewer that did not write the code, in an isolated git worktree, to try to break a change rather than agree with it. Use before merging anything non-trivial, when asked for "a fresh eye", "a second opinion", "review this properly", "try to break this", or when you have just finished work and are about to call it done. Also use on the FIX for a previous review, because that is where the next defect usually is.
 origin: authored
 tags: [review, quality, adversarial, worktree]
-version: 1.16.0
+version: 1.16.1
 ---
 
 # Fresh eye
@@ -283,6 +283,10 @@ In Orca, the coordinator starts the reviewer as an Orca worker.
   commit the reviewer read, with the command under "Closing the loop". The
   reviewer does not post to GitHub. Before the PR exists, the verdict goes
   on the `Rounds:` line.
+- **One exception:** the loop brief, `orca/loop/reviewer-adversarial.txt`. A
+  reviewer on that brief posts its own verdict with `gh api`. Then it sends the
+  `review done:` line that the brief gives. The **Report** and **Post** rules
+  above do not apply to it.
 
 ## Reading the result
 
