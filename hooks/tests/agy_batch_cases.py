@@ -22,7 +22,7 @@ GUARDS = {  # each Python guard that mode `pre` starts from the hooks folder
     "bot-delegation-guard.py", "model-rule.py", "no-write-guard.py", "no-ai-attribution.py", "branch-name-guard.py",
     "require-code-review.py", "slack-language.py", "zsh-trap-guard.py", "tmp-body-guard.py",
     "issue-template-guard.py", "pr-template-guard.py", "pii-env-guard.py", "bot-handover.py", "loop1-plan-guard.py",
-    "bot-relay-sync-guard.py", "no-email-send.py", "light-mode-only.py", "memory-write-guard.py"}
+    "bot-relay-sync-guard.py", "no-email-send.py", "light-mode-only.py", "memory-write-guard.py", "run-length-guard.py"}
 MAIN = '\nif __name__ == "__main__":\n'
 LOG = """    import os
     with open(os.environ['YW_TEST_LOG'], 'a') as _log:
@@ -152,6 +152,7 @@ def cases(w):
         ("a merge in an unknown folder", "require-code-review.py", shell('cd "$DIR" && gh pr merge 1')),
         ("a Slack post, the rule is off", None, shell(f"orca slack post '#general' --text '{HAN}'")),
         ("a zsh trap", "zsh-trap-guard.py", shell("for v in $VAR; do :; done")),
+        ("a loop over seeds", "run-length-guard.py", shell("for s in 1 2 3; do ./run_test --seed $s; done")),
         ("a shared body file", "tmp-body-guard.py", shell("gh pr create --body-file /tmp/b.md")),
         ("an issue with no body", "issue-template-guard.py", shell("gh issue create -t x")),
         ("a pull request with no body", "pr-template-guard.py", shell("gh pr create -t x")),
