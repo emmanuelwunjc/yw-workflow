@@ -3,12 +3,12 @@
 skills/space-cleanup/host_pool.py, and the local limit in cleanup.py --placement and start_worker.py.
 Fake orca (host_pool_testkit.py). Offline. A remote host has 8 cores, and a test sets the local load.
 Test: python3 hooks/tests/host-load-selftest.py"""
-import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
 
-from host_pool_testkit import SKILL, Base, command
+from host_pool_testkit import PYCACHE, SKILL, Base, command, run_forked
 
 sys.path.insert(0, str(SKILL))
 import host_pool  # noqa: E402
@@ -152,8 +152,11 @@ class Local(Remote):
 
     def loaded(self, load, script, *args):
         (self.fix / "started").unlink(missing_ok=True)
-        out = subprocess.run([sys.executable, "-c", LOADED, str(load), str(SKILL / script), *args], env=self.env,
-                             capture_output=True, text=True, timeout=120, cwd=self.root)
+        wrapper = Path(PYCACHE) / f"load-{script}"  # one for each script and run, so its first start is a real one
+        if not wrapper.exists():
+            wrapper.write_text(LOADED)
+        out = run_forked([sys.executable, str(wrapper), str(load), str(SKILL / script), *args], env=self.env,
+                         capture_output=True, text=True, timeout=120, cwd=self.root)
         started = self.fix / "started"
         return out.returncode, started.read_text().split() if started.exists() else [], out.stdout + out.stderr
 

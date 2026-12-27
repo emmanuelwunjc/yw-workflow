@@ -21,21 +21,36 @@ touches the real ones.
 Time is passed in, never slept through. A case that needs a clock calls the
 hook's main(stdin_text, now) through DRIVER. A case without one runs the
 script itself, which is what Claude Code runs.
+
+The first call of each hook file with a clock, and the first without one, are
+real Python starts. The later calls are forks of this process (fork_run.py),
+which skip only the start-up. Windows has no fork, so there each call is a
+real start.
 """
+import atexit
 import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
 
+import fork_run
+
 HOOK = str(pathlib.Path(__file__).resolve().parent.parent / "context-handoff.py")
-DRIVER = ("import importlib.util, sys\n"
-          "spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n"
-          "hook = importlib.util.module_from_spec(spec)\n"
-          "spec.loader.exec_module(hook)\n"
-          "sys.stdout.write(hook.main(sys.stdin.read(), float(sys.argv[2])))\n")
+TOP = pathlib.Path(tempfile.mkdtemp())
+atexit.register(shutil.rmtree, TOP, True)  # a fork ends with os._exit, so only this process removes it
+PYCACHE = str(TOP / "pycache")  # the checkout gets no __pycache__ of the hook
+DRIVER = TOP / "driver.py"  # a file, because fork_run.py forks files only
+DRIVER.write_text("import importlib.util, sys\n"
+                  "spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n"
+                  "hook = importlib.util.module_from_spec(spec)\n"
+                  "spec.loader.exec_module(hook)\n"
+                  "sys.stdout.write(hook.main(sys.stdin.read(), float(sys.argv[2])))\n")
+FORK = fork_run.forker(PYCACHE) if hasattr(os, "fork") else None
+BEGUN = set()  # the kinds of call that had their real start
 T0 = 1_790_000_000.0  # any fixed clock
 MIN = 60
 
@@ -105,6 +120,15 @@ def planner_line(tokens, model="gemini-flash-worker-agy", sidechain=False, neste
     return json.dumps(row)
 
 
+def starter(*kind):
+    """A real start for the first call of each kind and on Windows, else a fork."""
+    if FORK and not BEGUN:
+        load_hook()  # each fork inherits the standard modules of the hook, and loads the hook fresh
+    first = kind not in BEGUN
+    BEGUN.add(kind)
+    return subprocess.run if first or FORK is None else FORK
+
+
 class Env:
     def __init__(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -121,12 +145,13 @@ class Env:
         payload = {"session_id": session, "transcript_path": str(self.transcript),
                    "hook_event_name": event, "cwd": str(self.cwd)}
         payload.update(extra or {})
-        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), PYTHONPYCACHEPREFIX=PYCACHE)
         cmd = ([sys.executable, hook] if now is None
-               else [sys.executable, "-c", DRIVER, hook, str(now)])
-        done = subprocess.run(cmd, cwd=self.cwd, env=env,
-                              input=raw if raw is not None else json.dumps(payload),
-                              capture_output=True, text=True, timeout=30)
+               else [sys.executable, str(DRIVER), hook, str(now)])
+        start = starter(hook, now is not None)
+        done = start(cmd, cwd=self.cwd, env=env,
+                     input=raw if raw is not None else json.dumps(payload),
+                     capture_output=True, text=True, timeout=30)
         return done.returncode, done.stdout, done.stderr
 
     def at(self, tokens, model=OPUS, **kw):
@@ -214,11 +239,20 @@ def silent(result):
 
 
 def load_hook():
-    """Import hooks/context-handoff.py as a module for direct unit checks."""
-    spec = importlib.util.spec_from_file_location("hook", HOOK)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """Import hooks/context-handoff.py as a module for direct unit checks.
+
+    The hook adds its folder to sys.path. A fork that kept it would find the
+    real helper module in a case where that module is missing.
+    """
+    path, prefix = list(sys.path), sys.pycache_prefix
+    sys.pycache_prefix = PYCACHE
+    try:
+        spec = importlib.util.spec_from_file_location("hook", HOOK)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        sys.path[:], sys.pycache_prefix = path, prefix
 
 
 def finish(topic):
