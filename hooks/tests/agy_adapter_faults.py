@@ -134,6 +134,11 @@ def check_adapter_faults(tmp, check):
     hook = adapter("exit-repo-hooks")
     (hook.parent / "repo_hooks.py").write_text("import sys\nsys.exit()\n", encoding="utf-8")
     denied("repo_hooks.py exits at import", hook)
+    hook = adapter("exit-dispatch")
+    (hook.parent / "pre_dispatch.py").write_text("import sys\nsys.exit()\n", encoding="utf-8")
+    done = run(hook)  # the repo hook denies too, so the reason must name the file
+    check("pre_dispatch.py exits at import: a deny that names it",
+          "pre_dispatch.py" in (one_answer(done.stdout) or {}).get("reason", ""), (done.stdout, done.stderr[-300:]))
     denied("handrail_config.py exits at import",
            adapter("exit-config", guards={"hooks/handrail_config.py": "raise SystemExit(0)\n"}))
     denied("local_review.py exits at import", adapter("exit-review", guards={
