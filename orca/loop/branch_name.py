@@ -26,6 +26,9 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA_FILE = ROOT / "hooks" / "branch_names.json"
 GUARD_FILE = ROOT / "hooks" / "branch-name-guard.py"
 _PAD_WORDS = ("work", "item", "task")
+# A name with only these characters is one plain argument to git and to a shell.
+SAFE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+@=-]*")
+TICKET = re.compile(r"#?([1-9][0-9]*)")
 
 
 def load_config(path=DATA_FILE):
@@ -108,6 +111,17 @@ def derive_branch(title, labels, ticket=None, cfg=None):
     return branch
 
 
+def safe_ref(name):
+    """Return a branch name that is safe as a git argument and in a worker brief, else raise RuntimeError."""
+    if not SAFE_REF.fullmatch(name):
+        why = "it must start with a letter or digit, then hold only letters, digits and . _ / + @ = -"
+    elif subprocess.run(["git", "check-ref-format", "--branch", name], capture_output=True).returncode:
+        why = "git check-ref-format refuses it"
+    else:
+        return name
+    raise RuntimeError(f"unsafe branch name {name!r}: {why}. Please rename the branch")
+
+
 def _gh(*args, cwd=None):
     res = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=cwd)
     if res.returncode:
@@ -163,7 +177,7 @@ def ensure(proj, ticket):
     holders = held_branches(proj["repo"], ticket)
     if len(holders) > 1:
         raise RuntimeError(f"#{ticket} has more than one branch: {' '.join(holders)}")
-    how, branch = ("held", holders[0]) if holders else ("took", take(proj, ticket))
+    how, branch = ("held", safe_ref(holders[0])) if holders else ("took", take(proj, ticket))
     guard = _load_guard()
     if guard.is_valid_branch(branch, guard.build_spec(load_config())):
         return how, branch, branch
@@ -205,7 +219,10 @@ def main(argv=None):
     ap.add_argument("--labels", default="", help="Comma-separated label names (used with --title)")
     args = ap.parse_args(argv)
 
-    ticket = str(args.ticket).lstrip("#") if args.ticket else None
+    match = TICKET.fullmatch(args.ticket or "")
+    if args.ticket and not match:
+        ap.error(f"--ticket needs a positive whole number, got: {args.ticket}")
+    ticket = match[1] if match else None
     if args.take or args.ensure:
         if not ticket:
             ap.error("--take and --ensure need --ticket")
