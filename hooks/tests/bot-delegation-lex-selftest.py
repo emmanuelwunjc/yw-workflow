@@ -17,7 +17,8 @@ from bot_delegation_rules import (  # noqa: E402
 )
 from bot_delegation_testkit import EnvFixture  # noqa: E402
 
-WRITE, OTHER = "deny_write", "other"
+WRITE, OTHER, ALLOWED = "deny_write", "other", "allowlist"
+FILE = "~/code/demo-repo/t.txt"
 EDIT = "touch ~/code/demo-repo/t.txt"
 BRANCH = 'echo "$(case a in a) echo " # " ;; esac)"'
 END = f'echo " # "; {EDIT}'
@@ -30,6 +31,13 @@ LONG = {
     "a word with case in it": "lowercase " * 20000,
     "case in case": "case a in a) " * 15000,
     "one long tag": f"cat <<{'a' * 200000}\n",
+    "blank lines": "cat <<E\n" + "\n" * 200000,
+    "continued lines": "a \\\n" * 50000,
+    "heredoc in heredoc": "".join(f"cat <<E{n}\n$(" for n in range(14000)) + "\n",
+    "quoted separators": "';' " * 50000,
+    "quoted tags with no end": "x\\\ny; " + "cat <<\"a " * 22000,
+    "comments before a body": "cat <<E # \\\nE\n" * 14000,
+    "words over two lines": "echo $\\\n'a\\' # '; " * 990 + "echo a; " * 22500,
 }
 # (label, command, wanted verdict)
 CASES = [
@@ -44,6 +52,10 @@ CASES = [
     ("bash, shell option", f"bash -O extglob -c '{EDIT}'", WRITE),
     ("bash, startup file", f"bash --rcfile /dev/null -c '{EDIT}'", WRITE),
     ("zsh, joined value", f"zsh -oerrexit -c '{EDIT}'", WRITE),
+    ("zsh, long option with a plus sign", f"zsh +-evallineno -c '{EDIT}'", WRITE),
+    ("zsh, plus sign, script path", f"zsh +-evallineno run.sh '{EDIT}'", OTHER),
+    ("zsh, plus sign, option with a value", f"zsh +-emulate sh -c '{EDIT}'", WRITE),
+    ("zsh, plus sign, letter c in the name", f"zsh +-caseglob run.sh '{EDIT}'", OTHER),
     ("bash, script path", f"bash -euo pipefail run.sh -c '{EDIT}'", OTHER),
     # heredocs
     ("operator in single quotes", f"echo '<<E'\n{EDIT}\nE", WRITE),
@@ -119,6 +131,91 @@ CASES = [
     ("command before an open quote", f"echo a # )\n{EDIT}\n\"", WRITE),
     ("command before an open substitution", f"{EDIT}\ncat <(", WRITE),
     ("command text in a comment", f"echo a # {EDIT}", OTHER),
+    # a line that continues on the next line
+    ("continued arguments", f"touch \\\n  {FILE}", WRITE),
+    ("continued word", f"tou\\\nch {FILE}", WRITE),
+    ("continued arguments, inner shell", f"bash -c 'touch \\\n  {FILE}'", WRITE),
+    ("continued dollar sign", f"echo \"$\\\n({EDIT})\"", WRITE),
+    ("continued line, then a number sign", f"echo a\\\n#b; {EDIT}", WRITE),
+    ("continued line, then a comment", f"echo a \\\n# {EDIT}", OTHER),
+    ("two backslashes", f"echo a\\\\\n{EDIT}", WRITE),
+    ("continued closing line", f"cat <<E\nx\nE\\\n\n{EDIT}\nE", WRITE),
+    ("comment that ends in a backslash", f"echo a # b \\\n{EDIT}", WRITE),
+    ("sign over two lines", f"echo $\\\n'a\\' # '; {EDIT}", WRITE),
+    ("sign over two lines, two times", f"echo $\\\n'a\\' # '; echo $\\\n'b\\' # '; {EDIT}", WRITE),
+    ("sign over two lines, two times, in quotes", f"echo \"$(echo $\\\n'a\\' # '; echo $\\\n'b\\' # '; {EDIT})\"", WRITE),
+    ("escaped quote in a substitution in quotes", f"echo \"$(echo $'a\\' # '; {EDIT})\"", WRITE),
+    ("escaped quote in a substitution in a body", f"cat <<E\n$(echo $'a\\' # '; {EDIT})\nE", WRITE),
+    ("escaped quote and a separator, only text", f"echo \"$(echo $'a\\'; {EDIT}')\"", OTHER),
+    ("sign over two lines, then a comment", f"echo $\\\n'a\\' # '; echo b # c \\\n{EDIT}", WRITE),
+    ("sign over two lines, more than the limit", "echo $\\\n'a\\' # '; " * 1100 + EDIT, WRITE),
+    ("keyword over two lines", f"echo \"$(ca\\\nse a in a) echo \" # \" ;; es\\\nac)\"; {EDIT}", WRITE),
+    ("tag over two lines", f"cat <<E\\\nF\nit's\nEF\n{EDIT}", WRITE),
+    ("quoted tag over two lines", f"cat <<\"E\\\nF\"\nit's\nEF\n{EDIT} # '", WRITE),
+    ("quoted tag over two lines, separator", f"cat <<\"E\\\nF\"\nit's\nEF\ntouch \";\" {FILE}", WRITE),
+    ("quoted tag over two lines, tabs", f"cat <<-\"E\\\nF\"\nit's\n\tEF\n{EDIT} # '", WRITE),
+    ("quoted part of a tag over two lines", f"cat <<a\"E\\\nF\"\nit's\naEF\n{EDIT} # '", WRITE),
+    ("quoted tag with an escaped quote", f"cat <<a\"E\\\"\\\nF\"\nit's\naE\"F\n{EDIT} # '", WRITE),
+    ("string that ends in a sign, two strings", f"echo \"a<<\" # \"\\\ntouch \";\" {FILE}", WRITE),
+    ("string that ends in a sign, then a comment", f"echo \"a<<\" # b\\\ntouch \";\" {FILE}", WRITE),
+    ("comment before a body, separator", f"cat <<E # \\\nE\ntouch \";\" {FILE}\necho '\nE\n'", WRITE),
+    ("comment before a body, escaped quote", f"cat <<E # \\\nE\necho $'a\\' # '; {EDIT}\necho '\nE\n'", WRITE),
+    ("comment before a body, quoted path", f"cat <<E # \\\nE\ntouch $'{FILE}'\necho '\nE\n'", WRITE),
+    ("comment before a body, three backslashes", f"cat <<E # \\\\\\\nE\ntouch \";\" {FILE}\necho '\nE\n'", WRITE),
+    ("comment before a body, tabs", f"cat <<-E # \\\n\tE\ntouch \";\" {FILE}\necho '\nE\n'", WRITE),
+    ("comment before a body, joined closing line", f"cat <<EF # \\\nE\\\nF\ntouch \";\" {FILE}\necho '\nEF\n'", WRITE),
+    ("closing line over two lines", f"cat <<E\nit's\nx\\\nE\nE\n{EDIT}", WRITE),
+    ("continued line in a quoted body", f"cat <<'E'\nit's \\\nE\n{EDIT}", WRITE),
+    ("continued line in single quotes", f"bash -c 'echo a # b \\\n{EDIT}'", WRITE),
+    # commands in a heredoc body
+    ("substitution in a body", f"cat <<E\n$({EDIT})\nE", WRITE),
+    ("backticks in a body", f"cat <<E\n`{EDIT}`\nE", WRITE),
+    ("substitution after a quote in a body", f"cat <<E\nit's $({EDIT})\nE", WRITE),
+    ("substitution in an expansion in a body", f"cat <<E\n${{x:-$({EDIT})}}\nE", WRITE),
+    ("body in a body", f"cat <<E\n$(cat <<F\n$({EDIT})\nF\n)\nE", WRITE),
+    ("body with a quoted tag", f"cat <<'E'\n$({EDIT})\nE", OTHER),
+    ("body with an escaped tag", f"cat <<\\E\n$({EDIT})\nE", OTHER),
+    ("escaped substitution in a body", f"cat <<E\n\\$({EDIT})\nE", OTHER),
+    # separators that are only text
+    ("quoted semicolon", f"touch ';' {FILE}", WRITE),
+    ("quoted operator", f'touch "&&" {FILE}', WRITE),
+    ("escaped bracket", f"touch \\( {FILE}", WRITE),
+    ("quoted newline", f"touch '\n' {FILE}", WRITE),
+    ("arithmetic argument", f"touch $((1)) {FILE}", WRITE),
+    ("arithmetic argument with brackets", f"touch $((2*(1+1))) {FILE}", WRITE),
+    ("arithmetic argument with a name", f"touch $((${{x}}+1)) {FILE}", WRITE),
+    ("arithmetic argument, older form", f"touch $[1|2] {FILE}", WRITE),
+    ("separator in an expansion", f"touch ${{x:-;}} {FILE}", WRITE),
+    ("quote over two lines, then an open quote", f"echo 'a\n'; {EDIT}\necho 'b", WRITE),
+    ("quoted semicolon in an allowed command", "orca bot item set 5 --note 'a; b'", ALLOWED),
+    # quotes with a dollar sign
+    ("escaped quote", f"echo $'a\\' # '; {EDIT}", WRITE),
+    ("quoted path", f"touch $'{FILE}'", WRITE),
+    ("path with a character number", f"touch $'\\x7e/code/demo-repo/t.txt'", WRITE),
+    ("quoted program", f"bash -c $'echo a\\n{EDIT}'", WRITE),
+    ("control character, bash", f"bash -c $'echo a\\cJ{EDIT}'", WRITE),
+    ("control character between words, bash", f"bash -c $'touch\\cI{FILE}'", WRITE),
+    ("control character in a substitution", f"echo $(bash -c $'echo a\\cJ{EDIT}')", WRITE),
+    ("control character, zsh", f"zsh -c $'echo a\\C-J{EDIT}'", WRITE),
+    ("control character between words, zsh", f"zsh -c $'touch\\C-I{FILE}'", WRITE),
+    ("control character without a dash, zsh", f"zsh -c $'echo a\\CJ{EDIT}'", WRITE),
+    ("control character from a number, zsh", f"zsh -c $'echo a\\C-\\x4a{EDIT}'", WRITE),
+    ("character number in braces, bash", f"touch $'\\x{{7e}}/code/demo-repo/t.txt'", WRITE),
+    ("text after a zero byte, bash", f"touch$'\\0x' {FILE}", WRITE),
+    ("unknown escape, zsh", f"touch $'~/c\\ode/demo-repo/t.txt'", WRITE),
+    ("control character in a text", f"echo $'a\\cJ{EDIT}'", OTHER),
+    ("command text after an escaped quote", f"echo $'\\'{EDIT}'", OTHER),
+    # more places where a case can start
+    ("function without brackets", f"echo \"$(function f {{ case a in a) echo \" # \" ;; esac; }}; f)\"; {EDIT}", WRITE),
+    ("coprocess", f"echo \"$(coproc case a in a) echo \" # \" ;; esac)\"; {EDIT}", WRITE),
+    ("named coprocess", f"echo \"$(coproc N {{ case a in a) echo \" # \" ;; esac; }})\"; {EDIT}", WRITE),
+    ("repeated case", f"echo \"$(repeat 1 case a in a) echo \" # \" ;; esac)\"; {EDIT}", WRITE),
+    ("bracket, then a newline in a pattern", f"echo \"$(case x in\n(\nesac) echo \" # \" ;; esac)\"; {EDIT}", WRITE),
+    ("newline between two patterns", f"echo \"$(case x in (a|\nesac) echo \" # \" ;; esac)\"; {EDIT}", WRITE),
+    ("two brackets with a case", f"echo \"$((case a in a) echo \" # \" ;; esac); echo \" # \")\"; {EDIT}", WRITE),
+    # the name of the orca command
+    ("orca name with a default", "${ORCA_CLI_COMMAND:-orca} bot status", ALLOWED),
+    ("orca name with a short default", "${ORCA_CLI_COMMAND-orca} bot status", ALLOWED),
 ]
 
 
