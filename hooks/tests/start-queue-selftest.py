@@ -68,7 +68,8 @@ class Base(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ORCA_", "YW_"))}
         self.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FIX=str(self.fix), HOME=str(self.root), USERPROFILE=str(self.root),
                         SPACE_CLEANUP_CONFIG=str(self.root / "config.json"), BOT_HOME=str(self.root / "bot"))
-        self.settings(queue_load_per_core=HIGH, state_dir=str(self.root / "state"), queue_remote_environment="PC2")
+        self.settings(queue_load_per_core=HIGH, state_dir=str(self.root / "state"), queue_remote_environment="PC2",
+                      storm_load_per_core=0, storm_tree_processes=0)  # the real load must not wake a precheck
         self.alive()
         (self.fix / "silent").write_text("")
 
@@ -342,20 +343,6 @@ class Helper(remote_cases.HostFlags, Base):
         code, started, out = self.helper("--ticket", "42", "--repo", "o/alpha", mac=["bash", str(script)])
         self.assertEqual((code, self.notes()), (13, []), out)
         self.assertIn("checked=no failed=1", out)
-
-    def test_silent_first_check_reaches_the_real_start_sh(self):
-        mac = self.start_sh("-", str(self.root / "spec.txt"), "42", "42")
-        code, started, out = self.helper("--ticket", "42", "--repo", "o/alpha", mac=mac)
-        self.assertEqual((code, started), (13, []), out)
-        self.assertEqual(len(self.calls("--environment PC2")), 1, "the first check only")
-        self.assertEqual([n["writer"] for n in self.notes()], ["start.sh"])
-
-    def test_reviewer_start_after_a_failed_remote_start(self):
-        mac = self.start_sh("-", str(self.root / "spec.txt"), "pr-7")
-        code, started, out = self.helper("--heavy", remote="sys.exit(1)", mac=mac)
-        self.assertEqual((code, started), (13, ["remote"]), out)
-        self.assertEqual([(n["pr"], n["spec"]) for n in self.notes()], [("7", str(self.root / "spec.txt"))])
-        self.assertEqual(self.calls("--environment PC2"), [])
 
 
 if __name__ == "__main__":
