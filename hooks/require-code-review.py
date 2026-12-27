@@ -13,9 +13,9 @@ hook rather than a stronger sentence.
 A non-trivial PR may merge only when tools/review_verdict.py says so (#707): the
 newest verdict is a `COMMENTED` review whose first line is `PASS`, posted by the
 reviewer bot, and the PR's change at the head still equals the reviewed change.
-An approval, a CHANGES_REQUESTED review, a BLOCK, or a PASS from the PR author
-is no verdict. This hook only finds the repo and PR, reads the changed files,
-and runs that script, which sits in this plugin's tools/ folder.
+A CHANGES_REQUESTED review or a BLOCK stops the merge. An approval, or a PASS
+from the PR author, is no verdict. This hook only finds the repo and PR, reads
+the changed files, and runs that script, which sits in this plugin's tools/ folder.
 
 Small changes are exempt: under 25 lines outside prose, with each counted
 file showing a line number, when the file list is complete (tools/pr_files.py).

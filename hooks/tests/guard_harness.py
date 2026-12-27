@@ -114,6 +114,8 @@ elif "reviews" in a[1]:
     out(json.dumps([[{"id": 1, "state": "COMMENTED", "commit_id": "h", "submitted_at": "1",
                       "user": {"login": "yiming-reviewer[bot]"}, "body": os.environ["VERDICT"]}]],
                    ensure_ascii=False))
+elif "events" in a[1]:
+    out("[[]]")
 else:
     out(json.dumps({"head": {"sha": "h"}, "base": {"ref": "main"}}))
 """

@@ -52,20 +52,25 @@ def review(first, login=BOT, commit="h1"):
 def world(reviews, **extra):
     api = {PULL: {"base": {"ref": "main"}, "head": {"sha": "h1"}},
            PULL + "/files": [{"filename": "src/app.py", "additions": 30, "deletions": 6}],
-           PULL + "/reviews": reviews}
+           PULL + "/reviews": reviews,
+           "repos/own/repo/issues/7/events": []}
     api.update(extra)
     return api
 
 
 def moved(*old_files):
     """A PASS at an older commit, so the tool compares the two changes."""
-    new = {"filename": "src/app.py", "status": "modified", "patch": "@@ -1 +1 @@\n+y"}
+    new = {"filename": "src/app.py", "status": "modified", "sha": "by", "patch": "@@ -1 +1 @@\n+y"}
     return world([review("PASS", commit="h0")], **{
-        "repos/own/repo/compare/main...h0": {"files": list(old_files)},
-        "repos/own/repo/compare/main...h1": {"files": [new]}})
+        "repos/own/repo/compare/main...h0": answer(*old_files),
+        "repos/own/repo/compare/main...h1": answer(new)})
 
 
-OLD = {"filename": "src/app.py", "status": "modified", "patch": "@@ -1 +1 @@\n+x"}
+def answer(*files):
+    return {"merge_base_commit": {"sha": "m"}, "files": list(files)}
+
+
+OLD = {"filename": "src/app.py", "status": "modified", "sha": "bx", "patch": "@@ -1 +1 @@\n+x"}
 
 def listed(count, reviews):
     """A file list of `count` rows, none of them code."""
@@ -93,7 +98,7 @@ ROWS = {
         ("file list at the time limit, PASS at the head",
          unlisted({"raise": "timeout"}, [review("PASS")])),
         ("older PASS, the same change",
-         uncompared({"files": [dict(OLD, patch="@@ -1 +1 @@\n+y")]})),
+         uncompared(answer(dict(OLD, sha="by", patch="@@ -1 +1 @@\n+y")))),
     ],
     "incomplete": [
         ("3000 files", listed(3000, [])),
