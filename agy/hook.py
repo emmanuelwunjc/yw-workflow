@@ -27,7 +27,7 @@ try:  # first of its own modules: the total time of mode `pre` counts from here
 except BaseException as why:  # an exit too: pre denies each call and names the file
     MODULE_FAULT = f"BLOCKED: the agy guard adapter cannot load {HERE / 'yw_shell.py'}: {why}"
 try:
-    from tool_calls import _is_agy_model_rule_call, claude_calls  # noqa: E402
+    from tool_calls import WorkflowRefused, _is_agy_model_rule_call, claude_calls, guarded_calls, with_workflow_text  # noqa: E402
 except BaseException as why:
     MODULE_FAULT = MODULE_FAULT or f"BLOCKED: the agy guard adapter cannot load {HERE / 'tool_calls.py'}: {why}"
 try:
@@ -166,7 +166,6 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
     tool = payload["tool_name"]
     hooks_dir = p.get("hooks")
     claude_dir = p.get("claude_hooks_dir")
-    from_workflow = bool(payload.get("_from_workflow"))
     guards = []
 
     def add_optional(path):
@@ -187,7 +186,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
                 if _rule_enabled(hc, policy, key, True):
                     add_optional(hooks_dir / opt)
     elif tool == "Bash":
-        if from_workflow:
+        if payload.get("_from_workflow"):
             if hooks_dir:
                 if _rule_enabled(hc, policy, "ai_attribution", True):
                     guards.append(hooks_dir / "no-ai-attribution.py")
@@ -234,6 +233,7 @@ def pre(data):
     try:
         if not isinstance(data, dict):
             return {"decision": "deny", "reason": "BLOCKED: the agy hook payload must be a JSON object."}
+        data = with_workflow_text(data)  # before the first guard: each one reads the same script
         call = data.get("toolCall")
         if call is not None and not isinstance(call, dict):
             return {"decision": "deny", "reason": "BLOCKED: toolCall must be a JSON object."}
@@ -261,13 +261,13 @@ def pre(data):
         calls = claude_calls(data)
         if not calls:
             return None
-        if _is_agy_model_rule_call(data):
-            model_rule = (hooks_dir / "model-rule.py") if hooks_dir else None
-            if model_rule and model_rule.is_file():
-                reason = run_agy_model_rule(model_rule, data)
-                if reason:
-                    return {"decision": "deny", "reason": reason}
-        for payload in calls:
+        for native, payload in guarded_calls(data, calls):
+            if _is_agy_model_rule_call(native):
+                model_rule = (hooks_dir / "model-rule.py") if hooks_dir else None
+                if model_rule and model_rule.is_file():
+                    reason = run_agy_model_rule(model_rule, native)
+                    if reason:
+                        return {"decision": "deny", "reason": reason}
             cwd_key = payload["cwd"]
             if cwd_key not in policy_cache:
                 policy_cache[cwd_key] = _load_policy(p, cwd=cwd_key)
@@ -293,7 +293,7 @@ def pre(data):
                         return {"decision": "deny", "reason": reason}
     except BaseException as err:  # fail closed, on an exit too: an unchecked write must not pass
         return {"decision": "deny",
-                "reason": f"BLOCKED: the agy guard adapter failed: {err}"}
+                "reason": str(err) if isinstance(err, WorkflowRefused) else f"BLOCKED: the agy guard adapter failed: {err}"}
     finally:
         end_batch()
     return None
