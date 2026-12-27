@@ -58,6 +58,8 @@ MAX_FILES = 300
 BASE_CHANGE_EVENTS = frozenset({"base_ref_changed", "automatic_base_change_succeeded"})
 # A list of issue events this long is read as cut short.
 MAX_EVENTS = 3000
+# The seconds that one gh call gets, with all its pages.
+API_SECONDS = 60
 # The line that opens a hunk: old start and count, new start and count, header text.
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@([^\n]*)$", re.MULTILINE)
 
@@ -74,7 +76,9 @@ def api(path, paginate=False):
     cmd = ["gh", "api", path] + (["--paginate", "--slurp"] if paginate else [])
     # gh writes UTF-8. A bad byte raises on Linux and macOS; on Windows the stream is None (#931).
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=API_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise CallFailed("gh api %s failed: no answer in %s seconds" % (path, API_SECONDS))
     except UnicodeDecodeError as e:
         raise Refuse("gh api %s gave output that is not UTF-8: %s" % (path, e))
     except OSError as e:  # gh cannot start: the same kind as a failed call
