@@ -258,9 +258,8 @@ for n, (path, value) in enumerate(answers.items()):
     (TMP / "bin" / str(n)).write_text(json.dumps([value] if path.endswith(("comments", "files")) else value),
                                       encoding="utf-8")
     branches.append('  *" %s"|*" %s "*) cat "%s" ;;' % (path, path, (TMP / "bin" / str(n)).as_posix()))
-(TMP / "bin" / "gh").write_text(
-    '#!/bin/sh\ncase "$*" in\n  "pr "*) ;;\n%s\n  *) echo "HTTP 404" >&2; exit 1 ;;\nesac\n' % "\n".join(branches),
-    encoding="utf-8", newline="\n")
+(TMP / "bin" / "gh").write_bytes((
+    '#!/bin/sh\ncase "$*" in\n  "pr "*) ;;\n%s\n  *) echo "HTTP 404" >&2; exit 1 ;;\nesac\n' % "\n".join(branches)).encode("utf-8"))
 (TMP / "bin" / "gh").chmod(0o755)
 
 agy = tk.load("agy_hook", ROOT / "agy" / "hook.py")

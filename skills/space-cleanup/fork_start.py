@@ -80,8 +80,10 @@ def start_thread(thread):
 
 def fork(cmd, **kw):
     """The fork step of `run_forked`. It is a real start in a process that started a thread, e.g. the pool of
-    cleanup.py, because a fork there can wait on a lock without end. An encoding other than utf-8 is one too."""
-    if os.getpid() in THREADED or kw.get("encoding") not in (None, "utf-8"):
+    cleanup.py, because a fork there can wait on a lock without end. An encoding other than utf-8 is one too.
+    With the macOS Python 3.9, a forked child can crash, so each call there is a real start."""
+    old_mac = sys.platform == "darwin" and sys.version_info < (3, 10)
+    if old_mac or os.getpid() in THREADED or kw.get("encoding") not in (None, "utf-8"):
         return testkit.REAL(cmd, **kw)
     out = FORK(cmd, **kw)
     assert "DeprecationWarning" not in str(out.stderr), out.stderr  # e.g. a fork in a process with threads

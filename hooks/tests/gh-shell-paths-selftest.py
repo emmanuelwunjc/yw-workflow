@@ -201,7 +201,6 @@ class GhShellPathsTests(unittest.TestCase):
         self.assertIn("unknownuser", got_posix)
         self.assertIn("unknownuser", got_win)
 
-    @unittest.skipIf(sys.version_info < (3, 10), "pr/issue cmd parsers require Python 3.10+")
     def test_inprocess_guards_track_cd_and_pushd_flags(self):
         pr_guard = tk.load("pr_template_guard_paths", HOOKS_DIR / "pr-template-guard.py")
         issue_guard = tk.load("issue_template_guard_paths", HOOKS_DIR / "issue-template-guard.py")

@@ -13,13 +13,37 @@ the shebang, argv and stdin wiring stay covered.
 `call` saves and restores sys.stdin, sys.stdout, sys.stderr, sys.argv,
 os.environ and the working directory, even when the entry point raises.
 `patch_run` swaps subprocess.run for a fake and restores it afterwards.
+`chdir` and `temp_dir` stand in for stdlib forms that need a newer Python.
 """
 import contextlib
 import importlib.util
 import io
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+
+
+@contextlib.contextmanager
+def chdir(path):
+    """contextlib.chdir needs Python 3.11."""
+    old = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(old)
+
+
+@contextlib.contextmanager
+def temp_dir(prefix=None):
+    """TemporaryDirectory(ignore_cleanup_errors=True) needs Python 3.10."""
+    path = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def load(name, path):

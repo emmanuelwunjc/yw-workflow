@@ -44,7 +44,7 @@ TMP = Path(tempfile.mkdtemp(prefix="start-loop1-selftest-"))
 EXE, FO = sys.executable, TMP / "fake_orca.py"
 (TMP / "bin" / "orca").write_text('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (EXE, FO), encoding="utf-8")
 (TMP / "bin" / "orca").chmod(0o755)
-(TMP / "bin" / "orca.cmd").write_text('@"%s" "%s" %%*\r\n' % (EXE, FO), encoding="utf-8", newline="")
+(TMP / "bin" / "orca.cmd").write_bytes(('@"%s" "%s" %%*\r\n' % (EXE, FO)).encode("utf-8"))
 home = TMP / "home"
 home.mkdir()
 passed = {"id": 1, "body": "PASS", "user": {"login": BOT}, "created_at": "2026-12-01T10:00:00Z"}
