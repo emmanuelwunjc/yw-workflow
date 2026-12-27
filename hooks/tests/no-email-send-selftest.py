@@ -13,10 +13,9 @@ from pathlib import Path
 HOOK = Path(__file__).resolve().parent.parent / "no-email-send.py"
 sys.path.insert(0, str(HOOK.parent))
 from bot_delegation_rules import tokenize_shell  # noqa: E402
+from no_email_send_cases import CURL, EXPANDED_ALLOW, EXPANDED_DENY, URL  # noqa: E402
 
 WORKERS = min(8, os.cpu_count() or 1)
-URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
-CURL = f"curl -X POST {URL}"
 NOTE = "it's a note on gmail send"
 
 
@@ -296,7 +295,8 @@ with tempfile.TemporaryDirectory() as tmp_str:
     send_paths = getattr(guard, "ORCA_MAIL_SEND", ())
     failures = [] if send_paths else ["ORCA_MAIL_SEND is missing"]
     cases = [(bash(cmd), True) for path in send_paths for cmd in orca_send_forms(path)]
-    cases += [(bash(cmd), True) for cmd in MUST_DENY] + [(bash(cmd), False) for cmd in MUST_ALLOW]
+    cases += [(bash(cmd), True) for cmd in MUST_DENY + EXPANDED_DENY]
+    cases += [(bash(cmd), False) for cmd in MUST_ALLOW + EXPANDED_ALLOW]
     failures += wrong_answers(cases, home, repo)
 
     # The strict reader reports an unclosed quote. The default answer does not change.
