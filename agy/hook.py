@@ -195,6 +195,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
             if p.get("english_only") and _rule_enabled(hc, policy, "english_only", True):
                 guards.append(p["english_only"])
             if hooks_dir:
+                add_optional(hooks_dir / "no-write-guard.py")
                 if _rule_enabled(hc, policy, "ai_attribution", True):
                     guards.append(hooks_dir / "no-ai-attribution.py")
                 if _rule_enabled(hc, policy, "git_safety", True):
@@ -291,7 +292,7 @@ def pre(data):
                 policy_cache[cwd_key] = _load_policy(p, cwd=cwd_key)
             hc, policy = policy_cache[cwd_key]
             for guard in _global_pre_guards(p, payload, hc=hc, policy=policy):
-                guard_payload = dict(payload, hook_event_name="PreToolUse") if guard.name == "bot-handover.py" else payload
+                guard_payload = dict(payload, hook_event_name="PreToolUse", session_start_dir=data.get("cwd") or "") if guard.name in ("bot-handover.py", "no-write-guard.py") else payload
                 guard_env = _context_env(p) if guard.name == "bot-handover.py" else None
                 reason, warning = run_guard(guard, guard_payload, env_extra=guard_env)
                 if warning:
