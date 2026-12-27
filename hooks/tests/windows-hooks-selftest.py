@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from guard_harness import (CJK, FAILED, FOOTER, GH, MERGE, ORCH, PRIVATE, ROOT, WORKER, blocked, check, drain,
-                           expect, git, later, repo, stand_in)
+                           expect, git, hold, repo, stand_in)
 
 with tempfile.TemporaryDirectory() as tmp:
     top = Path(tmp)
@@ -194,7 +194,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 )
                 return ok, f"{label}: exit 2 + single stderr line naming {name} and hook_io.py (got exit {run.returncode}, stderr={err!r})"
 
-            later(judge_io_fail, run_hook_io_fail, broken_io / "hooks" / script_name)
+            hold(judge_io_fail, run_hook_io_fail, broken_io / "hooks" / script_name)
 
     gh = stand_in(top / "gh", "gh", "")
     (gh / "gh").write_text(GH)
