@@ -55,11 +55,11 @@ def with_gh(fn, data):
 
 
 class GateRefs(unittest.TestCase):
-    def gate(self, body, reason=None, repo=REPO):
+    def gate(self, body, reason=None, repo=REPO, tickets=TICKETS):
         """pr_gate and check-pr both pass `body` (no reason), or both refuse it for `reason`."""
-        why = with_gh(lambda: guard.pr_gate(repo, body, None), TICKETS)
-        pull = "repos/%s/pulls/%s" % (REPO, PR)
-        data = {**TICKETS, pull: {"body": body, "changed_files": 1},
+        why = with_gh(lambda: guard.pr_gate(repo, body, None), tickets)
+        pull = "repos/%s/pulls/%s" % (repo, PR)
+        data = {**tickets, pull: {"body": body, "changed_files": 1},
                 pull + "/files": [{"filename": "a.py", "additions": 40, "deletions": 0}]}
         ci = with_gh(lambda: tk.call(lambda: guard.ci([PR, "-R", repo])), data)
         if reason is None:
@@ -92,16 +92,49 @@ class GateRefs(unittest.TestCase):
             with self.subTest(body=body):
                 self.gate(body, NO_TICKET)
 
+    def test_a_comment_that_does_not_end_hides_the_rest(self):
+        for body in ("<!-- x --><!-- Closes #5", "<!-- x --> <!-- Closes #5", "<!-- x -->   <!--\nCloses #5",
+                     " <!--\n--> <!-- Closes #5", "> <!-- x --> <!-- Closes #5", "- <!-- x --><!-- Closes #5"):
+            with self.subTest(body=body):
+                self.gate(body, NO_TICKET)
+
+    def test_a_fence_after_a_comment_hides_its_rows(self):
+        for body in ("<!-- note -->```\nCloses #5\n```", "<!-- x -->~~~\nCloses #5\n~~~",
+                     "<!--\nx\n-->```\nCloses #5\n```"):
+            with self.subTest(body=body):
+                self.gate(body, NO_TICKET)
+        self.gate("<!-- note -->```\ncode\n```\nCloses #5")
+
+    def test_a_word_or_number_that_a_comment_splits_is_no_reference(self):
+        for body in ("en<!-- -->Closes #5", "en<!--\n-->Closes #5", "en<!-- --><!-- -->Closes #5",
+                     "Closes #5<!-- -->0", "Closes #<!-- -->5", "Closes #5<!-- -->_",
+                     "Closes o<!-- -->/r#5", "Closes o/r<!-- -->#5", "Closes o/<!-- -->r#5",
+                     "Closes https://github.com/o/r/issues/5<!-- -->0"):
+            with self.subTest(body=body):
+                self.gate(body, NO_TICKET)
+
+    def test_a_split_repo_name_is_no_reference(self):
+        for name in ("myrepo", "my_repo"):
+            with self.subTest(name=name):
+                repo = "o/" + name
+                self.gate("Closes o/my<!-- -->repo#5", NO_TICKET, repo, ticket(repo, 5, state="open"))
+
+    def test_a_comment_that_touches_a_whole_reference_passes(self):
+        for body in ("<!-- note -->Closes #5", "Closes #5<!-- note -->", "> <!-- note -->Closes #5",
+                     "Text (<!-- note -->Closes #5<!-- note -->)", "one<!-- -->word. Closes #5"):
+            with self.subTest(body=body):
+                self.gate(body)
+
     def test_reference_to_another_repo_only_is_refused(self):
         for body in ("Closes other/repo#5", "Fixes https://github.com/other/repo/issues/5"):
             with self.subTest(body=body):
                 self.gate(body, "must close a ticket in o/r")
 
     def test_same_repo_in_other_letter_case_passes(self):
-        data = {**TICKETS, **ticket("O/R", 5, state="open")}
+        tickets = {**TICKETS, **ticket("O/R", 5, state="open")}
         for body in ("Closes O/R#5", "Closes https://github.com/O/R/issues/5"):
             with self.subTest(body=body):
-                self.assertIsNone(with_gh(lambda: guard.pr_gate(REPO, body, None), data))
+                self.gate(body, tickets=tickets)
 
     def test_each_reference_is_checked(self):
         self.gate("Closes #5\nCloses other/repo#5")

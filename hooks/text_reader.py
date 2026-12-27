@@ -80,8 +80,8 @@ def _closes_later(rows: list[str], idx: int, stops: tuple[list[int], list[int], 
     return bool(_START_RE.match(rows[idx])) or nc < next_blank[idx]
 
 
-def strip_html_comments_on_row(line: str, in_comment: bool, later: bool = False):
-    """Strip HTML comments on one row; return (kept_text, in_comment, had_change)."""
+def _kept_spans(line: str, in_comment: bool, later: bool):
+    """Return the (start, end) parts of a row outside comments, in_comment, and had_change."""
     out, i, n, had = [], 0, len(line), in_comment
     last_close = line.rfind("-->")
     block_end = _BLOCK_PREFIX_RE.match(line).end()
@@ -89,17 +89,17 @@ def strip_html_comments_on_row(line: str, in_comment: bool, later: bool = False)
         if in_comment:
             end = line.find("-->", i) if i <= last_close else -1
             if end == -1:
-                return "".join(out), True, True
+                return out, True, True
             in_comment, i = False, end + 3
             continue
         ch = line[i]
         if ch == "\\" and i + 1 < n and line[i + 1] in "\\`<":
-            out.append(line[i : i + 2])
+            out.append((i, i + 2))
             i += 2
             continue
         if ch == "`":
             stop = _code_span_end(line, i)
-            out.append(line[i:stop])
+            out.append((i, stop))
             i = stop
             continue
         if line.startswith("<!--", i):
@@ -107,17 +107,36 @@ def strip_html_comments_on_row(line: str, in_comment: bool, later: bool = False)
             if end != -1:
                 had, i = True, end + 3
             elif later or i == block_end:
-                return "".join(out), True, True
+                return out, True, True
             else:
-                out.append("<!--")
+                out.append((i, i + 4))
                 i += 4
             continue
-        out.append(ch)
+        out.append((i, i + 1))
         i += 1
-    return "".join(out), in_comment, had
+    return out, in_comment, had
 
 
-def strip_html_comments_and_fences(text: str) -> str:
+def strip_html_comments_on_row(line: str, in_comment: bool, later: bool = False):
+    """Strip HTML comments on one row; return (kept_text, in_comment, had_change)."""
+    spans, in_comment, had = _kept_spans(line, in_comment, later)
+    return "".join(line[a:b] for a, b in spans), in_comment, had
+
+
+def _strip_with_source(row: str, src: list[int], in_comment: bool, later: bool = False):
+    """Strip one row, and `src`, the place of each of its characters in the source, alike."""
+    spans, in_comment, had = _kept_spans(row, in_comment, later)
+    return "".join(row[a:b] for a, b in spans), [at for a, b in spans for at in src[a:b]], in_comment, had
+
+
+def _with_marks(row: str, src: list[int], mark: str) -> str:
+    """Put `mark` between two characters that did not stand side by side in the source."""
+    if not mark:
+        return row
+    return "".join(mark + ch if k and src[k] != src[k - 1] + 1 else ch for k, ch in enumerate(row))
+
+
+def strip_html_comments_and_fences(text: str, mark: str = "") -> str:
     """Strip comments and fenced code blocks per the Markdown spec.
 
     Shared text-reader rules (size exemptions, doc limits, issue atomicity):
@@ -131,14 +150,18 @@ def strip_html_comments_and_fences(text: str) -> str:
     - A comment mark in a fence is text. A fence mark in a comment is text.
     - The reader checks for a fence again after removing HTML comments on a row.
     - Reading the returned text again follows the same rules.
+    - `mark` goes where a comment stood between two kept characters of a returned
+      row. The rules above never see it, so it changes nothing else in the text.
     """
     raw = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     rows = raw.split("\n")
     stops = _scan_later_stops(rows)
     out = []
     in_fence, fch, flen = False, "", 0
-    in_comment, prefix = False, ""
+    in_comment, prefix, prefix_src = False, "", []
+    start = end = 0
     for idx, line in enumerate(rows):
+        start, end = end, end + len(line) + 1
         if in_fence:
             if _fence_close(line, fch, flen):
                 in_fence = False
@@ -149,18 +172,19 @@ def strip_html_comments_and_fences(text: str) -> str:
                 in_fence, (fch, flen) = True, opened
                 continue
         later = _closes_later(rows, idx, stops)
-        part, in_comment, had = strip_html_comments_on_row(line, in_comment, later)
+        part, src, in_comment, had = _strip_with_source(line, list(range(start, end)), in_comment, later)
+        prefix += part
+        prefix_src += src
         if in_comment:
-            prefix += part
             continue
-        row, prefix = prefix + part, ""
+        row, src, prefix, prefix_src = prefix, prefix_src, "", []
         if had:
             while not in_comment:
-                row, in_comment, changed = strip_html_comments_on_row(row, False, later)
+                row, src, in_comment, changed = _strip_with_source(row, src, False, later)
                 if not changed:
                     break
             if in_comment:
-                prefix = row
+                prefix, prefix_src = row, src
                 continue
             if not row:
                 continue
@@ -168,12 +192,12 @@ def strip_html_comments_and_fences(text: str) -> str:
             if opened is not None:
                 in_fence, (fch, flen) = True, opened
                 continue
-        out.append(row)
+        out.append(_with_marks(row, src, mark))
     if in_comment and prefix:
         while True:
-            prefix, _, changed = strip_html_comments_on_row(prefix, False)
+            prefix, prefix_src, _, changed = _strip_with_source(prefix, prefix_src, False)
             if not changed:
                 break
         if prefix and _fence_open(prefix) is None:
-            out.append(prefix)
+            out.append(_with_marks(prefix, prefix_src, mark))
     return "\n".join(out)
