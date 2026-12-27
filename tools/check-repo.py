@@ -141,7 +141,7 @@ print("role agents")
 READ = {"Read", "Grep", "Glob"}
 ROLE_TOOLS = {
     "builder": READ | {"Write", "Edit", "Bash", "Skill"},
-    "reviewer": READ | {"Bash"},
+    "reviewer": READ | {"Bash", "Skill"},
     "fixer": READ | {"Write", "Edit", "Bash"},
     "documenter": READ | {"Write", "Edit", "Bash"},
 }
@@ -149,7 +149,7 @@ ROLE_TOOLS = {
 # mattpocock-skills:tdd, which needs the Skill tool.
 # The documenter needs Bash to run the command behind a claim and to commit
 # (yw-workflow #75).
-ROLE_REQUIRED = {"builder": {"Skill"}, "documenter": {"Bash"}}
+ROLE_REQUIRED = {"builder": {"Skill"}, "reviewer": {"Skill"}, "documenter": {"Bash"}}
 agent_files = sorted((ROOT / "agents").glob("*.md"))
 check("agents/ is non-empty", bool(agent_files))
 skill_text = {s.parent.name: s.read_text(encoding="utf-8") for s in skills}
