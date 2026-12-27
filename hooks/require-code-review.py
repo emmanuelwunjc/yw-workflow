@@ -13,9 +13,9 @@ hook rather than a stronger sentence.
 A non-trivial PR may merge only when tools/review_verdict.py says so (#707): the
 newest verdict is a `COMMENTED` review whose first line is `PASS`, posted by the
 reviewer bot, and the PR's change at the head still equals the reviewed change.
-An approval, a CHANGES_REQUESTED review, a BLOCK, or a PASS from the PR author
-is no verdict. This hook only finds the repo and PR, reads the changed files,
-and runs that script, which sits in this plugin's tools/ folder.
+A CHANGES_REQUESTED review or a BLOCK stops the merge. An approval, or a PASS
+from the PR author, is no verdict. This hook only finds the repo and PR, reads
+the changed files, and runs that script, which sits in this plugin's tools/ folder.
 
 Small changes are exempt: under 25 lines outside prose, with each counted
 file showing a line number, when the file list is complete (tools/pr_files.py).
@@ -141,13 +141,13 @@ RULE = ("a `COMMENTED` review from `yiming-reviewer[bot]` whose first line is `P
 #
 # The number must not run into another token, so `gh pr merge --squash 2>&1`
 # does not read the redirect's `2` as PR 2.
-# A flag's value cannot itself start with `-`. Without that, one flag can be
-# read as the previous flag's value, the pattern has two paths per word, and a
-# line of 40 flag-shaped words takes exponential time to fail.
-_SKIP_FLAGS = r"(?:-[\w-]+(?:=[^\s;|&]+)?[ \t]+(?:[\w./:@][^\s;|&]*[ \t]+)?)*"
+# A value is one shell word: quoted, escaped and bare runs, glued, each starting
+# differently. A value after a space cannot start with `-` (nor `#<>()`), so a
+# line reads one way. Two ways per word take exponential time on 40 flags.
+_SKIP_FLAGS = r"""(?:-[\w-]+(?:(?:=|(?=["']))%s)?[ \t]+(?:(?![-#<>()])%s[ \t]+)?)*""" % ((r"""(?:"(?:\\.|[^"\\])*"|\$'(?:\\.|[^'\\])*'|'[^']*'|\\.|(?!\$')[^\s;|&"'\\])+""",) * 2)
 DETECT = re.compile(
     r"\bgh\s+" + _SKIP_FLAGS + r"pr\s+merge\s+" + _SKIP_FLAGS
-    + r"(\d+(?![\w<>=/.-])|https?://\S+?/pull/\d+)"
+    + r"""(?:"(?=(?:\d+|https?://[^\s'"]+)")|'(?=(?:\d+|https?://[^\s'"]+)'))?(\d+(?![\w<>=/.-])|https?://\S+?/pull/\d+)"""
 )
 # When the walk reads no merge at all, these in the text mean the merge may be
 # aimed somewhere other than the session's repo, so the session's repo is no

@@ -33,7 +33,7 @@ HOOK = pathlib.Path(__file__).resolve().parent.parent / "require-code-review.py"
 # -R/--repo, then GH_REPO, then the git remote of the working directory (here a
 # map from directory to repo name). It ignores --jq and prints text already in
 # the shape the hook's jq filters produce. `gh api` serves a PR's pulls/<n>,
-# /files and /reviews endpoints as JSON (one page for --slurp). Every resolved
+# /files, /reviews and /events endpoints as JSON (one page for --slurp). Every resolved
 # lookup is logged.
 FAKE_GH = r"""#!/usr/bin/env python3
 import json, os, re, sys
@@ -53,7 +53,7 @@ while i < len(args):
     rest.append(a); i += 1
 api = rest[0] == "api"
 if api:
-    repo, sel, kind = re.match(r"repos/([^/]+/[^/]+)/pulls/(\d+)(?:/(\w+))?$", rest[1]).groups()
+    repo, sel, kind = re.match(r"repos/([^/]+/[^/]+)/(?:pulls|issues)/(\d+)(?:/(\w+))?$", rest[1]).groups()
 else:
     sub, sel = rest[1], (rest[2] if len(rest) > 2 else "current")
     m = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", sel)
@@ -71,7 +71,7 @@ if api:
     verdict = pr.get("verdict")
     out = {"files": [{"filename": n, "additions": int(a), "deletions": int(d)} for n, a, d in rows],
            "reviews": [{"id": 1, "state": "COMMENTED", "body": verdict, "commit_id": "h1",
-                        "submitted_at": "t", "user": {"login": "yiming-reviewer[bot]"}}] if verdict else [],
+                        "submitted_at": "t", "user": {"login": "yiming-reviewer[bot]"}}] if verdict else [], "events": [],
            None: {"base": {"ref": "main"}, "head": {"sha": "h1"}}}[kind]
     print(json.dumps([out] if "--slurp" in rest else out))
 elif field == "url":
@@ -416,12 +416,12 @@ def run_target_cases(failures: list) -> int:
     # consecutive duplicates, and a target that BLOCKS exits before the repeats
     # are ever looked up. So it takes a reviewed PR, which is allowed and
     # therefore checked every time, and the raw call count. Three targets cost
-    # fifteen calls, one costs five (repo, checks, files, reviews, PR).
+    # fifteen calls, one costs six (repo, checks, files, reviews, PR, events).
     out, asked = run("echo 'gh pr merge 25' 'gh pr merge 25' 'gh pr merge 25'", dirs["S"])
     calls = len(log.read_text().split())
     judge("three mentions of one PR", out, asked, ALLOW, ["sess/repo#25"])
-    if calls > 5:
-        failures.append("  three mentions of one PR cost %d gh calls, wanted 5" % calls)
+    if calls > 6:
+        failures.append("  three mentions of one PR cost %d gh calls, wanted 6" % calls)
 
     # An honored override says so on stderr. An override nobody sees is an
     # override nobody reconsiders.

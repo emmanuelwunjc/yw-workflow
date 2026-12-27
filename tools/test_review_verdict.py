@@ -50,19 +50,25 @@ SAME = " a\n-b\n+c\n"
 
 
 def gh_data(reviews, head="h1", files_at=None):
-    """files_at maps a commit to its file list against the base."""
+    """files_at maps a commit to its file list against the base. A file that starts
+    at line 14 sits on a base that added four lines above line 10."""
     files_at = files_at or {}
     data = {
         "repos/%s/pulls/%s/reviews" % (REPO, PR): reviews,
         "repos/%s/pulls/%s" % (REPO, PR): {"head": {"sha": head}, "base": {"ref": "main"}},
+        "repos/%s/issues/%s/events" % (REPO, PR): [],
     }
     for sha, files in files_at.items():
-        data["repos/%s/compare/main...%s" % (REPO, sha)] = {"files": files}
+        base = "m2" if files and "@@ -14," in files[0].get("patch", "") else "m1"
+        data["repos/%s/compare/main...%s" % (REPO, sha)] = {"merge_base_commit": {"sha": base}, "files": files}
+    above = {"filename": "a.py", "status": "modified", "patch": "@@ -0,0 +1,4 @@\n+w\n+x\n+y\n+z"}
+    data["repos/%s/compare/m1...m2" % REPO] = {"status": "ahead", "behind_by": 0, "files": [above]}
     return data
 
 
 def one_file(start, lines=SAME, name="a.py"):
-    return [{"filename": name, "status": "modified", "patch": patch(start, lines)}]
+    return [{"filename": name, "status": "modified", "sha": "blob %d %s" % (start, lines),
+             "patch": patch(start, lines)}]
 
 
 CASES = [
