@@ -228,25 +228,36 @@ def other_guard_lives(tmp):
     check("one guard of two is at its limit: a process of the other guard lives on", (case.folder / "left").exists())
 
 
-def by_signal(tmp):
+def by_signal(tmp, name):
     """Linux and macOS: a signal to the adapter ends a running guard, then the adapter by the same signal."""
-    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
-        case = Case(tmp, name)
-        case.guard("git-safety-guard.sh", case.shell_sleeper() + "\n")
-        usual = "signal.default_int_handler" if name == "SIGINT" else "signal.SIG_DFL"  # a runner can ignore one
-        argv, payload, env = case.command(total=LONG, before=f"import signal; signal.signal(signal.{name}, {usual})")
-        case.began = time.monotonic()
-        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=env) as adapter:
-            adapter.stdin.write(payload)
-            adapter.stdin.close()
-            while not (case.folder / "started").exists() and time.monotonic() < case.began + LONG:
-                time.sleep(0.05)
-            adapter.send_signal(getattr(signal, name))
-            status, out, err = adapter.wait(timeout=30), adapter.stdout.read(), adapter.stderr.read()
-        check(f"{name}: the adapter ends by it, with no answer", (status, out) == (-getattr(signal, name), b""),
-              (status, out, err[-400:]))
-        check(f"{name}: the guard and its child are gone", *none_lives_on(case))
+    case = Case(tmp, name)
+    case.guard("git-safety-guard.sh", case.shell_sleeper() + "\n")
+    usual = "signal.default_int_handler" if name == "SIGINT" else "signal.SIG_DFL"  # a runner can ignore one
+    argv, payload, env = case.command(total=LONG, before=f"import signal; signal.signal(signal.{name}, {usual})")
+    case.began = time.monotonic()
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=env) as adapter:
+        adapter.stdin.write(payload)
+        adapter.stdin.close()
+        while not (case.folder / "started").exists() and time.monotonic() < case.began + LONG:
+            time.sleep(0.05)
+        adapter.send_signal(getattr(signal, name))
+        status, out, err = adapter.wait(timeout=30), adapter.stdout.read(), adapter.stderr.read()
+    check(f"{name}: the adapter ends by it, with no answer", (status, out) == (-getattr(signal, name), b""),
+          (status, out, err[-400:]))
+    check(f"{name}: the guard and its child are gone", *none_lives_on(case))
+
+
+def by_sigterm(tmp):
+    by_signal(tmp, "SIGTERM")
+
+
+def by_sigint(tmp):
+    by_signal(tmp, "SIGINT")
+
+
+def by_sighup(tmp):
+    by_signal(tmp, "SIGHUP")
 
 
 def usual_end(tmp):
@@ -301,7 +312,8 @@ def main():
     check("the total limit is at least 10 s below the PreToolUse timeout",
           total is not None and total + 10 <= tool_limit, (total, tool_limit))
     cases = [shell_guard, repo_hook, model_rule, python_child, shell_child, in_a_row, own_import, own_function,
-             one_guard_limit, usual_end, printing, no_job] + ([] if WINDOWS else [other_guard_lives, by_signal])
+             one_guard_limit, usual_end, printing, no_job] + (
+                 [] if WINDOWS else [other_guard_lives, by_sigterm, by_sigint, by_sighup])
     with tempfile.TemporaryDirectory(prefix="yw-time-", ignore_cleanup_errors=True) as tmp:
         def one(case):
             try:
