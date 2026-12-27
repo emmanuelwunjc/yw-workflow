@@ -73,7 +73,7 @@ so a sync by another `python3` is no drift. To change it on purpose, edit the
 path in each command of that file. On Windows, edit `hook.cmd` instead.
 
 At each Claude Code session start, `hooks/agy-repo-bridge.py` warns when the
-installed `hook.py`, `yw_shell.py`, `tool_calls.py`, `repo_root.py`, `repo_hooks.py`, `context_hook.py`, `hooks.json` or `hook.cmd` differs from the
+installed `hook.py`, `yw_shell.py`, `tool_calls.py`, `repo_root.py`, `repo_hooks.py`, `pre_dispatch.py`, `context_hook.py`, `hooks.json` or `hook.cmd` differs from the
 running plugin, or the named Python does not start (it must be an absolute path or a bare name). It
 changes nothing. A missing agy install gives no warning. When the files match
 your clone, it says to update the plugin, or to pull a clone that is behind.
@@ -141,8 +141,8 @@ guard on Linux and macOS, and each process in the job object on Windows:
 
 One guard also has its own limit, and at that limit the adapter denies the call:
 
-- Linux and macOS: each guard runs in its own process group. The adapter ends
-  that group only.
+- Linux and macOS: each guard with its own process has its own process group, and
+  the worker of the Python guards has one. The adapter ends that group only.
 - Windows: the adapter and its guards are in one job object. The answer can
   wait until the total limit. After the answer, the adapter ends all processes
   of the job. When it cannot make the job object, it denies each tool call.
@@ -155,6 +155,25 @@ A call that ends in time leaves each process alone. In mode `pre`, printed text
 goes to stderr, so that stdout holds the one answer.
 
 The self-test is `./hooks/tests/agy-time-limit-selftest.py`.
+
+## One worker for the Python guards
+
+Mode `pre` runs the Python guards of the `hooks` folder one after another in one
+worker process (`pre_dispatch.py`). A new Python process for each guard took most
+of the time of a call. Each guard file runs unchanged, and its answer is the same.
+
+- The worker runs only the guards in `IN_PROCESS_GUARDS`, and only when the
+  `hooks` folder holds `hook_io.py`. `git-safety-guard.sh`, the files of
+  `claude_hooks_dir`, `english_only` and the repo hooks keep their own process.
+- After each guard, the worker puts back the environment, the folder, the
+  arguments, the import path and the standard streams.
+- A worker that ends early or sends a bad answer gives a deny.
+- The worker and all programs that its guards started are in one process group.
+  The limit of one guard, the total limit and a signal end that group.
+
+`YW_AGY_SUBPROCESS_GUARDS=1` in the environment of `agy` turns the worker off.
+Use it to compare the two ways when a guard gives an odd answer. The self-test is
+`./hooks/tests/agy-pre-dispatch-selftest.py`.
 
 ## Self-check
 
@@ -207,6 +226,7 @@ computer does not answer, or it has no clone or more than one.
 | `tool_calls.py` | Installed beside `hook.py`: turns one `agy` tool call into the payloads for the guards. When it does not load, `hook.py` denies each tool call and names the file |
 | `repo_root.py` | Installed beside `hook.py`: finds the folder whose repo hooks apply to a call and enforces `trustedWorkspaces` trust and two-way worktree checks. When it does not load, `hook.py` denies each tool call and names the file |
 | `repo_hooks.py` | Installed beside `hook.py`: selects trusted repo `.claude/settings.json` hooks, formats skipped-hook notices, validates and expands `command` + `args` argv lists, and runs repo hook commands. When it does not load, `hook.py` denies each tool call and names the file |
+| `pre_dispatch.py` | Installed beside `hook.py`: runs the Python guards of mode `pre` in one worker process. When it does not load, `hook.py` denies each tool call and names the file |
 | `context_hook.py` | Installed beside `hook.py`: the call of one hook whose text goes to the model. The PreInvocation and PostInvocation modes call it for the context hooks, and `post` for the file size notice |
 | `probe.py` | The self-check of the installed setup |
 | `probe_remote.py` | Runs `probe.py` on a paired computer and reads its result |
@@ -228,6 +248,7 @@ Self-tests:
 ./hooks/tests/agy-install-guard-selftest.py
 ./hooks/tests/agy-probe-selftest.py
 ./hooks/tests/agy-windows-start-selftest.py
+./hooks/tests/agy-pre-dispatch-selftest.py
 ```
 
 ## Repo hook workspace trust

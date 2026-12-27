@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Self-test for the closing references that the Loop 1 gate accepts (#1089).
+"""Self-test for the closing references that the Loop 1 gate accepts (#1089, #1141).
 
-The gate reads the text that GitHub shows, needs one closing reference in the repo of
-the pull request, and accepts only an open ticket. Each body case runs through pr_gate()
+The gate reads the text that GitHub shows, needs one closing reference in a repo of the
+owner of the pull request, and accepts only an open ticket. Each body case runs through pr_gate()
 and through `check-pr`. A fake gh answers from a dict (a missing path fails like an API
 error). No network.
 """
@@ -38,6 +38,21 @@ TICKETS = {
     **ticket("other/repo", 5, state="open"),
     **ticket("other/repo", 6, verdict="BLOCK 1", state="open"),
 }
+TEAM, SAME_OWNER = "myorg/service", "or in another repository of the same owner"
+TEAM_TICKETS = {
+    **ticket("myorg/workspace", 5, state="open"),
+    **ticket("MyOrg/Workspace", 5, state="open"),
+    **ticket("myorg/workspace", 6, verdict="BLOCK 1", state="open"),
+    **ticket("myorg/workspace", 7, state="closed"),
+    **ticket("myorg/workspace", 8, state="open", labels=[{"name": "needs-plan-review"}]),
+    **ticket("otherorg/workspace", 5, state="open"),
+    **ticket("otherorg/workspace", 6, verdict="BLOCK 1", state="open"),
+    **ticket("myorg-labs/workspace", 5, state="open"),
+}
+# "\u212a" is the Kelvin sign: casefold() turns it into the letter k.
+BAD_SLUGS = (None, "", "/", "myorg", "myorg/", "/service", "a/b/c", "myorg//service", "myorg/service/",
+             "./service", "../service", "myorg/.", "myorg/..", "myorg/ ", " /service", "my org/service",
+             "myorg/ser vice", " myorg/service", "myorg/service\n", "myorg\t/service", "\u212aorg/service")
 
 
 def with_gh(fn, data):
@@ -159,6 +174,50 @@ class GateRefs(unittest.TestCase):
         self.gate("Closes #5\nCloses other/repo#5")
         self.gate("Closes #5\nCloses other/repo#6", "BLOCK 1")
         self.gate("Closes #5\nCloses #7", REPAIR)
+
+    def test_same_owner_ticket_in_another_repo_passes(self):
+        for body in ("Closes myorg/workspace#5", "Closes MyOrg/Workspace#5",
+                     "Closes https://github.com/myorg/workspace/issues/5",
+                     "Closes otherorg/workspace#5\nCloses myorg/workspace#5"):
+            with self.subTest(body=body):
+                self.gate(body, repo=TEAM, tickets=TEAM_TICKETS)
+
+    def test_target_repo_in_other_letter_case_passes(self):
+        # check-pr reads the pull request under the lower case name of the repo.
+        body, pull = "Closes myorg/workspace#5", "repos/%s/pulls/%s" % (TEAM, PR)
+        data = {**TEAM_TICKETS, pull: {"body": body, "changed_files": 1},
+                pull + "/files": [{"filename": "a.py", "additions": 40, "deletions": 0}]}
+        for repo in ("MyOrg/Service", "MYORG/service"):
+            with self.subTest(repo=repo):
+                self.gate(body, repo=repo, tickets=data)
+
+    def test_same_owner_ticket_must_pass_the_plan_check(self):
+        for body, reason in (("Closes myorg/workspace#6", "BLOCK 1"), ("Closes myorg/workspace#7", REPAIR),
+                             ("Closes myorg/workspace#8", "carries needs-plan-review"),
+                             ("Closes myorg/workspace#9", "HTTP 404"),
+                             ("Closes myorg/workspace#5\nCloses otherorg/workspace#6", "BLOCK 1")):
+            with self.subTest(body=body):
+                self.gate(body, reason, TEAM, TEAM_TICKETS)
+
+    def test_ticket_of_another_owner_or_hidden_text_is_refused(self):
+        for body in ("Closes otherorg/workspace#5", "Closes myorg-labs/workspace#5", "Closes myorg/..#5",
+                     "<!-- Closes myorg/workspace#5 -->", "```\nCloses myorg/workspace#5\n```"):
+            with self.subTest(body=body):
+                self.gate(body, SAME_OWNER, TEAM, TEAM_TICKETS)
+
+    def test_repo_owner_reads_only_a_full_repo_name(self):
+        self.assertEqual(guard._repo_owner("MyOrg/Service"), "myorg")
+        self.assertEqual(guard._repo_owner("myorg/.github"), "myorg")
+        for slug in BAD_SLUGS:
+            with self.subTest(slug=slug):
+                self.assertIsNone(guard._repo_owner(slug))
+
+    def test_malformed_target_repo_is_refused_before_the_tickets(self):
+        for slug in BAD_SLUGS:
+            for body in ("Closes #5", "Closes myorg/workspace#5"):
+                with self.subTest(slug=slug, body=body):
+                    why = with_gh(lambda: guard.pr_gate(slug, body, None), TEAM_TICKETS)
+                    self.assertIn("cannot tell which repository the PR targets", why or "passed")
 
     def test_unknown_repo_is_refused(self):
         for repo in (None, ""):

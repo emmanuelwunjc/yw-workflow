@@ -19,6 +19,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOKS = ROOT / "hooks"
+sys.path.insert(0, str(ROOT / "agy"))
+import installed  # noqa: E402
+
 FOLDER = tempfile.TemporaryDirectory(prefix="hook-input-utf8-")
 TMP = Path(os.path.realpath(FOLDER.name))
 HOME, REPO = TMP / "home", TMP / "repo"
@@ -85,9 +88,8 @@ def setup():
                                      json.dumps({"result": {"items": [item], "nextCursor": None}})))
     ORCA.chmod(0o755)
     put(TMP / "bin" / "gh", "#!/bin/sh\nexit 1\n").chmod(0o755)
-    for name in ("yw_shell.py", "tool_calls.py", "repo_root.py", "repo_hooks.py", "context_hook.py"):
+    for name in installed.COPIED:
         put(AGY.parent / name, (ROOT / "agy" / name).read_text(encoding="utf-8"))
-    put(AGY, (ROOT / "agy" / "hook.py").read_text(encoding="utf-8"))
     put(AGY.parent / "paths.json", json.dumps({
         "hooks": str(HOOKS), "claude_hooks_dir": str(TMP / "none"), "english_only": None,
         "state": str(TMP / "state"), "sync_script": str(ROOT / "agy" / "sync.py"),
