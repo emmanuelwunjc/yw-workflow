@@ -15,14 +15,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from fork_run import forker
 
 ROOT = Path(__file__).resolve().parents[2]
 SHELL_HOOK = ROOT / "hooks" / "git-safety-guard.sh"
 FOLDER = tempfile.TemporaryDirectory(prefix="hook-input-unreadable-")
 TMP = Path(os.path.realpath(FOLDER.name))
 HOME, CWD, STUBS = TMP / "home", TMP / "cwd", TMP / "stubs"
+FORK = forker(str(TMP / "pyc"))  # call it with no other thread running: it uses os.fork
+# These rows start each command as it is written, so its first line and its execute bit count.
+REAL_START = ("empty", "write-only stdin", "closed stdin")
 # What a hook can get in place of its event. The last two make the read itself fail.
 UNREADABLE = {
     "empty": b"",
@@ -84,21 +88,28 @@ def environment(path=None, **extra):
     return env
 
 
-def run(argv, stdin, env=None):
+def run(argv, stdin, env=None, start=subprocess.run):
     kw = dict(capture_output=True, cwd=CWD, env=env or environment(), timeout=20)
     try:
-        return fed(argv, stdin, kw)
+        return fed(argv, stdin, kw, start)
     except subprocess.TimeoutExpired:  # a hook that never ends is a failed row
         return subprocess.CompletedProcess(argv, 124, b"", b"timed out")
 
 
-def fed(argv, stdin, kw):
+def forked(argv, stdin):
+    """`run` for a Python hook, in a fork of this process. The shell hook gets a real start."""
+    if argv[0].endswith(".py"):
+        argv = [sys.executable, *argv]
+    return run(argv, stdin, start=FORK)
+
+
+def fed(argv, stdin, kw, start):
     if stdin == "closed":
         return subprocess.run(argv, preexec_fn=lambda: os.close(0), **kw)
     if stdin == "write-only":
         with open(TMP / "write-only", "wb") as handle:
             return subprocess.run(argv, stdin=handle, **kw)
-    return subprocess.run(argv, input=stdin, **kw)
+    return start(argv, input=stdin, **kw)
 
 
 def check(label, problem, done=None):
@@ -150,37 +161,33 @@ def registrations():
                               for group in groups for hook in group["hooks"]))
 
 
-def table(pool):
-    jobs = []
+def table():
+    ran = 0
     for event, command in registrations():
         argv = shlex.split(command.replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)))
         name = Path(argv[0]).stem
-        for case, stdin in UNREADABLE.items():
-            jobs.append(("%s %s %s, %s" % (event, name, argv[1:], case), event, name,
-                         pool.submit(run, argv, stdin)))
-    for label, event, name, job in jobs:
-        done = job.result()
         problem = refusal_problem if event == "PreToolUse" else line_problem
-        check(label, problem(done, name), done)
-    return len(jobs)
+        for case, stdin in UNREADABLE.items():
+            done = (run if case in REAL_START else forked)(argv, stdin)
+            check("%s %s %s, %s" % (event, name, argv[1:], case), problem(done, name), done)
+            ran += 1
+    return ran
 
 
-def field_shape(pool):
+def field_shape():
     """Additional event shapes follow the same unreadable-input rule."""
-    jobs = []
+    ran = 0
     for event, command in registrations():
         if event not in ("PreToolUse", "PostToolUse"):
             continue
         argv = shlex.split(command.replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)))
         name = Path(argv[0]).stem
-        for case, stdin in FIELD_SHAPE.items():
-            jobs.append(("%s %s %s, %s" % (event, name, argv[1:], case), event, name,
-                         pool.submit(run, argv, stdin)))
-    for label, event, name, job in jobs:
-        done = job.result()
         problem = refusal_problem if event == "PreToolUse" else line_problem
-        check(label, problem(done, name), done)
-    return len(jobs)
+        for case, stdin in FIELD_SHAPE.items():
+            done = forked(argv, stdin)
+            check("%s %s %s, %s" % (event, name, argv[1:], case), problem(done, name), done)
+            ran += 1
+    return ran
 
 
 def a_report_stays():
@@ -201,16 +208,17 @@ def agy():
     script = str(ROOT / "agy" / "hook.py")
     for case, stdin in UNREADABLE.items():
         label = "agy %s, " + case
-        done = run([sys.executable, script, "pre"], stdin)
+        start = run if case in REAL_START else forked
+        done = start([sys.executable, script, "pre"], stdin)
         check(label % "pre", None if done.returncode == 0 and parsed(done).get("decision") == "deny"
               else "no deny", done)
-        done = run([sys.executable, script, "post"], stdin)
+        done = start([sys.executable, script, "post"], stdin)
         check(label % "post", None if done.returncode == 0 and parsed(done) == {} else "not {}", done)
-        done = run([sys.executable, script, "stop"], stdin)
+        done = start([sys.executable, script, "stop"], stdin)
         check(label % "stop", None if done.returncode == 0 and parsed(done) == {"decision": ""}
               and b"unreadable" in done.stderr else "not one free line", done)
         for mode in ("session-start", "pre-invocation", "post-invocation"):
-            done = run([sys.executable, script, mode], stdin)
+            done = start([sys.executable, script, mode], stdin)
             steps = parsed(done).get("injectSteps") or []
             text = str(steps)
             check(label % mode, None if done.returncode == 0 and len(steps) == 1
@@ -312,9 +320,7 @@ def hook_io_helpers():
 
 
 setup()
-with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
-    ran = table(pool)
-    ran += field_shape(pool)
+ran = table() + field_shape()
 a_report_stays()
 agy()
 shell_hook()

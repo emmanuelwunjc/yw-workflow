@@ -1,0 +1,27 @@
+{
+  "max_seeds": 1,
+  "max_seconds": 60,
+  "seed_word": "seed",
+  "seed_flags": ["--seed", "--random-seed", "--random_seed", "--rng-seed", "--fuzz-seed", "--hypothesis-seed"],
+  "seed_variables": ["SEED", "RANDOM_SEED", "FUZZ_SEED", "PYTHONHASHSEED"],
+  "seed_count_flags": ["--seeds", "--num-seeds", "--n-seeds"],
+  "fuzz_words": ["fuzz"],
+  "runners": ["bash", "sh", "zsh", "python", "pytest", "uv", "poetry", "node", "npm", "npx", "go", "cargo", "make", "ruby", "java"],
+  "readers": ["echo", "printf", "cat", "head", "tail", "less", "grep", "egrep", "fgrep", "rg", "sed", "awk", "jq", "ls", "find", "wc",
+              "diff", "test", "[", "[[", "git", "gh", "orca"],
+  "engines": [
+    {"program": "go", "words": ["test"], "starts": "-fuzz", "limit": "-fuzztime",
+     "example": "go test -fuzz=FuzzParse -fuzztime={seconds}s ./parser"},
+    {"program": "cargo", "words": ["fuzz", "run"], "limit": "-max_total_time",
+     "example": "cargo fuzz run parse -- -max_total_time={seconds}"},
+    {"program": "afl-fuzz", "words": [], "limit": "-V", "example": "afl-fuzz -V {seconds} -i in -o out ./target"},
+    {"program": "honggfuzz", "words": [], "limit": "--run_time", "example": "honggfuzz --run_time {seconds} -i in -- ./target"}
+  ],
+  "any_program_limit": {"limit": "-max_total_time", "example": "./fuzz_target -max_total_time={seconds}"},
+  "seed_example": "python3 test_parser.py --seed 7",
+  "xargs_value_flags": ["-I", "-J", "-d", "-E", "-a", "-n", "-P", "-L", "-s", "-R", "-S", "-j", "--jobs", "--max-args", "--max-procs"],
+  "inline_value_flags": ["-o", "+o", "--rcfile", "--init-file", "-W", "-X"],
+  "process_calls": ["system", "popen", "Popen", "run", "call", "check_call", "check_output", "getoutput"],
+  "process_modules": ["os", "subprocess"],
+  "pool_calls": ["map", "imap", "imap_unordered", "starmap", "map_async"]
+}

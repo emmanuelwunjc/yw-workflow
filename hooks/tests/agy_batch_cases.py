@@ -22,7 +22,7 @@ GUARDS = {  # each Python guard that mode `pre` starts from the hooks folder
     "bot-delegation-guard.py", "model-rule.py", "no-write-guard.py", "no-ai-attribution.py", "branch-name-guard.py",
     "require-code-review.py", "slack-language.py", "zsh-trap-guard.py", "tmp-body-guard.py",
     "issue-template-guard.py", "pr-template-guard.py", "pii-env-guard.py", "bot-handover.py", "loop1-plan-guard.py",
-    "bot-relay-sync-guard.py", "no-email-send.py", "light-mode-only.py", "memory-write-guard.py"}
+    "bot-relay-sync-guard.py", "no-email-send.py", "light-mode-only.py", "memory-write-guard.py", "run-length-guard.py"}
 MAIN = '\nif __name__ == "__main__":\n'
 LOG = """    import os
     with open(os.environ['YW_TEST_LOG'], 'a') as _log:
@@ -125,6 +125,10 @@ def write(path, text):
     return {"name": "write_file", "args": {"Path": str(path), "Content": text}}
 
 
+def workflow(script):
+    return {"name": "run_workflow", "args": {"Script": script}}
+
+
 def cases(w):
     """(label, the guard that must deny or None for an allow, the call, its folder)."""
     repo, bot = w.repo, w.bot
@@ -137,14 +141,21 @@ def cases(w):
         ("a plain commit", None, shell('git commit -m "x"')),
         ("a tool with no guard of its own", None, {"name": "view_file", "args": {"Path": "a.py"}}),
         ("a mail search", None, {"name": "mcp__gmail__search_threads", "args": {"q": "x"}}),
-        ("a plain workflow", None, {"name": "run_workflow", "args": {"Script": "print(1)"}}),
+        ("a plain workflow", None, workflow("print(1)")),
         ("a plain file", None, write(repo / "a.py", "x = 1\n")),
         ("a plain style file", None, write(repo / "a.css", f"/* {HAN} */")),
         ("a fork", "model-rule.py", {"name": "invoke_subagent", "args": {"TypeName": "fork", "Prompt": HAN}}),
         ("a footer", footer, shell(f'git commit -m "{FOOTER}"')),
         ("a footer in a file, split program name", footer, shell("g''it commit -F msg.txt")),
         ("a footer, split subcommand", footer, shell(f"git c''ommit -m '{FOOTER}'")),
-        ("a footer in a workflow", footer, {"name": "run_workflow", "args": {"Script": f"git commit -m '{FOOTER}'"}}),
+        ("a footer in a workflow", footer, workflow(f"git commit -m '{FOOTER}'")),
+        ("a workflow that runs git status", None, workflow("import subprocess\nsubprocess.run(['git', 'status'])")),
+        ("a forced push in a workflow", "git-safety-guard.sh",
+         workflow("import os\nos.system('git push --force origin main')")),
+        ("a worker start in a workflow", "model-rule.py",
+         workflow("import os\nos.system('orca orchestration worker-start --agent claude --spec x')")),
+        ("a branch with no plan in a workflow", "loop1-plan-guard.py",
+         workflow("import subprocess as s\ns.run(['git', 'checkout', '-b', 'fix/6-short-branch-name'])")),
         ("a forced push", "git-safety-guard.sh", shell("git push --force origin main")),
         ("a forced push on line two", "git-safety-guard.sh", shell("git status\ngit push --force origin main")),
         ("a bad branch name", "branch-name-guard.py", shell("git checkout -b Bad_Name")),
@@ -152,6 +163,7 @@ def cases(w):
         ("a merge in an unknown folder", "require-code-review.py", shell('cd "$DIR" && gh pr merge 1')),
         ("a Slack post, the rule is off", None, shell(f"orca slack post '#general' --text '{HAN}'")),
         ("a zsh trap", "zsh-trap-guard.py", shell("for v in $VAR; do :; done")),
+        ("a loop over seeds", "run-length-guard.py", shell("for s in 1 2 3; do ./run_test --seed $s; done")),
         ("a shared body file", "tmp-body-guard.py", shell("gh pr create --body-file /tmp/b.md")),
         ("an issue with no body", "issue-template-guard.py", shell("gh issue create -t x")),
         ("a pull request with no body", "pr-template-guard.py", shell("gh pr create -t x")),
