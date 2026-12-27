@@ -14,6 +14,7 @@
   ],
   "read_groups": ["help", "version", "search", "status", "browse"],
   "api_bool_flags": ["-i", "--include", "-s", "--silent", "--paginate", "--slurp", "--verbose"],
+  "api_write_flags": ["-f", "--raw-field", "-F", "--field", "--input"],
   "api_value_flags": ["-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"],
   "text_only": ["cat", "cd", "echo", "grep", "ls", "printf", "rg", "type", "which"],
   "shells": ["sh", "bash", "zsh", "dash", "ksh"],

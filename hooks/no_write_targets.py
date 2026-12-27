@@ -9,15 +9,17 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 
 from gh_shell_lib import join_cwd, normalize_repo
-from no_write_scan import DATA, git_split
+from no_write_scan import DATA, git_split, program_name
 
 _URL = re.compile(
     r"(?:(?:https?|ssh|git)://(?:[^@/\s]+@)?(?:www\.|api\.|ssh\.)?github\.com(?::\d+)?/(?:repos/)?"
     r"|[\w.-]+@github\.com:|(?:www\.)?github\.com/)"
     r"([\w.-]+)/([\w.-]+?)(?:\.git)?(?=[/?#]|$)", re.IGNORECASE)
 _CONFIG_KEY = re.compile(r"^(?:remote|url|branch|push|include|includeif)\.", re.IGNORECASE)
+_API_VALUES = {"-X", "--method", *DATA["api_write_flags"], *DATA["api_value_flags"]}
 _REPO_VERBS = ("delete", "archive", "unarchive", "edit", "sync", "fork")
 _PUSH_VALUES = ("-o", "--push-option", "--receive-pack", "--exec")
 _SUBTREE_VALUES = ("-P", "--prefix", "-m", "--message", "-b", "--branch", "--onto", "-S")
@@ -113,55 +115,65 @@ def _gh_parts(args):
 
 
 def _is_read(words):
-    if words[:1] in (["--version"], ["--help"]) and len(words) == 1:
+    if words in (["--version"], ["--help"], ["-h"]):
         return True
     if words and words[0] in DATA["read_groups"]:
         return True
-    if words[1:] == ["--help"] or words[2:] == ["--help"]:
+    if words[1:] in (["--help"], ["-h"]) or words[2:] == ["--help"]:
         return True
     return " ".join(words[:2]) in DATA["read_commands"]
 
 
 def _api(args, write):
     """(True when `gh api` writes, True when the endpoint names the repo)."""
-    writes, method, endpoint, i = False, "GET", None, 0
+    writes, method, words, unknown, i = False, "GET", [], False, 0
     while i < len(args):
         a, step = args[i], 1
-        flag, eq, value = a.partition("=")
-        if a in ("-X", "--method"):
-            method, step = str(args[i + 1]) if i + 1 < len(args) else "", 2
-        elif flag in ("-X", "--method") and eq:
-            method = value
-        elif a.startswith("-X"):
-            method = a[2:]
-        elif a in DATA["api_value_flags"]:
-            step = 2
-        elif a in DATA["api_bool_flags"] or (eq and flag in DATA["api_value_flags"]):
-            pass
+        flag, attached, value = a.partition("=")
+        short = re.match(r"-([is]*)([XHqtpfF])(=?)(.*)$", a, re.DOTALL)
+        if short:  # `-XPOST`, `-X=POST` or a bundle, e.g. `-iX POST`
+            flag, attached, value = "-" + short[2], short[3] or short[4], short[4]
+            writes |= bool(short[1])
+        if a == "--":
+            words += args[i + 1:]
+            break
+        if flag in _API_VALUES:
+            if not attached:
+                value, step = str(args[i + 1]) if i + 1 < len(args) else "", 2
+            method = value if flag in ("-X", "--method") else method
+            writes |= flag in DATA["api_write_flags"]
         elif a.startswith("-") and len(a) > 1:
-            writes = True  # a field, --input, an unknown flag or a bundled one
-        elif endpoint is None:
-            endpoint = a
+            unknown |= a not in DATA["api_bool_flags"]
         else:
-            writes = True
+            words.append(a)
         i += step
-    if not (writes or method.upper() != "GET"):
+    if not (writes or unknown or method.upper() != "GET" or len(words) > 1):
         return False, False
-    path = re.split(r"[?#]", re.sub(r"^https?://[^/]+/", "", endpoint or ""), maxsplit=1)[0].strip("/")
-    parts = path.split("/")
-    if parts[0] == "repos" and len(parts) > 2:
-        if (parts[1], parts[2]) in ((":owner", ":repo"), ("{owner}", "{repo}")):
-            return True, False
-        write.name(None if re.search(r"[$`{]", parts[1] + parts[2]) else f"{parts[1]}/{parts[2]}", "api path")
-        return True, True
-    if parts[0] in ("graphql", "repositories") or re.search(r"[$`]", parts[0]):
-        write.unreadable = f"`gh api {parts[0]}` does not name the repo"
-    return True, False
+    if unknown or len(words) != 1:
+        write.unreadable = "`gh api` has an unknown flag, or not exactly one endpoint"
+    return True, _endpoint(words[0] if words else "", write)
+
+
+def _endpoint(word, write):
+    """True when the endpoint of a `gh api` write names the repo."""
+    path = re.split(r"[?#]", re.sub(r"^https?://[^/]+/", "", word, flags=re.IGNORECASE), maxsplit=1)[0]
+    parts = unquote(path).strip("/").split("/")
+    root = parts[0].lower()
+    if {"", ".", ".."} & set(parts) or root in ("graphql", "repositories") or re.search(r"[$`{*\[\\]", root):
+        write.unreadable = write.unreadable or f"`gh api {word}` does not name the repo in the plain form"
+    if root != "repos" or len(parts) < 3:
+        return False
+    if (parts[1], parts[2]) in ((":owner", ":repo"), ("{owner}", "{repo}")):
+        return False
+    write.name(None if re.search(r"[$`{*\[\\]", parts[1] + parts[2]) else f"{parts[1]}/{parts[2]}", "api path")
+    return True
 
 
 def _positional(words, write):
     """True when the argument right after the verb names the target."""
     group, verb, rest = words[0], words[1] if len(words) > 1 else "", words[2:]
+    if group.startswith("-") or (group in ("repo", "issue") and verb.startswith("-")):
+        write.unreadable = "a flag stands before the subcommand"
     bare = [i for i, a in enumerate(rest) if not a.startswith("-")]
     if group == "repo" and verb in _REPO_VERBS:
         if bare[:1] == [0] and bare[1:2] != [1]:
@@ -184,13 +196,13 @@ def _gh(command, setup):
     """The Write of one `gh` command, or None for a read."""
     words, repos, named = _gh_parts(command.words[1:])
     write = Write(command)
+    if _is_read(words):
+        return None
     if words[:1] == ["api"]:
         writes, literal = _api(words[1:], write)
         if not writes:
             return None
         named |= literal
-    elif _is_read(words):
-        return None
     elif words:
         named |= _positional(words, write)
     for raw in repos:
@@ -233,14 +245,16 @@ def _push_args(sub, args):
     return repository, named
 
 
-def _default_remote(folder):
+def _default_remotes(folder):
+    """The configured push target, a name or a URL. With none, `origin` or else each remote."""
     branch = _git(folder, "symbolic-ref", "--short", "-q", "HEAD", none_ok=True)
     keys = [f"branch.{branch}.pushremote", "remote.pushdefault", f"branch.{branch}.remote"]
     for key in keys if branch else keys[1:2]:
         value = _git(folder, "config", "--get", key, none_ok=True)
         if value:
-            return value
-    return "origin"
+            return [value]
+    remotes = _git(folder, "remote").split()
+    return ["origin"] if "origin" in remotes or not remotes else remotes
 
 
 def _push_to(folder, specs, write):
@@ -279,9 +293,7 @@ def _push(command, options, sub, args, setup, moved):
             elif moved:
                 raise Unreadable("the branch changes before the push")
             else:
-                default = _default_remote(folder)
-                remotes = _git(folder, "remote").split()
-                _push_to(folder, [default] if default in remotes or not remotes else remotes, write)
+                _push_to(folder, _default_remotes(folder), write)
     except Unreadable as err:
         write.unreadable = str(err)
     return write
@@ -306,7 +318,7 @@ def check(commands):
     """One Write for each `gh` or `git push` write, in order."""
     writes, setup, moved = [], False, False
     for command in commands:
-        program = command.words[0].rsplit("/", 1)[-1]
+        program = program_name(command.words[0])
         if program == "gh":
             write = _gh(command, setup)
             if write:

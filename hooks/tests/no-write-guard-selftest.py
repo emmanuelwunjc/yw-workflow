@@ -34,6 +34,20 @@ blocks([f"gh api -X POST {ISSUES}", f"gh api --method PATCH {ISSUES}/1", f"gh ap
         f"gh api {ISSUES} --field=title=x", f"gh api {ISSUES} --input body.json",
         f"gh api --frobnicate {ISSUES}", f"gh api -iXDELETE {ISSUES}/comments/1",
         f"gh api /{ISSUES} -f body=hi", f"gh api https://api.github.com/{ISSUES} -f body=hi"], PLAIN)
+# A flag and its value before the endpoint, and an endpoint that is not in its plain form.
+blocks([f"gh api {flags} {ISSUES}" for flags in (
+            "-f title=x", "-ftitle=x", "-f=title=x", "--raw-field title=x", "-F title=x", "--field title=x",
+            "--input body.json", "--input=body.json", "-X POST", "-X=POST", "--method POST", "-iX POST", "-if title=x",
+            "-H Accept:x -f title=x", "-HAccept:x -X POST", "-X POST --", "-X POST extra", "--frobnicate x")], PLAIN)
+blocks(["gh api -f query=x graphql", "gh api --input q.json /graphql", "gh api -f title=x repositories/1234/issues",
+        "gh api -X POST repositories/1234/issues", f"gh -X POST api {ISSUES}", f"gh repo --yes delete {L}",
+        f"gh api -X POST repos/{O}/../../{ISSUES}", f"gh api -f a=b repos/{O}/%2e%2e/%2E%2E/../{ISSUES}",
+        f"gh api -X POST ./{ISSUES}", f"gh api -X POST x/../{ISSUES}", f"gh api -X POST repos//{L}/issues",
+        f"gh api -X POST {ISSUES.replace('-', '%2D')}", f"gh api -X POST %72epos/{L}/issues",
+        "gh api -X POST \"$EP\"", "gh api -X POST"], PLAIN)
+passes([f"gh api -f title=x repos/{O}/issues", f"gh api -X POST -H Accept:x repos/{O}/issues --input body.json",
+        f"gh api -X DELETE repos/{O}/issues/1/labels/needs%20you", "gh api -X PATCH notifications/threads/1",
+        "gh api --help", "gh -h", "gh issue -h", f"gh api -H Accept:x -q .x {ISSUES}", f"gh api -HAccept:x {ISSUES}"], PLAIN)
 blocks(["git push", "git push origin main", "git push origin v1", "git push --tags", "git push -u origin HEAD",
         "git push --delete origin fix/a", "git push origin :fix/a", "git push --force origin main",
         f"git push --repo={URL}", f"git push --repo {URL}", f"git send-pack git@github.com:{L}.git main",
@@ -68,6 +82,17 @@ blocks(["git push upstream main", "gh pr create --fill"], FORK)
 blocks(["git push"], PUSHURL)
 blocks(["gh issue comment 1 --body hi"], RESOLVED)
 blocks([f"git -C {LISTED} push", f"git -C {TOP} -C listed push origin main", f"env -C {LISTED} git push"], UNLISTED)
+blocks([f"env -C{LISTED} git push", f"env -iC{LISTED} git push", f"env --chd={LISTED} git push"], UNLISTED)
+passes(["env -i git push", "env -u FOO git push", f"env -C {UNLISTED} git push"], UNLISTED)
+# The default push remote is a URL, and not the name of a remote.
+for number, key in enumerate(("remote.pushDefault", "branch.main.pushRemote", "branch.main.remote")):
+    for url, want in ((URL, blocks), (f"git@github.com:{L}.git", blocks), (OTHER_URL, passes)):
+        path = clone(f"default{number}{len(url)}{want.__name__}", OTHER_URL)
+        git("-C", str(path), "config", key, url)
+        want(["git push"], path)
+UNKNOWN = clone("unknown", OTHER_URL)
+git("-C", str(UNKNOWN), "config", "remote.pushDefault", "nosuch")
+blocks(["git push"], UNKNOWN)
 passes([f"git -C {UNLISTED} push"], LISTED)
 blocks([f"git push {URL}", f"git push git@github.com:{L}.git HEAD:main"], UNLISTED)
 blocks([f"gh repo delete {L} --yes", f"gh repo archive {L}", f"gh repo unarchive {L}",
@@ -81,6 +106,19 @@ blocks([f"gh label clone {O}", f"gh issue comment 1 --body https://github.com/{O
         "GH_REPO=x/y; gh issue comment 1", f"export GH_REPO={O}; gh issue comment 1",
         f"export GH_REPO={O} && unset GH_REPO && gh issue comment 1",
         f"export GH_REPO={O} && env -u GH_REPO gh issue comment 1"], LISTED)
+# GH_REPO is taken away again, so `gh` reads the folder.
+blocks([f"export GH_REPO={O} && {tail}" for tail in (
+            *(f"env {flags} gh issue comment 1" for flags in (
+                "-i", "-", "-iv", "--ignore-environment", "-uGH_REPO", "-iuGH_REPO", "--unset=GH_REPO",
+                "--unset GH_REPO", "--uns=GH_REPO", "-u \"$V\"", "-u FOO -uGH_REPO")),
+            "sudo gh issue comment 1", "declare +x GH_REPO && gh issue comment 1",
+            "typeset +x GH_REPO && gh issue comment 1", f"declare +gx GH_REPO={O} && gh issue comment 1",
+            "GH_REPO= && gh issue comment 1", "GH_REPO= gh issue comment 1")]
+       + [f"GH_REPO={O} env -i gh issue comment 1"], LISTED)
+blocks([f"export GH_REPO={L} && unset -f GH_REPO && gh issue comment 1",  # only a function of that name
+        f"export GH_REPO={L} && env -i A=1 gh issue comment 1", f"env -i GH_REPO={L} gh issue comment 1"], UNLISTED)
+passes([f"env -i GH_REPO={O} gh issue comment 1", f"export GH_REPO={O} && env -u FOO gh issue comment 1",
+        f"export GH_REPO={O} && env A=1 gh issue comment 1", f"declare -x GH_REPO={O} && gh issue comment 1"], LISTED)
 passes([f"export GH_REPO={O} && gh issue comment 1", f"GH_REPO={O} gh issue comment 1",
         f"gh issue comment https://github.com/{O}/issues/1 -b hi"], LISTED)
 blocks(["gh api -X POST repos/{owner}/{repo}/issues/1/comments -f body=hi",
@@ -177,6 +215,8 @@ for label, name, code in (("import error", "no_write_scan.py", "raise ImportErro
     shutil.copytree(ROOT / "tools", hooks.parent / "tools", ignore=shutil.ignore_patterns("__pycache__"))
     (hooks / name).write_text(code, encoding="utf-8")
     for command, want in ((LIST_WRITE, "blocks"), ("git push", "blocks"), (f"cd /tmp\n{LIST_WRITE}", "blocks"),
+                          ("g\\\nh issue close 1", "blocks"), ("git p\\\nush", "blocks"), ("GH issue close 1", "blocks"),
+                          (f"echo a\\\\\n{LIST_WRITE}", "blocks"),
                           ("ls -la", "passes")):
         expect(want, command, PLAIN, label=label, hooks=hooks)
 

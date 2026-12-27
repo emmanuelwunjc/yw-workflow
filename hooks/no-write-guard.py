@@ -36,8 +36,9 @@ except BaseException as why:
 
 TABLE = "no_write"
 YES = "NO_WRITE_OWNER_YES=1"
-# For a guard that cannot run, so it needs no module of its own.
-CRUDE = re.compile(r"\bgh\b|\bgit\b[\s\S]*\b(?:push|send-pack|subtree)\b")
+# For a guard that cannot run, so they need no module of its own.
+CRUDE = re.compile(r"\bgh\b|\bgit\b[\s\S]*\b(?:push|send-pack|subtree)\b", re.IGNORECASE)
+JOINTS = re.compile(r"""\\\r?\n|\$(?=['"])|['"\\]""")  # a line end or a quote inside a word
 # A PowerShell way to set a variable that moves where `gh` or `git` writes.
 PS_ENV = re.compile(
     r"\$\{?env:(?:GH_REPO|GIT_\w+)\}?\s*\+?=|\b(?:Set-Item|New-Item|si|ni)\b[^\n;|]*\benv:\\?(?:GH_REPO|GIT_)"
@@ -144,7 +145,7 @@ def main(event):
 
 def fail_closed(command, err):
     """Refuse a command that names `gh` or a push, when the guard cannot judge it."""
-    if not command or CRUDE.search(re.sub(r"""['"\\]""", "", command)):
+    if not command or CRUDE.search(command) or CRUDE.search(JOINTS.sub("", command)):
         refuse(f"The guard cannot run ({type(err).__name__}: {err}), so this command is refused.")
 
 

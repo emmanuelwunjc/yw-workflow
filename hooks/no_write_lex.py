@@ -152,7 +152,7 @@ class _Lexer:
                 text.append("" if nxt == "\n" else nxt if nxt and nxt in '$`"\\' else "\\" + nxt)
                 self.i += 2
             elif c in "$`":
-                part = self.expansion(depth)
+                part = self.expansion(depth, True)
                 text.append(part.get("text", ""))
                 subs += part.get("subs", ())
                 dyn |= part.get("dyn", False)
@@ -172,8 +172,9 @@ class _Lexer:
         return {"text": re.sub(r"""\\(['"\\?])""", r"\1", found[1]),
                 "dyn": bool(re.search(r"""\\[^'"\\?]""", found[1]))}
 
-    def expansion(self, depth):
-        """`...`, $(...), $((...)), ${...} or $name, from the current position."""
+    def expansion(self, depth, double=False):
+        """`...`, $(...), $((...)), ${...} or $name, from the current position.
+        `double`: it stands in double quotes, a heredoc body or arithmetic."""
         if self.s[self.i] == "`":
             found = re.compile(r"`((?:\\.|[^`\\])*)`", re.DOTALL).match(self.s, self.i)
             if not found:
@@ -187,13 +188,14 @@ class _Lexer:
             self.i += 2
             return {"text": "$()", "dyn": True, "subs": (self.frame(")", depth + 1),)}
         if self.s.startswith("${", self.i):
-            return self.braced(depth + 1)
+            return self.braced(depth + 1, double)
         found = re.compile(r"\$(?:[A-Za-z_]\w*|[0-9@*#?$!-])?").match(self.s, self.i)
         self.i = found.end()
         return {"text": found[0], "dyn": len(found[0]) > 1}
 
-    def braced(self, depth):
-        """${...}. A `}` inside quotes does not end it."""
+    def braced(self, depth, double):
+        """${...}. A `}` inside quotes does not end it. In double quotes, a single quote is
+        plain text to zsh and can be a quote to bash, so only a pair that both read alike passes."""
         if depth > MAX_DEPTH:
             raise ScanError("substitutions are nested too deep")
         start, subs = self.i, []
@@ -205,14 +207,21 @@ class _Lexer:
                 return {"text": self.s[start:self.i], "dyn": True, "subs": tuple(subs)}
             if c == "\\":
                 self.i += 2
+            elif c == "'" and double:
+                pair = re.compile(r"""'[^'"`$\\{}]*'""").match(self.s, self.i)
+                if not pair:
+                    raise ScanError("shells read a single quote inside \"${...}\" in different ways")
+                self.i = pair.end()
             elif c == "'":
                 end = self.s.find("'", self.i + 1)
                 self.i = len(self.s) if end < 0 else end + 1
+            elif not double and self.s.startswith("$'", self.i):
+                self.ansi()
             elif c == '"':
                 self.i += 1
                 subs += self.quoted('"', depth)["subs"]
             elif c in "$`":
-                subs += self.expansion(depth).get("subs", ())
+                subs += self.expansion(depth, double).get("subs", ())
             else:
                 self.i += 1
         raise ScanError("a ${ is not closed")
@@ -232,7 +241,7 @@ class _Lexer:
         inner, subs = _Lexer(self.s[start:at]), []
         while inner.i < len(inner.s):
             if inner.s[inner.i] in "$`":
-                subs += inner.expansion(depth + 1).get("subs", ())
+                subs += inner.expansion(depth + 1, True).get("subs", ())
             else:
                 inner.i += 1
         self.i = at + 2

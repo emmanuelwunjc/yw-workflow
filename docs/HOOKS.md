@@ -649,12 +649,15 @@ folder is in a bot home. It reads git config and never runs `gh`.
   URL, a `gh api` path, a `gh repo` argument). When the command does not name
   its target, each remote of its folder also counts.
 - A target that the guard cannot read is refused. E.g. `-R "$REPO"`,
-  `cd "$DIR" && git push`, `gh api repositories/<id>`, a push right after
-  `git remote set-url` or `git checkout`.
+  `cd "$DIR" && git push`, `gh api repositories/<id>`, a `gh api` path with
+  `..`, a flag before the `gh` subcommand, `env -C<dir>` with no space, a push
+  right after `git remote set-url` or `git checkout`.
 - Each `gh` and `git push` word must be one that the guard can follow. E.g.
   `xargs`, `eval` of built text, `bash <<EOF` and `stdbuf -oL gh ...` are
   refused, also for a read or an unlisted repo. Run the two parts as two
   commands. A `gh` in a quoted sentence, a comment or a heredoc body is text.
+- A program name counts in any letter case, e.g. `GH`. A lone single quote
+  inside `"${...}"` is refused, because bash and zsh read it in different ways.
 
 The guard treats no file, no `[no_write]` table and `repos = []` alike: nothing
 is refused. That differs from the session text, which warns when the table is

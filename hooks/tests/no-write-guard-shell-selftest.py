@@ -3,7 +3,7 @@
 
 Run: python3 hooks/tests/no-write-guard-shell-selftest.py
 """
-from no_write_testkit import L, LISTED, O, OWNER, PLAIN, UNLISTED, blocks, expect, finish, passes
+from no_write_testkit import L, LISTED, O, OWNER, PLAIN, UNLISTED, URL, blocks, expect, finish, passes
 
 W = f"gh issue comment 1 -R {L} --body hi"
 
@@ -40,6 +40,29 @@ blocks([f"echo 1 | xargs {W}", "cat list | xargs gh issue close", "parallel gh i
 # Text that must not split or hide a command.
 blocks([f"((echo a) && ({W}))", f"echo ${{x:-\"}}\"}}; {W}; echo ok", f"echo ${{x:-'}}'}}; {W}",
         f"export GH_REPO={O} && export -n GH_REPO && gh issue comment 1 -b hi"], LISTED)
+# A line end inside a word, and other quotes that split a word.
+blocks([f"g\\\nh issue close 1 -R {L}", f"gh is\\\nsue close 1 -R {L}", f"g\\\r\nh issue close 1 -R {L}",
+        f"g$'h' issue close 1 -R {L}", f"echo a\\\\\ngh issue close 1 -R {L}"], PLAIN)
+blocks(["git p\\\nush", "g\\\nit push", "git \\\npush"], LISTED)
+# What stands before a shell or `eval` counts for the commands inside it.
+C = "gh issue comment 1 -b hi"
+for run_text in ("bash -c", "sh -c", "eval"):
+    blocks([f"GH_REPO={L} {run_text} '{C}'", f"GH_REPO=$R {run_text} '{C}'", f"GIT_DIR=x/.git {run_text} 'git push'",
+            f"GH_REPO={L} {run_text} 'echo ok && {C}'"], UNLISTED)
+    blocks([f"export GH_REPO={O} && GH_REPO= {run_text} '{C}'"], LISTED)
+    passes([f"GH_REPO={O} {run_text} '{C}'"], LISTED)
+blocks([f"env GH_REPO={L} bash -c '{C}'", f"env -C {LISTED} bash -c 'git push'", f"env -C {LISTED} bash -c '{C}'",
+        f"env --chdir={LISTED} sh -c 'git push'", f"env -C{LISTED} bash -c 'git push'", "env -C \"$D\" bash -c 'git push'",
+        f"env GIT_DIR=x/.git bash -c 'git push'", f"GH_REPO={L} bash -c 'bash -c \"{C}\"'",
+        f"A=1 eval 'cd {LISTED}' && git push", f"A=1 eval 'export GH_REPO={L}' && {C}"], UNLISTED)
+blocks([f"export GH_REPO={O} && env {flags} bash -c '{C}'" for flags in ("-u GH_REPO", "-uGH_REPO", "-i")], LISTED)
+passes([f"env -C {UNLISTED} bash -c 'git push'", f"env GH_REPO={O} bash -c '{C}'"], LISTED)
+# bash and zsh read a single quote in "${...}" in two ways, so only a plain pair is accepted.
+blocks([f"echo \"${{x:-'}}\" && {W} && echo \"'}}\"", f"echo \"${{x#'}}\" && {W} && echo \"'}}\"",
+        f"echo \"${{x:-${{y:-'}}}}\" && {W} && echo \"'}}}}\"", f"echo \"${{x:-'$({W})'}}\"",
+        f"echo \"${{x#'}}'}}\"; {W}", f"echo \"${{x:-'a'}}\"; {W}", f"cat <<EOF\n${{x:-'$({W})'}}\nEOF",
+        f"echo $(( ${{x:-'$({W})'}} ))", f"echo ${{x:-$'\\''}} && {W} && echo \"'}}\" '\"'"], PLAIN)
+passes([f"gh issue comment 1 -R {O} -b \"${{x:-'a'}} ${{y:-b}}\"", f"gh issue comment 1 -R {O} -b ${{x:-'}}'}}"], PLAIN)
 blocks([f'gh issue comment 1 -b "}}" -R {L}', f"gh issue comment 1 -b '{{' -R {L}"], UNLISTED)
 blocks([f"iex '{W}'", f"Invoke-Expression '{W}'", f"pwsh -c '{W}'", f"cmd /c '{W}'"], UNLISTED, tool="PowerShell")
 passes([f'gh issue comment 1 -R {O} -b "https://github.com/{L}/issues/2 is related"'], PLAIN)
@@ -60,6 +83,10 @@ passes(["echo gh", "grep -rn gh docs", "rg 'gh issue comment' docs", "which gh",
 passes([f"gh pr comment 1 --body 'see gh docs' -R {O}", f"gh issue create -R {O} -t x -b \"$(cat <<'EOF'\ngh\nEOF\n)\""],
        PLAIN)
 
+# A disk that ignores letter case also finds `GH`, `GIT` and `BASH` in Bash.
+blocks([f"GH issue close 1 -R {L}", f"GIT push {URL}", f"BASH -c '{W}'"], UNLISTED)
+blocks([f"CD {UNLISTED} && git push"], LISTED)  # a program, so this shell stays in its folder
+
 # PowerShell: the tool, and the mark of the agy adapter on Windows.
 PS_TOOL = {"tool": "PowerShell"}
 PS_MARK = {"extra": {"command_shell": "powershell"}}
@@ -72,6 +99,11 @@ for label, shell in (("the PowerShell tool:", PS_TOOL), ("command_shell:", PS_MA
            UNLISTED, label=label, **shell)
     passes([f"gh issue view 1 -R {L}", "git status; & git log", f"gh issue comment 1 -R {O} -b hi",
             "$env:FOO='x'; git push"], UNLISTED, label=label, **shell)
+    blocks([f"GH issue close 1 -R {L}", f"& Gh.exe issue close 1 -R {L}", f"C:\\bin\\GH issue close 1 -R {L}",
+            f"GIT push {URL}", f"Git.EXE -C {LISTED} push", f"CD {LISTED}; GIT push", "xargs GH issue close",
+            f"PWSH -c 'GH issue close 1 -R {L}'"], UNLISTED, label=label, **shell)
+    passes([f"GH issue view 1 -R {L}", "GIT status", f"GH issue comment 1 -R {O} -b hi", "GIT push", "echo GH"],
+           UNLISTED, label=label, **shell)
     expect("blocks", f"NO_WRITE_OWNER_YES=1 gh issue comment 1 -R {L}", OWNER, label=f"owner yes, {label}",
            CLAUDE_PROJECT_DIR=str(OWNER), **shell)
 
