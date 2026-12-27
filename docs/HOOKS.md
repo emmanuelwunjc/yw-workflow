@@ -168,11 +168,21 @@ Two companion guard scripts live in `hooks/` for non-plugin callers rather than 
 `git-safety-guard.sh` refuses each agent push that changes or deletes `main` or
 `master` on a remote. The destination branch and the push address decide. A
 force flag is not needed. `hooks/git_push_rule.py` finds the parts of a command
-that push. `hooks/git_push_target.py` decides what each push changes.
+that push. `hooks/git_push_text.py` reads their options and operands.
+`hooks/git_push_target.py` decides what each push changes.
 
 - The guard reads branch names, full refs, `HEAD`, deletions, several names,
   `--all`, `--mirror`, `--branches`, the push settings, git aliases, and text in
   `bash -c`, `sh -c`, `eval` and `$(...)`.
+- With `-c`, the script of a shell is its first operand, after each option and
+  its value, e.g. `bash -c -o pipefail '<script>'`. When a variable can hold
+  options, e.g. `bash $OPTS '<script>'`, the guard reads each later word as a
+  script.
+- `git send-pack` and `git subtree push` follow the same destination rule.
+  Name the branch: with no branch name, or with `--stdin`, they are refused.
+  Put each variable in quotes, e.g. `-P "$DIR"` and `"$SHA:refs/heads/x"`:
+  without quotes it can make more than one word, so the push is refused.
+  A `git subtree` command that does not push is permitted.
 - When the guard cannot tell the destination branch, it refuses, e.g.
   `git push origin "$BRANCH"`. Give the branch name.
 - A push of a work branch is permitted, and so is
@@ -182,7 +192,8 @@ that push. `hooks/git_push_target.py` decides what each push changes.
   Tests use this. The temp folders are the temp folder of the user and `/tmp`.
   On Windows it is the temp folder of the user (`%TEMP%`).
 - That permit is for a push that is a command on its own: `git`, `-C`, `-c`,
-  `push`, and `2>&1`. A force push to `main` stays refused.
+  `push`, and `2>&1`. It is not for `send-pack` and `subtree push`. A force
+  push to `main` stays refused.
 - The address is an absolute path, or `file:///` with no host and no `%`.
 - A temp folder does not count when it is the root of a disk, or when the home
   folder is that folder or is inside it.
