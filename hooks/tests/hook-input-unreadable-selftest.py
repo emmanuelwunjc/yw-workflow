@@ -18,14 +18,17 @@ import tempfile
 from pathlib import Path
 
 from fork_run import forker
+from stdin_fault import fault_command, needs_real_start, warm
 
 ROOT = Path(__file__).resolve().parents[2]
 SHELL_HOOK = ROOT / "hooks" / "git-safety-guard.sh"
 FOLDER = tempfile.TemporaryDirectory(prefix="hook-input-unreadable-")
 TMP = Path(os.path.realpath(FOLDER.name))
 HOME, CWD, STUBS = TMP / "home", TMP / "cwd", TMP / "stubs"
-FORK = forker(str(TMP / "pyc"))  # call it with no other thread running: it uses os.fork
+PYC = str(TMP / "pyc")  # one bytecode cache for real starts and forks. The checkout gets none.
+FORK = forker(PYC)  # call it with no other thread running: it uses os.fork
 # These rows start each command as it is written, so its first line and its execute bit count.
+# `agy` starts all of them. `table` starts the ones that `needs_real_start` picks.
 REAL_START = ("empty", "write-only stdin", "closed stdin")
 # What a hook can get in place of its event. The last two make the read itself fail.
 UNREADABLE = {
@@ -83,7 +86,8 @@ def setup():
 def environment(path=None, **extra):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("SKIP_", "ORCA_", "YW_", "AGY_", "CLAUDE_"))}
-    env.update(HOME=str(HOME), USERPROFILE=str(HOME), PYTHONDONTWRITEBYTECODE="1",
+    env.pop("PYTHONDONTWRITEBYTECODE", None)  # it would turn the shared cache off
+    env.update(HOME=str(HOME), USERPROFILE=str(HOME), PYTHONPYCACHEPREFIX=PYC,
                PATH=path or str(STUBS) + os.pathsep + os.environ["PATH"], **extra)
     return env
 
@@ -104,6 +108,8 @@ def forked(argv, stdin):
 
 
 def fed(argv, stdin, kw, start):
+    if start is FORK and argv[0] == sys.executable and isinstance(stdin, str):
+        return start(fault_command(argv, stdin), input=b"", **kw)
     if stdin == "closed":
         return subprocess.run(argv, preexec_fn=lambda: os.close(0), **kw)
     if stdin == "write-only":
@@ -155,20 +161,22 @@ def line_problem(done, name):
 
 
 def registrations():
-    """Each (event, command) of hooks.json, once."""
+    """Each (event, argv) of hooks.json, once."""
     wiring = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-    return list(dict.fromkeys((event, hook["command"]) for event, groups in wiring.items()
-                              for group in groups for hook in group["hooks"]))
+    rows = dict.fromkeys((event, hook["command"]) for event, groups in wiring.items()
+                         for group in groups for hook in group["hooks"])
+    return [(event, shlex.split(command.replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)))) for event, command in rows]
 
 
 def table():
     ran = 0
-    for event, command in registrations():
-        argv = shlex.split(command.replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)))
+    begun = {}
+    for event, argv in registrations():
         name = Path(argv[0]).stem
         problem = refusal_problem if event == "PreToolUse" else line_problem
         for case, stdin in UNREADABLE.items():
-            done = (run if case in REAL_START else forked)(argv, stdin)
+            start = run if needs_real_start(argv, event, stdin, begun) else forked
+            done = start(argv, stdin)
             check("%s %s %s, %s" % (event, name, argv[1:], case), problem(done, name), done)
             ran += 1
     return ran
@@ -177,10 +185,9 @@ def table():
 def field_shape():
     """Additional event shapes follow the same unreadable-input rule."""
     ran = 0
-    for event, command in registrations():
+    for event, argv in registrations():
         if event not in ("PreToolUse", "PostToolUse"):
             continue
-        argv = shlex.split(command.replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)))
         name = Path(argv[0]).stem
         problem = refusal_problem if event == "PreToolUse" else line_problem
         for case, stdin in FIELD_SHAPE.items():
@@ -320,6 +327,7 @@ def hook_io_helpers():
 
 
 setup()
+warm((argv[0] for _, argv in registrations()), PYC)
 ran = table() + field_shape()
 a_report_stays()
 agy()
