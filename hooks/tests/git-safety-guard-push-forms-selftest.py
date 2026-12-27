@@ -112,6 +112,75 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-forms-") as t
               f'gh pr create -t "{text}" -b "{text}" {then}', f'gh issue create --body="{text}" {then}')
     refused(feat, f'git commit -m "{doc()}" && git push origin main')
 
+    print("=== group 7: the script of a shell is its first operand ===")
+    push_main, push_feat = "'git push origin main'", "'git push origin feat/x'"
+    # `$OPTS` can hold options, so the words after it are still read.
+    before = ("bash -c --", "bash -c -", "bash -c -e", "bash -ce --", "bash -e -c", "bash +e -c", "bash +c", "sh -c --",
+              "bash -o pipefail -c", "bash -c -o pipefail", "bash +o posix -c", "bash -O extglob -c", "bash -c -O extglob",
+              "bash -co pipefail", "bash -oc pipefail", "bash -euo pipefail -c", "bash -oo errexit pipefail -c",
+              "bash -oO errexit extglob -c", "bash --rcfile /dev/null -c", "bash --init-file /dev/null -c",
+              "bash -rcfile /dev/null -c", "bash --norc -c", "bash -norc -c", "bash -noprofile -c", "dash -oc errexit",
+              "zsh -oerrexit -c", "zsh -o errexit -c", "zsh -co errexit", "zsh --emulate sh -c", "ksh -oerrexit -c",
+              "sudo bash -c --", "bash +norc errexit", "bash -e -rcfile", "zsh -rcfile", "bash $OPTS -c", 'bash "$OPTS" -c --')
+    refused(feat, *(f"{shell} {push_main}" for shell in before))
+    permitted(feat, *(f"{shell} {push_feat}" for shell in before))
+    refused(feat, f"echo {push_main} | bash -norc", f"echo {push_main} | bash -oO errexit extglob")
+    # After `--`, `-c` is the name of a script file. The words after a script are its arguments.
+    permitted(feat, f"bash -- -c {push_main}", f"bash -e -- -c {push_main}", f"bash run.sh -c {push_main}",
+              f"bash -c true {push_main}", f"bash -C run.sh {push_main}", 'bash "$DIR/run.sh" && git push origin feat/x')
+
+    print("=== group 8: each way to push has one destination rule ===")
+    trunk = repo(top / "trunk", url=NET)
+    ways = ("git push origin", f"git send-pack {NET}", f"git send-pack --receive-pack x {NET}",
+            "git subtree push -P sub origin", "git subtree --prefix=sub push origin")
+    both = ("main", "master", "HEAD:main", "topic:main", "refs/heads/main", "topic:refs/heads/main", "topic:heads/main",
+            "+main", "+HEAD:main", ":main", ":", "+:", "'refs/heads/*'", "'*:*'", "$B", '"$B"', '"HEAD:$B"', '"${B:-main}"',
+            "{feat/x,main}", "topic main")
+    neither = ("feat/x", "HEAD:feat/x", "+HEAD:feat/x", ":feat/x", "0123abc:refs/heads/checked/one", "main-2",
+               '"$SHA:refs/heads/checked/one"', "refs/tags/v1", "'refs/tags/*'")
+    for way in ways:
+        for folder in (trunk, feat):
+            refused(folder, *(f"{way} {name}" for name in both))
+            permitted(folder, *(f"{way} {name}" for name in neither))
+        refused(trunk, f"{way} HEAD", f"{way} @", f"git switch feat/x; {way} HEAD")
+        permitted(feat, f"{way} HEAD", f"{way} @", f"git checkout -b feat/y && {way} HEAD")
+        refused(feat, f"git checkout main && {way} HEAD")
+
+    print("=== group 9: the options of send-pack and subtree ===")
+    url = f"{NET} main"
+    refused(feat, "git send-pack --all origin", f"git send-pack {NET} --all", f"git send-pack --mirror {NET}",
+            f"git send-pack --al {NET}", f"echo main | git send-pack --stdin {NET}", f"git send-pack --stdin {NET} feat/x",
+            f"git send-pack --receive-pack x {url}", f"git send-pack --receive-pack=x {url}", f"git send-pack --exec x {url}",
+            f"git send-pack --exec=x {url}", f"git send-pack -o x {url}", f"git send-pack --push-option x {url}",
+            f"git send-pack --remote origin {url}", f"git send-pack -f --thin {url}", f"git send-pack -- {url}",
+            f"git send-pack {NET} feat/x main", f"git send-pack {NET}", f"git send-pack --receive-pack {url}",
+            f"git send-pack --unknown {NET} feat/x", f"git send-pack $OPTS {NET} feat/x", f"git send-pack --exec $X {NET} feat/x",
+            "git send-pack {" + NET + ",main} feat/x", 'git send-pack "$@" feat/x', 'git send-pack "${to[@]}" feat/x')
+    permitted(feat, *(f"git send-pack {opts} {NET} feat/x" for opts in (
+        "--receive-pack x", "--receive-pack=x", "--exec x", "--exec=x", "-o x", "-ox", "--push-option x", "--remote origin",
+        "-f", "--no-force", "-v --thin", "--no-thin", "--signed=no", "--force-with-lease=main:0123abc", "--")),
+        'git send-pack "$URL" feat/x', f"git send-pack {NET} feat/x --atomic")
+    places = ("-P sub", "-Psub", "-qP sub", "--prefix=sub", "--prefix sub", "--pre sub", "-P sub -b split", "-P sub --rejoin -m text",
+              "-P sub --annotate=x --onto abc", "-P $DIR", '--prefix="$DIR"')
+    for opts in places:
+        forms = (f"git subtree {opts} push origin", f"git subtree push {opts} origin", f"git subtree push origin {opts}")
+        refused(feat, *(f"{form} main" for form in forms))
+        permitted(feat, *(f"{form} feat/x" for form in forms))
+        permitted(trunk, f"git subtree {opts} split", f"git subtree split {opts}", f"git subtree {opts} add {url}",
+                  f"git subtree add {opts} origin main", f"git subtree pull {opts} origin main")
+    refused(feat, "git subtree push", "git subtree push -P sub origin", "git subtree push -P sub --unknown origin feat/x",
+            "git subtree --unknown x push -P sub origin main", "git subtree push -P sub $REMOTE feat/x",
+            'C=push; git subtree "$C" -P sub origin main', "git subtree -P sub push -- origin main")
+
+    print("=== group 10: send-pack and subtree push in a repository that cannot be told ===")
+    for tail in (f"send-pack {NET} feat/x", "subtree push -P sub origin feat/x", "subtree -P sub push origin feat/x"):
+        refused(feat, f"GIT_DIR=/x/.git git {tail}", f"GIT_NAMESPACE=n git {tail}", f"GIT_CONFIG_COUNT=1 git {tail}",
+                f"export GIT_DIR=/x/.git; git {tail}", f"git --git-dir=/x/.git {tail}", f"git --work-tree=/x {tail}",
+                f"git --config-env=a.b=C {tail}", f"git -c include.path=/x {tail}", f'cd "$DIR" && git {tail}',
+                f'git -C "$DIR" {tail}')
+        permitted(feat, f"GIT_SSH=x git {tail}", f"git -C . {tail}", f"git -c user.name=t {tail}")
+    permitted(feat, "GIT_DIR=/x/.git git subtree split -P sub", "git --git-dir=/x/.git subtree add -P sub origin main")
+
     print("=== with no answer, the word push alone refuses ===")
     no_jq = stand_in(top / "no-jq", "jq", "exit 1")
     broken = {"no python3": {"GIT_SAFETY_PYTHON": str(top / "no-such-python")},

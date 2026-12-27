@@ -228,7 +228,7 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-selftest-") a
 
     print("=== a push that the guard cannot check is refused ===")
     for fault in ("crashes", "is absent"):
-        for module in ("git_push_rule.py", "git_push_target.py"):
+        for module in ("git_push_rule.py", "git_push_target.py", "git_push_text.py"):
             copy = top / f"{fault[:2]}-{module[:-3]}"
             shutil.copytree(GUARD.parent, copy, ignore=shutil.ignore_patterns("tests", "__pycache__"))
             if fault == "crashes":

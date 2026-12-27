@@ -2,30 +2,28 @@
 """The push rule of hooks/git-safety-guard.sh: which parts of a command push.
 
 `check` returns the reason to refuse a command, or None. It reads the command,
-the text inside another shell and each alias. For each push, git_push_target.py
-decides what the push changes and whether its address is permitted.
+the text inside another shell and each alias. git_push_text.py reads the words.
+For each push, git_push_target.py decides what the push changes and whether its
+address is permitted.
 """
 from __future__ import annotations
 
 import os, re
 
 import hook_io
-from git_push_target import CONFIG_KEY, MAIN, Refused, changes, dynamic, git, name_of, push, read_config, text_of, unclear
-from git_safety_path import (_ASSIGN_RE, _SHELLS, _read_cmdsub, _reads_stdin, _resolve_path, _strip_prefix, _tokenize,
-                             _walk_commands)
+from git_push_target import (CONFIG_KEY, REPO_ENV, Refused, _branch, _target, changes, dynamic, git, name_of, push,
+                             read_config, text_of, unclear)
+from git_push_text import (_INERT, PLUMBING, _env_splits, _messages, _one_push, _only_cat, _substitutions, read_options,
+                           shell_operands, splits)
+from git_safety_path import _ASSIGN_RE, _SHELLS, _reads_stdin, _resolve_path, _strip_prefix, _tokenize, _walk_commands
 
 _SHELL_NAMES = _SHELLS | {"pwsh", "powershell", "cmd"}
-# Programs that only read their arguments: a `git` word there starts nothing.
-_INERT = {"echo", "printf", "grep", "egrep", "rg", "cat", "man", "which", "type", "ls", "jq", "sed", "awk", "gh"}
 # Git commands that no alias can replace, so their alias is not looked up.
 _BUILTIN = set("add am apply bisect blame branch cat-file check-ignore cherry-pick clean clone commit describe diff "
                "fetch for-each-ref format-patch gc grep init log ls-files ls-remote ls-tree merge merge-base mv pull "
                "rebase reflog remote reset restore rev-list rev-parse revert rm show show-ref stash status "
                "switch checkout tag version help config symbolic-ref worktree update-ref".split())
 _PUSH_TEXT = re.compile(r"git\b.*\bpush\b", re.DOTALL | re.IGNORECASE)
-# The `env` options that make a command from one text.
-_SPLIT = re.compile(r"--s|-[i0v]*S")
-_QUOTED_BODY = re.compile(r"""<<-?[ \t]*(['"])([\w.-]+)\1.*?\n[ \t]*\2(?![\w.-])""", re.DOTALL)
 
 
 class Scan:
@@ -126,18 +124,19 @@ class Scan:
                     break
 
     def shell(self, name: str, args: list, dirs: list, depth: int) -> None:
-        for i, parts in enumerate(args):
-            flag = text_of(parts).lower()
-            posix_c = name in _SHELLS and re.fullmatch(r"-[a-z]*c[a-z]*", flag)
-            if posix_c or (name not in _SHELLS and flag in ("-c", "-command", "/c", "/k")):
-                script = args[i + 1:i + 2] if name in _SHELLS else args[i + 1:]
-                if len(script) == 1 and not text_of(script[0]).strip("\"'$@*{}0123456789 "):
-                    if self.holds_push():
-                        raise unclear("a shell runs text from a variable")
-                self.text(" ".join(map(text_of, script)), dirs, depth + 1)
-                return
+        if name in _SHELLS:
+            runs, operands = shell_operands(name, args)
+            script, stdin = operands[:1] if runs else [], not operands or _reads_stdin(args)
+        else:
+            at = next((i for i, w in enumerate(args) if text_of(w).lower() in ("-c", "-command", "/c", "/k")), len(args))
+            script, stdin = args[at + 1:], at == len(args) and _reads_stdin(args)
+        if script:
+            if len(script) == 1 and not text_of(script[0]).strip("\"'$@*{}0123456789 ") and self.holds_push():
+                raise unclear("a shell runs text from a variable")
+            self.text(" ".join(map(text_of, script)), dirs, depth + 1)
+            return
         prints = args and all(text_of(a) in ("--version", "--help") for a in args)  # it reads no commands
-        if _reads_stdin(args) and not prints and self.holds_push():
+        if stdin and not prints and self.holds_push():
             raise unclear("a shell reads its commands from a pipe or a here-document")
 
     def git(self, args: list, dirs: list, err: str | None, assigns: list, depth: int) -> None:
@@ -175,22 +174,11 @@ class Scan:
             if re.search(r"\bpush\b", self.whole):
                 raise unclear("the git command is in a variable")
         elif sub == "push":
-            if err:
-                raise unclear(err)
-            if self.env or any(a.startswith(("GIT_DIR=", "GIT_WORK_TREE=", "GIT_CONFIG", "GIT_COMMON_DIR=",
-                                             "GIT_NAMESPACE=")) for a in assigns):
-                hidden = "a GIT_ variable changes the repository or its settings"
-            if hidden:
-                raise unclear(hidden)
+            self.known(err, hidden, assigns)
             for folder in dirs:
                 push(self, folder, rest, cvals, assigns)
-        elif sub == "send-pack" or (sub == "subtree" and words[:1] == ["push"]):
-            for parts in rest[1:]:
-                target = text_of(parts).lstrip("+").rpartition(":")[2].removeprefix("refs/heads/")
-                if dynamic(parts):
-                    raise unclear("a name is in a variable")
-                if target in MAIN:
-                    raise changes(target)
+        elif sub in PLUMBING and self.plumbing(sub, rest, dirs, err, hidden, assigns):
+            return
         elif sub in ("checkout", "switch"):
             self.move(dirs, sub, words)
         elif sub == "branch" and any(w in ("-m", "-M", "--move") for w in words):
@@ -206,6 +194,47 @@ class Scan:
             if any(k == f"alias.{sub.lower()}" or k.startswith("include") for k in env_keys):
                 raise unclear(f"a variable defines git {sub}")
             self.alias(sub, rest, dirs, cvals, hidden, git_dir, assigns, depth)
+
+    def known(self, err: str | None, hidden: str | None, assigns: list) -> None:
+        """Refuse a push when its repository or the settings of that repository cannot be told."""
+        if err:
+            raise unclear(err)
+        if self.env or any(a.startswith(REPO_ENV) for a in assigns):
+            hidden = "a GIT_ variable changes the repository or its settings"
+        if hidden:
+            raise unclear(hidden)
+
+    def plumbing(self, sub: str, rest: list, dirs: list, err: str | None, hidden: str | None, assigns: list) -> bool:
+        """Refuse `git send-pack` or `git subtree push` when it changes main. False: this command does not push."""
+        flags, words, unknown = read_options(sub, rest)
+        if sub == "subtree":
+            first = words.pop(0) if words else []
+            if (unknown or dynamic(first)) and re.search(r"\bpush\b", self.whole):
+                raise unclear("the subtree command cannot be read")
+            if text_of(first) != "push":
+                return False
+        self.known(err, hidden, assigns)
+        if unknown:
+            raise unclear(f"the option {unknown} is not known")
+        if flags & {"all", "mirror"}:
+            raise changes("main")
+        # With no name, send-pack pushes each branch that the remote also has.
+        if "stdin" in flags or len(words) < 2:
+            raise unclear("no branch is named")
+        if splits(words[0]) or (sub == "send-pack" and any(splits(w) and ":" not in text_of(w) for w in rest)):
+            raise unclear("a word of the push is in a variable")
+        for folder in dirs:
+            for parts in words[1:]:
+                target = _target(text_of(parts), parts, lambda: self.head(folder), None)
+                if target:
+                    raise changes(target)
+        return True
+
+    def head(self, folder: str) -> str:
+        branch = self.branch[folder] if folder in self.branch else _branch(folder)
+        if not branch:
+            raise unclear("the current branch is not known")
+        return branch
 
     @staticmethod
     def settings_change(sub: str, words: list) -> bool:
@@ -269,93 +298,9 @@ class Scan:
             expanded = outer + [w for kind, w in tokens if kind == "word"] + rest
             self.git(expanded, [folder], None, assigns, depth + 1)
 
-def _messages(words: list) -> list:
-    """The substitutions that are the whole value of an option that takes text, of plain `git commit` or `gh`."""
-    if words[:1] == ["git"]:
-        i = 1
-        while words[i:i + 1] in (["-C"], ["-c"]):
-            i += 2
-        if words[i:i + 1] != ["commit"]:
-            return []
-        option = r"--message|-[aqsv]*m"
-    # Only the commands that write a title or a body: elsewhere -t is an output template.
-    elif (words[:1] == ["gh"] and words[1:2] in (["pr"], ["issue"], ["release"])
-          and words[2:3] in (["create"], ["edit"], ["comment"], ["merge"], ["review"])):
-        option = r"--body|--title|-b|-t"
-    else:
-        return []
-    found = []
-    for word, following in zip(words, words[1:] + [""]):
-        name, equals, value = word.partition("=")
-        if word == "--":
-            break
-        if not (equals and name.startswith("--")):
-            name, value = word, following
-        if re.fullmatch(option, name) and value.startswith("$(") and _read_cmdsub(value, 0) == len(value.rstrip()):
-            found.append(value.rstrip()[2:-1])
-    return found
-
-
-def _only_cat(tokens: list) -> bool:
-    """True when the text is `cat` and one here-document: no operand, redirect, pipe or other command."""
-    plain = [token for token in tokens if token != ("op", "\n")]
-    return (len(plain) == 3 and plain[0] == ("word", [(None, "cat")])
-            and plain[1] in (("op", "<<"), ("op", "<<-")) and plain[2][0] == "word")
-
-
-def _env_splits(words: list) -> bool:
-    """True when `env` gets -S in this command."""
-    if not words or name_of(words[0]) in _INERT:
-        return False
-    args = iter(next((words[i + 1:] for i, w in enumerate(words) if name_of(w) == "env"), []))
-    for w in args:
-        if _SPLIT.match(w):
-            return True
-        if w in ("-u", "-C", "--unset", "--chdir"):
-            next(args, None)
-        elif not (w.startswith("-") or "=" in w):
-            break
-    return False
-
-
-def _substitutions(piece: str):
-    """The text inside each `$(...)` and pair of backticks."""
-    i = piece.find("$(")
-    while i != -1:
-        end = _read_cmdsub(piece, i)
-        inner = piece[i + 2:end - 1]
-        if not inner.startswith("("):  # `$((1 + 2))` is arithmetic
-            yield inner
-        i = piece.find("$(", end)
-    # A here-document with a quoted end word is text: its backticks run nothing.
-    yield from _QUOTED_BODY.sub("", piece).split("`")[1::2]
-
-
-def _one_push(tokens: list) -> bool:
-    """True when the command line is one `git push`, with at most `-C` and `-c`, and `2>&1`."""
-    kept = []
-    for token in tokens:
-        if token == ("word", [(None, "1")]) and kept[-1:] == [("op", ">&")]:
-            kept.pop()
-        else:
-            kept.append(token)
-    while kept[-1:] == [("op", "\n")]:
-        kept.pop()
-    if not kept or any(kind != "word" for kind, _ in kept):
-        return False
-    words = [w for _, w in kept]
-    if name_of(text_of(words[0])) != "git" or any(dynamic(w) for w in words):
-        return False
-    i = 1
-    while i + 1 < len(words) and text_of(words[i]) in ("-C", "-c"):
-        i += 2
-    return i < len(words) and text_of(words[i]) == "push"
-
 
 def check(cmd: str, cwd: str) -> str | None:
     """The reason to refuse `cmd`, run in `cwd`, or None."""
-    if "git" not in cmd.lower():
-        return None
     start = os.path.normpath(cwd)
     try:
         Scan(cmd, start).text(cmd, [start], 0)

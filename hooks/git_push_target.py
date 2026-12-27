@@ -21,6 +21,8 @@ _LONG = ("all branches mirror delete tags follow-tags dry-run porcelain force fo
 _LONG_VALUE = {"push-option", "receive-pack", "exec", "repo", "recurse-submodules"}
 CONFIG_KEY = re.compile(r"^(?:(?:push|remote|branch|url|alias|include|includeif)\.|submodule\.recurse(?:$|=))",
                         re.IGNORECASE)
+# The variables that change the repository of a git command, or its settings.
+REPO_ENV = ("GIT_DIR=", "GIT_WORK_TREE=", "GIT_CONFIG", "GIT_COMMON_DIR=", "GIT_NAMESPACE=")
 _OFF = ("false", "no", "off", "0")
 
 _PERMITTED = ("Push a work branch and open a pull request. For a test, one thing is permitted: a push, "
