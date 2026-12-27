@@ -49,7 +49,8 @@ ORCA_FLAGS = {"--json", "--help"}
 ORCA_VALUE_FLAGS = {"--environment", "--pairing-code", "--account"}
 PLAIN_WORD = re.compile(r"\w[\w-]*")
 
-GIT_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree"}
+GIT_FLAGS = {"-P", "--no-pager"}
+GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree"}
 # The subcommands that take a message, by program. Only these can read a message heredoc.
 MESSAGE_COMMANDS = {
     "git": {"commit", "tag", "merge", "notes"},
@@ -149,13 +150,13 @@ def _orca_path(args):
 
 
 def _git_command(args):
-    """Return the git subcommand, or None."""
+    """Return the git subcommand. Return None after another flag: `-c` can set an editor to run."""
     args = iter(args)
     for word in args:
         if word in GIT_VALUE_FLAGS:
             next(args, None)
-        elif not word.startswith("-"):
-            return word
+        elif word not in GIT_FLAGS:
+            return None if word.startswith("-") else word
     return None
 
 
@@ -217,8 +218,8 @@ def blocked_nested(text):
             (words, expand(segment, commands), depth < MAX_NESTING)
             for flat, depth in commands for words, segment in _segments(flat)
         ]
-    except ValueError:  # the reader cannot follow the text: no part is exempt
-        segments = [((), part, False) for part in SEGMENT_SPLIT.split(QUOTING.sub("", text))]
+    except ValueError:  # the reader cannot follow the text: it is one piece with no exemption
+        segments = [((), piece, False) for piece in (text, QUOTING.sub("", text))]
     for words, segment, can_exempt in segments:
         if _sends_mail(segment, can_exempt and _exempt(words, segment)):
             return segment.strip()
