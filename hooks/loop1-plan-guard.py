@@ -31,6 +31,7 @@ import hook_io  # noqa: E402
 import handrail_config  # noqa: E402
 import pr_cmd_parser  # noqa: E402
 from branch_cmd_reader import created_branch  # noqa: E402
+from gh_develop_parser import parse_issue_develop  # noqa: E402
 from gh_shell_lib import iter_gh_commands, join_cwd, normalize_repo, origin_repo, take_flag  # noqa: E402
 from loop1_diff_lib import (  # noqa: E402
     _diff_parts,
@@ -223,7 +224,7 @@ def collect(command, cwd):
     """[(env, check)] for every gated command in `command`; check() gives a reason or None."""
     jobs = []
     for args, env, c, *_ in iter_gh_commands(command, cwd):
-        if (hit := pr_cmd_parser.parse_issue_develop(args, env)):
+        if (hit := parse_issue_develop(args, env)):
             n, repo, error = hit
             jobs.append((env, partial(repo_refusal, error)) if error else ticket_job(repo or origin_repo(c), n, env))
     for args, env, c, *_ in iter_gh_commands(command, cwd, want="git"):

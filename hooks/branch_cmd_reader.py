@@ -5,6 +5,8 @@ hooks/branch-name-guard.py and hooks/loop1-plan-guard.py both call created_branc
 so they read the same forms: checkout, switch, branch, and worktree add. `args` are
 the words after `git`. The caller expands variables and resolves the -C folders.
 """
+import os
+
 _GIT_VFLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--config-env"}
 _BRANCH_LIST_FLAGS = {
     "-d", "-D", "--delete", "-l", "--list", "-a", "--all", "-r", "--remotes",
@@ -81,6 +83,19 @@ def _check_branch(args):
     return pos[-1] if is_move else pos[0]
 
 
+def _first_word(args, skip_flags):
+    """The first word that is no flag and no value of a flag in skip_flags, or None."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return args[i + 1] if i + 1 < len(args) else None
+        if not a.startswith("-"):
+            return a
+        i += 2 if a in skip_flags else 1
+    return None
+
+
 def split_git(args):
     """(subcommand, its arguments, the -C folders in order), past git's global options."""
     i, folders = 0, []
@@ -114,8 +129,9 @@ def created_branch(args):
     elif sub == "branch":
         target = _check_branch(rest)
     elif sub == "worktree" and rest and rest[0] == "add":
-        # Here --orphan takes no value, so -b/-B decides when both are given.
         target = _scan_create_flag(rest[1:], (), ("b", "B"), ("--reason",))
-        if target is None:
-            target = _scan_create_flag(rest[1:], ("--orphan",), (), ("--reason",))
+        if target is None and "--orphan" in rest:
+            # --orphan takes no value here: git names the branch after the folder.
+            path = _first_word(rest[1:], ("--reason",))
+            target = os.path.basename(path.rstrip("/")) if path else None
     return target, folders

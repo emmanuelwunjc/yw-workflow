@@ -2,8 +2,8 @@
 """Self-test: each way to start work or open a pull request meets the Loop 1 gate (#1091).
 
 Runs hooks/loop1-plan-guard.py in this process. `gh` is a fake that knows two
-tickets: #5 has a PASS from the Reviewer app, #6 does not. git runs for real in
-temporary repositories. No network.
+tickets in acme/demo: #5 has a PASS from the Reviewer app, #6 does not. Each ticket
+in acme/passing has one. git runs for real in temporary repositories. No network.
 """
 import json
 import subprocess
@@ -23,14 +23,17 @@ names = tk.load("branch_name_start_forms", ROOT / "hooks" / "branch-name-guard.p
 TMP = Path(tempfile.mkdtemp(prefix="loop1-start-forms-"))
 (TMP / ".handrail.toml").write_text("[rules]\nloop1_plan_guard = true\n", encoding="utf-8")
 FAILS = []
+CHECKS = []
 
 
 def answer(cmd, **kw):
     """subprocess.run stand-in for `gh api`; every other program runs for real (None)."""
     if cmd[:1] != ["gh"]:
         return None
-    path = next((a for a in cmd if a.startswith("repos/acme/demo/issues/")), "")
+    path = next((a for a in cmd if a.startswith(("repos/acme/demo/issues/", "repos/acme/passing/issues/"))), "")
     number = path.split("/")[4] if path else ""
+    if number and "acme/passing" in path:
+        number = "5"
     if number not in ("5", "6"):
         return subprocess.CompletedProcess(cmd, 1, "", "fake gh: HTTP 404")
     if path.endswith("/comments"):
@@ -46,6 +49,7 @@ def hook(name, cmd, want, cwd, must=""):
         p = tk.call(guard.hook, stdin=payload, cwd=cwd, env={"HOME": str(TMP), "USERPROFILE": str(TMP)},
                     unset=("SKIP_LOOP1_GATE", "GH_REPO"))
     out = p.stdout + p.stderr
+    CHECKS.append(name)
     if p.returncode != want or must not in out:
         FAILS.append("%s: exit %s (want %s), output %r (want %r): %s" % (name, p.returncode, want, out[:300], must, cmd))
 
@@ -116,6 +120,10 @@ NAMES = (
     ("git worktree add ../w feat/6-x", None),
     ("git push -u origin feat/6-x", None),
     ("git log -c", None),
+    ("git worktree add --orphan ../w-5", "w-5"),
+    ("git worktree add --orphan -q ../w-5", "w-5"),
+    ("git worktree add --orphan --lock --reason why ../w-5/", "w-5"),
+    ("git worktree add --orphan", None),
 )
 
 
@@ -132,6 +140,7 @@ def test_shared_reader(big):
         for label, module in (("branch-name-guard", names), ("loop1-plan-guard", guard)):
             read = getattr(module, "created_branch", None)
             got = read(args)[0] if read else "no created_branch"
+            CHECKS.append(label)
             if got != want:
                 FAILS.append("%s reads %r from %r (want %r)" % (label, got, cmd, want))
     hook("listing and deleting start nothing", "git branch --list 'feat/6-*' && git branch -D feat/6-x", 0, big)
@@ -176,6 +185,48 @@ def test_api_create(big, small):
     hook("reading is free", "gh api repos/acme/demo/pulls", 0, big)
 
 
+def test_flag_values(both):
+    """A flag value is never read as a flag. Branch `big` is large, branch `small` is not."""
+    (both / "small.json").write_text(json.dumps({"head": "small", "base": "main", "body": "x"}), encoding="utf-8")
+    api = "gh api repos/acme/demo/pulls -X POST -f title=t -f head=big -f base=main -f body='no ref' "
+    hook("the small branch alone is free", api.replace("head=big", "head=small"), 0, both)
+    for extra in ("-t -fhead=small", "-t --input=small.json", "--template --input=small.json", "-q -fhead=small",
+                  "--jq -fhead=small", "-H -fhead=small", "--header -fhead=small", "-p -fhead=small",
+                  "--preview -fhead=small", "--hostname -fhead=small", "--cache -fhead=small",
+                  "-iq -fhead=small", "-- -f head=small"):
+        hook("flag value: " + extra, api + extra, 2, both, "Closes #")
+    hook("bundled field flag is read", "gh api repos/acme/demo/pulls -X POST -f body=x -if head=small", 0, both)
+
+
+def test_input_body(both):
+    """With --input, gh sends field flags in the query string, so the file holds the body."""
+    for name, data in (("big.json", {"title": "t", "head": "big", "base": "main", "body": "no ref"}),
+                       ("nobody.json", {"head": "big"}), ("closes.json", {"head": "big", "body": "Closes #5"})):
+        (both / name).write_text(json.dumps(data), encoding="utf-8")
+    api = "gh api repos/acme/demo/pulls "
+    for extra in ("--input big.json -f body='Closes #5'", "--input big.json -F body='Closes #5'",
+                  "-f body='Closes #5' --input big.json", "--input=nobody.json -f body='Closes #5'"):
+        hook("field body with --input: " + extra, api + extra, 2, both, "Blocked: a PR")
+    hook("body from the file", api + "--input closes.json -f body='no ref'", 0, both)
+
+
+def test_develop_flags(big):
+    develop = "gh issue develop "
+    hook("last -R wins", develop + "6 -R acme/passing -R acme/demo", 2, big, "in acme/demo")
+    hook("last -R wins across the verb", "gh -R acme/passing issue develop 6 --repo=acme/demo", 2, big, "in acme/demo")
+    hook("last -R can pass", develop + "6 -R acme/demo -R acme/passing", 0, big)
+    hook("unreadable last -R", develop + "5 -R acme/demo -R \"$NOPE_1091\"", 2, big, "cannot read")
+    for flag in ("-b", "--base", "-n", "--name", "--branch-repo", "--worktree", "-cb"):
+        hook("number after " + flag, develop + "%s 5 6" % flag, 2, big, "ticket #6")
+        hook("ticket after %s value" % flag, develop + "%s 6 5" % flag, 0, big)
+    for extra in ("--name -Racme/passing", "-- -R acme/passing", "--base --list", "--base -h", "--list=false"):
+        hook("still a start: " + extra, develop + "6 " + extra, 2, big, "ticket #6")
+    for flag in ("-R", "--repo"):
+        hook("bare trailing " + flag, develop + "5 " + flag, 2, big, "missing value")
+    for flag in ("-cl", "--list=true"):
+        hook("read-only " + flag, develop + flag + " 6", 0, big)
+
+
 def test_orca(big):
     make = "orca worktree create "
     hook("exempt --branch", make + "--name w-6 --branch review-6-x", 0, big)
@@ -185,10 +236,20 @@ def test_orca(big):
 
 if __name__ == "__main__":
     BIG, SMALL = make_repo("big", 40), make_repo("small", 3)
+    BOTH = make_repo("both", 3)
+    git = ["git", "-C", str(BOTH), "-c", "user.name=t", "-c", "user.email=t@example.test"]
+    subprocess.run(git + ["branch", "small"], check=True, capture_output=True)
+    (BOTH / "more.py").write_text("x\n" * 40, encoding="utf-8")
+    for args in (["add", "more.py"], ["commit", "-qm", "more"], ["branch", "big"]):
+        subprocess.run(git + args, check=True, capture_output=True)
     test_forms(BIG)
     test_shared_reader(BIG)
     test_issue_develop(BIG)
     test_api_create(BIG, SMALL)
     test_orca(BIG)
-    print("\n".join(FAILS) if FAILS else "loop1-start-forms-selftest: all cases passed")
+    test_flag_values(BOTH)
+    test_input_body(BOTH)
+    test_develop_flags(BIG)
+    print("\n".join(FAILS + ["%d of %d checks failed" % (len(FAILS), len(CHECKS))]) if FAILS
+          else "loop1-start-forms-selftest: all %d checks passed" % len(CHECKS))
     sys.exit(1 if FAILS else 0)
