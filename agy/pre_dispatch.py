@@ -47,7 +47,8 @@ class GuardBatch:
     def run(self, argv, input, timeout, *, cwd=None, env=None, encoding=None, errors=None, capture_output=True):
         """What subprocess.run gives for `argv`."""
         given = input.encode(encoding) if encoding else input
-        request = {"argv": argv[1:], "stdin": given.decode("latin-1"), "cwd": cwd, "env": env or dict(os.environ)}
+        request = {"argv": argv[1:], "stdin": given.decode("latin-1"), "cwd": cwd,
+                   "env": dict(os.environ) if env is None else env}
         try:
             if self.worker is None:
                 self.start()
@@ -97,6 +98,7 @@ class GuardBatch:
             pass
         if not kill:
             close_group_process(worker)
+        worker.stdout.close()
 
 
 def _parts(line):

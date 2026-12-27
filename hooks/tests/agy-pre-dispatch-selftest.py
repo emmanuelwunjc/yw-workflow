@@ -186,7 +186,8 @@ def put_back(tmp):
             f"done = pre_dispatch._run_guard([{script!r}], '', {str(case.folder)!r}, dict(os.environ, YW_NEW='1'))\n"
             "print(done['status'], state() == before)\n")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, encoding="utf-8", timeout=60,
-                          env=dict(os.environ, PYTHONPATH=str(case.plugin), HOME=str(case.folder)))
+                          env=dict(os.environ, PYTHONPATH=str(case.plugin),
+                                   HOME=str(case.folder), USERPROFILE=str(case.folder)))
     check("a guard ends: the environment, the folder, the path and the streams are put back",
           done.stdout.split() == ["0", "True"], done)
 
@@ -243,6 +244,8 @@ def in_this_process(tmp):
             done = yw_shell.decided([sys.executable, str(case.hooks / SECOND)], given, windows=True, shared=True,
                                     timeout=20, cwd=str(case.folder), env=dict(os.environ, YW_HOOK_WINDOWS=flag))
             seen.append(done.stdout.strip().split(" ", 1))
+        case.guard(THIRD, "import os\nprint(len(os.environ))\n")
+        empty = batch.run([sys.executable, str(case.hooks / THIRD)], b"", 20, env={})
     finally:
         yw_shell.batch = None
         worker = batch.worker
@@ -253,6 +256,8 @@ def in_this_process(tmp):
     check("the dictionary of the caller stays as it was", given == payload, given)
     check("a usual end: the worker ends by itself", worker.returncode == 0 and not yw_shell._groups,
           (worker.returncode, yw_shell._groups))
+    check("a usual end: both pipes are closed", worker.stdin.closed and worker.stdout.closed)
+    check("an empty environment stays empty", empty.stdout.strip() == b"0", empty)
 
     usual, pre_dispatch.WORKER = pre_dispatch.WORKER, [sys.executable, "-c", "import time; time.sleep(20)"]
     began, why = time.monotonic(), None
