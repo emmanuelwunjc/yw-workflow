@@ -58,6 +58,8 @@ class SpaceCleanupStateTests(unittest.TestCase):
             state_dir=str(self.state),
             bots_dir=str(self.root / "bots"),
             orca_data_dir=str(self.root / "data"),
+            storm_load_per_core=0,  # a busy test computer must not change the exit codes
+            storm_tree_processes=0,
         )
 
     def test_state_io_corrupt_json_and_bad_timestamps(self):

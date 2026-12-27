@@ -201,6 +201,132 @@ def test_absent_source_with_existing_marker_exits_3():
         assert "restore" in err
 
 
+SHIPPED_CONF = str(ROOT / "agy" / "harness.json")
+SHIPPED_DROP = "- Memory: when I ask about my own notes"
+NO_DROPS = {"rules": {"drop": []}}
+STALE = "drop entries match no source line"
+
+
+@contextlib.contextmanager
+def local_host(content=None, rules="# Main\n- Only normal rule.\n"):
+    """Yield (home, env, local file path); rules=None leaves ~/CLAUDE.md out."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        seed_fresh_home(home)
+        if rules is not None:
+            (home / "CLAUDE.md").write_text(rules, encoding="utf-8")
+        local = home / ".config" / "yw-workflow" / "harness.local.json"
+        local.parent.mkdir(parents=True)
+        if content is not None:
+            local.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+        yield home, dict(os.environ, HOME=str(home), USERPROFILE=str(home), ORCA_REPOS_JSON="[]"), local
+
+
+def run_global(mode, env, expected_code, *extra):
+    return run_sync([mode, "--scope", "global", *extra], env, expected_code)
+
+
+def snapshot(home):
+    return {str(p): p.read_bytes() if p.is_file() else None for p in home.rglob("*")}
+
+
+def assert_refused(home, env, needle):
+    """Both modes exit 3, name the needle in the error, and write nothing."""
+    before = snapshot(home)
+    for mode in ("--check", "--apply"):
+        _, err = run_global(mode, env, 3)
+        assert needle in err, f"{mode}: {needle!r} not in {err!r}"
+    assert snapshot(home) == before, "a refused run changed the home folder"
+
+
+def test_no_local_file_keeps_strict_check():
+    with local_host() as (home, env, _):
+        assert_refused(home, env, STALE)
+    with local_host(rules=f"# Main\n{SHIPPED_DROP}, query.\n- Keep small.\n") as (_, env, _):
+        for mode in ("--apply", "--check"):
+            out, _ = run_global(mode, env, 0)
+            assert "local_config" not in out
+
+
+def test_local_empty_drop_list():
+    for extra in ((), ("--config", SHIPPED_CONF)):
+        with local_host(NO_DROPS) as (_, env, local):
+            line = f"global:local_config - rules.drop from {local}"
+            for mode, code in (("--check", 1), ("--apply", 0), ("--check", 0)):
+                out, _ = run_global(mode, env, code, *extra)
+                assert f"IN_SYNC  {line}" in out, out
+            out, _ = run_global("--check", env, 0, "--json", *extra)
+            units = [u for u in json.loads(out)["units"] if u["unit"] == "local_config"]
+            assert [(u["scope"], u["status"], u["detail"]) for u in units] == [
+                ("global", "in_sync", f"rules.drop from {local}")]
+
+
+def test_local_unit_only_in_global_scope():
+    with local_host(NO_DROPS) as (_, env, _):
+        out, _ = run_sync(["--check", "--scope", "repos"], env, 0)
+        assert "local_config" not in out
+
+
+def test_local_drop_entries_stay_strict():
+    entry = {"rules": {"drop": ["- Host only"]}}
+    with local_host(entry, rules="# Main\n- Host only: secret line.\n- Keep small.\n") as (home, env, _):
+        run_global("--apply", env, 0)
+        rule_files = (home / ".gemini" / "config" / "rules").glob("yw-owner-*.md")
+        rendered = "\n".join(rf.read_text(encoding="utf-8") for rf in rule_files)
+        assert "secret line" not in rendered and "Keep small." in rendered
+    with local_host(entry) as (home, env, _):
+        assert_refused(home, env, STALE)
+
+    # A local entry with the shipped text has no owner, so an absent ~/CLAUDE.md does not excuse it.
+    with local_host({"rules": {"drop": [SHIPPED_DROP]}}, rules=None) as (home, env, _):
+        assert_refused(home, env, STALE)
+        cc_sub = home / ".claude" / "CLAUDE.md"
+        cc_sub.parent.mkdir()
+        cc_sub.write_text("# Sub\n- Local rule.\n", encoding="utf-8")
+        assert_refused(home, env, STALE)
+
+
+def test_invalid_local_file_exits_3():
+    bad_drops = (None, "x", {}, [""], ["  "], ["\t"], ["- a\n- b"], ["- a\n"], ["- a\r"], [1], [True], [None], ["- ok", 1])
+    bad = [b"{", b"", b"[]", b"null", json.dumps(NO_DROPS).encode("utf-16"), {}, {"rules": {}}, {"rules": None},
+           {"rules": []}, {"rules": "drop"}, {"rules": {"drop": []}, "plugin_dir": "~/x"}, {"rules": {"drop": [], "max_bytes": 1}}]
+    for content in bad + [{"rules": {"drop": d}} for d in bad_drops]:
+        with local_host(content) as (home, env, local):
+            assert_refused(home, env, str(local))
+
+
+def test_local_path_kinds():
+    with local_host() as (home, env, local):
+        local.mkdir()
+        assert_refused(home, env, str(local))
+    with local_host() as (home, env, local):
+        dotfile = home / "dotfiles.json"
+        local.symlink_to(dotfile)
+        assert_refused(home, env, str(local))
+        # A live link to a regular file is permitted, for hosts that keep dotfiles in a repo.
+        dotfile.write_text(json.dumps(NO_DROPS), encoding="utf-8")
+        run_global("--apply", env, 0)
+
+
+def test_custom_config_ignores_local_file():
+    with local_host(NO_DROPS) as (home, env, local):
+        conf, conf_path = make_conf(home)
+        custom = ("--config", str(conf_path))
+        run_global("--check", env, 3, *custom)
+        local.write_text("{", encoding="utf-8")
+        _, err = run_global("--check", env, 3, *custom)
+        assert STALE in err and str(local) not in err
+
+        # A host that used --config moves to the bare command.
+        local.write_text(json.dumps(NO_DROPS), encoding="utf-8")
+        conf["rules"]["drop"] = []
+        conf_path.write_text(json.dumps(conf), encoding="utf-8")
+        out, _ = run_global("--apply", env, 0, *custom)
+        assert "local_config" not in out
+        for mode, code in (("--check", 1), ("--apply", 0), ("--check", 0)):
+            run_global(mode, env, code)
+
+
 def main():
     test_fresh_host_flow()
     test_installed_english_only_missing_exits_3()
@@ -208,6 +334,13 @@ def main():
     test_stale_drop_and_partial_sources()
     test_drop_matched_in_secondary_source_and_core_bot()
     test_absent_source_with_existing_marker_exits_3()
+    test_no_local_file_keeps_strict_check()
+    test_local_empty_drop_list()
+    test_local_unit_only_in_global_scope()
+    test_local_drop_entries_stay_strict()
+    test_invalid_local_file_exits_3()
+    test_local_path_kinds()
+    test_custom_config_ignores_local_file()
     print("agy sync optional self-test passed")
 
 

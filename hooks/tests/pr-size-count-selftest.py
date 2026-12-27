@@ -24,9 +24,9 @@ HOME_DIR.mkdir()
 guard = tk.load("loop1_size_count", HOOK)
 PASSED = {"id": 1, "body": "PASS", "user": {"login": REVIEWER_LOGIN}, "created_at": "2026-01-01T00:00:00Z"}
 API = {
-    "repos/o/r/issues/5": {"labels": []},
+    "repos/o/r/issues/5": {"labels": [], "state": "open"},
     "repos/o/r/issues/5/comments": [PASSED],
-    "repos/o/r/issues/6": {"labels": [{"name": "needs-plan-review"}]},
+    "repos/o/r/issues/6": {"labels": [{"name": "needs-plan-review"}], "state": "open"},
     "repos/o/r/issues/6/comments": [],
 }
 STRIP_PREFIXES = ("GH_", "SKIP_", "HUMAN_", "YW_", "AGY_", "GIT_CONFIG", "GIT_EXTERNAL_DIFF")

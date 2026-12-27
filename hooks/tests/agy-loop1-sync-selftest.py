@@ -52,7 +52,7 @@ def make_env(tmp, home):
     """An env where HOME is `home` and gh is a fake that has no plan verdict on ticket 7."""
     (tmp / "fake_gh.py").write_text(FAKE_GH, encoding="utf-8")
     (tmp / "sitecustomize.py").write_text(SHIM, encoding="utf-8")
-    data = {"repos/%s/issues/7" % REPO: {"labels": []}, "repos/%s/issues/7/comments" % REPO: []}
+    data = {"repos/%s/issues/7" % REPO: {"labels": [], "state": "open"}, "repos/%s/issues/7/comments" % REPO: []}
     (tmp / "data.json").write_text(json.dumps(data), encoding="utf-8")
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), FAKE_GH=str(tmp / "fake_gh.py"),
                FAKE_GH_DATA=str(tmp / "data.json"), PYTHONPATH=str(tmp), PYTHONDONTWRITEBYTECODE="1")

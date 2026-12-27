@@ -3,6 +3,7 @@
 A snapshot is {"worktrees": [...], "terminals": [...]} as `orca worktree ps --agent-wait --json` and
 `orca terminal list --json` give them. Every "cannot tell" answer keeps the workspace.
 """
+import fnmatch
 import os
 import time
 
@@ -61,15 +62,36 @@ def bot_home(w, cfg):
     return bool(w.get("botHome")) or (os.path.realpath(w.get("path") or "") + os.sep).startswith(root)
 
 
-def closable(w, snap, cfg):
-    """Rules 1 and 2."""
-    # No agent row is a user shell or a dev server, so it is not a finished agent.
-    if not w.get("liveTerminalCount") or bot_home(w, cfg) or not any(agents(w)) or not all_done(w):
+def made_for_one_job(w, cfg):
+    """True when the folder name says that an agent made this worktree for one job, e.g. review-12."""
+    name = os.path.basename((w.get("path") or "").rstrip("/"))
+    return (w.get("workspaceKind") == "git" and not w.get("isMainWorktree")
+            and any(fnmatch.fnmatch(name, p) for p in cfg["finished_workspace_patterns"]))
+
+
+def only_here(path, cfg):
+    """unpushed(), but 0 for a detached HEAD that is the head of a PR in any state: GitHub keeps that commit."""
+    count = unpushed(path, cfg)
+    if not count or git(path, "symbolic-ref", "-q", "--short", "HEAD"):  # None stays None: git cannot say
+        return count
+    head = git(path, "rev-parse", "HEAD")
+    return 0 if head and any(p.get("headRefOid") == head for p in prs(path, cfg) or []) else count
+
+
+def finished_and_quiet(w, snap, cfg):
+    """Rules 1 and 2 without the check for commits that exist only here."""
+    if not w.get("liveTerminalCount") or bot_home(w, cfg) or not all_done(w):
+        return False
+    # No agent row is the shell of a person or a dev server, except in a worktree made for one job.
+    if not any(agents(w)) and not made_for_one_job(w, cfg):
         return False
     quiet = quiet_hours(w, snap)
-    if quiet is None or quiet < cfg["idle_close_hours"]:
-        return False
-    return w.get("workspaceKind") != "git" or unpushed(w["path"], cfg) == 0
+    return quiet is not None and quiet >= cfg["idle_close_hours"]
+
+
+def closable(w, snap, cfg):
+    """Rules 1 and 2."""
+    return finished_and_quiet(w, snap, cfg) and (w.get("workspaceKind") != "git" or only_here(w["path"], cfg) == 0)
 
 
 def stuck(snap, cfg, nudged):
@@ -99,15 +121,16 @@ def removable(w, snap, cfg):
     quiet, path = quiet_hours(w, snap), w.get("path") or ""
     if not os.path.isdir(path):
         return False
-    if quiet is not None and quiet < cfg["remove_after_days"] * 24:
+    finished_age, other_age = cfg["finished_remove_minutes"] / 60, cfg["remove_after_days"] * 24
+    if quiet is not None and quiet < min(finished_age, other_age):  # before the slow git and gh calls
         return False
     if not clean(path, cfg):
         return False
     if quiet is None:
         quiet = fs_mtime_hours(path)
-        if quiet is None or quiet < cfg["remove_after_days"] * 24:
+        if quiet is None or quiet < min(finished_age, other_age):
             return False
-    if unpushed(path, cfg) != 0:
+    if only_here(path, cfg) != 0:
         return False
     rows = prs(path, cfg)
     if rows is None:
@@ -120,7 +143,10 @@ def removable(w, snap, cfg):
     names.discard(base and base.rpartition("/")[2])
     linked = (w.get("linkedPR") or {}).get("number")
     states = {p["state"] for p in rows if p["headRefName"] in names or p["number"] == linked}
-    return not states or ("MERGED" in states and "OPEN" not in states)
+    if states and ("MERGED" not in states or "OPEN" in states):
+        return False
+    finished = any(agents(w)) or made_for_one_job(w, cfg) or "MERGED" in states  # all_done(w) is true here
+    return quiet >= (finished_age if finished else other_age)
 
 
 def noisy_automations(rows):
