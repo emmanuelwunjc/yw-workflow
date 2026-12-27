@@ -42,6 +42,7 @@ from loop1_diff_lib import (  # noqa: E402
     diff_rows,
     select_pr_refs,
 )
+from text_reader import strip_for_closing_refs  # noqa: E402
 
 
 def _load(name, path):
@@ -120,9 +121,11 @@ def pr_gate(repo, body, error):
     if error or not (body or "").strip():
         return "a PR with %s needs a readable body that closes a reviewed ticket (%s)" % (
             LARGE, error or "the body is empty")
-    refs = no_close.find_close_refs(body, repo or "")
-    if not refs:
-        return "a PR with %s must close a ticket (e.g. `Closes #5`) that passed Loop 1" % LARGE
+    repo = repo or ""
+    refs = no_close.find_close_refs(strip_for_closing_refs(body), repo)
+    if not any(r.casefold() == repo.casefold() for r, _ in refs):
+        return "a PR with %s must close a ticket in %s (e.g. `Closes #5`) that passed Loop 1" % (
+            LARGE, repo or "its own repository")
     return next((m for m in (verify(r, n) for r, n in refs) if m), None)
 
 

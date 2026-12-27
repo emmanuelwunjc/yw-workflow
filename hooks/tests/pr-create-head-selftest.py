@@ -23,11 +23,11 @@ HOME_DIR.mkdir()
 guard = tk.load("loop1_pr_create_head", HOOK)
 PASSED = {"id": 1, "body": "PASS", "user": {"login": REVIEWER_LOGIN}, "created_at": "2026-01-01T00:00:00Z"}
 API = {
-    "repos/me/lib/issues/5": {"labels": []},
+    "repos/me/lib/issues/5": {"labels": [], "state": "open"},
     "repos/me/lib/issues/5/comments": [PASSED],
-    "repos/up/lib/issues/5": {"labels": []},
+    "repos/up/lib/issues/5": {"labels": [], "state": "open"},
     "repos/up/lib/issues/5/comments": [PASSED],
-    "repos/up/lib/issues/6": {"labels": [{"name": "needs-plan-review"}]},
+    "repos/up/lib/issues/6": {"labels": [{"name": "needs-plan-review"}], "state": "open"},
     "repos/up/lib/issues/6/comments": [],
 }
 STRIP_PREFIXES = ("GH_", "SKIP_", "HUMAN_", "YW_", "AGY_", "GIT_")

@@ -113,7 +113,7 @@ def test_cross_repo():
         pr + "/reviews": [{"id": 1, "state": "COMMENTED", "body": "PASS", "commit_id": "h1",
                            "user": {"login": bot}}],
         "repos/o/r/issues/7/events": [],
-        issue: {"labels": []},
+        issue: {"labels": [], "state": "open"},
         issue + "/comments": [{"id": 1, "body": "PASS", "user": {"login": bot}}],
     }
     failing = dict(passing, **{pr + "/reviews": [], issue + "/comments": []})

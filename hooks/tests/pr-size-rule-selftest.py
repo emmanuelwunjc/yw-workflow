@@ -41,8 +41,8 @@ FAILS = []
 MERGE = "gh pr merge 7 -R o/r"
 CREATE = "gh pr create -R o/r --base main --title t --body none"
 PASSED = {"id": 1, "body": "PASS", "user": {"login": REVIEWER_LOGIN}, "created_at": "2026-01-01T00:00:00Z"}
-TICKETS = {"repos/o/r/issues/5": {"labels": []}, "repos/o/r/issues/5/comments": [PASSED],
-           "repos/o/r/issues/6": {"labels": [{"name": "needs-plan-review"}]}}
+TICKETS = {"repos/o/r/issues/5": {"labels": [], "state": "open"}, "repos/o/r/issues/5/comments": [PASSED],
+           "repos/o/r/issues/6": {"labels": [{"name": "needs-plan-review"}], "state": "open"}}
 
 
 def expect(label, got, code, text=""):

@@ -21,7 +21,7 @@ FAILS = []
 gate = tk.load("gate_ci_counter", ROOT / "hooks" / "require-code-review.py")
 plan = tk.load("plan_ci_counter", ROOT / "hooks" / "loop1-plan-guard.py")
 PASSED = {"id": 1, "body": "PASS", "user": {"login": REVIEWER_LOGIN}, "created_at": "2026-01-01T00:00:00Z"}
-TICKETS = {"repos/o/r/issues/5": {"labels": []}, "repos/o/r/issues/5/comments": [PASSED]}
+TICKETS = {"repos/o/r/issues/5": {"labels": [], "state": "open"}, "repos/o/r/issues/5/comments": [PASSED]}
 
 
 def check(label, cond, detail=""):
