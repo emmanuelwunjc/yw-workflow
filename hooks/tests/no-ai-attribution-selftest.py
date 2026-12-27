@@ -144,6 +144,59 @@ FILE_CASES = [
      FOOTER, "cat > notes.txt <<'EOF'\ndon't\nEOF\ngit commit -F msg.txt"),
 ]
 
+# #1101: the file comes in through `<`, --input or key=@path. Each of the four
+# forms in the ticket blocks on a footer and passes on a clean file.
+CLEAN = "fix: x\n"
+FILE_CASES += [
+    (f"{state} file: {command}", want, text, command)
+    for command in ("git commit -F - < msg.txt",
+                    "gh pr create --title x --body-file - < msg.txt",
+                    "gh api repos/a/b/issues --input msg.txt",
+                    "gh api repos/a/b/issues -F body=@msg.txt")
+    for state, want, text in (("footer", BLOCK, FOOTER), ("clean", ALLOW, CLEAN))
+]
+# Other spellings of the same four forms.
+FILE_CASES += [(command, BLOCK, FOOTER, command) for command in (
+    "gh api repos/a/b/issues --input=msg.txt",
+    "gh api repos/a/b/issues --field body=@msg.txt",
+    "gh api repos/a/b/issues --field=body=@msg.txt",
+    "gh api repos/a/b/issues -Fbody=@msg.txt",
+    "gh api repos/a/b/issues -f body=@msg.txt",
+    "gh api repos/a/b/issues -F body=@- < msg.txt",
+    "gh api repos/a/b/issues --input - < msg.txt",
+    "gh pr create --body-file=- <msg.txt",
+    "git commit -F- < msg.txt",
+    "< msg.txt git commit -F -",
+    "git commit -F - >/dev/null < msg.txt",
+    "gh issue comment 5 --body-file - 2>&1 < msg.txt",
+)]
+# No flag reads stdin, or `<<` and `<<<` give text and name no file.
+FILE_CASES += [(command, ALLOW, FOOTER, command) for command in (
+    "gh pr comment 1 --body ok < msg.txt",
+    "git commit -F - <<< msg.txt",
+    "git commit -F - <<msg.txt\nfix: x\nmsg.txt",
+)]
+
+# Redirect forms: more operators, a file descriptor joined to its operator, and
+# a quoted ">" that is only text.
+FILE_CASES += [(command, BLOCK, FOOTER, command) for command in (
+    "git commit -F - <> msg.txt",
+    "git commit -F - 0<>msg.txt",
+    "gh pr create --title x --body-file - <> msg.txt",
+    "git commit -F - 3<&0 < msg.txt",
+    "git commit 3<&0 -F msg.txt",
+    "git commit -F 0<msg.txt -",
+    "git commit -F 2>/dev/null - < msg.txt",
+    'gh pr create --title ">" --body-file - < msg.txt',
+    'gh api repos/a/b/issues --header ">" --input msg.txt',
+)]
+# A command in $(...), in a heredoc for a shell, or after a bad line is read.
+FILE_CASES += [(command, BLOCK, FOOTER, command) for command in (
+    'url="$(gh pr create --title t --body-file msg.txt)"',
+    "bash <<EOF\ngit commit -F msg.txt\nEOF",
+    "echo don't\ngit commit -F msg.txt",
+)]
+
 # The same, with the file in a folder below the temp folder (#109 round 1).
 # The command may name {tmp}. The hook runs with HOME set to the temp folder.
 # Past sessions name the file through a variable most of all.
@@ -176,6 +229,17 @@ DIR_CASES = [
      "S={tmp} S2=$S/sub && gh issue comment 1 --body-file $S2/msg.txt"),
     ("git commit -F after cd with an assignment in front", BLOCK,
      "FOO=1 cd sub && git commit -F msg.txt"),
+    # #1101: the shell opens `<` from its own folder, before git -C moves.
+    ("stdin redirect with git -C", BLOCK,
+     "git -C sub commit -F - < sub/msg.txt"),
+    ("stdin redirect after cd", BLOCK,
+     "cd sub && git commit -F - < msg.txt"),
+    ("stdin redirect through a variable", BLOCK,
+     "S={tmp}/sub && gh issue comment 1 --body-file - < $S/msg.txt"),
+    ("a redirect on cd does not hide the folder", BLOCK,
+     "cd sub </dev/null && git commit -F msg.txt"),
+    ("a numbered redirect on cd does not hide the folder", BLOCK,
+     "cd sub 2>/dev/null && git commit -F - < msg.txt"),
 ]
 
 
