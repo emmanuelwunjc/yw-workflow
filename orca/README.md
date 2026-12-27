@@ -54,6 +54,7 @@ Free work check:
 Sweep:
 
 - [`loop/atomic-mkdir.sh`](loop/atomic-mkdir.sh): atomic lock directory creation via Python `os.mkdir`.
+- [`loop/start_lock.sh`](loop/start_lock.sh): takes a start lock for `start.sh`, and removes an old one only when it is a direct child of the locks folder.
 - [`loop/branch_name.py`](loop/branch_name.py): derives a conforming `<type>/<ticket>-<slug>` branch name from an issue's type label and title using `hooks/branch_names.json`. `--take` links that branch to a free ticket, which marks it taken. An old `ticket-<n>` branch also reads as taken.
 - [`loop/start-guard.sh`](loop/start-guard.sh): one sweep at a time starts workers.
 - [`loop/live_clash.py`](loop/live_clash.py): mandatory pre-start live-terminal clash check across local and paired Orca hosts (`--limit 100000`, `truncated == false`, `hostScope.omittedHostSelectors`, `--ticket`, `--pr`, `--lock-key`); exits `0` clean, `10` live clash, `11` verification failure.

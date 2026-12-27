@@ -270,6 +270,7 @@ def _fork(event: dict) -> bool:
 CHECKS = {
     "require-code-review.py": lambda event, guard: guard["DETECT"].search(guard["_join_lines"](_command(event))),
     "no-ai-attribution.py": lambda event, guard: re.search(r"\b(?:git|gh)\b", _command(event)),
+    "loop1-plan-guard.py": lambda event, guard: guard["HINT"].search(_command(event)),
     "model-rule.py": lambda event, guard: _fork(event) or guard["SUBCOMMAND"].search(_command(event)),
     "pii-env-guard.py": lambda event, guard: (event.get("tool_name") in ("Write", "Edit", "NotebookEdit")
                                               or re.search(r"\b(?:git|gh|tee)\b|>|<<", _command(event))),
