@@ -68,22 +68,22 @@ def py(code, *tail):
 
 
 def start(args, **env_extra):
-    """Run start_worker.py. The EG377 command writes a marker, the Mac one writes another."""
-    for m in ("eg377", "mac"):
+    """Run start_worker.py. The remote-a command writes a marker, the Mac one writes another."""
+    for m in ("remote", "mac"):
         (TMP / m).unlink(missing_ok=True)
     mark = lambda w: f"open({str(TMP / w)!r}, 'w').write('x')"
-    cmd = [sys.executable, str(START), *args, "--eg377", *py(mark("eg377"), "--on", "EG377"), "--mac", *py(mark("mac"))]
+    cmd = [sys.executable, str(START), *args, "--remote", *py(mark("remote"), "--on", "remote-a"), "--local", *py(mark("mac"))]
     p = subprocess.run(cmd, capture_output=True, text=True, env={**ENV, **env_extra}, cwd=ROOT, timeout=120)
-    return p.returncode, [m for m in ("eg377", "mac") if (TMP / m).exists()], p.stdout + p.stderr
+    return p.returncode, [m for m in ("remote", "mac") if (TMP / m).exists()], p.stdout + p.stderr
 
 
 def git_start(args, branch):
-    """The Mac command creates `branch` in a scratch repo, and the EG377 one fails, so the Mac one always runs."""
+    """The Mac command creates `branch` in a scratch repo, and the remote-a one fails, so the Mac one always runs."""
     repo = TMP / ("scratch-" + branch.replace("/", "_"))
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
-    cmd = [sys.executable, str(START), *args, "--eg377", *py("import sys; sys.exit(1)", "--on", "EG377"),
-           "--mac", "git", "-C", str(repo), "checkout", "-b", branch]
+    cmd = [sys.executable, str(START), *args, "--remote", *py("import sys; sys.exit(1)", "--on", "remote-a"),
+           "--local", "git", "-C", str(repo), "checkout", "-b", branch]
     p = subprocess.run(cmd, capture_output=True, text=True, env=ENV, cwd=ROOT, timeout=120)
     made = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", branch], capture_output=True).returncode == 0
     return p.returncode, made, p.stdout + p.stderr

@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """Start the next worker where there is room.
 
-usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] [--heavy] [--read-only] --eg377 <start command with --on EG377> --mac <start command for this machine>
+usage: start_worker.py [--ticket <n>] [--lock-key <key>] [--repo <owner/name>] [--heavy] [--read-only] --remote <start command with --on <host>> --local <start command for this machine>
 
 With `--repo`, GH_REPO is set for the hooks. With `--ticket` and `--repo`, `tools/loop1_verdict.py` must say PASS before
 placement (SKIP_LOOP1_GATE=1 skips it). When `--ticket` or `--lock-key` is given, runs `orca/loop/live_clash.py` across local and remote `--on`
-hosts before placement and propagates exit 10/11 without falling back to `--mac`.
-When the --on computer does not answer that check, the --eg377 command does not run: log a line and run --mac.
-The Mac has room (cleanup.py --placement): run the --mac command. Else run the --eg377 command, and
+hosts before placement and propagates exit 10/11 without falling back to `--local`. `--mac` is another name for `--local`.
+When the --on computer does not answer that check, the --remote command does not run: log a line and run --local.
+This machine has room (cleanup.py --placement): run the --local command. Else run the --remote command, and
 when that fails or takes too long (TERM, then KILL), check again for a late worker (`--ticket`, and `--lock-key` or else
-the `--name` of the EG377 command). A clash exits 10. Else run the --mac command and log a line. Only the wait queue
-below holds a start back when EG377 does not answer (owner, 2026-12-24). `--heavy` tries --eg377 first also when the Mac has room: the caller decides that the
-work is heavy. Before each --mac run, live_limit.py applies the limit on agents in work (exit 12). After it,
-start_queue.py can make the start wait (exit 13): a --mac command that runs start.sh asks there itself, and gets
-YW_REMOTE_FAILED=1 when the --eg377 computer did not answer or the start there failed.
-An antigravity worker starts only after the agy self-check. A --mac command with `--agent antigravity` first runs it here
-(agy/probe.py), and a failed check starts nothing. An --eg377 command with `--agent antigravity` first runs it there
+the `--name` of the --remote command). A clash exits 10. Else run the --local command and log a line. Only the wait queue
+below holds a start back when the remote host does not answer (owner, 2026-12-24). `--heavy` tries --remote first also when this machine has room: the caller decides that the
+work is heavy. Before each --local run, live_limit.py applies the limit on agents in work (exit 12). After it,
+start_queue.py can make the start wait (exit 13): a --local command that runs start.sh asks there itself, and gets
+YW_REMOTE_FAILED=1 when the --on computer did not answer or the start there failed.
+An antigravity worker starts only after the agy self-check. A --local command with `--agent antigravity` first runs it here
+(agy/probe.py), and a failed check starts nothing. A --remote command with `--agent antigravity` first runs it there
 (agy/probe_remote.py). After a failed check that command does not run, and one that ends with 15 (start.sh: the check
 there failed) counts as not tried. Exit code: that of the last command (or 10/11 on clash/verification failure).
 2: nothing was started.
@@ -67,10 +67,10 @@ def loop1_refused(ticket, repo):
     return f"#{ticket}: Loop 1 is not PASS: {(out.stdout + out.stderr).strip()} (no worker started)" if out.returncode else None
 
 
-def mac_has_room(cfg):
+def local_has_room(cfg):
     try:
         return cleanup.placement(cfg) == 0
-    except Exception as why:  # not measured: try EG377 first
+    except Exception as why:  # not measured: try the remote host first
         print(f"placement failed: {why}", file=sys.stderr)
         return False
 
@@ -127,14 +127,14 @@ def remote_probe_passed(name):
 def start_limit(command, cfg):
     """The time limit of the start on the --on computer. start.sh can run the self-check inside it."""
     check = probe_remote.TIME_LIMIT_SECONDS + probe_remote.CLOSE_LIMIT_SECONDS
-    return cfg["eg377_start_timeout_seconds"] + check * is_start_sh(command)
+    return cfg["remote_start_timeout_seconds"] + check * is_start_sh(command)
 
 
-def check_live_clash(ticket, lock_key, repo, eg377):
+def check_live_clash(ticket, lock_key, repo, remote):
     """Run live_clash.py across local + remote --on hosts."""
     if not ticket and not lock_key:
         return 0
-    envs, seen, on = [], set(), flag_values(eg377, "--on")
+    envs, seen, on = [], set(), flag_values(remote, "--on")
     for env in ["local"] + on:
         if env and env.lower() not in seen:
             seen.add(env.lower())
@@ -159,7 +159,7 @@ def check_live_clash(ticket, lock_key, repo, eg377):
 def parse_opts(argv):
     opts, i = {"--ticket": "", "--lock-key": "", "--repo": ""}, 0
     heavy, read_only = False, False
-    while i < len(argv) and argv[i] != "--eg377":
+    while i < len(argv) and argv[i] != "--remote":
         arg = argv[i]
         if arg == "--heavy":
             heavy, i = True, i + 1
@@ -170,7 +170,7 @@ def parse_opts(argv):
         matched = False
         for flag in opts:
             if arg == flag:
-                if i + 1 >= len(argv) or not argv[i + 1] or argv[i + 1] in ("--eg377", "--mac"):
+                if i + 1 >= len(argv) or not argv[i + 1] or argv[i + 1] in ("--remote", "--local", "--mac"):
                     return None, argv[i:]
                 opts[flag] = argv[i + 1]
                 i += 2
@@ -221,12 +221,12 @@ def main(argv):
     if opts is None:
         print(__doc__, file=sys.stderr)
         return 2
-    split = rest.index("--mac") if "--mac" in rest else 0
-    eg377, mac = rest[1:split], rest[split + 1:]
-    if rest[:1] != ["--eg377"] or not mac or not any(a == "--on" or a.startswith("--on=") for a in eg377):
+    split = next((i for i, a in enumerate(rest) if a in ("--local", "--mac")), 0)
+    remote, local = rest[1:split], rest[split + 1:]
+    if rest[:1] != ["--remote"] or not local or not any(a == "--on" or a.startswith("--on=") for a in remote):
         print(__doc__, file=sys.stderr)
         return 2
-    for command in (eg377, mac):
+    for command in (remote, local):
         why = refused(command, opts["--repo"])
         if why:
             print(why, file=sys.stderr)
@@ -235,31 +235,31 @@ def main(argv):
     if why:
         print(why, file=sys.stderr)
         return 2
-    clash_code = check_live_clash(opts["--ticket"], opts["--lock-key"], opts["--repo"], eg377)
+    clash_code = check_live_clash(opts["--ticket"], opts["--lock-key"], opts["--repo"], remote)
     silent = clash_code == 14  # the --on computer does not answer: all that was read is clean
     if clash_code and not silent:
         return clash_code
     cfg = cleanup.config()
-    remote_failed = silent and not antigravity(eg377)
+    remote_failed = silent and not antigravity(remote)
     # start.sh checks the wait queue itself. For another command this process does it.
-    script = is_start_sh(mac)
+    script = is_start_sh(local)
     wait = {"repo": opts["--repo"], "ticket": opts["--ticket"] if opts["--repo"] else "", "lock_key": opts["--lock-key"]}
-    name = flag_values(eg377, "--on")[-1]
+    name = flag_values(remote, "--on")[-1]
     if silent:
         target = " ".join(x for x in (opts["--ticket"] and f"#{opts['--ticket'].lstrip('#')}",
                                       opts["--lock-key"] and f"lock:{opts['--lock-key']}") if x)
         note = f"{name} does not answer. Live workers there are not checked for {target}. No start there."
         print(note, file=sys.stderr)
         log_start(cfg, name, "skipped", note)
-    elif opts["--heavy"] or not mac_has_room(cfg):
+    elif opts["--heavy"] or not local_has_room(cfg):
         sys.stdout.flush()
-        if antigravity(eg377) and not opts["--read-only"] and not is_start_sh(eg377):
+        if antigravity(remote) and not opts["--read-only"] and not is_start_sh(remote):
             code, failure = NO_REMOTE_NO_GH, None
         else:
-            code, failure = NO_CHECK if antigravity(eg377) and not remote_probe_passed(name) else None, None
+            code, failure = NO_CHECK if antigravity(remote) and not remote_probe_passed(name) else None, None
         if code is None:
             try:
-                code = run_limited(eg377, start_limit(eg377, cfg), cfg["kill_grace_seconds"], env=child_env(opts["--read-only"]))
+                code = run_limited(remote, start_limit(remote, cfg), cfg["kill_grace_seconds"], env=child_env(opts["--read-only"]))
                 if code in (10, 11):
                     return code
                 failure = f"exit {code}" if code else None
@@ -279,31 +279,31 @@ def main(argv):
             return 0
         else:
             remote_failed = True
-            # A start that failed or timed out can still arrive on EG377, so look again before the Mac starts.
-            lock_key = opts["--lock-key"] or (flag_values(eg377, "--name") or [""])[-1]
+            # A start that failed or timed out can still arrive there, so look again before the local start.
+            lock_key = opts["--lock-key"] or (flag_values(remote, "--name") or [""])[-1]
             sys.stdout.flush()
-            late = check_live_clash(opts["--ticket"], lock_key, opts["--repo"], eg377)
+            late = check_live_clash(opts["--ticket"], lock_key, opts["--repo"], remote)
             if late == 10:
-                note = f"{failure}. A late worker runs, so it was not started on the Mac."
+                note = f"{failure}. A late worker runs, so it was not started on this machine."
             else:
-                note = f"{failure}. Started on the Mac. Check EG377 for a late worker."
+                note = f"{failure}. Started on this machine. Check {name} for a late worker."
                 if not opts["--ticket"] and not lock_key:
                     note += " No ticket, lock key or name: no late worker check."
                 elif late:
                     note += " The late worker check was not possible."
-            print(f"EG377 start failed: {note}", file=sys.stderr)
-            log_start(cfg, "EG377", "failed", note)
+            print(f"{name} start failed: {note}", file=sys.stderr)
+            log_start(cfg, name, "failed", note)
             if late == 10:
                 return late
     code = live_limit.check(opts["--repo"])
     if code:
         return code
     why = None
-    if antigravity(mac):
-        if not opts["--read-only"] and not is_start_sh(mac):
+    if antigravity(local):
+        if not opts["--read-only"] and not is_start_sh(local):
             why = "writing antigravity workers need no GitHub login: use orca/loop/start.sh, agy/no_gh_launch.py, or --read-only (no worker started)"
-        elif flag_values(mac, "--on"):
-            why = "a --mac command with --on runs no agy self-check (no worker started)"
+        elif flag_values(local, "--on"):
+            why = "a --local command with --on runs no agy self-check (no worker started)"
         else:
             why = probe_refused()
     if why:
@@ -317,7 +317,7 @@ def main(argv):
         if start_queue.identify(**wait)[0]:  # with no key, a wrapper that runs start.sh is checked there
             env["YW_WAIT_CHECKED"] = "1"
     sys.stdout.flush()
-    code = subprocess.run(mac, env=env).returncode
+    code = subprocess.run(local, env=env).returncode
     if not code and not script:
         start_queue.done(**wait)
     return code

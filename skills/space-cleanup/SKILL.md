@@ -1,6 +1,6 @@
 ---
 name: space-cleanup
-description: One cleanup for every Orca project and bot on a machine, to keep memory, terminals and ports down. It closes the terminals of finished quiet workspaces, nudges a stuck agent once, stops agent processes that nothing holds, removes old clean worktrees, and reports automations that pile up idle chats. Use when an Orca bot runs a space cleanup, when the machine is slow or swapping, when a start path must choose between this Mac and EG377 for the next worker, or when the owner asks to "clean up Orca", "free memory" or "close finished terminals".
+description: One cleanup for every Orca project and bot on a machine, to keep memory, terminals and ports down. It closes the terminals of finished quiet workspaces, nudges a stuck agent once, stops agent processes that nothing holds, removes old clean worktrees, and reports automations that pile up idle chats. Use when an Orca bot runs a space cleanup, when the machine is slow or swapping, when a start path must choose between this machine and a remote host for the next worker, or when the owner asks to "clean up Orca", "free memory" or "close finished terminals".
 ---
 
 # Space cleanup
@@ -45,17 +45,19 @@ Start each worker through the helper. It runs the check and then one of your two
 
 ```bash
 python3 <this folder>/start_worker.py [--read-only] \
-  --eg377 <your start command with --on EG377> \
-  --mac <your start command for this Mac>
+  --remote <your start command with --on remote-a> \
+  --local <your start command for this machine>
 ```
 
-When EG377 is offline, or its start fails or takes more than `eg377_start_timeout_seconds`, the helper checks once more for a late worker. It then starts the worker on the Mac and logs a line. It does not wait for EG377, but see "The wait queue" for a busy Mac.
+`remote-a` is the Orca name of your remote host. `--mac` is another name for `--local`.
 
-With `--ticket` or `--lock-key`, the helper first runs `orca/loop/live_clash.py`. Exit 10 (a live worker) or 11 (a list that cannot be read or trusted) starts nothing. A computer that does not answer is passed with a `WARNING` line. When it is the `--on` computer, the helper does not run that command: it logs the computer and the ticket or lock key, and starts on this Mac under the same limit. A live worker on the silent computer is not seen, so look there.
+When the remote host is offline, or its start fails or takes more than `remote_start_timeout_seconds`, the helper checks once more for a late worker. It then starts the worker on this machine and logs a line. It does not wait for the remote host, but see "The wait queue" for a busy machine.
 
-An antigravity worker starts only after the agy self-check passes on its computer. Every writing antigravity worker defaults to no GitHub login: pass `--read-only` to set `YW_AGY_READ_ONLY=1` for read-only jobs, and leave it off to clear `YW_AGY_READ_ONLY` in child commands. For a writing `--eg377` command with `--agent antigravity` that is outside `orca/loop/start.sh`, the helper skips it, logs the remote skip, and goes to `--mac`. An `--eg377` command that exits 16 (`start.sh` refusing a remote no-GitHub-login antigravity start) logs a separate skip note and falls back to `--mac` under local limits. For a writing `--mac` command with `--agent antigravity` outside `orca/loop/start.sh`, the helper exits 2 and points to `orca/loop/start.sh`, `agy/no_gh_launch.py`, or `--read-only`. A read-only `--mac` command with `--agent antigravity` first runs the self-check here (`agy/probe.py`), and a failed check starts nothing. A read-only `--eg377` command with `--agent antigravity` first runs it there (`agy/probe_remote.py`). After a failed check the helper does not run that command, and it treats an `--eg377` command that exits 15 (`start.sh`, which runs the check itself) the same way: it logs the skip and goes to the `--mac` command. A `start.sh` command gets the time of the check on top of `eg377_start_timeout_seconds`.
+With `--ticket` or `--lock-key`, the helper first runs `orca/loop/live_clash.py`. Exit 10 (a live worker) or 11 (a list that cannot be read or trusted) starts nothing. A computer that does not answer is passed with a `WARNING` line. When it is the `--on` computer, the helper does not run that command: it logs the computer and the ticket or lock key, and starts on this machine under the same limit. A live worker on the silent computer is not seen, so look there.
 
-The second check uses `--ticket`, and `--lock-key` or else the `--name` of the EG377 command. With none of the three, there is no second check.
+An antigravity worker starts only after the agy self-check passes on its computer. Every writing antigravity worker defaults to no GitHub login: pass `--read-only` to set `YW_AGY_READ_ONLY=1` for read-only jobs, and leave it off to clear `YW_AGY_READ_ONLY` in child commands. For a writing `--remote` command with `--agent antigravity` that is outside `orca/loop/start.sh`, the helper skips it, logs the remote skip, and goes to `--local`. A `--remote` command that exits 16 (`start.sh` refusing a remote no-GitHub-login antigravity start) logs a separate skip note and falls back to `--local` under local limits. For a writing `--local` command with `--agent antigravity` outside `orca/loop/start.sh`, the helper exits 2 and points to `orca/loop/start.sh`, `agy/no_gh_launch.py`, or `--read-only`. A read-only `--local` command with `--agent antigravity` first runs the self-check here (`agy/probe.py`), and a failed check starts nothing. A read-only `--remote` command with `--agent antigravity` first runs it there (`agy/probe_remote.py`). After a failed check the helper does not run that command, and it treats a `--remote` command that exits 15 (`start.sh`, which runs the check itself) the same way: it logs the skip and goes to the `--local` command. A `start.sh` command gets the time of the check on top of `remote_start_timeout_seconds`.
+
+The second check uses `--ticket`, and `--lock-key` or else the `--name` of the `--remote` command. With none of the three, there is no second check.
 
 A start that takes too long gets `TERM` on its process group, and `KILL` after `kill_grace_seconds`.
 
@@ -66,34 +68,44 @@ export BOT_HOME=~/.orca/bots/<bot>
 LOOP=<yw-workflow>/orca/loop
 NAME=loop-652-$(date +%s)
 python3 <this folder>/start_worker.py --ticket 652 --repo <owner/name> \
-  --eg377 bash "$LOOP/start.sh" --project <p> --on EG377 --name "$NAME" <item> <spec-file> 652 652 \
-  --mac bash "$LOOP/start.sh" --project <p> --name "$NAME" <item> <spec-file> 652 652
+  --remote bash "$LOOP/start.sh" --project <p> --on remote-a --name "$NAME" <item> <spec-file> 652 652 \
+  --local bash "$LOOP/start.sh" --project <p> --name "$NAME" <item> <spec-file> 652 652
 ```
 
-The second check stops the Mac start when it finds a late EG377 worker. These late workers are still possible:
+The second check stops the local start when it finds a late remote worker. These late workers are still possible:
 
 - A request that arrives after the second check.
-- An EG377 that cannot be read.
+- A remote host that cannot be read.
 - A late workspace that has no agent and no terminal yet.
 
-So look on EG377 after an `EG377 start failed` line. Exit 10 after a failed EG377 start means that a worker runs, so do not delete the linked branch.
+So look on the remote host after a `remote-a start failed` line. Exit 10 after a failed remote start means that a worker runs, so do not delete the linked branch.
 
 The check can take up to 2 minutes when `lsof` is slow.
 
-For heavy work (e.g. a worker that runs test suites), add `--heavy` before `--eg377`. The helper then tries EG377 first, also when the Mac has room. A failed EG377 start goes to the Mac under the same limit. The caller decides that the work is heavy. Nothing detects it.
+For heavy work (e.g. a worker that runs test suites), add `--heavy` before `--remote`. The helper then tries the remote host first, also when this machine has room. A failed remote start goes to this machine under the same limit. The caller decides that the work is heavy. Nothing detects it.
 
 The model rule applies to both commands. A refused command starts nothing (exit 2).
 
 ## The wait queue
 
-A new agent waits when the second computer (`queue_remote_environment`) does not answer and this computer is busy. `start_queue.py` holds the logic. The owner rule of 2026-12-24 replaces the earlier "start at once" rule for this case only.
+`config.json` ships `queue_remote_environment` as `""`. Put the Orca name of your remote host in `~/.orca/space-cleanup/config.local.json`. With no name, `start_queue.py` prints one `WARNING` line and the start continues. The one exception is a start after a failed remote start, which can still wait.
+
+Moving from a version that set the name in `config.json`: write the name **before** you run `claude plugin update yw-workflow`. Also write it before a `git pull` of a checkout that a bot runs scripts from. Replace `remote-a` with your name. The command keeps the other keys of the file.
+
+```bash
+python3 -c 'import json,pathlib,sys; p=pathlib.Path.home()/".orca/space-cleanup/config.local.json"; p.parent.mkdir(parents=True,exist_ok=True); d=json.loads(p.read_text()) if p.exists() else {}; d["queue_remote_environment"]=sys.argv[1]; p.write_text(json.dumps(d,indent=2))' remote-a
+```
+
+The old host-specific flag of `start_worker.py` is gone and has no alias. A caller that still passes it gets exit 2, and nothing starts. Change it to `--remote`.
+
+A new agent waits when the remote host (`queue_remote_environment`) does not answer and this computer is busy. `start_queue.py` holds the logic. The owner rule of 2026-12-24 replaces the earlier "start at once" rule for this case only.
 
 A start on this computer waits when all of these are so, in this order:
 
 1. The project is not in `exempt_projects`.
 2. Space cleanup is alive: its last precheck is newer than `queue_drain_max_age_minutes`. Else there is a warning and the start continues.
 3. The 5-minute load for each core is above `queue_load_per_core` (0 turns the queue off).
-4. The second computer does not answer.
+4. The remote host does not answer.
 5. The start has a key: a PR with its spec file, a ticket with its repo, or a lock key. Else there is a warning.
 
 The start then exits 13, and no worker starts. It keeps a note in `<state_dir>/queue/`. The note holds no command. Space cleanup sends the bot one `Room now` message for each run. It goes to the note with the highest-ranked label in `queue_priority_labels` first, then to the oldest. A PR note uses the best label of the tickets it closes. A note with no ticket and no PR, no repo, no label from the list, or a failed read goes behind the ranked notes. A note whose message failed goes behind the others, and only that note does not start a run for `queue_resend_hours`. Failed notes go by failure time, with no priority. The bot does its normal start. A caller that is not a bot (no `bot.json`) gets `REFUSED` and must start again later.
@@ -116,9 +128,9 @@ python3 <this folder>/cleanup.py --placement
 
 | Exit | Meaning | The helper starts the worker |
 |---|---|---|
-| 0 | There is room | On the Mac |
-| 1 | Memory pressure is high, or live terminals reach `live_terminals_max`, or agent ports reach `agent_ports_max` | On EG377, else on the Mac |
-| 2 | A count failed. The reason is on stderr | On EG377, else on the Mac |
+| 0 | There is room | On this machine |
+| 1 | Memory pressure is high, or live terminals reach `live_terminals_max`, or agent ports reach `agent_ports_max` | On the remote host, else on this machine |
+| 2 | A count failed. The reason is on stderr | On the remote host, else on this machine |
 
 It prints the reason and all three readings. It counts only this machine. Memory pressure is the same test as in the precheck (`swap_used_percent`, `compressor_percent`). Agent ports are the listening TCP ports of `port_process_names`. The 1-minute load does not count.
 
@@ -134,7 +146,7 @@ It prints one line, e.g. `LOAD per core 9.0 / 6.5 / 6.8 (1, 5, 15 min), free mem
 
 - An agent counts when it is not `done`, `idle` or another finished state (`live_clash.FINISHED_STATES`). Agents of other hosts do not count.
 - Exit 0: the start may continue. Exit 12: the count is at or above the limit, and the project is not exempt.
-- `start.sh` without `--on`, and `start_worker.py` before its `--mac` command, run this check. An EG377 start has no check.
+- `start.sh` without `--on`, and `start_worker.py` before its `--local` command, run this check. A remote start has no check.
 - A failed, slow or truncated `orca worktree ps`, or a bad config file, prints a `WARNING` line and exits 0. The `orca` call gets `agent_count_timeout_seconds` (30, also when the key is missing).
 - `exempt_projects` is a list of `owner/name` that the limit never refuses. Their agents still count. Put your list in `config.local.json` in `state_dir` (`~/.orca/space-cleanup`), which is read over `config.json`. When no repo is known and the list is not empty, the start continues with a warning. Pass `--repo`.
 - Two starts at the same time can both pass. Other start paths (`start-grill.sh`, a direct `worker-start`, subagents) have no check.

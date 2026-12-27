@@ -45,7 +45,7 @@ case "$1 $2" in
     [ -n "$wp" ] && git -C "$MAIN_WT" worktree remove --force "$wp" >/dev/null 2>&1
     echo '{"ok":true}' ;;
   "worktree ps")
-    if [[ " $* " == *" --environment EG377 "* ]] && [ -f "$T/ps-eg377.json" ]; then cat "$T/ps-eg377.json"
+    if [[ " $* " == *" --environment remote-a "* ]] && [ -f "$T/ps-remote-a.json" ]; then cat "$T/ps-remote-a.json"
     else echo '{"result":{"worktrees":[],"truncated":false}}'; fi ;;
   "repo list")
     if [ -f "$T/repos.json" ]; then cat "$T/repos.json"; else exit 1; fi ;;
@@ -76,7 +76,7 @@ case " $* " in
 esac
 GH
 
-echo '{"projects":{"alpha":{"repo":"o/alpha","orca_repo_id":"rid-alpha","orca_repo_ids":{"EG377":"rid-eg"},"worker_rules":"rules-alpha.txt"}}}' > "$T/alpha-on.json"
+echo '{"projects":{"alpha":{"repo":"o/alpha","orca_repo_id":"rid-alpha","orca_repo_ids":{"remote-a":"rid-remote"},"worker_rules":"rules-alpha.txt"}}}' > "$T/alpha-on.json"
 export PROJECTS_JSON="$T/alpha-on.json"
 python3 "$HERE/../../tools/yw_models.py" failover worker --quota anthropic --no-automations >/dev/null
 
@@ -142,18 +142,18 @@ run_start - "$T/adversarial.txt" pr-701
 check "ROLE=reviewer keeps standard --agent launch" \
   "$RC:$(grep -cx -- --agent "$T/create-args"):$([ -f "$T/term-create-args" ] && echo 1 || echo 0)" "0:1:0"
 
-# 8. --on EG377 for writing antigravity exits 16 before branch or workspace.
-run_start --on EG377 7 "$T/spec" 652 652
-check "--on EG377 writing antigravity exits 16 with no workspace" \
+# 8. --on remote-a for writing antigravity exits 16 before branch or workspace.
+run_start --on remote-a 7 "$T/spec" 652 652
+check "--on remote-a writing antigravity exits 16 with no workspace" \
   "$RC:$([ -f "$T/create-args" ] && echo 1 || echo 0):$([ -f "$T/start-args" ] && echo 1 || echo 0)" "16:0:0"
 
-# 9. Regression: --on EG377 without orca_repo_ids.EG377 still exits 16 when repo list fails.
-echo '{"projects":{"alpha":{"repo":"o/alpha","orca_repo_id":"rid-alpha","worker_rules":"rules-alpha.txt"}}}' > "$T/alpha-no-eg-id.json"
-PROJECTS_JSON="$T/alpha-no-eg-id.json" run_start --on EG377 7 "$T/spec" 652 652
-check "--on EG377 without orca_repo_ids exits 16 with no workspace" \
+# 9. Regression: --on remote-a without orca_repo_ids.remote-a still exits 16 when repo list fails.
+echo '{"projects":{"alpha":{"repo":"o/alpha","orca_repo_id":"rid-alpha","worker_rules":"rules-alpha.txt"}}}' > "$T/alpha-no-remote-id.json"
+PROJECTS_JSON="$T/alpha-no-remote-id.json" run_start --on remote-a 7 "$T/spec" 652 652
+check "--on remote-a without orca_repo_ids exits 16 with no workspace" \
   "$RC:$([ -f "$T/create-args" ] && echo 1 || echo 0):$([ -f "$T/start-args" ] && echo 1 || echo 0)" "16:0:0"
 
-# 10. Two-family scoped pool [antigravity, claude] on --on EG377: antigravity pick exits 16, claude pick starts.
+# 10. Two-family scoped pool [antigravity, claude] on --on remote-a: antigravity pick exits 16, claude pick starts.
 cat > "$HOME/.yw-models.json" <<'POOL'
 {"preset":"claude","scoped_overrides":[{"id":"two-family","match":{"repo":"o/alpha"},"roles":{"worker":[
   {"agent":"antigravity","model":"gemini-4-hydrogen","effort":"medium","surface":"terminal"},
@@ -162,24 +162,24 @@ cat > "$HOME/.yw-models.json" <<'POOL'
 POOL
 rm -rf "$T/locks" "$T/start-args" && mkdir -p "$T/locks"
 echo 0 > "$T/locks/pool-seq-worker"
-PROJECTS_JSON="$T/alpha-no-eg-id.json" START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha --on EG377 7 "$T/spec" 652 652 > "$T/out" 2>&1; rc_agy=$?
+PROJECTS_JSON="$T/alpha-no-remote-id.json" START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha --on remote-a 7 "$T/spec" 652 652 > "$T/out" 2>&1; rc_agy=$?
 check "two-family pool on --on: antigravity pick exits 16 with no start" \
   "$rc_agy:$([ -f "$T/start-args" ] && echo 1 || echo 0)" "16:0"
 rm -rf "$T/locks" "$T/start-args" && mkdir -p "$T/locks"
 echo 1 > "$T/locks/pool-seq-worker"
-START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha --on EG377 7 "$T/spec" 652 652 > "$T/out" 2>&1; rc_cl=$?
-check "two-family pool on --on: claude pick starts on EG377 (exit 0)" \
+START_LOCKS="$T/locks" bash "$HERE/start.sh" --project alpha --on remote-a 7 "$T/spec" 652 652 > "$T/out" 2>&1; rc_cl=$?
+check "two-family pool on --on: claude pick starts on remote-a (exit 0)" \
   "$rc_cl:$(grep -A1 -x -- --agent "$T/start-args" | tail -1)" "0:claude"
 rm -f "$HOME/.yw-models.json"
 
 # 11. Regression: --on without orca_repo_ids still resolves repo id before live_clash.py (exit 10 when Orca display name differs from GitHub repo name).
 python3 "$HERE/../../tools/yw_models.py" reset worker --no-automations >/dev/null
-echo '{"projects":{"mix":{"repo":"o/mix-partner","orca_repo_id":"rid-local-mix"}}}' > "$T/mix-no-eg-id.json"
+echo '{"projects":{"mix":{"repo":"o/mix-partner","orca_repo_id":"rid-local-mix"}}}' > "$T/mix-no-remote-id.json"
 echo '{"result":{"repos":[{"id":"rid-mix","gitRemoteIdentity":{"canonicalKey":"github.com/o/mix-partner"}}]}}' > "$T/repos.json"
-echo '{"result":{"worktrees":[{"path":"/eg/mix-652","repo":"Mix","repoId":"rid-mix","branch":"refs/heads/fix/652-demo","liveTerminalCount":1,"agents":[{"state":"working","address":"term_eg","prompt":"work #652"}]}],"truncated":false}}' > "$T/ps-eg377.json"
+echo '{"result":{"worktrees":[{"path":"/remote/mix-652","repo":"Mix","repoId":"rid-mix","branch":"refs/heads/fix/652-demo","liveTerminalCount":1,"agents":[{"state":"working","address":"term_remote","prompt":"work #652"}]}],"truncated":false}}' > "$T/ps-remote-a.json"
 rm -rf "$T/locks" "$T/start-args"
-PROJECTS_JSON="$T/mix-no-eg-id.json" START_LOCKS="$T/locks" bash "$HERE/start.sh" --project mix --on EG377 7 "$T/spec" 652 652 > "$T/out" 2>&1; rc_clash=$?
+PROJECTS_JSON="$T/mix-no-remote-id.json" START_LOCKS="$T/locks" bash "$HERE/start.sh" --project mix --on remote-a 7 "$T/spec" 652 652 > "$T/out" 2>&1; rc_clash=$?
 check "--on without orca_repo_ids detects live clash when display name differs from GitHub name (exit 10)" \
   "$rc_clash:$([ -f "$T/start-args" ] && echo 1 || echo 0)" "10:0"
-rm -f "$T/repos.json" "$T/ps-eg377.json"
+rm -f "$T/repos.json" "$T/ps-remote-a.json"
 exit $fail
