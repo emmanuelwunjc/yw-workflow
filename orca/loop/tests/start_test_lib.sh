@@ -10,7 +10,7 @@ wbin() { cat > "$T/bin/.$1.tmp" && chmod +x "$T/bin/.$1.tmp" && mv -f "$T/bin/.$
 wbin gh <<'GH'
 #!/bin/bash
 case " $* " in
-  *" api repos/"*"/issues/"*) case "$*" in *comments*) echo '[[{"id":1,"created_at":"2026-01-01T00:00:00Z","user":{"login":"yiming-reviewer[bot]"},"body":"PASS"}]]' ;; *) echo '{"labels":[]}' ;; esac ;;
+  *" api repos/"*"/issues/"*) case "$*" in *comments*) echo '[[{"id":1,"created_at":"2026-01-01T00:00:00Z","user":{"login":"yiming-reviewer[bot]"},"body":"PASS"}]]' ;; *) echo '{"labels":[],"state":"open"}' ;; esac ;;
   *" issue develop "* | *" -X DELETE "*) ;;
   *" pr list "* | *"/git/matching-refs/"*) echo '[]' ;;
   *" --json labels,title "*)
