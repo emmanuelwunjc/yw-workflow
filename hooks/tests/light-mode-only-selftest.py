@@ -1,23 +1,33 @@
 #!/usr/bin/env python3
 """Self-test for hooks/light-mode-only.py and agy/hook.py integration."""
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from fork_run import forker
+from stdin_fault import warm
+
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "hooks" / "light-mode-only.py"
 AGY_HOOK = ROOT / "agy" / "hook.py"
+PYCACHE = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, PYCACHE, True)  # a fork ends with os._exit, so only the test process does this
+FORK = forker(PYCACHE) if hasattr(os, "fork") else None  # Windows has no fork
 
 failures = []
 cases = 0
 
 
 def run_guard(payload, home, cwd=None):
+    """The first row is a real start. Each later row is a fork, where the system has one."""
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PYTHONDONTWRITEBYTECODE="1")
-    return subprocess.run(
+    start = FORK if FORK and cases else subprocess.run
+    return start(
         [sys.executable, str(HOOK)],
         input=json.dumps(payload),
         capture_output=True, text=True, cwd=str(cwd or home), env=env,
@@ -77,6 +87,7 @@ def write_payload(path, content, cwd):
 
 def main():
     global cases
+    warm([str(HOOK)], PYCACHE)
     with tempfile.TemporaryDirectory() as tmp_str:
         tmp = Path(tmp_str)
         home = tmp / "home"

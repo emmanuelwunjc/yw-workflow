@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Self-test for hooks/no-email-send.py."""
-import importlib.util
+import atexit
 import json
 import os
 import shutil
@@ -11,21 +11,24 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent.parent / "no-email-send.py"
+PYCACHE = sys.pycache_prefix = tempfile.mkdtemp()  # set before the imports, so hooks/ gets no __pycache__
+atexit.register(shutil.rmtree, PYCACHE, True)  # a fork ends with os._exit, so only the test process does this
 sys.path.insert(0, str(HOOK.parent))
 from bot_delegation_rules import tokenize_shell  # noqa: E402
+from fork_run import forker  # noqa: E402
+from inprocess_hook_testkit import load  # noqa: E402
 from no_email_send_cases import CURL, EXPANDED_ALLOW, EXPANDED_DENY, URL  # noqa: E402
 
+FORK = forker(PYCACHE) if hasattr(os, "fork") else None  # Windows has no fork
 WORKERS = min(8, os.cpu_count() or 1)
 NOTE = "it's a note on gmail send"
 
 
-def run_hook(payload, home, cwd, hook=HOOK):
-    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+def run_hook(payload, home, cwd, hook=HOOK, start=subprocess.run):
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PYTHONPYCACHEPREFIX=PYCACHE)
     raw = payload if isinstance(payload, str) else json.dumps(payload)
-    done = subprocess.run(
-        [sys.executable, str(hook)],
-        input=raw, capture_output=True, text=True, cwd=str(cwd), env=env, check=True,
-    )
+    done = start([sys.executable, str(hook)], input=raw, capture_output=True, text=True, cwd=str(cwd), env=env)
+    done.check_returncode()  # a fork takes no `check=True`
     return json.loads(done.stdout) if done.stdout.strip() else None
 
 
@@ -38,13 +41,20 @@ def bash(command):
 
 
 def wrong_answers(cases, home, cwd):
-    """Run each (payload, must_deny) case in a pool. Return a line per wrong answer."""
-    def wrong(case):
+    """Run each (payload, must_deny) case. Return a line per wrong answer.
+
+    The first case is a real start, and each later one is a fork. The pool is only for
+    a system with no fork, because a fork beside a thread can hang."""
+    def wrong(case, start=subprocess.run):
         payload, must_deny = case
-        out = run_hook(payload, home, cwd)
+        out = run_hook(payload, home, cwd, start=start)
         return not is_denied(out) if must_deny else out is not None
-    with ThreadPoolExecutor(WORKERS) as pool:
-        return [f"must_deny={case[1]}: {case[0]!r}" for case, bad in zip(cases, pool.map(wrong, cases)) if bad]
+    if FORK:
+        bad = [wrong(case, FORK if number else subprocess.run) for number, case in enumerate(cases)]
+    else:
+        with ThreadPoolExecutor(WORKERS) as pool:
+            bad = list(pool.map(wrong, cases))
+    return [f"must_deny={case[1]}: {case[0]!r}" for case, is_bad in zip(cases, bad) if is_bad]
 
 
 def nest(command, levels):
@@ -246,6 +256,11 @@ MUST_ALLOW = (
     "python3 - <<'PY'\nprint(\"it's\", '$(')\nPY",
 )
 
+# Import the guard before the first case, so each fork inherits its standard modules and patterns.
+path = list(sys.path)  # the guard adds its folder
+guard = load("no_email_send", HOOK)
+sys.path[:] = path
+
 with tempfile.TemporaryDirectory() as tmp_str:
     tmp = Path(tmp_str)
     home, repo = tmp / "home", tmp / "repo"
@@ -289,9 +304,6 @@ with tempfile.TemporaryDirectory() as tmp_str:
     assert not wrong, "\n".join(wrong)
 
     # Shell reading. Collect every wrong answer, so one run shows them all.
-    spec = importlib.util.spec_from_file_location("no_email_send", HOOK)
-    guard = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(guard)
     send_paths = getattr(guard, "ORCA_MAIL_SEND", ())
     failures = [] if send_paths else ["ORCA_MAIL_SEND is missing"]
     cases = [(bash(cmd), True) for path in send_paths for cmd in orca_send_forms(path)]
