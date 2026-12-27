@@ -4,7 +4,7 @@
 Claude Code reads two values on a hook entry in hooks/hooks.json. "timeout" is
 the time the hook gets, in seconds. "onFailure": "block" refuses the call when
 the hook fails or passes that time. Each PreToolUse entry of a listed guard has
-both. It needs one entry at least for each shell tool.
+both. It needs one entry at least for each of its shell tools.
 
 Run: python3 hooks/tests/hook-fail-block-selftest.py
 """
@@ -14,14 +14,17 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# guard file -> seconds. One step of the review check can take 90 seconds.
+BOTH = ("Bash", "PowerShell")
+# guard file -> (seconds, shell tools). One step of the review check can take 90 seconds.
+# The plan check has no PowerShell entry (#843).
 GUARDS = {
-    "git-safety-guard.sh": 60,
-    "no-write-guard.py": 60,
-    "pii-env-guard.py": 60,
-    "require-code-review.py": 120,
+    "git-safety-guard.sh": (60, BOTH),
+    "loop1-plan-guard.py": (120, ("Bash",)),
+    "model-rule.py": (45, BOTH),
+    "no-write-guard.py": (60, BOTH),
+    "pii-env-guard.py": (60, BOTH),
+    "require-code-review.py": (120, BOTH),
 }
-SHELL_TOOLS = ("Bash", "PowerShell")
 FAILED = []
 
 
@@ -42,9 +45,9 @@ def entries(wiring, guard):
 def problems(wiring):
     """What is wrong with the entries of the listed guards. Empty when nothing is."""
     found = []
-    for guard, seconds in GUARDS.items():
+    for guard, (seconds, tools) in GUARDS.items():
         mine = entries(wiring, guard)
-        for tool in SHELL_TOOLS:
+        for tool in tools:
             if not any(matcher == "*" or re.fullmatch(matcher, tool) for matcher, _ in mine):
                 found.append(f"{guard} has no PreToolUse entry for {tool}")
         for matcher, hook in mine:
@@ -59,7 +62,7 @@ def problems(wiring):
 def complete(wiring):
     """A copy of `wiring` in which each listed entry has both values."""
     out = copy.deepcopy(wiring)
-    for guard, seconds in GUARDS.items():
+    for guard, (seconds, _) in GUARDS.items():
         for _, hook in entries(out, guard):
             hook.update(onFailure="block", timeout=seconds)
     return out

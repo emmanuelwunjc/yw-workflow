@@ -196,13 +196,15 @@ The rule is a hook of Claude Code and `agy`. Also turn on branch protection for
 
 ## A guard that gives no answer
 
-Four guards have a time limit and a failure rule on each `PreToolUse` entry in
+Six guards have a time limit and a failure rule on each `PreToolUse` entry in
 `hooks/hooks.json`: `"timeout"` and `"onFailure": "block"`. When one of them
 gives no answer, Claude Code refuses the call.
 
 | Guard | Time limit |
 |---|---|
 | `git-safety-guard.sh` | 60 seconds |
+| `loop1-plan-guard.py` | 120 seconds (one GitHub read can take 60 seconds) |
+| `model-rule.py` | 45 seconds |
 | `no-write-guard.py` | 60 seconds |
 | `pii-env-guard.py` | 60 seconds |
 | `require-code-review.py` | 120 seconds (one step can take 90 seconds) |
@@ -217,16 +219,27 @@ A guard decides with exit code 0 or 2. Each of these is a failure:
 Limits:
 
 - The setting needs Claude Code 2.1.295 or later. Check with `claude --version`.
-- It covers these four guards only. The other hooks do not change.
+- It covers these six guards only. The other hooks do not change.
 - A guard with an `if` filter starts only for a command that matches the filter.
-- A merge command can pass 120 seconds when GitHub is slow. It is then refused.
+- A merge command, or a command that starts work on a ticket, can pass its time
+  limit when GitHub is slow. It is then refused.
 - agy does not read these two values. agy keeps its own limits.
 
 ### Each call is refused
 
-A guard that cannot run refuses each call that it checks. For
-`pii-env-guard.py`, that is each shell call and each file edit. Do the repair in
-a terminal, not in Claude Code.
+A guard that cannot run refuses each call that starts it:
+
+| Guard | Calls that are refused |
+|---|---|
+| `git-safety-guard.sh` | each `Bash` call, and each `PowerShell` call whose text holds `git` |
+| `loop1-plan-guard.py` | each `Bash` call |
+| `model-rule.py` | each `Bash`, `PowerShell` and `Agent` call |
+| `pii-env-guard.py` | each `Bash` and `PowerShell` call, and each file edit |
+| `require-code-review.py` | each `Bash` and `PowerShell` call |
+
+`SKIP_LOOP1_GATE=1` does not help when `loop1-plan-guard.py` cannot start, or
+crashes while it reads the command. Do the repair in a terminal, not in Claude
+Code.
 
 1. Turn the plugin off. No guard of this plugin runs until step 4.
 
@@ -286,6 +299,8 @@ The Python guards are `require-code-review.py`, `no-ai-attribution.py`,
 - On Windows, they open a `/c/...` or `/tmp/...` path as the folder it names.
 - On Windows, the temp folder is scratch for `pii-env-guard.py`, as `/tmp` is.
   `Write`, `Edit` and `NotebookEdit` into it pass.
+- `loop1-plan-guard.py` uses the same runner. The program names, the quoted
+  paths, the UTF-8 reading and the crash rule above apply to it too.
 - For these guards, Windows means that Python runs on Windows, or that
   `YW_HOOK_WINDOWS=1` is set.
 
@@ -318,9 +333,9 @@ operator `&`, the braces of `if ($?) { ... }`, a backtick at the end of a line,
 Under `agy` on Windows, a shell call has the tool name `Bash`, and its text is
 PowerShell. The adapter marks the call with `command_shell: powershell`, also
 for `model-rule.py --agy`. `hook_io.py` then reads the text in the same way, one
-time, and the five guards see it. A workflow script is marked
-`command_shell: python`, and its text stays as written. The other guards read
-the text of a marked call as written.
+time, and the five guards and `loop1-plan-guard.py` see it. A workflow script is
+marked `command_shell: python`, and its text stays as written. The other guards
+read the text of a marked call as written.
 
 Limits:
 
