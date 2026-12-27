@@ -212,7 +212,7 @@ computer does not answer, or it has no clone or more than one.
 | `probe_remote.py` | Runs `probe.py` on a paired computer and reads its result |
 | `sync_state.py` | 3-way hash classification, strict JSON pre-validation, atomic writes, daily backups |
 | `sync_global.py` | Scope 1 (`global`): rules, dynamic skill discovery, plugin install, MCP, safe settings |
-| `sync_optional.py` | Optional user-local file handling (`english_only`, optional rule sources, drop ownership, marker protection) |
+| `sync_optional.py` | Optional user-local file handling (`english_only`, optional rule sources, drop ownership, marker protection, `harness.local.json`) |
 | `sync_scopes.py` | Scopes 2, 3, and 4 (`bots`, `agents`, `repos`) |
 | `install.py` | Thin compatibility wrapper calling `sync.py --apply --scope global` |
 
@@ -327,6 +327,37 @@ on fresh secondary hosts:
   `yw-owner-*.md` files for a `yw-sync:source` marker for that source. If
   found, sync exits `3` so rule text and `agy`-side edits are never silently
   discarded.
+
+### A host with its own drop list
+
+A host can have a `~/CLAUDE.md` that never held the shipped drop line. There,
+the bare command exits `3`. Put the list for that host in
+`~/.config/yw-workflow/harness.local.json`:
+
+```json
+{"rules": {"drop": []}}
+```
+
+- `rules.drop` is the only permitted key. Its list replaces the shipped list on
+  that host. An empty list means that the host has no lines to drop.
+- Each entry is one line of text, and must match the start of a line in a rule
+  source that exists. A stale entry exits `3`, also when `~/CLAUDE.md` is absent.
+- Any other key, a wrong type, or malformed JSON exits `3` before any write.
+- The path can be a link to a regular file, e.g. in a dotfiles repo. A broken
+  link, or a path that is not a regular file, exits `3`.
+- Sync reads the file only with the shipped `agy/harness.json`. A custom
+  `--config` is used as it is, and the local file does not change it.
+- When the file is in use, the report of the `global` scope has the line
+  `global:local_config - rules.drop from <path>`.
+
+To move a host from `--config` to the local file:
+
+1. Write the local file. If the custom config also changes other keys, keep
+   `--config`, because the local file cannot hold them.
+2. Run `python3 agy/sync.py --check --scope global`. It exits `1`, because the
+   installed `paths.json` still names the custom config.
+3. Run `python3 agy/sync.py --apply --scope global` one time.
+4. Run the check again. It exits `0`.
 
 ## Profiles
 

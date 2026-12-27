@@ -49,7 +49,7 @@ run() { # args of start.sh. Sets RC and OUT, and S (started or none).
   OUT=$(START_LOCKS="$T/locks" bash "$HERE/start.sh" "$@" 2>&1); RC=$?
   S=$([ -f "$T/starts" ] && echo started || echo none)
 }
-echo '{"labels":[]}' > "$T/meta"; echo '[[]]' > "$T/verdicts"
+echo '{"labels":[],"state":"open"}' > "$T/meta"; echo '[[]]' > "$T/verdicts"
 
 run 7 "$T/spec" 652 652
 check "no verdict: refused" "$RC:$S" "1:none"
@@ -60,9 +60,9 @@ verdict "yiming-reviewer[bot]" BLOCK; run 7 "$T/spec" 652 652
 check "BLOCK from the Reviewer app: refused" "$RC:$S" "1:none"
 verdict "someone-else" PASS; run 7 "$T/spec" 652 652
 check "PASS from another login: refused" "$RC:$S" "1:none"
-verdict "yiming-reviewer[bot]" PASS; echo '{"labels":[{"name":"needs-plan-review"}]}' > "$T/meta"; run 7 "$T/spec" 652 652
+verdict "yiming-reviewer[bot]" PASS; echo '{"labels":[{"name":"needs-plan-review"}],"state":"open"}' > "$T/meta"; run 7 "$T/spec" 652 652
 check "needs-plan-review label: refused" "$RC:$S" "1:none"
-echo '{"labels":[]}' > "$T/meta"; run 7 "$T/spec" 652 652
+echo '{"labels":[],"state":"open"}' > "$T/meta"; run 7 "$T/spec" 652 652
 check "PASS from the Reviewer app: started" "$RC:$S" "0:started"
 verdict "yiming-reviewer[bot]" PASS; run 7 "$T/spec" '#652' 652
 check "a #-prefixed ticket is checked too" "$RC:$S" "0:started"

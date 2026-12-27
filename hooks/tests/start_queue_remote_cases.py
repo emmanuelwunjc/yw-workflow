@@ -38,3 +38,18 @@ class HostFlags:
 
     def test_mac_is_an_alias_of_local(self):
         self.two_starts("--mac")
+
+    def test_silent_first_check_reaches_the_real_start_sh(self):
+        mac = self.start_sh("-", str(self.root / "spec.txt"), "42", "42")
+        code, started, out = self.helper("--ticket", "42", "--repo", "o/alpha", mac=mac)
+        self.assertEqual((code, started), (13, []), out)
+        self.assertEqual(len(self.calls("--environment PC2")), 1, "the first check only")
+        self.assertEqual([n["writer"] for n in self.notes()], ["start.sh"])
+
+    def test_reviewer_start_after_a_failed_remote_start(self):
+        mac = self.start_sh("-", str(self.root / "spec.txt"), "pr-7")
+        code, started, out = self.helper("--heavy", remote="sys.exit(1)", mac=mac)
+        self.assertEqual((code, started), (13, ["remote"]), out)
+        self.assertEqual([(n["pr"], n["spec"]) for n in self.notes()], [("7", str(self.root / "spec.txt"))])
+        self.assertEqual(self.calls("--environment PC2"), ["orca diagnostics memory --environment PC2 --json"],
+                         "the load and memory before the start, and nothing after it")

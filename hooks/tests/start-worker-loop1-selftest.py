@@ -49,8 +49,8 @@ home = TMP / "home"
 home.mkdir()
 passed = {"id": 1, "body": "PASS", "user": {"login": BOT}, "created_at": "2026-12-01T10:00:00Z"}
 (TMP / "data.json").write_text(json.dumps({
-    f"repos/{REPO}/issues/{PASS_N}": {"labels": []}, f"repos/{REPO}/issues/{PASS_N}/comments": [passed],
-    f"repos/{REPO}/issues/{HOLD_N}": {"labels": []}, f"repos/{REPO}/issues/{HOLD_N}/comments": []}), encoding="utf-8")
+    f"repos/{REPO}/issues/{PASS_N}": {"labels": [], "state": "open"}, f"repos/{REPO}/issues/{PASS_N}/comments": [passed],
+    f"repos/{REPO}/issues/{HOLD_N}": {"labels": [], "state": "open"}, f"repos/{REPO}/issues/{HOLD_N}/comments": []}), encoding="utf-8")
 ENV = dict(os.environ, FAKE_GH=str(TMP / "fake_gh.py"), FAKE_ORCA=str(TMP / "fake_orca.py"), FAKE_GH_DATA=str(TMP / "data.json"),
            PYTHONPATH=str(TMP), PATH=str(TMP / "bin") + os.pathsep + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1", HOME=str(home), USERPROFILE=str(home))
 ENV.pop("SKIP_LOOP1_GATE", None)

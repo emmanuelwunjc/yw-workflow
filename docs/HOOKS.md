@@ -131,9 +131,10 @@ plugin path only.
 | | | |
 |---|---|---|
 | **git-safety-guard.sh** | PreToolUse, each Bash command (it ends early when the input does not hold `git`), and `PowerShell(*git*)` | Blocks commits straight to `main`, hook bypasses (`git commit -n` is one), and each push that changes `main` or `master` ([The push rule](#the-push-rule)), and warns on tree moves in a dirty working tree. A shell with no script argument that gets git text from a here-string or a pipe is checked on the raw text. `-n` is not seen inside `bash -c`, `eval`, a here-string or piped text, or in a git alias. |
+| **no-write-guard.py** | PreToolUse, `Bash` and `PowerShell` | Issue #922. In a bot home or an Orca terminal, refuses a `gh` or `git push` write to a repo in `[no_write]`, and a write whose target it cannot read. The owning bot writes only with the owner's yes. See [No-write list](#no-write-list) for the rules and [What it cannot stop](#what-it-cannot-stop). |
 | **branch-name-guard.py** | PreToolUse | Blocks non-conforming branch names in `git checkout -b`/`-B`/`--orphan`, `git switch -c`/`-C`/`--create`/`--force-create`/`--orphan`, `git branch` create/move/copy, `git worktree add -b`/`-B`/`--orphan`, `git push` of a new branch with no upstream on the remote (existing remote branches stay allowed), `gh issue develop`, and `orca worktree create` without a conforming `--branch`. Pattern and exceptions live solely in `hooks/branch_names.json` (`<type>/<ticket>-<slug>` or `<type>/<slug>`, 3-6 word lowercase kebab-case slug up to 50 chars; exceptions: `main`, `master`, `docs/handoff-*`, `archive/*`, `dependabot/*`, `release-please--*`, `release-please/*`, `gh-readonly-queue/*`). A branch already on the remote keeps its old name in a command that starts it from `<remote>/<same name>` and in `orca worktree create`. Known misses: branches created by external scripts, git aliases or wrappers (`wt`, `lazygit`), or subprocess calls inside `python3 -c` / `ssh`. Switch: `[rules] branch_name_guard`. |
 | **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` on a large PR whose head diff has no strict review (see `review-gate`). Large means 25+ changed lines outside prose, or a changed file that has no line number (see [The size of a pull request](#the-size-of-a-pull-request)). The PR is looked up in the repo the command targets (`cd`, `-R`, a PR URL, `GH_REPO`) rather than the folder the session started in. A merge it finds and cannot tie to a literal PR and repo is blocked with a request for `-R owner/repo`. It reads the merge from the command text, so a command that only mentions one with a number is judged as a merge, and a merge with no number is invisible to it (#17). Override: `export SKIP_REVIEW_GATE=1;` in front of the command, announced on stderr when honored. A repo in `[local_review]` is refused each merge, see [Local review reports](#local-review-reports). |
-| **loop1-plan-guard.py** | PreToolUse | Blocks starting work on a ticket that has not passed Loop 1 plan review, as `tools/loop1_verdict.py` decides: the ticket must not carry `needs-plan-review`, and its newest verdict comment must be a `PASS` from the Reviewer app. It checks `gh issue develop <n>`, branch or worktree creation (`git checkout -b`/`-B`, `git switch -c`/`-C`, `git worktree add -b`/`-B`, `orca worktree create`) whose name carries a ticket number, and `gh pr create` with 25+ changed lines outside prose, or with a changed file that has no line number, which must close a passing ticket (see [The size of a pull request](#the-size-of-a-pull-request)). Docs and plan branches (`docs/handoff-*`, `chore/*-plan*`, `plan-*`, `grill-*` and similar) are exempt. Any GitHub error or odd data fails closed. `loop1-plan-guard.py check-pr <pr> [-R owner/repo]` runs the pull request rule in CI. Override: `export SKIP_LOOP1_GATE=1;` in front of the command, never honored in CI. Switch: `[rules] loop1_plan_guard`, off only from `~/.handrail.toml`; a repo `.handrail.toml` cannot turn it off. Wired into `agy` through `agy/hook.py` and the `core-bot` profile. |
+| **loop1-plan-guard.py** | PreToolUse | Blocks starting work on a ticket that has not passed Loop 1 plan review, as `tools/loop1_verdict.py` decides: the ticket must be open, must not carry `needs-plan-review`, and its newest verdict comment must be a `PASS` from the Reviewer app. It checks `gh issue develop <n>`, branch or worktree creation (`git checkout -b`/`-B`, `git switch -c`/`-C`, `git worktree add -b`/`-B`, `orca worktree create`) whose name carries a ticket number, and `gh pr create` with 25+ changed lines outside prose, or with a changed file that has no line number, which must close a passing ticket in the repo of the pull request (see [The size of a pull request](#the-size-of-a-pull-request)). Text in an HTML comment closes no ticket. A second pull request for a ticket that the first one closed needs that ticket open again, or a new ticket. Docs and plan branches (`docs/handoff-*`, `chore/*-plan*`, `plan-*`, `grill-*` and similar) are exempt. Any GitHub error or odd data fails closed. `loop1-plan-guard.py check-pr <pr> [-R owner/repo]` runs the pull request rule in CI. Override: `export SKIP_LOOP1_GATE=1;` in front of the command, never honored in CI. Switch: `[rules] loop1_plan_guard`, off only from `~/.handrail.toml`; a repo `.handrail.toml` cannot turn it off. Wired into `agy` through `agy/hook.py` and the `core-bot` profile. |
 | **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs and the triage skill's AI disclaimer out of anything people read, commit messages included. Also blocks a co-author trailer at an anthropic.com address. A co-author trailer that names a person passes. It also reads the message file of a git or gh command. The file must be named after its own flag (`-F path`, `--file`, `--body-file`, `--notes-file`, or `flag=path`). The hook must also find it. It reads the file as it is before the command runs, even when the same command writes or changes it. This is a best-effort check. CI also scans some published text: see [CI guards](#ci-guards) below. |
 | **zsh-trap-guard.py** | PreToolUse | The Bash tool runs commands under zsh. Blocks an unbraced `$name:` before a letter zsh reads as a modifier (`$s:refs` applies `:r`, so write `${s}:refs`), and `for v in $VAR`, which zsh does not split into words. Ignores single-quoted text and quoted heredocs. Switch: `[rules] zsh_traps`. |
 | **tmp-body-guard.py** | PreToolUse | Every session shares `/tmp`. Blocks `gh pr create\|edit\|comment\|review`, `gh issue create\|edit\|comment` and `git commit` when the `--body-file`, `-F` or `--file` path sits directly under `/tmp`, `/private/tmp` or `$TMPDIR` with no random part, e.g. `/tmp/pr.md`. Allows a `mktemp` name, an unresolved variable, a path under `/private/tmp/claude-*/`, a path outside the temp dirs, and inline text. The docstring lists what it misses. Switch: `[rules] tmp_body_path`. |
@@ -154,7 +155,7 @@ plugin path only.
 | **bot-relay-sync-guard.py** | PreToolUse, `Bash` (plus `agy` `pre`) | Issue #764. In the boss bot home only: blocks `orca orchestration send --to bot:<peer>` that names none of that peer's open `Needs you` items. Pass `--item <n>`, or write `item:<n>` in the body. `--type status` passes. Switch: `[rules] bot_relay_sync_guard`. |
 | **unpushed-branches.py** | SessionStart (`startup`, `clear`) | Lists each local branch that has commits no remote has, with its ahead count and last commit subject, so reviewed work left unpushed is seen. Newest first, at most 10, then a count of the rest. Leaves out `main`, `master`, the branch `origin/HEAD` names, a branch whose tip is the head of an open or merged PR or an ancestor of it, and a branch whose tip another unpushed branch contains (of two branches on one tip, the first stays). Prints nothing in a repo with no remote on GitHub. When a git read fails, prints one line that says the check could not run and why. One `gh pr list` call. When `gh` is missing, fails, or takes over 3 seconds, no branch is left out for a PR, the other rules and the cap still apply, and each line is marked "PR unknown". The 3-second limit is for `gh` only, so a hung GitHub can add about 3 seconds to session start. Each git call has its own 15-second limit. |
 | **plugin-lag.py** | SessionStart (`startup`, `clear`) | Prints one line when the installed copy of the plugin is older than its marketplace, with the two versions and the update command: `claude plugin marketplace update <marketplace> && claude plugin update <plugin>@<marketplace>`, then a restart. "Latest" is the higher of the marketplace clone's work tree and its `origin/HEAD`. The hook also starts a detached `git fetch` in the clone and does not wait for it, so a new release shows one session later. Silent when current or newer, outside a `plugins/cache` folder (e.g. `--plugin-dir`), and when a file it reads is missing or broken. Always exits 0. Added after the installed copy fell 16 versions behind on 2026-11-24. |
-| **no-write-repos.py** | SessionStart (`startup`, `clear`, `resume`, `compact`) (plus `agy` `session-start`) | Issue #893. In a bot home (`~/.orca/bots/<name>/`) or an Orca terminal (`ORCA_TERMINAL_HANDLE` is set), adds the no-write rule and the listed repos to the session. It blocks no write. See [No-write list](#no-write-list). |
+| **no-write-repos.py** | SessionStart (`startup`, `clear`, `resume`, `compact`) (plus `agy` `session-start`) | Issue #893. In a bot home (`~/.orca/bots/<name>/`) or an Orca terminal (`ORCA_TERMINAL_HANDLE` is set), adds the no-write rule and the listed repos to the session. This hook only shows the rule. `no-write-guard.py` refuses the write. See [No-write list](#no-write-list). |
 | **agy-repo-bridge.py** | SessionStart (`startup`, `clear`) | Bridges repository `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, and unmirrored `.agents/skills/` into Claude Code when `CLAUDE.md` does not already import or mirror them (capping each file at 24 KB), and compares `~/.gemini/yw-harness-state/sync-state.json` hashes to report global Claude Code / `agy` drift. The drift notice names the installed `sync_script` of the primary clone, or says to run it from your primary clone. It warns at each session start while the installed agy `hook.py` or `hooks.json` differs from the plugin, or the Python that `hooks.json` names does not start. Always fails open. |
 
 Two companion guard scripts live in `hooks/` for non-plugin callers rather than `hooks/hooks.json`:
@@ -206,7 +207,7 @@ The rule is a hook of Claude Code and `agy`. Also turn on branch protection for
 
 ## A guard that gives no answer
 
-Five guards have a time limit and a failure rule on each `PreToolUse` entry in
+Six guards have a time limit and a failure rule on each `PreToolUse` entry in
 `hooks/hooks.json`: `"timeout"` and `"onFailure": "block"`. When one of them
 gives no answer, Claude Code refuses the call.
 
@@ -215,6 +216,7 @@ gives no answer, Claude Code refuses the call.
 | `git-safety-guard.sh` | 60 seconds |
 | `loop1-plan-guard.py` | 120 seconds (one GitHub read can take 60 seconds) |
 | `model-rule.py` | 45 seconds |
+| `no-write-guard.py` | 60 seconds |
 | `pii-env-guard.py` | 60 seconds |
 | `require-code-review.py` | 120 seconds (one step can take 90 seconds) |
 
@@ -228,7 +230,7 @@ A guard decides with exit code 0 or 2. Each of these is a failure:
 Limits:
 
 - The setting needs Claude Code 2.1.295 or later. Check with `claude --version`.
-- It covers these five guards only. The other hooks do not change.
+- It covers these six guards only. The other hooks do not change.
 - A guard with an `if` filter starts only for a command that matches the filter.
 - A merge command, or a command that starts work on a ticket, can pass its time
   limit when GitHub is slow. It is then refused.
@@ -243,6 +245,7 @@ A guard that cannot run refuses each call that starts it:
 | `git-safety-guard.sh` | each `Bash` call, and each `PowerShell` call whose text holds `git` |
 | `loop1-plan-guard.py` | each `Bash` call |
 | `model-rule.py` | each `Bash`, `PowerShell` and `Agent` call |
+| `no-write-guard.py` | each `Bash` and `PowerShell` call |
 | `pii-env-guard.py` | each `Bash` and `PowerShell` call, and each file edit |
 | `require-code-review.py` | each `Bash` and `PowerShell` call |
 
@@ -448,7 +451,7 @@ not overwrite each other's file lists.
 | `claude-md` | changed `.md` and `.txt` files | an em-dash or a negation-then-correction in prose, with code fences exempt |
 | `no-ai-attribution` | the PR body, changed prose files, and the messages git wrote on the PR's commits (from the API, at most 250) | a generation footer, a session URL (which includes a `Claude-Session:` trailer), the triage skill's AI disclaimer, or a co-author trailer at an anthropic.com address |
 | `no-close-needs-owner` | the PR body (outside fenced code blocks and inline code) and each closed ticket's labels via the GitHub API | a GitHub auto-closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) targeting `#n`, `owner/repo#n`, or an issue URL whose ticket carries `needs-owner`, `wayfinder:grilling` or `needs-plan-review` (write `Refs #n` instead), or a failed issue lookup |
-| `loop1-gate` | the PR body, the PR's changed files, and each closed ticket's labels and comments, via `hooks/loop1-plan-guard.py check-pr` | a large PR (see [The size of a pull request](#the-size-of-a-pull-request)) that closes no ticket, or closes a ticket that carries `needs-plan-review` or whose newest plan verdict is not `PASS` from `yiming-reviewer[bot]`, or an unreadable answer |
+| `loop1-gate` | the PR body, the PR's changed files, and each closed ticket's state, labels and comments, via `hooks/loop1-plan-guard.py check-pr` | a large PR (see [The size of a pull request](#the-size-of-a-pull-request)) that closes no ticket in the same repo outside HTML comments, or closes a ticket that is not open, that carries `needs-plan-review` or whose newest plan verdict is not `PASS` from `yiming-reviewer[bot]`, or an unreadable answer |
 | `review-gate` | the PR's changed files (paginated `gh api`) and `tools/review_verdict.py` | a large PR (see [The size of a pull request](#the-size-of-a-pull-request)) with no `COMMENTED` review whose first line is `PASS` from `yiming-reviewer[bot]` on the current PR head diff. An approval, `CHANGES_REQUESTED`, `BLOCK`, `REVIEW`, a PASS from the author, a stale head diff or a base branch change at or after the PASS fails. So does an unreadable answer (`unknown`), which the local hook only warns about |
 | `module-size` | changed code files and policy files (`.handrail.toml`, `.handrail.json`, `CLAUDE.md`, `AGENTS.md`) read from the PR `--base` commit via `git ls-tree` and `git show` in `tools/check_module_size.py`, plus strict validation of `HEAD` policy files (with NUL-delimited rename detection and shallow-clone base fetch) | a new code file above the `--base` `hard_ceiling`, a non-exempt edit pushing above or staying neutral/growing above `hard_ceiling`, a `legacy_exempt` file growing above `hard_ceiling`, invalid or conflicting `HEAD` policy files, a symlinked or non-regular `HEAD` policy path (including directories and `160000` submodules), or a missing base commit or git read failure. When `--base` policy is invalid (malformed, conflicting, or non-regular mode `120000`/`040000`/`160000`, never a git error) and `HEAD` policy is valid, CI warns and falls back to built-in default limits so a repair PR can merge. A reviewer can lift some size refusals: see "Size exemption" below |
 
@@ -633,9 +636,11 @@ repos = ["example-org/public-tool"]
 The TOML file wins. If the JSON file is also there and holds `no_write`, the
 list cannot be read.
 
-This is a written rule with no hard stop: nothing blocks a write. Only Claude
-Code and `agy` run the hook, so other agent tools get no text. The words are in
-rule 7 of skill `orca-bot`.
+Two hooks use the list. `no-write-repos.py` shows the rule and the names to a
+session. `no-write-guard.py` refuses the write. Only Claude Code and `agy` run
+them. The words of the rule are in rule 7 of skill `orca-bot`.
+
+### What the session sees
 
 | Setting | Session text |
 |---|---|
@@ -654,6 +659,90 @@ on the list.
 
 On another computer, update the plugin first (an old plugin has no hook), then
 add the table to its setting file.
+
+### What the guard refuses
+
+`no-write-guard.py` reads each `Bash` and `PowerShell` command before it runs.
+It acts in an Orca terminal, or when the session start folder or the command
+folder is in a bot home. It reads git config and never runs `gh`.
+
+- A write is each `gh` command that is not a known read, and `git push`,
+  `git send-pack` and `git subtree push`. The known reads are data in
+  `hooks/no_write_data.json`, so a new `gh` subcommand is a write.
+- A `gh api` call is a read only with method `GET`, no field flag, and no
+  unknown or bundled flag. So each `gh api graphql -f query=...` call is
+  refused, a query too.
+- A write can reach a repo that the command names (`-R`, `GH_REPO`, a GitHub
+  URL, a `gh api` path, a `gh repo` argument). When the command does not name
+  its target, each remote of its folder also counts.
+- A target that the guard cannot read is refused. E.g. `-R "$REPO"`,
+  `cd "$DIR" && git push`, `gh api repositories/<id>`, a `gh api` path with
+  `..`, a flag before the `gh` subcommand, a push right after
+  `git remote set-url` or `git checkout`.
+- Each `gh` and `git push` word must be one that the guard can follow. E.g.
+  `xargs`, `eval` of built text, `bash <<EOF`, `stdbuf -oL gh ...`,
+  `find -exec sh -c 'gh ...'` and an unknown option of `env` or `sudo` are
+  refused, also for a read or an unlisted repo. Run the two parts as two
+  commands. A `gh` in a quoted sentence, a comment or a heredoc body is text.
+- A program name counts in any letter case, e.g. `GH`. A lone single quote
+  inside `"${...}"` is refused, because bash and zsh read it in different ways.
+
+The guard treats no file, no `[no_write]` table and `repos = []` alike: nothing
+is refused. That differs from the session text, which warns when the table is
+missing. It is on purpose, so a computer with no list keeps working.
+
+| Setting | Guard |
+|---|---|
+| No file, no `[no_write]` table, or `repos = []` | Nothing is refused |
+| A file that cannot be read, a broken file that names `no_write`, `no_write` in both files, a `no_write` that is not a table, or `repos` that is missing, not a list, or without one good name | Each `gh` or `git push` write is refused, and the message names the file. Reads pass |
+| One wrong entry in `repos` | The good names are refused, and the message notes the damaged entry |
+| `owning_bot` is not a table, or a value is not one plain folder name | No owner yes. The listed repos stay refused |
+
+### The owning bot, with a yes from the owner
+
+```toml
+[no_write]
+repos = ["example-org/public-tool"]
+
+[no_write.owning_bot]
+"example-org/public-tool" = "sample-bot"
+```
+
+A write to a listed repo goes through only when all of these hold:
+
+1. The session started in `~/.orca/bots/sample-bot/` or below it. Claude Code
+   gives this as `CLAUDE_PROJECT_DIR`, and `agy` as the `cwd` of its payload. A
+   `cd` does not change either.
+2. `NO_WRITE_OWNER_YES=1` is the first word of that one command. `export`, an
+   inherited variable and a second chained write do not count.
+3. The guard can read the whole target.
+
+PowerShell never gets the owner yes. The guard prints one line each time it lets
+such a write through.
+
+Measured with `agy` 1.6.4: the payload `cwd` stayed at the workspace folder
+after an earlier command ran `cd`. Its `run_command` tool has no `Cwd` argument,
+so a command cannot name another folder there.
+
+### What it cannot stop
+
+- A write from a script file, a Python program (including a workflow script),
+  `curl`, a `gh` alias or extension, or a git alias.
+- A command name built from a variable or a substitution.
+- Command text run by a program that the guard does not know as a runner, e.g.
+  `tmux send-keys` or `python3 -c`.
+- A `gh issue` or `gh pr` target that a variable holds as a plain argument,
+  e.g. `gh pr comment "$URL"` in an unlisted folder.
+- A `GH_REPO` or `GIT_DIR` that an earlier call left in a shell that keeps
+  state.
+- A write in the browser or through an MCP tool.
+- Another agent tool, a scheduled job, or CI.
+- A computer with no list, or with an older plugin.
+- A mention in another repo that links to an issue of a listed repo.
+- A fork or a renamed repo that is not on the list, and a clone of an unlisted
+  fork with no remote or `gh-resolved` entry for its listed parent.
+- A bot that writes `NO_WRITE_OWNER_YES=1` without the owner's yes in the owning
+  bot's home, or starts a new session there. The command stays in the chat.
 
 ## Loop 1 round caps
 

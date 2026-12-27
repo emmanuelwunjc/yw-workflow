@@ -39,6 +39,7 @@ from sync_global import (  # noqa: E402
     apply_global_plan,
     plan_global,
 )
+from sync_optional import apply_local_config  # noqa: E402
 from sync_scopes import apply_bots_plan, plan_agents, plan_bots, plan_repos  # noqa: E402
 from sync_state import (  # noqa: E402
     REPO_ROOT,
@@ -170,6 +171,9 @@ def run(argv=None):
                 f"--apply refused: this folder is {copy_kind}. "
                 + (f"Run {command}." if command else "Instead, run it from your primary clone.")
             )
+        local_config = None
+        if config_path.resolve() == (HERE / "harness.json").resolve():  # a custom --config is used as it is
+            conf, local_config = apply_local_config(conf)
         if args.preset is not None:
             ym_mod, _, _ = _load_tools_models()
             if ym_mod is None:
@@ -196,6 +200,9 @@ def run(argv=None):
                 preset_name=args.preset,
                 selected_skills=selected_skills,
             )
+            if local_config:
+                plans["global"]["units"].append(
+                    make_unit("global", "local_config", "in_sync", f"rules.drop from {local_config}"))
         if "bots" in scopes:
             plans["bots"] = plan_bots(
                 conf,

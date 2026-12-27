@@ -282,7 +282,7 @@ def output():
     if os.name == "nt":  # the fake gh is a shell file
         return
     url = "https://example.invalid/" + NAME
-    fake("gh", json.dumps({"labels": [], "body": "PASS", "id": 1, "html_url": url}, ensure_ascii=False))
+    fake("gh", json.dumps({"labels": [], "state": "open", "body": "PASS", "id": 1, "html_url": url}, ensure_ascii=False))
     comments = json.dumps([[{"body": "BLOCK 1", "id": 1, "html_url": url}]], ensure_ascii=False)
     (TMP / "comments.out").write_bytes(comments.encode("utf-8"))
     (BIN / "gh").write_text("#!/bin/sh\ncase \"$*\" in *comments*) cat '%s';; *) cat '%s';; esac\n"

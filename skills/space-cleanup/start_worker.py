@@ -12,15 +12,16 @@ With `--repo`, GH_REPO is set for the hooks. With `--ticket` and `--repo`, `tool
 placement (SKIP_LOOP1_GATE=1 skips it). When `--ticket` or `--lock-key` is given, runs `orca/loop/live_clash.py` across
 this machine, each configured host and each `--on` host before placement, and propagates exit 10/11 without falling
 back to `--local`. `--mac` is another name for `--local`.
-A host that does not answer that check gets no start: log a line and go on.
-This machine has room (cleanup.py --placement): run the --local command. Else run the remote command of the best host,
-and when that fails or takes too long (TERM, then KILL), check again for a late worker (`--ticket`, and `--lock-key` or
-else the `--name` of that command). A clash exits 10. Else try the next host, then --local. Only the wait queue
+A host that does not answer that check gets no start: log a line and go on. A remote host above its load or memory
+limit gets no start either (host_pool.over_limits, read directly before each remote start).
+This machine has room (cleanup.py --placement, with no load limit for a project in `exempt_projects`): run the
+--local command. Else run the remote command of the best host, and when that fails or takes too long (TERM, then KILL),
+check again for a late worker (`--ticket`, and `--lock-key` or else the `--name` of that command). A clash exits 10. Else try the next host, then --local. Only the wait queue
 below holds a start back when no remote host can take it (owner, 2026-12-24). `--heavy` tries a remote host first also
 when this machine has room: the caller decides that the work is heavy. Before each --local run, live_limit.py applies
 the limit on agents in work (exit 12). After it, start_queue.py can make the start wait (exit 13): a --local command
-that runs start.sh asks there itself, and gets YW_REMOTE_FAILED=1 when each target host did not answer, was full or
-its start failed.
+that runs start.sh asks there itself, and gets YW_REMOTE_FAILED=1 when each target host did not answer, was busy,
+was full or its start failed.
 An antigravity worker starts only after the agy self-check. A --local command with `--agent antigravity` first runs it here
 (agy/probe.py), and a failed check starts nothing. A remote command with `--agent antigravity` first runs it there
 (agy/probe_remote.py). After a failed check that command does not run, and one that ends with 15 (start.sh: the check
@@ -253,6 +254,9 @@ def main(argv):
         sys.stdout.flush()
         if antigravity(command) and not opts["--read-only"] and not is_start_sh(command):
             return NO_REMOTE_NO_GH
+        over = host_pool.over_limits(host, pool, start_queue.timeout(pool))
+        if over:
+            return host_pool.Busy(over)
         if antigravity(command) and not remote_probe_passed(host.name):
             return NO_CHECK
         limit = start_limit(command, host.start_timeout_seconds or cfg["remote_start_timeout_seconds"])
@@ -275,8 +279,12 @@ def main(argv):
         print(f"WARNING: {host_pool.no_hosts(pool)}, so no remote start. Set a host in {pool['state_dir']}/config.local.json.",
               file=sys.stderr)
     left = [t for t in found if t[0].name not in outcomes]
-    if left and (opts["--heavy"] or not local_has_room(cfg)):
-        if mode != "single":  # one --remote starts with no probe
+    known = (repo or os.environ.get("GH_REPO") or "").lower()
+    exempt = {str(e).lower() for e in pool.get("exempt_projects") or []}  # the same rule as start_queue.py
+    stays = known in exempt or (exempt and not known)
+    here = {**cfg, "placement_max_load": 0 if stays else pool.get("placement_max_load", 0)}
+    if left and (opts["--heavy"] or not local_has_room(here)):
+        if mode != "single":  # one --remote starts with no count of the agents there
             try:
                 left = host_pool.ranked(left, start_queue.timeout(pool), note, outcomes)
             except host_pool.VerificationError as why:
