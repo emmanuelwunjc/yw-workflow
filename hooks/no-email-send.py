@@ -17,7 +17,7 @@ applies to them.
 
 A Bash call gets two checks. blocked_segment splits the raw text. blocked_nested
 reads the text as a shell does, and also checks the commands in $(...), <(...)
-and backticks. Text that it cannot read gets no exemption. The body of a message
+and backticks (shell_text.py). Text that it cannot read gets no exemption. The body of a message
 heredoc, e.g. git commit -F - <<'EOF', is taken out first.
 
 Self-test: ./hooks/tests/no-email-send-selftest.py
@@ -49,6 +49,7 @@ ORCA_FLAGS = {"--json", "--help"}
 ORCA_VALUE_FLAGS = {"--environment", "--pairing-code", "--account"}
 PLAIN_WORD = re.compile(r"\w[\w-]*")
 
+GIT_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree"}
 # The subcommands that take a message, by program. Only these can read a message heredoc.
 MESSAGE_COMMANDS = {
     "git": {"commit", "tag", "merge", "notes"},
@@ -62,14 +63,8 @@ MESSAGE_HEREDOC = re.compile(
     r"(?(dash)\t*)(?P=tag)(?=\n|\Z)"
 )
 CAT_OPEN = re.compile(r'"\$\(\s*cat\s*\Z')
-SHELL_TEXT = re.compile(
-    r"(?P<comment>(?<![^\s;&|()])#[^\n]*)"
-    r"|(?P<join>\\\n)|\\."
-    r"|\$'(?P<ansi>(?:\\.|[^'\\])*)'"
-    r"|'[^']*'"
-    r'|"(?:\\.|[^"\\])*"',
-    re.DOTALL,
-)
+# What a shell takes out of a word: line joins, quotes and escapes.
+QUOTING = re.compile(r"\\\n|['\"\\]")
 
 
 def _enabled(cwd=None):
@@ -125,22 +120,6 @@ def blocked_segment(command):
     return None
 
 
-def _plain(text):
-    """Rewrite the shell text that shlex reads in another way than a shell does.
-
-    Quotes leave comments, line joins close up, and $'...' becomes '...'.
-    """
-    def fix(match):
-        if match["comment"] is not None:
-            return re.sub(r"['\"`\\]", "", match["comment"])
-        if match["join"]:
-            return ""
-        if match["ansi"] is not None:
-            return "'" + match["ansi"].replace("\\'", "") + "'"
-        return match[0]
-    return SHELL_TEXT.sub(fix, text)
-
-
 def _segments(text):
     """Return [(words, words and redirect targets as text)]. Raise ValueError on an unclosed quote."""
     # Import here, so that a missing module denies a Bash call and no other tool.
@@ -151,77 +130,98 @@ def _segments(text):
     ]
 
 
-def _orca_exempt(args):
-    """True when the subcommand is known and is not a mail send."""
+def _orca_path(args):
+    """Return the subcommand words that settle a mail send or its absence, else None."""
     path, args = (), iter(args)
     for word in args:
         if word in ORCA_FLAGS:
             continue
         if word in ORCA_VALUE_FLAGS:
             if next(args, None) is None:
-                return False
+                return None
             continue
         if not PLAIN_WORD.fullmatch(word):
-            return False
+            return None
         path += (word,)
-        if path in ORCA_MAIL_SEND:
-            return False
-        if not any(send[:len(path)] == path for send in ORCA_MAIL_SEND):
-            return True
-    return True
+        if path in ORCA_MAIL_SEND or not any(send[:len(path)] == path for send in ORCA_MAIL_SEND):
+            break
+    return path
 
 
-def _exempt(words):
+def _git_command(args):
+    """Return the git subcommand, or None."""
+    args = iter(args)
+    for word in args:
+        if word in GIT_VALUE_FLAGS:
+            next(args, None)
+        elif not word.startswith("-"):
+            return word
+    return None
+
+
+def _exempt(words, text):
     """True when the command only reads or records text."""
     if not words:
         return False
     if words[0] in READ_ONLY:
-        return "send-email" not in " ".join(words)
-    return Path(words[0]).name == "orca" and _orca_exempt(words[1:])
+        return "send-email" not in text
+    path = _orca_path(words[1:]) if Path(words[0]).name == "orca" else None
+    return path is not None and path not in ORCA_MAIL_SEND
 
 
 def _takes_message(before):
     """True when the text before a heredoc proves that an exempt command records its body."""
-    last = None
-    for last in SHELL_TEXT.finditer(before):
-        pass
-    in_comment = last and last["comment"] is not None and last.end() == len(before)
-    if in_comment:
-        return False
+    from shell_text import read_shell
     # Close the open "$(cat, or add a word so that a closed group is not the reader.
-    before += ')"' if CAT_OPEN.search(before) else " _"
+    before += ')"' if CAT_OPEN.search(before) else " $"
     try:
-        words = _segments(_plain(before))[-1][0]
+        commands, open_comment = read_shell(before)
+        words, text = _segments(commands[0][0])[-1]
     except ValueError:
         return False
-    return _exempt(words) and bool(MESSAGE_COMMANDS.get(Path(words[0]).name, set()) & set(words))
+    if open_comment or not _exempt(words, text):
+        return False
+    program = Path(words[0]).name
+    command = _git_command(words[1:]) if program == "git" else (_orca_path(words[1:]) or (None,))[0]
+    return command in MESSAGE_COMMANDS.get(program, ())
 
 
-def drop_message_heredocs(text):
-    """Take out each message heredoc. Stop at the first heredoc that is not provably one."""
+def _pipes(text):
+    """True when a command in the text sends its output to another command, or is unclear."""
+    from bot_delegation_rules import tokenize_shell
+    from shell_text import read_shell
+    try:
+        return ">(" in text or any(
+            {"|", "|&"} & set(tokenize_shell(flat, strict=True)) for flat, _ in read_shell(text)[0]
+        )
+    except ValueError:
+        return True
+
+
+def drop_message_heredocs(command):
+    """Take out each message heredoc. Keep them all when a pipe could run the message."""
+    text = command
     while True:
         match = MESSAGE_HEREDOC.match(text, max(text.find("<<"), 0))
         if not match or not _takes_message(text[:match.start()]):
-            return text
+            return command if text != command and _pipes(text) else text
         text = text[:match.start()] + text[match.end():]
 
 
-def blocked_nested(text, depth=0):
+def blocked_nested(text):
     """Return the first command that sends Gmail, read as a shell reads it, else None."""
-    from bot_delegation_rules import extract_subshells
-    text = _plain(text)
+    from shell_text import expand, read_shell
     try:
-        segments = _segments(text)
-    except ValueError:  # an unclosed quote: no part is exempt
-        segments = [((), part) for part in SEGMENT_SPLIT.split(text)]
-    for words, segment in segments:
-        if _sends_mail(segment, depth < MAX_NESTING and _exempt(words)):
+        commands, _ = read_shell(text)
+        segments = [
+            (words, expand(segment, commands), depth < MAX_NESTING)
+            for flat, depth in commands for words, segment in _segments(flat)
+        ]
+    except ValueError:  # the reader cannot follow the text: no part is exempt
+        segments = [((), part, False) for part in SEGMENT_SPLIT.split(QUOTING.sub("", text))]
+    for words, segment, can_exempt in segments:
+        if _sends_mail(segment, can_exempt and _exempt(words, segment)):
             return segment.strip()
-    if depth < MAX_NESTING:
-        for body in extract_subshells(text):
-            found = blocked_nested(body, depth + 1)
-            if found:
-                return found
     return None
 
 
