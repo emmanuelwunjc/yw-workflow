@@ -4,15 +4,49 @@
 Allows fresh secondary hosts to skip absent optional hooks and rule sources
 with visible warnings, while failing closed (ValidationError -> exit 3) when
 an already-installed guard disappears, a drop entry is stale, or generated
-agy rules still carry a yw-sync:source block for an absent source.
+agy rules still carry a yw-sync:source block for an absent source. Also reads
+the one per-host override of the shipped harness.json (LOCAL_CONFIG).
 """
+import os
 import re
 
 import rules as rules_mod
-from sync_state import ValidationError, expand_path
+from sync_state import ValidationError, expand_path, load_json_strict
 
 ENGLISH_ONLY_SKIP_WARNING = "WARNING: optional english_only guard absent, skipped"
+LOCAL_CONFIG = "~/.config/yw-workflow/harness.local.json"
 _SOURCE_MARKER_RE = re.compile(r"<!-- yw-sync:source=(.+?) -->")
+
+
+def _is_drop_entry(entry):
+    """A drop entry is the start of one source line, so it is one line that holds text."""
+    return isinstance(entry, str) and bool(entry.strip()) and entry.splitlines() == [entry]
+
+
+def apply_local_config(conf):
+    """Return (conf, Path | None), with rules.drop replaced by the list in LOCAL_CONFIG.
+
+    No file leaves conf as it is. A link to a regular file is permitted, for hosts
+    that keep dotfiles in a repo. Raises ValidationError for a broken link, a path
+    that is not a regular file, or content other than {"rules": {"drop": [...]}}.
+    """
+    path = expand_path(LOCAL_CONFIG)
+    if not os.path.lexists(path):
+        return conf, None
+    if not path.is_file():
+        raise ValidationError(f"broken link or not a regular file: {path}")
+    try:
+        local = load_json_strict(path)
+    except UnicodeDecodeError as err:
+        raise ValidationError(f"{path} is not UTF-8 text: {err}") from err
+    rules = local.get("rules")
+    drop = rules.get("drop") if isinstance(rules, dict) else None
+    if set(local) != {"rules"} or not isinstance(drop, list) or set(rules) != {"drop"}:
+        raise ValidationError(f'{path} must hold only {{"rules": {{"drop": [...]}}}}')
+    if not all(map(_is_drop_entry, drop)):
+        raise ValidationError(f"each rules.drop entry in {path} must be one line of text")
+    # The shipped drop_sources excuse an entry when its source is absent. Local entries have no such excuse.
+    return dict(conf, rules=dict(conf["rules"], drop=drop, drop_sources={})), path
 
 
 def parse_english_only_spec(raw_val):

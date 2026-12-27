@@ -144,6 +144,7 @@ class ReaderSpecPositionTests(unittest.TestCase):
                 got = strip(raw)
                 self.assertEqual(got, want)
                 self.assertEqual(strip(got), got)
+                self.assertEqual(strip(raw, mark="\0").replace("\0", ""), want)
         self.assertEqual(strip.__module__, "text_reader")
 
 
