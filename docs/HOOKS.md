@@ -135,6 +135,7 @@ plugin path only.
 | **branch-name-guard.py** | PreToolUse | Blocks non-conforming branch names in `git checkout -b`/`-B`/`--orphan`, `git switch -c`/`-C`/`--create`/`--force-create`/`--orphan`, `git branch` create/move/copy, `git worktree add -b`/`-B`/`--orphan`, `git push` of a new branch with no upstream on the remote (existing remote branches stay allowed), `gh issue develop`, and `orca worktree create` without a conforming `--branch`. Pattern and exceptions live solely in `hooks/branch_names.json` (`<type>/<ticket>-<slug>` or `<type>/<slug>`, 3-6 word lowercase kebab-case slug up to 50 chars; exceptions: `main`, `master`, `docs/handoff-*`, `archive/*`, `dependabot/*`, `release-please--*`, `release-please/*`, `gh-readonly-queue/*`). A branch already on the remote keeps its old name in a command that starts it from `<remote>/<same name>` and in `orca worktree create`. Known misses: branches created by external scripts, git aliases or wrappers (`wt`, `lazygit`), or subprocess calls inside `python3 -c` / `ssh`. Switch: `[rules] branch_name_guard`. |
 | **require-code-review.py** | PreToolUse | Blocks `gh pr merge <number>` on a large PR whose head diff has no strict review (see `review-gate`). Large means 25+ changed lines outside prose, or a changed file that has no line number (see [The size of a pull request](#the-size-of-a-pull-request)). The PR is looked up in the repo the command targets (`cd`, `-R`, a PR URL, `GH_REPO`) rather than the folder the session started in. A merge it finds and cannot tie to a literal PR and repo is blocked with a request for `-R owner/repo`. It reads the merge from the command text, so a command that only mentions one with a number is judged as a merge, and a merge with no number is invisible to it (#17). Override: `export SKIP_REVIEW_GATE=1;` in front of the command, announced on stderr when honored. A repo in `[local_review]` is refused each merge, see [Local review reports](#local-review-reports). |
 | **loop1-plan-guard.py** | PreToolUse | Blocks starting work on a ticket that has not passed Loop 1 plan review, as `tools/loop1_verdict.py` decides: the ticket must be open, must not carry `needs-plan-review`, and its newest verdict comment must be a `PASS` from the Reviewer app. It checks `gh issue develop <n>`, branch or worktree creation (`git checkout -b`/`-B`, `git switch -c`/`-C`, `git worktree add -b`/`-B`, `orca worktree create`) whose name carries a ticket number, and `gh pr create` with 25+ changed lines outside prose, or with a changed file that has no line number, which must close a passing ticket in the repo of the pull request or in another repo of the same owner, e.g. `Closes myorg/workspace#5` in `myorg/service` (see [The size of a pull request](#the-size-of-a-pull-request)). Text in an HTML comment closes no ticket. A second pull request for a ticket that the first one closed needs that ticket open again, or a new ticket. Docs and plan branches (`docs/handoff-*`, `chore/*-plan*`, `plan-*`, `grill-*` and similar) are exempt. Any GitHub error or odd data fails closed. `loop1-plan-guard.py check-pr <pr> [-R owner/repo]` runs the pull request rule in CI. Override: `export SKIP_LOOP1_GATE=1;` in front of the command, never honored in CI. Switch: `[rules] loop1_plan_guard`, off only from `~/.handrail.toml`; a repo `.handrail.toml` cannot turn it off. Wired into `agy` through `agy/hook.py` and the `core-bot` profile. |
+| **no-email-send.py** | PreToolUse, `Bash` and connector tools (`mcp__*`) (plus `agy` `pre`) | Blocks mail sends and lets drafts pass. See [The mail check](#the-mail-check). |
 | **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs and the triage skill's AI disclaimer out of anything people read, commit messages included. Also blocks a co-author trailer at an anthropic.com address. A co-author trailer that names a person passes. It also reads the message file of a git or gh command. The file must be named after its own flag (`-F path`, `--file`, `--body-file`, `--notes-file`, `--input`, or `flag=path`). For gh, it also reads `key=@path`. When such a flag reads `-`, it reads the `< path` file. It does not read a piped file (`cat msg.txt \| git commit -F -`). The hook must also find the file. It reads the file as it is before the command runs, even when the same command writes or changes it. This is a best-effort check. CI also scans some published text: see [CI guards](#ci-guards) below. |
 | **run-length-guard.py** | PreToolUse, `Bash` | Issue #1123. Refuses a command that loops over seeds, a fuzz loop, and a fuzz run with no short time limit. See [Run length](#run-length). Switch: `[rules] run_length_guard`. |
 | **zsh-trap-guard.py** | PreToolUse | The Bash tool runs commands under zsh. Blocks an unbraced `$name:` before a letter zsh reads as a modifier (`$s:refs` applies `:r`, so write `${s}:refs`), and `for v in $VAR`, which zsh does not split into words. Ignores single-quoted text and quoted heredocs. Switch: `[rules] zsh_traps`. |
@@ -159,14 +160,17 @@ plugin path only.
 | **no-write-repos.py** | SessionStart (`startup`, `clear`, `resume`, `compact`) (plus `agy` `session-start`) | Issue #893. In a bot home (`~/.orca/bots/<name>/`) or an Orca terminal (`ORCA_TERMINAL_HANDLE` is set), adds the no-write rule and the listed repos to the session. This hook only shows the rule. `no-write-guard.py` refuses the write. See [No-write list](#no-write-list). |
 | **agy-repo-bridge.py** | SessionStart (`startup`, `clear`) | Bridges repository `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, and unmirrored `.agents/skills/` into Claude Code when `CLAUDE.md` does not already import or mirror them (capping each file at 24 KB), and compares `~/.gemini/yw-harness-state/sync-state.json` hashes to report global Claude Code / `agy` drift. The drift notice names the installed `sync_script` of the primary clone, or says to run it from your primary clone. It warns at each session start while the installed agy `hook.py` or `hooks.json` differs from the plugin, or the Python that `hooks.json` names does not start. Always fails open. |
 
-Two companion guard scripts live in `hooks/` for non-plugin callers rather than `hooks/hooks.json`:
+One companion guard script lives in `hooks/` for non-plugin callers rather than `hooks/hooks.json`:
 
-- **no-email-send.py** (`agy` PreToolUse via `agy/hook.py` and `agy/sync_global.py`): blocks MCP mail send tools, Gmail SMTP hosts, and Gmail send commands in Bash (`gws gmail +reply`, `messages/send`) while allowing drafts, searches, and reads. Honors `[rules] no_email_send` in `.handrail.toml` (only `~/.handrail.toml` can switch it off).
+- **no-close-needs-owner.py** (`.github/actions/guards/`): blocks PR bodies that use GitHub auto-closing keywords (`close`, `fix`, `resolve`) against tickets carrying `needs-owner`, `wayfinder:grilling` or `needs-plan-review`.
+
+## The mail check
+
+- **no-email-send.py** (Claude Code PreToolUse on `Bash` and `mcp__*` through `hooks/hooks.json`, and `agy` PreToolUse via `agy/hook.py` and `agy/sync_global.py`): blocks MCP mail send tools, Gmail SMTP hosts, and Gmail send commands in Bash (`gws gmail +reply`, `messages/send`) while allowing drafts, searches, and reads. Honors `[rules] no_email_send` in `.handrail.toml` (only `~/.handrail.toml` can switch it off). A call that it cannot read is refused.
   - Issue #1088. A command can mention a mail send only when the full Bash call is simple, and each program in it is known. `hooks/shell_text.py` is the allowlist for simple text: plain words, quotes, `$NAME`, separators, `2>&1`, `>/dev/null`, and `$(...)` outside quotes to a depth of 5. The known programs are `grep`, `rg`, `ls`, the git commands in `GIT_PROSE`, the `orca` commands in `ORCA_PROSE`, and the helpers in `HARMLESS`. A `git`, `rg` or `sort` command keeps its exemption only when no argument can name a program to run: the flags in `RUNS_PROGRAM`, a `$NAME`, or a `$(...)`.
   - The mail send commands of the `orca` CLI are the data in `ORCA_MAIL_SEND`. `orca gmail draft` (also with `--reply-to` or `--forward`), `search`, `read` and message text stay allowed. An unknown flag before the subcommand, a flag that lacks its value, or a flag value that the shell expands ends the exemption. So does an assignment such as `FOO=/orca` in the place of the program.
   - All other text is one piece with no exemption, e.g. another redirect, a brace, a backslash, a comment, a `$'...'` quote or an unclosed quote. The guard checks it as written, with its `$'...'` escapes decoded and each such string cut at its first zero byte, and with no quotes. A coded character in a `$'...'` quote denies a call that names Gmail or a send word. Use two calls, or put the text in a file. If one of the two modules is missing, each Bash call is denied.
   - A message heredoc can mention a mail send, e.g. `git commit -F - <<'EOF'` or `git commit -m "$(cat <<'EOF' ... )"`. It must be the full call: one `git commit` with only the flags in `COMMIT_FLAGS`, or one `orca` command in `ORCA_PROSE`. The end word must be quoted, stand last on its line, and close the body alone on its own line. Text after the `$(cat ...)` form must stay on the line that closes it. In that form each `)` in the body needs its `(` on the same line with no quote between them, because bash 3.2 can end the substitution there. The SMTP host rule still reads the body.
-- **no-close-needs-owner.py** (`.github/actions/guards/`): blocks PR bodies that use GitHub auto-closing keywords (`close`, `fix`, `resolve`) against tickets carrying `needs-owner`, `wayfinder:grilling` or `needs-plan-review`.
 
 ## The push rule
 
@@ -212,7 +216,7 @@ The rule is a hook of Claude Code and `agy`. Also turn on branch protection for
 
 ## A guard that gives no answer
 
-Six guards have a time limit and a failure rule on each `PreToolUse` entry in
+Seven guards have a time limit and a failure rule on each `PreToolUse` entry in
 `hooks/hooks.json`: `"timeout"` and `"onFailure": "block"`. When one of them
 gives no answer, Claude Code refuses the call.
 
@@ -221,6 +225,7 @@ gives no answer, Claude Code refuses the call.
 | `git-safety-guard.sh` | 60 seconds |
 | `loop1-plan-guard.py` | 120 seconds (one GitHub read can take 60 seconds) |
 | `model-rule.py` | 45 seconds |
+| `no-email-send.py` | 60 seconds |
 | `no-write-guard.py` | 60 seconds |
 | `pii-env-guard.py` | 60 seconds |
 | `require-code-review.py` | 120 seconds (one step can take 90 seconds) |
@@ -235,7 +240,7 @@ A guard decides with exit code 0 or 2. Each of these is a failure:
 Limits:
 
 - The setting needs Claude Code 2.1.295 or later. Check with `claude --version`.
-- It covers these six guards only. The other hooks do not change.
+- It covers these seven guards only. The other hooks do not change.
 - A guard with an `if` filter starts only for a command that matches the filter.
 - A merge command, or a command that starts work on a ticket, can pass its time
   limit when GitHub is slow. It is then refused.
@@ -250,6 +255,7 @@ A guard that cannot run refuses each call that starts it:
 | `git-safety-guard.sh` | each `Bash` call, and each `PowerShell` call whose text holds `git` |
 | `loop1-plan-guard.py` | each `Bash` call |
 | `model-rule.py` | each `Bash`, `PowerShell` and `Agent` call |
+| `no-email-send.py` | each `Bash` call and each connector tool call |
 | `no-write-guard.py` | each `Bash` and `PowerShell` call |
 | `pii-env-guard.py` | each `Bash` and `PowerShell` call, and each file edit |
 | `require-code-review.py` | each `Bash` and `PowerShell` call |
