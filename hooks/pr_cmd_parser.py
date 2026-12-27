@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Parse Bash commands for `gh pr create`, `gh pr edit`, and `gh api` PR writes."""
+"""Parse Bash commands for `gh pr create`, `gh pr edit`, `gh api` PR writes, and
+`gh issue develop`."""
+from __future__ import annotations
 from dataclasses import dataclass, field
+import json
 import re
 
 from gh_shell_lib import (
@@ -11,10 +14,14 @@ from gh_shell_lib import (
     take_flag,
 )
 
-_PR_CREATE_EP_RE = re.compile(r"^/?repos/([^/]+/[^/]+)/pulls/?$")
+# One segment is a repository held in one variable, e.g. repos/$REPO/pulls.
+_PR_CREATE_EP_RE = re.compile(r"^/?repos/([^/]+(?:/[^/]+)?)/pulls/?$")
 _PR_PATCH_EP_RE = re.compile(r"^/?repos/([^/]+/[^/]+)/pulls/[0-9]+/?$")
 _PR_URL_RE = re.compile(r"https?://[^/]+/([^/]+/[^/]+)/pull/[0-9]+")
 _VAR_TOKEN = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_ISSUE_REF = re.compile(r"^(?:(\d+)|https?://[^/]+/([^/]+/[^/]+)/issues/(\d+))$")
+_READ_ONLY = {"--list", "-l", "--help", "-h"}
+_FIELD_FLAGS = (("-F", "--field"), ("-f", "--raw-field"))
 _CREATE_VAL_FLAGS = (
     ("-a", "--assignee"), ("-r", "--reviewer"), ("-m", "--milestone"),
     ("-p", "--project"), ("", "--recover"), ("", "--attach"),
@@ -93,8 +100,8 @@ def _default_repo(env_vars):
     return _resolve_repo_value(raw, env_vars, "GH_REPO")
 
 
-def _split_pr_subcommand(gh_args, env_vars):
-    """Scan up to `pr create`/`pr edit`, resolving leading -R/--repo and GH_REPO."""
+def _split_pr_subcommand(gh_args, env_vars, group="pr", verbs=("create", "edit")):
+    """Scan up to `<group> <verb>`, resolving leading -R/--repo and GH_REPO."""
     repo, repo_err = _default_repo(env_vars)
     stage, i = 0, 0
     while i < len(gh_args):
@@ -107,18 +114,37 @@ def _split_pr_subcommand(gh_args, env_vars):
         elif a in ("-R", "--repo"):
             repo, repo_err, i = None, "missing value for -R/--repo", i + 1
         elif stage == 0:
-            if a == "pr":
+            if a == group:
                 stage = 1
             elif not a.startswith("-"):
                 return None, [], repo, repo_err
             i += 1
         else:
-            if a in ("create", "edit"):
+            if a in verbs:
                 return a, gh_args[i + 1:], repo, repo_err
             if not a.startswith("-"):
                 return None, [], repo, repo_err
             i += 1
     return None, [], repo, repo_err
+
+
+def _repo_flag(args):
+    """The value of the first -R/--repo in args, or None."""
+    return next((v for i in range(len(args)) if (v := take_flag(args, i, "-R", "--repo")[0]) is not None), None)
+
+
+def parse_issue_develop(gh_args, env_vars):
+    """(ticket, repo, repo_error) for `gh issue develop <ticket>`, else None. -R/--repo wins,
+    then the repository in an issue URL, then GH_REPO. repo is None when none of them is set."""
+    sub, rest, repo, repo_err = _split_pr_subcommand(gh_args, env_vars, "issue", ("develop",))
+    hit = next((m for a in rest if (m := _ISSUE_REF.match(a))), None)
+    if sub is None or hit is None or _READ_ONLY & set(gh_args):
+        return None
+    if (after := _repo_flag(rest)) is not None:
+        repo, repo_err = _resolve_repo_value(after, env_vars, "-R/--repo")
+    elif hit.group(2) and _repo_flag(gh_args) is None:
+        repo, repo_err = normalize_repo(hit.group(2)), None
+    return hit.group(1) or hit.group(3), repo, repo_err
 
 
 def _parse_pr_create(args, repo, repo_err, env_vars, cwd, heredocs, hfiles, stdin_txt):
@@ -222,14 +248,45 @@ def _parse_pr_edit(args, repo, repo_err, env_vars, cwd, heredocs, hfiles, stdin_
     return PrWriteCall("gh_pr_edit", repo, cwd, title, body, labels, None, False, False, err, repo_error=repo_err)
 
 
+def _api_refs(args, env_vars, cwd, heredocs, hfiles, stdin_txt):
+    """(head, base) of a `gh api` pull request payload. head is "" when it cannot be read, so
+    the local HEAD never stands in for it. With --input, gh sends the field flags in the
+    query string, so only the file counts."""
+    fields, payload, i = {}, None, 0
+    while i < len(args):
+        if (v := _take_any(args, i, _FIELD_FLAGS))[0] is not None:
+            key, _, val = v[0].partition("=")
+            val = heredocs.get(val, val)
+            if args[i].startswith(("-F", "--field")) and val.startswith("@"):
+                val = read_body(val[1:], env_vars, cwd, hfiles, stdin_txt)[0]
+            fields[key], i = val, v[1]
+        elif (v := take_flag(args, i, "", "--input"))[0] is not None:
+            try:
+                payload = json.loads(read_body(v[0], env_vars, cwd, hfiles, stdin_txt)[0] or "")
+            except ValueError:
+                payload = {}
+            i = v[1]
+        else:
+            i += 1
+    data = fields if payload is None else payload if isinstance(payload, dict) else {}
+    head, base = data.get("head"), data.get("base")
+    base = (_expand_shell_value(base, env_vars) or base) if isinstance(base, str) else None
+    return _expand_shell_value(head, env_vars) or "", base
+
+
 def _parse_pr_api(args, env_vars, cwd, heredocs, hfiles, stdin_txt):
     api = parse_gh_api_call(
         args, env_vars, cwd, heredocs, hfiles, stdin_txt, allowed_methods=("POST", "PATCH")
     )
     if api is None:
         return None
-    if api.method == "POST" and _PR_CREATE_EP_RE.match(api.endpoint):
-        return PrWriteCall("gh_api_create", api.repo, cwd, api.title, api.body, api.labels, None, False, False, api.error)
+    if api.method == "POST" and (hit := _PR_CREATE_EP_RE.match(api.endpoint)):
+        repo, repo_err = api.repo, None
+        if repo is None:
+            repo, repo_err = _resolve_repo_value(hit.group(1), env_vars, "gh api")
+        head, base = _api_refs(args, env_vars, cwd, heredocs, hfiles, stdin_txt)
+        return PrWriteCall("gh_api_create", repo, cwd, api.title, api.body, api.labels, None, False, False,
+                           api.error, base, head=head, repo_error=repo_err)
     if api.method == "PATCH" and _PR_PATCH_EP_RE.match(api.endpoint):
         if not api.has_body_field and api.error is None:
             return None
