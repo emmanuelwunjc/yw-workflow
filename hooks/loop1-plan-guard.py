@@ -115,17 +115,27 @@ def small(use, pass_through=()):
     return isinstance(count, int) and not isinstance(count, bool) and count < MIN_LINES
 
 
+def _repo_owner(slug):
+    """The owner in `owner/name` in lower case, or None when slug is no full repo name."""
+    if not isinstance(slug, str) or not no_close.REPO_RE.fullmatch(slug):
+        return None
+    owner, name = slug.split("/")
+    return owner.casefold() if owner.strip(".") and name.strip(".") else None
+
+
 def pr_gate(repo, body, error):
     """The reason a PR of 25+ changed lines outside prose, or with a changed file that
     has no line number, may not open, or None."""
     if error or not (body or "").strip():
         return "a PR with %s needs a readable body that closes a reviewed ticket (%s)" % (
             LARGE, error or "the body is empty")
-    repo = repo or ""
+    owner = _repo_owner(repo)
+    if not owner:
+        return "cannot tell which repository the PR targets (pass -R or set GH_REPO)"
     refs = no_close.find_close_refs(strip_for_closing_refs(body), repo)
-    if not any(r.casefold() == repo.casefold() for r, _ in refs):
-        return "a PR with %s must close a ticket in %s (e.g. `Closes #5`) that passed Loop 1" % (
-            LARGE, repo or "its own repository")
+    if not any(_repo_owner(r) == owner for r, _ in refs):
+        return ("a PR with %s must close a ticket in %s, or in another repository of the same owner, that passed "
+                "Loop 1 (e.g. `Closes #5` or `Closes %s/<repo>#5`)" % (LARGE, repo, owner))
     return next((m for m in (verify(r, n) for r, n in refs) if m), None)
 
 

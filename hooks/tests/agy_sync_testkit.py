@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from unittest import mock
 
 from agy_plain_copy import ROOT
 
@@ -37,11 +38,11 @@ def in_process(env):
 
 
 def run_sync(args, env, check_code=None, cli=False):
-    """Call sync.run() in this process; cli=True starts the real command line."""
+    """Call sync.run() in this process, without its slow self-check; cli=True starts the real command line."""
     if cli:
         done = subprocess.run([sys.executable, str(SYNC_PY), *args], capture_output=True, text=True, env=env)
     else:
-        with in_process(env) as (out, err):
+        with in_process(env) as (out, err), mock.patch.object(sync.probe, "failure", return_value=None):
             code = sync.run(list(args))
         done = subprocess.CompletedProcess(args, code, out.getvalue(), err.getvalue())
     if check_code is not None and done.returncode != check_code:
