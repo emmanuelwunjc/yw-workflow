@@ -41,7 +41,8 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/model-rule.py",
-            "timeout": 45
+            "timeout": 45,
+            "onFailure": "block"
           }
         ]
       },
@@ -66,7 +67,9 @@
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/loop1-plan-guard.py"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/loop1-plan-guard.py",
+            "timeout": 120,
+            "onFailure": "block"
           },
           {
             "type": "command",
@@ -125,7 +128,8 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/model-rule.py",
-            "timeout": 45
+            "timeout": 45,
+            "onFailure": "block"
           },
           {
             "type": "command",
