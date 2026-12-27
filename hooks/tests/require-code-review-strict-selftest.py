@@ -60,7 +60,7 @@ def compare(sha, line):
 
 
 def world(changed, reviews, **extra):
-    api = {API: {"base": {"ref": "main"}, "head": {"sha": "h1"}},
+    api = {API: {"base": {"ref": "main"}, "head": {"sha": "h1"}, "changed_files": len(changed)},
            API + "/files": changed, API + "/reviews": reviews,
            "repos/own/repo/issues/7/events": []}
     api.update(extra)

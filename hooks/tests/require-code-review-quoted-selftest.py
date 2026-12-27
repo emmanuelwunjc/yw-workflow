@@ -52,7 +52,7 @@ if rest[0] == "api":
            "user": {"login": "yiming-reviewer[bot]"}}
     out = {"files": [{"filename": "src/thing.py", "additions": 30, "deletions": 6}],
            "reviews": [bot] if os.environ.get("VERDICT") else [],
-           None: {"base": {"ref": "main"}, "head": {"sha": "h1"}}}[kind]
+           None: {"base": {"ref": "main"}, "head": {"sha": "h1"}, "changed_files": 1}}[kind]
     print(json.dumps([out] if "--slurp" in args else out))
 elif field == "url":
     print("https://github.com/%s/pull/%s" % (repo, num))

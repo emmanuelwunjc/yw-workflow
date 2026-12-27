@@ -34,7 +34,7 @@ if args[0] == "api":
            "user": {"login": "yiming-reviewer[bot]"}}
     out = ([{"filename": os.environ.get("FAKE_FILE", "a.py"), "additions": int(os.environ.get("FAKE_LINES", "1")),
              "deletions": 0}] if path.endswith("/files") else
-           [bot] if path.endswith("/reviews") else [] if path.endswith("/events") else {"base": {"ref": "main"}, "head": {"sha": "h1"}})
+           [bot] if path.endswith("/reviews") else [] if path.endswith("/events") else {"base": {"ref": "main"}, "head": {"sha": "h1"}, "changed_files": 1})
     print(json.dumps([out] if "--slurp" in args else out))
 elif "url" in args or "nameWithOwner" in args:
     if not view:

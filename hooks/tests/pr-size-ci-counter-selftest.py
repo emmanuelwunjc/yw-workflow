@@ -152,15 +152,19 @@ def test_api_review_lines_invalid():
 def test_code_lines_changed():
     calls = []
 
-    def make_run(code, payload):
+    def make_run(code, payload, pull=None):
         def fake_run(argv, target):
             calls.append(argv)
-            return code, payload
+            if argv[2].endswith("/files"):
+                return code, payload
+            rows = sum(len(page) for page in json.loads(payload))
+            return pull or (0, json.dumps({"changed_files": rows}))
         return fake_run
 
     expect_eq("code_lines_changed valid",
               pr_files.code_lines_changed("o/r", "7", {}, make_run(0, json.dumps([[row("a.py", 12, 8)]]))), 20)
-    expect_eq("code_lines_changed single API call", len(calls), 1)
+    expect_eq("code_lines_changed reads the list, then the pull request",
+              [c[2] for c in calls], ["repos/o/r/pulls/7/files", "repos/o/r/pulls/7"])
     expect_eq("code_lines_changed ignores changes",
               pr_files.code_lines_changed("o/r", "7", {}, make_run(0, json.dumps([[row("a.py", 20, 10, changes=1)]]))),
               30)
@@ -179,8 +183,26 @@ def test_code_lines_changed():
     expect_eq("code_lines_changed timeout -> INCOMPLETE",
               pr_files.code_lines_changed("o/r", "7", {}, make_run(None, "")), pr_files.INCOMPLETE)
     many = [row("docs/%d.md" % i, 1, 0) for i in range(pr_files.MAX_PR_FILES)]
+    del calls[:]
     expect_eq("code_lines_changed 3000 -> INCOMPLETE",
               pr_files.code_lines_changed("o/r", "7", {}, make_run(0, json.dumps([many]))), pr_files.INCOMPLETE)
+    expect_eq("code_lines_changed 3000 needs no second read", len(calls), 1)
+
+    one = json.dumps([[row("a.py", 1, 0)]])
+    for label, pull, want in (
+        ("longer pull request", (0, '{"changed_files": 40}'), pr_files.INCOMPLETE),
+        ("shorter pull request", (0, '{"changed_files": 0}'), pr_files.INCOMPLETE),
+        ("pull read fails", (1, '{"changed_files": 1}'), None),
+        ("pull read has no exit code", (None, ""), pr_files.INCOMPLETE),
+        ("no changed_files", (0, "{}"), None),
+        ("changed_files null", (0, '{"changed_files": null}'), None),
+        ("changed_files str", (0, '{"changed_files": "1"}'), None),
+        ("changed_files bool", (0, '{"changed_files": true}'), None),
+        ("answer is a list", (0, "[]"), None),
+        ("answer is not JSON", (0, "x"), None),
+    ):
+        expect_eq("code_lines_changed " + label,
+                  pr_files.code_lines_changed("o/r", "7", {}, make_run(0, one, pull)), want)
 
 
 def run_ci_check(mod, pull_obj, files, env=None):

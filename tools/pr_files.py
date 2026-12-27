@@ -99,9 +99,10 @@ def api_review_lines(files, changed_files=None):
 
 def code_lines_changed(repo: str, pr: str, target: dict, run):
     """review_lines() of the PR, read page by page from the files API (the
-    GraphQL view stops at 100 files). None when the list cannot be read.
-    INCOMPLETE for a list at the API's maximum, and for a call with no exit code
-    (time limit, or gh cannot run)."""
+    GraphQL view stops at 100 files), then checked against the changed_files of
+    the pull request. None when the list or that number cannot be read.
+    INCOMPLETE for a list at the API's maximum or of another length than that
+    number, and for a call with no exit code (time limit, or gh cannot run)."""
     # 100 rows each request, so a long list can end inside the time limit.
     code, out = run(["gh", "api", "repos/%s/pulls/%s/files" % (repo, pr),
                       "-X", "GET", "-F", "per_page=100", "--paginate", "--slurp"], target)
@@ -109,6 +110,15 @@ def code_lines_changed(repo: str, pr: str, target: dict, run):
         return INCOMPLETE
     try:
         rows = [f for page in json.loads(out) for f in page] if code == 0 else []
-        return api_review_lines(rows, changed_files=None) if rows else None
+        if not rows:
+            return None
+        if len(rows) >= MAX_PR_FILES:  # incomplete whatever the number says
+            return INCOMPLETE
+        code, out = run(["gh", "api", "repos/%s/pulls/%s" % (repo, pr)], target)
+        if code is None:
+            return INCOMPLETE
+        count = json.loads(out)["changed_files"] if code == 0 else None
+        # None would switch the comparison off in api_review_lines.
+        return api_review_lines(rows, changed_files=count) if _is_int(count) else None
     except (ValueError, KeyError, TypeError):
         return None

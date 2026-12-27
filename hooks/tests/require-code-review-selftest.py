@@ -72,7 +72,7 @@ if api:
     out = {"files": [{"filename": n, "additions": int(a), "deletions": int(d)} for n, a, d in rows],
            "reviews": [{"id": 1, "state": "COMMENTED", "body": verdict, "commit_id": "h1",
                         "submitted_at": "t", "user": {"login": "yiming-reviewer[bot]"}}] if verdict else [], "events": [],
-           None: {"base": {"ref": "main"}, "head": {"sha": "h1"}}}[kind]
+           None: {"base": {"ref": "main"}, "head": {"sha": "h1"}, "changed_files": len(rows)}}[kind]
     print(json.dumps([out] if "--slurp" in rest else out))
 elif field == "url":
     print("https://github.com/%s/pull/%s" % (repo, sel))
@@ -416,12 +416,12 @@ def run_target_cases(failures: list) -> int:
     # consecutive duplicates, and a target that BLOCKS exits before the repeats
     # are ever looked up. So it takes a reviewed PR, which is allowed and
     # therefore checked every time, and the raw call count. Three targets cost
-    # fifteen calls, one costs six (repo, checks, files, reviews, PR, events).
+    # 21 calls, one costs seven (repo, checks, files, PR, reviews, PR, events).
     out, asked = run("echo 'gh pr merge 25' 'gh pr merge 25' 'gh pr merge 25'", dirs["S"])
     calls = len(log.read_text().split())
     judge("three mentions of one PR", out, asked, ALLOW, ["sess/repo#25"])
-    if calls > 6:
-        failures.append("  three mentions of one PR cost %d gh calls, wanted 6" % calls)
+    if calls > 7:
+        failures.append("  three mentions of one PR cost %d gh calls, wanted 7" % calls)
 
     # An honored override says so on stderr. An override nobody sees is an
     # override nobody reconsiders.

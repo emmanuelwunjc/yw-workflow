@@ -93,6 +93,7 @@ def in_process(call, files, stdin="", env=None, git_fails=False):
     api = dict(TICKETS, **{"repos/o/r/pulls/7": {"body": "none"}, "repos/o/r/issues/7/events": []})
     if files is not None:
         api["repos/o/r/pulls/7/files"] = files
+        api["repos/o/r/pulls/7"]["changed_files"] = len(files)
 
     def fake(cmd, **kw):
         done = subprocess.CompletedProcess
@@ -250,7 +251,8 @@ for (label, code, *_), repo in zip(REPOS, repos):
 # --- part two: tools/pr_files.py cannot be used ------------------------------
 
 (TMP / "bin").mkdir()
-answers = dict(TICKETS, **{"repos/o/r/pulls/7/files": [changed("a.md", 1)]})
+answers = dict(TICKETS, **{"repos/o/r/pulls/7/files": [changed("a.md", 1)],
+                           "repos/o/r/pulls/7": {"changed_files": 1}})
 branches = []
 for n, (path, value) in enumerate(answers.items()):
     (TMP / "bin" / str(n)).write_text(json.dumps([value] if path.endswith(("comments", "files")) else value),
@@ -328,7 +330,7 @@ for label, (merge, ci, agy_runs) in runs.items():
 TICKETS.update({
     "repos/o/r/issues/8/events": [{"id": 1, "event": "labeled", "label": {"name": "human_bypass"},
                                    "actor": {"login": "boss"}, "created_at": "2026-01-01T00:00:00Z"}],
-    "repos/o/r/pulls/8": {"body": "none"}, "repos/o/r/pulls/8/files": [changed("a.java", 30)]})
+    "repos/o/r/pulls/8": {"body": "none", "changed_files": 1}, "repos/o/r/pulls/8/files": [changed("a.java", 30)]})
 OWNER = {"HUMAN_BYPASS_OWNER": "boss"}
 expect("label: a large change", in_process(lambda: plan.ci(["8"]), [], env=OWNER), 0, "bypass used")
 for label, plugin in plugins.items():
