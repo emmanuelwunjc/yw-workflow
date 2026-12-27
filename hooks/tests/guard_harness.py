@@ -168,5 +168,5 @@ elif "reviews" in a[1]:
 elif "events" in a[1]:
     out("[[]]")
 else:
-    out(json.dumps({"head": {"sha": "h"}, "base": {"ref": "main"}}))
+    out(json.dumps({"head": {"sha": "h"}, "base": {"ref": "main"}, "changed_files": 1}))
 """

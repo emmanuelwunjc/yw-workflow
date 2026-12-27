@@ -108,7 +108,7 @@ def test_cross_repo():
 
     repo, pr, issue = "o/r", "repos/o/r/pulls/7", "repos/o/r/issues/5"
     passing = {
-        pr: {"body": "Closes #5", "base": {"ref": "main"}, "head": {"sha": "h1"}},
+        pr: {"body": "Closes #5", "base": {"ref": "main"}, "head": {"sha": "h1"}, "changed_files": 1},
         pr + "/files": [{"filename": "a.py", "additions": 30, "deletions": 0, "changes": 30}],
         pr + "/reviews": [{"id": 1, "state": "COMMENTED", "body": "PASS", "commit_id": "h1",
                            "user": {"login": bot}}],

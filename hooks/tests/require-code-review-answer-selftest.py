@@ -55,6 +55,8 @@ def world(reviews, **extra):
            PULL + "/reviews": reviews,
            "repos/own/repo/issues/7/events": []}
     api.update(extra)
+    if isinstance(api[PULL + "/files"], list) and api[PULL]:
+        api[PULL] = dict(api[PULL], changed_files=len(api[PULL + "/files"]))
     return api
 
 

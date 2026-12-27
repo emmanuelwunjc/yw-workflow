@@ -217,6 +217,8 @@ def fake_run(files, verdict):
         if argv[:2] == ["gh", "api"] and argv[2].endswith("/files") and files is not None:
             rows = [{"filename": n, "additions": a, "deletions": d} for n, a, d in files]
             return 0, json.dumps([rows])
+        if argv[:2] == ["gh", "api"] and argv[2].endswith("/pulls/1") and files is not None:
+            return 0, json.dumps({"changed_files": len(files)})
         return 1, ""
     return run
 

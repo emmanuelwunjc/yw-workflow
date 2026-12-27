@@ -495,8 +495,14 @@ A repository that uses the action with `@main` gets this rule at the merge. One
 that pins `.github/actions/guards` to a tag or an older SHA keeps the prior rule
 in CI until its pin moves. The local hooks follow the installed plugin version.
 
+The merge check, `review-gate` and `loop1-gate` compare the length of GitHub's
+file list with the `changed_files` number of the pull request. A list of
+another length is not complete.
+
 The merge check and `review-gate` also treat a file list that is not complete
-(3000 files, or no answer in time) as large.
+(3000 files, another length than `changed_files`, or no answer in time) as
+large. When the list or that number cannot be read, the local merge check warns
+and `review-gate` fails.
 
 When `tools/pr_files.py` cannot be loaded or used, each check refuses what it
 measures. The merge check refuses each merge, the plan check refuses
