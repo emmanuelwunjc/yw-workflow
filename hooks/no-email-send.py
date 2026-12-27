@@ -10,20 +10,20 @@ Blocked:
 - A Bash segment that talks to a Gmail SMTP host, or names Gmail and a send
   action, e.g. a curl to gmail.googleapis.com/.../messages/send or `gws gmail +reply`.
 
-Allowed: create_draft, update_draft, search, read, labels. Segments that start
-with grep, rg, ls, git (except git send-email) or orca (except ORCA_MAIL_SEND)
-only read or record text, so the word rule skips them. The SMTP host rule still
-applies to them.
+Allowed: create_draft, update_draft, search, read, labels.
 
-A Bash call gets two checks. blocked_segment splits the raw text. blocked_nested
-reads the text as a shell does, and also checks the commands in $(...), <(...)
-and backticks (shell_text.py). Text that it cannot read gets no exemption. The body of a message
-heredoc, e.g. git commit -F - <<'EOF', is taken out first.
+A Bash call gets two checks. blocked_segment splits the raw text and is the older
+one. blocked_call exempts a command from the word rule only when the full call is
+simple text (shell_text.py) and each program in it is known: grep, rg, ls, the git
+and orca commands below, and HARMLESS. If the call is not simple, it is one piece
+with no exemption. A message heredoc is the one exception: see records_message.
+The SMTP host rule applies to all text.
 
 Self-test: ./hooks/tests/no-email-send-selftest.py
 """
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -47,15 +47,27 @@ MAX_NESTING = 5
 ORCA_MAIL_SEND = (("gmail", "send"), ("google", "gmail", "send"))
 ORCA_FLAGS = {"--json", "--help"}
 ORCA_VALUE_FLAGS = {"--environment", "--pairing-code", "--account"}
+# The orca commands that record text or read. `terminal` is not one: it can run the text.
+ORCA_PROSE = {"orchestration", "bot", "slack", "gmail", "agent", "worktree", "search", "linear", "jira"}
 PLAIN_WORD = re.compile(r"\w[\w-]*")
 
 GIT_FLAGS = {"-P", "--no-pager"}
 GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree"}
-# The subcommands that take a message, by program. Only these can read a message heredoc.
-MESSAGE_COMMANDS = {
-    "git": {"commit", "tag", "merge", "notes"},
-    "orca": {"orchestration", "bot", "slack", "gmail"},
+GIT_PROSE = {
+    "add", "blame", "branch", "checkout", "commit", "diff", "fetch", "grep", "log", "merge",
+    "pull", "push", "show", "status", "switch", "tag",
 }
+# An argument that names a program to run, for git (which takes short forms) and rg.
+RUNS_PROGRAM = re.compile(r"-\w*O|--op|--ex?(=|$)|--exec?(=|$)|--rece|--upl|--pre(=|$)|.*::", re.DOTALL)
+# Programs that can stand beside an exempt command. The word rule still applies to them.
+HARMLESS = {"cd", "head", "sort", "tail", "uniq", "wc"}
+
+# The only flags of a git commit that takes a message heredoc. None of them opens an editor.
+COMMIT_FLAGS = {
+    "-a", "--all", "--allow-empty", "--amend", "-n", "--no-edit", "--no-verify", "-q", "--quiet",
+    "-s", "--signoff",
+}
+COMMIT_VALUE_FLAGS = {"-m", "-am", "--message", "-F", "--file"}
 # A quoted end word with nothing after it, then the body, then the end word alone on its line.
 # An earlier line that starts with the end word stops the match, because some shells end there.
 MESSAGE_HEREDOC = re.compile(
@@ -64,8 +76,9 @@ MESSAGE_HEREDOC = re.compile(
     r"(?(dash)\t*)(?P=tag)(?=\n|\Z)"
 )
 CAT_OPEN = re.compile(r'"\$\(\s*cat\s*\Z')
-# What a shell takes out of a word: line joins, quotes and escapes.
-QUOTING = re.compile(r"\\\n|['\"\\]")
+CAT_CLOSE = re.compile(r'\s*\)"')
+# Words and quotes with no expansion, separator or redirect.
+MESSAGE_ARGS = re.compile(r"""(?:[\w@%+=:,./ \t-]|'[^']*'|"(?:[^"$`\\]|\\[^\n])*")*""")
 
 
 def _enabled(cwd=None):
@@ -121,16 +134,6 @@ def blocked_segment(command):
     return None
 
 
-def _segments(text):
-    """Return [(words, words and redirect targets as text)]. Raise ValueError on an unclosed quote."""
-    # Import here, so that a missing module denies a Bash call and no other tool.
-    from bot_delegation_rules import split_segments, tokenize_shell
-    return [
-        (words, " ".join(words + outs + ins))
-        for words, outs, ins, _ in split_segments(tokenize_shell(text, strict=True))
-    ]
-
-
 def _orca_path(args):
     """Return the subcommand words that settle a mail send or its absence, else None."""
     path, args = (), iter(args)
@@ -145,84 +148,89 @@ def _orca_path(args):
             return None
         path += (word,)
         if path in ORCA_MAIL_SEND or not any(send[:len(path)] == path for send in ORCA_MAIL_SEND):
-            break
-    return path
+            return path
+    return None
 
 
 def _git_command(args):
-    """Return the git subcommand. Return None after another flag: `-c` can set an editor to run."""
+    """Return the git subcommand and its arguments. Return (None, args) after an unknown flag."""
     args = iter(args)
     for word in args:
         if word in GIT_VALUE_FLAGS:
             next(args, None)
         elif word not in GIT_FLAGS:
-            return None if word.startswith("-") else word
-    return None
+            return (None if word.startswith("-") else word), args
+    return None, args
 
 
-def _exempt(words, text):
+def _exempt(words):
     """True when the command only reads or records text."""
-    if not words:
+    if Path(words[0]).name == "orca":
+        path = _orca_path(words[1:])
+        return bool(path) and path[0] in ORCA_PROSE and path not in ORCA_MAIL_SEND
+    if words[0] == "git" and _git_command(words[1:])[0] not in GIT_PROSE:
         return False
-    if words[0] in READ_ONLY:
-        return "send-email" not in text
-    path = _orca_path(words[1:]) if Path(words[0]).name == "orca" else None
-    return path is not None and path not in ORCA_MAIL_SEND
+    return words[0] in READ_ONLY and not any(RUNS_PROGRAM.match(word) for word in words[1:])
 
 
-def _takes_message(before):
-    """True when the text before a heredoc proves that an exempt command records its body."""
-    from shell_text import read_shell
-    # Close the open "$(cat, or add a word so that a closed group is not the reader.
-    before += ')"' if CAT_OPEN.search(before) else " $"
-    try:
-        commands, open_comment = read_shell(before)
-        words, text = _segments(commands[0][0])[-1]
-    except ValueError:
+def _mentions_send(text):
+    """True when a view of the text sends mail, or can hide a part of a send."""
+    from shell_text import has_coded_ansi, views
+    found = views(text)
+    return any(_sends_mail(view, False) for view in found) or (
+        has_coded_ansi(text) and any(GMAIL.search(view) or BASH_SEND.search(view) for view in found)
+    )
+
+
+def records_message(command):
+    """True when the full call is one git commit or orca command that records a heredoc.
+
+    The body can come from `-F - <<'EOF'` or from "$(cat <<'EOF' ... )".
+    """
+    match = MESSAGE_HEREDOC.match(command, max(command.find("<<"), 0))
+    if not match:
         return False
-    if open_comment or not _exempt(words, text):
+    before, after = command[:match.start()], command[match.end():]
+    opened = CAT_OPEN.search(before)
+    if opened:
+        closed = CAT_CLOSE.match(after)
+        if not closed:
+            return False
+        before, after = before[:opened.start()], after[closed.end():]
+    before, after = before.strip(), after.strip()
+    if (after and not opened) or not all(MESSAGE_ARGS.fullmatch(part) for part in (before, after)):
         return False
-    program = Path(words[0]).name
-    command = _git_command(words[1:]) if program == "git" else (_orca_path(words[1:]) or (None,))[0]
-    return command in MESSAGE_COMMANDS.get(program, ())
+    words = shlex.split(before) + ([""] if opened else []) + shlex.split(after)
+    if words[0] != "git":
+        return _exempt(words) and Path(words[0]).name == "orca"
+    name, args = _git_command(words[1:])
+    for word in args:
+        if word in COMMIT_VALUE_FLAGS:
+            next(args, None)
+        elif word not in COMMIT_FLAGS:
+            return False
+    return name == "commit"
 
 
-def _pipes(text):
-    """True when a command in the text sends its output to another command, or is unclear."""
-    from bot_delegation_rules import tokenize_shell
-    from shell_text import read_shell
+def blocked_call(command):
+    """Return the command that sends Gmail in a Bash call, else None."""
+    # Import here, so that a missing module denies a Bash call and no other tool.
+    from bot_delegation_rules import split_segments, tokenize_shell
+    from shell_text import expand, simple_commands
     try:
-        return ">(" in text or any(
-            {"|", "|&"} & set(tokenize_shell(flat, strict=True)) for flat, _ in read_shell(text)[0]
-        )
-    except ValueError:
-        return True
-
-
-def drop_message_heredocs(command):
-    """Take out each message heredoc. Keep them all when a pipe could run the message."""
-    text = command
-    while True:
-        match = MESSAGE_HEREDOC.match(text, max(text.find("<<"), 0))
-        if not match or not _takes_message(text[:match.start()]):
-            return command if text != command and _pipes(text) else text
-        text = text[:match.start()] + text[match.end():]
-
-
-def blocked_nested(text):
-    """Return the first command that sends Gmail, read as a shell reads it, else None."""
-    from shell_text import expand, read_shell
-    try:
-        commands, _ = read_shell(text)
+        commands = simple_commands(command)
         segments = [
-            (words, expand(segment, commands), depth < MAX_NESTING)
-            for flat, depth in commands for words, segment in _segments(flat)
+            (words, depth) for flat, depth in commands
+            for words, *_ in split_segments(tokenize_shell(flat, strict=True))
         ]
-    except ValueError:  # the reader cannot follow the text: it is one piece with no exemption
-        segments = [((), piece, False) for piece in (text, QUOTING.sub("", text))]
-    for words, segment, can_exempt in segments:
-        if _sends_mail(segment, can_exempt and _exempt(words, segment)):
-            return segment.strip()
+    except ValueError:  # not simple: one piece with no exemption
+        return command.strip() if _mentions_send(command) else None
+    # An unknown program can change what a name runs, e.g. alias.
+    known = all(words[0] in HARMLESS or _exempt(words) for words, _ in segments)
+    for words, depth in segments:
+        text = expand(" ".join(words), commands)
+        if _sends_mail(text, known and depth < MAX_NESTING and _exempt(words)):
+            return text.strip()
     return None
 
 
@@ -231,8 +239,9 @@ def blocked_command(command):
     for segment in SEGMENT_SPLIT.split(command):  # the SMTP rule reads heredoc bodies too
         if SMTP.search(segment):
             return segment.strip()
-    text = drop_message_heredocs(command)
-    return blocked_segment(text) or blocked_nested(text)
+    if records_message(command):
+        return None
+    return blocked_segment(command) or blocked_call(command)
 
 
 def main():
