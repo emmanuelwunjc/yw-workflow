@@ -9,6 +9,7 @@ from bot_delegation_allowlist import (
     is_allowlisted_orca, is_allowlisted_script, is_safe_pipe_filter,
     mutating_write_targets,
 )
+from bot_delegation_pywrite import python_may_write
 
 ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::-[^}]*)?\}?$")
 KEYWORDS = frozenset(
@@ -39,11 +40,6 @@ HEREDOC_RE = re.compile(
     r"^(?P<head>[^\n]*?)<<-?\s*[\\'\"]?(?P<tag>\w+)['\"]?(?P<tail>[^\n]*)\n"
     r"(?P<body>.*?)^\s*(?P=tag)\s*$",
     re.M | re.S,
-)
-PY_WRITE_RE = re.compile(
-    r"\bopen\s*\([^)]*,\s*['\"][wax+]|"
-    r"\.(?:write_text|write_bytes|unlink|rmdir|mkdir|rename|replace)\s*\(|"
-    r"\b(?:os\.remove|os\.unlink|os\.rename|os\.replace|shutil\.(?:rmtree|move|copy))\b"
 )
 CODE_REF_RE = re.compile(r"(?:~/|\$\{?HOME\}?/)code(?:/|$)")
 
@@ -229,7 +225,7 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers, depth=0):
                 or CODE_REF_RE.search(inline or "")
                 or str(croot) in (inline or "")
             )
-            if is_c and inline and PY_WRITE_RE.search(inline) and targets_code:
+            if is_c and inline and targets_code and python_may_write(args, inline, cmd if depth == 0 else ""):
                 return ("deny_write", "inline python write targeting ~/code/*")
             if is_c or not is_allowlisted_script(script_arg, seg_cwd, bot_dir, resolve_path):
                 all_allow, seg_allow = False, False
