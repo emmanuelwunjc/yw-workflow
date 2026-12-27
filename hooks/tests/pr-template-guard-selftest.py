@@ -239,9 +239,9 @@ class PrTemplateGuardTests(unittest.TestCase):
             b = good.replace("### Details\nReal prose under subheading.", bad_sum)
             self.assertEqual(run_hook(f'gh pr create -b "{b}"', self.repo, self.env).returncode, 2, bad_sum)
         # Untouched boilerplate (Closes #, Rounds:, bullet defaults) blocks
-        self.assertEqual(run_hook(f'gh pr create -b "{good.replace("Fixes missing templates.\n\nCloses #663", "Closes #")}"', self.repo, self.env).returncode, 2)
+        self.assertEqual(run_hook('gh pr create -b "%s"' % good.replace("Fixes missing templates.\n\nCloses #663", "Closes #"), self.repo, self.env).returncode, 2)
         self.assertEqual(run_hook(f'gh pr create -b "{good.replace("Rounds: 1", "Rounds:")}"', self.repo, self.env).returncode, 2)
-        self.assertEqual(run_hook(f'gh pr create -b "{good.replace("### Details\nReal prose under subheading.", "- bullet one\n- bullet two")}"', self.repo, self.env).returncode, 2)
+        self.assertEqual(run_hook('gh pr create -b "%s"' % good.replace("### Details\nReal prose under subheading.", "- bullet one\n- bullet two"), self.repo, self.env).returncode, 2)
         # Omitted checklist section blocks
         no_chk = good.replace("## Checklist\n- [ ] Ran tests\n- [x] Checked docs\n", "")
         self.assertEqual(run_hook(f'gh pr create -b "{no_chk}"', self.repo, self.env).returncode, 2)

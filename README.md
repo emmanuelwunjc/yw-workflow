@@ -29,6 +29,8 @@ npx skills add emmanuelwunjc/yw-workflow -g --skill '*' -y
 
 Restart Claude Code after installing. `npx skills add` installs the 21 skills alone and skips the 29 hooks; `skills/orca-bot`, `skills/orca-loop`, `skills/space-cleanup`, and `skills/needs-you` also expect an Orca runtime.
 
+The hooks, tools and self-tests need Python 3.9 or later.
+
 Optional CLI and cross-tool sync setup:
 
 ```bash

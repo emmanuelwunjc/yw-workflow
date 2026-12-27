@@ -14,7 +14,6 @@ import os
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -22,6 +21,7 @@ from pathlib import Path
 
 from agy_adapter_faults import make_repo, one_answer, quiet_guards
 from agy_plain_copy import ROOT
+from inprocess_hook_testkit import temp_dir
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "agy"))
@@ -314,7 +314,7 @@ def main():
     cases = [shell_guard, repo_hook, model_rule, python_child, shell_child, in_a_row, own_import, own_function,
              one_guard_limit, usual_end, printing, no_job] + (
                  [] if WINDOWS else [other_guard_lives, by_sigterm, by_sigint, by_sighup])
-    with tempfile.TemporaryDirectory(prefix="yw-time-", ignore_cleanup_errors=True) as tmp:
+    with temp_dir("yw-time-") as tmp:
         def one(case):
             try:
                 case(Path(tmp).resolve())

@@ -55,7 +55,7 @@ def run(args, show=item(7), bots=("alpha", "beta"), pages=None, drop=()):
              "show": {"ok": True, "result": {"item": show}}, **pages}
     with tempfile.TemporaryDirectory() as d:
         tmp = pathlib.Path(d)
-        (tmp / "orca").write_text(FAKE, encoding="utf-8", newline="\n")
+        (tmp / "orca").write_bytes(FAKE.encode("utf-8"))
         (tmp / "orca").chmod(0o755)
         for name, body in files.items():
             if name not in drop:
