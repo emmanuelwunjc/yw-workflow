@@ -62,6 +62,7 @@ REFUSED = [
     ("printf '1\\n2\\n3\\n' | while read -r s; do python3 test_parser.py --seed $s; done", "seed"),
     ("echo -e '1\\n2' | while read -r s; do python3 test_parser.py --seed $s; done", "seed"),
     ("printf '1\n2\n' | xargs -n1 python3 test_parser.py --seed", "seed"),
+    ("echo 1,2,3 | xargs -d, -n1 python3 test_parser.py --seed", "seed"),
     ("printf '1 2' | parallel python3 test_parser.py --seed {}", "seed"),
     ('echo "$SEEDS" | xargs -n1 python3 test_parser.py --seed', "seed"),
     ('echo "7 $(seq 1 1)" | xargs -n1 python3 test_parser.py --seed', "seed"),
@@ -162,7 +163,9 @@ RULE_LINE = ("Local runs are short and serial. Run the tests near your change, o
 
 
 def environment(home, **extra):
-    env = {k: v for k, v in os.environ.items() if k != "YW_ALLOW_LONG_RUN" and not k.startswith("GIT_")}
+    """The environment without the variables of a live agent session. HOME is a folder of this test."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(
+        ("ORCA_", "YW_", "AGY_", "ANTIGRAVITY_", "GH_", "GIT_", "CLAUDE_", "SKIP_"))}
     env.update(HOME=str(home), USERPROFILE=str(home), PYTHONDONTWRITEBYTECODE="1")
     return dict(env, **extra)
 
@@ -242,7 +245,9 @@ def agy(top, home):
     plugin = folder(top, "plugin")
     for name in installed.COPIED:
         shutil.copy(ROOT / "agy" / name, plugin / name)
-    (plugin / "paths.json").write_text(json.dumps({"hooks": str(HOOKS), "state": str(top / "state")}), encoding="utf-8")
+    (plugin / "paths.json").write_text(json.dumps({
+        "hooks": str(HOOKS), "claude_hooks_dir": str(top / "none"), "english_only": None,
+        "state": str(top / "state")}), encoding="utf-8")
 
     def pre(command):
         data = {"conversationId": "t", "cwd": str(home), "toolCall": {"name": "run_command", "args": {"CommandLine": command}}}

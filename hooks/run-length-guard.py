@@ -3,7 +3,8 @@
 
 PreToolUse for Bash. It reads the command text, then exits 2 with the reason and one
 command that is allowed. The limits and the word lists are data in
-hooks/run_length_rules.json. run_length_python.py reads inline Python. The guard protects the speed of a shared computer. It is
+hooks/run_length_rules.json. run_length_words.py reads the values, and
+run_length_python.py reads inline Python. The guard protects the speed of a shared computer. It is
 no security check, so text that it cannot read passes.
 
 Misses: a loop in a script file or in a shell function, an alias, inline code that is
@@ -27,15 +28,12 @@ import hook_io  # noqa: E402
 import run_length_python  # noqa: E402
 from no_write_lex import ScanError, Word, lex  # noqa: E402
 from no_write_scan import DATA as SHELL, _options as wrapper_options, program_name  # noqa: E402
+from run_length_words import NUMBER, count, flag_values, inline, part, piped, seconds  # noqa: E402
 
 ESCAPE = "YW_ALLOW_LONG_RUN"
 RULES_FILE = Path(__file__).resolve().parent / "run_length_rules.json"
 ASSIGN = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
 PYTHON = re.compile(r"(?:python|pypy)[\d.]*")
-BRACES = re.compile(r"\{(-?\d+)\.\.(-?\d+)(?:\.\.-?\d+)?\}")
-NUMBER = re.compile(r"-?\d+")
-UNIT_SECONDS = {"ns": 1e-9, "us": 1e-6, "\u00b5s": 1e-6, "ms": 1e-3, "": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
-DURATION = re.compile(r"(\d+(?:\.\d+)?|\.\d+)(ns|us|\u00b5s|ms|s|m|h|d|)")
 
 
 class Refused(Exception):
@@ -55,68 +53,6 @@ class Loop:
             return word.dyn
         return any(re.search(rf"\$\{{?{re.escape(n)}\b", word) if n.isidentifier() else n in word
                    for n in (*self.names, "RANDOM"))
-
-
-def seconds(text):
-    """The seconds of `30`, `30s` or `1m30s`. None for other text."""
-    parts = DURATION.findall(text)
-    if not parts or "".join(n + unit for n, unit in parts) != text:
-        return None
-    return sum(float(n) * UNIT_SECONDS[unit] for n, unit in parts)
-
-
-def sequence(args):
-    """How many numbers `seq` prints, or None."""
-    if not 1 <= len(args) <= 3 or not all(map(NUMBER.fullmatch, args)):
-        return None
-    first, step = (args[0] if len(args) > 1 else 1), (args[1] if len(args) == 3 else 1)
-    return max(0, (int(args[-1]) - int(first)) // (int(step) or 1) + 1)
-
-
-def count(words):
-    """(how many values a list has or None, True when all are numbers)."""
-    total, numbers = 0, True
-    for word in words:
-        braces, inner = BRACES.fullmatch(word), [t[1] for subs in word.subs for t in subs if t[0] == "word"]
-        if braces:
-            more = abs(int(braces[2]) - int(braces[1])) + 1
-        elif inner and program_name(inner[0]) == "seq":
-            more = sequence(inner[1:])
-        elif word.dyn:
-            more, numbers = None, False
-        else:
-            more, numbers = 1, numbers and bool(NUMBER.fullmatch(word))
-        total = None if total is None or more is None else total + more
-    return total, numbers
-
-
-def piped(source):
-    """`count` of what the command before a pipe prints."""
-    program = program_name(source[0]) if source else ""
-    if program == "seq":
-        return sequence(source[1:]), True
-    return count(source[1:]) if program in ("echo", "printf") else (None, False)
-
-
-def part(word, text):
-    """`text`, a part of `word`, as a word of its own."""
-    new = Word(text)
-    new.dyn = word.dyn
-    return new
-
-
-def flag_values(args, flags):
-    """(name, value) of each such flag. One dash or two is the same flag, as in Go."""
-    names, found = {f.lstrip("-") for f in flags}, []
-    for at, arg in enumerate(args):
-        name, equals, value = arg.partition("=")
-        if arg.startswith("-") and name.lstrip("-") in names:
-            follows = args[at + 1:at + 2]
-            if equals:
-                found.append((name, part(arg, value)))
-            elif follows and re.match(r"[^-]|-\d", follows[0]):
-                found.append((name, follows[0]))
-    return found
 
 
 class Judge:
@@ -207,28 +143,34 @@ class Judge:
                     at += 1
             else:
                 break
-        if at >= len(words):  # assignments alone
+        program, args = program_name(words[at]) if at < len(words) else "", words[at + 1:]
+        if program in ("", "export"):  # assignments alone
+            exported = [(m[1], part(arg, m[2])) for arg in args if (m := ASSIGN.fullmatch(arg))]
+            self.seeds([], exported, loops)
             for loop in loops:
-                loop.names = loop.names and (*loop.names, *(n for n, v in settings if "$(" in v or loop.changes(v)))
+                loop.names = loop.names and (*loop.names, *(n for n, v in [*settings, *exported]
+                                                            if "$(" in v or loop.changes(v)))
             return
-        program, args = program_name(words[at]), words[at + 1:]
         if program in self.rules["readers"]:
             return
         if program in ("xargs", "parallel"):
             self.each_input(program, args, source, loops, limited)
         elif program == "eval":
             self.walk(lex(" ".join(args)), loops, limited)
-        elif program in SHELL["shells"] and (text := inline(args, body)) is not None:
+        elif program in SHELL["shells"] and (text := self.inline(args, body)) is not None:
             self.walk(lex(text), loops, limited)
         else:
             program = "python" if PYTHON.fullmatch(program) else program
             runner = program in self.rules["runners"]
             for n, word in enumerate(words[at:] if runner else ()):  # also `uv run python -`
                 if PYTHON.fullmatch(program_name(word)):
-                    self.python(inline(words[at + n + 1:], body))
+                    self.python(self.inline(words[at + n + 1:], body))
                     break
             self.seeds(args, settings, loops)
             self.fuzz(program, args, self.fuzzes(" ".join([program, *args]) if runner else program), loops, limited)
+
+    def inline(self, args, body):
+        return inline(args, body, self.rules["inline_value_flags"])
 
     def each_input(self, program, args, source, loops, limited):
         """`xargs` and `parallel` are a loop. The replaced text is its variable."""
@@ -294,16 +236,6 @@ class Judge:
         """Refuse inline Python that starts a process for each seed."""
         if run_length_python.repeats(code or "", self.rules, self.many):
             self.refuse_seeds("Inline Python starts a process in each round of a seed or fuzz loop.")
-
-
-def inline(args, body):
-    """The program text that an interpreter gets with `-c` or on its input, or None."""
-    for at, arg in enumerate(args):
-        if re.fullmatch(r"-[A-Za-z]*c", arg):
-            return args[at + 1] if at + 1 < len(args) else None
-        if not arg.startswith("-"):
-            return None  # a script file
-    return body
 
 
 def problem(command):

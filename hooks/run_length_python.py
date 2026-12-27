@@ -20,16 +20,13 @@ def repeats(code, rules, many):
     helpers = {n.name: n for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and starts(n)}
     for node in nodes:
         used = [helpers[n.id] for n in ast.walk(node) if isinstance(n, ast.Name) and n.id in helpers]
-        found = _loop(node, used, rules["pool_calls"]) if used or starts(node) else None
-        if not found:
-            continue
-        values, variables = found
-        rounds, numbers = _count(values)
-        text = _text([node, *used])
-        seeded = rules["seed_word"] in _text([*variables, *([values] if values else [])])
-        repeated = numbers and any(word in text for word in (rules["seed_word"], *rules["fuzz_words"]))
-        if many(rounds) and (seeded or repeated):
-            return True
+        for values, variables in _loops(node, used, rules["pool_calls"]) if used or starts(node) else ():
+            rounds, numbers = _count(values)
+            text = _text([node, *used])
+            seeded = rules["seed_word"] in _text([*variables, *([values] if values else [])])
+            repeated = numbers and any(word in text for word in (rules["seed_word"], *rules["fuzz_words"]))
+            if many(rounds) and (seeded or repeated):
+                return True
     return False
 
 
@@ -52,17 +49,17 @@ def _starter(nodes, rules):
     return lambda node: any(isinstance(n, ast.Call) and is_start(n.func) for n in ast.walk(node))
 
 
-def _loop(node, used, pool_calls):
-    """(what the loop reads or None for `while`, the nodes that name its variable), or None for no loop."""
+def _loops(node, used, pool_calls):
+    """For each loop of `node`: (what it reads or None for `while`, the nodes that name its variable)."""
     if isinstance(node, LOOPS):
-        return node.iter, [node.target]
+        return [(node.iter, [node.target])]
     if isinstance(node, COMPREHENSIONS):
-        return node.generators[0].iter, [node.generators[0].target]
+        return [(part.iter, [part.target]) for part in node.generators]
     if isinstance(node, ast.While):
-        return None, []
+        return [(None, [])]
     if isinstance(node, ast.Call) and getattr(node.func, "attr", "") in pool_calls and len(node.args) > 1:
-        return node.args[1], [helper.args for helper in used]
-    return None
+        return [(node.args[1], [helper.args for helper in used])]
+    return []
 
 
 def _count(values):

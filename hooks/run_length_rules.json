@@ -20,6 +20,7 @@
   "any_program_limit": {"limit": "-max_total_time", "example": "./fuzz_target -max_total_time={seconds}"},
   "seed_example": "python3 test_parser.py --seed 7",
   "xargs_value_flags": ["-I", "-J", "-d", "-E", "-a", "-n", "-P", "-L", "-s", "-R", "-S", "-j", "--jobs", "--max-args", "--max-procs"],
+  "inline_value_flags": ["-o", "+o", "--rcfile", "--init-file", "-W", "-X"],
   "process_calls": ["system", "popen", "Popen", "run", "call", "check_call", "check_output", "getoutput"],
   "process_modules": ["os", "subprocess"],
   "pool_calls": ["map", "imap", "imap_unordered", "starmap", "map_async"]
