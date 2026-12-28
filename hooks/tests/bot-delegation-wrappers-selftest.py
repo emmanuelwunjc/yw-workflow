@@ -20,6 +20,7 @@ EDIT = f"touch {REPO}/t.txt"
 NEAR = "touch t.txt"  # a write only when it runs in the repo folder
 PY_EDIT = 'open("t.txt", "w").write("x")'
 PY_FAR = f'import os\nopen(os.path.expanduser("{REPO}/t.txt"), "w").write("x")'
+PY_ARG = 'import sys; open(sys.argv[1], "w").write("x")'
 PY_READ = 'print(open("app.py").read().replace("a", "b"))'
 
 # (label, command, wanted verdict)
@@ -128,6 +129,35 @@ CASES = [
     ("shell heredoc, not run", f"cat <<'E'\n{EDIT}\nE\ntrue", OTHER),
     ("shell script, heredoc as data", f"env bash run.sh <<'E'\n{EDIT}\nE", OTHER),
     ("shell inline, heredoc as data", f"env bash -c 'cat' <<'E'\n{EDIT}\nE", OTHER),
+    # `eval` drops a first `--`, and zsh also a first `-`
+    ("eval, end of options", f"eval -- '{EDIT}'", WRITE),
+    ("eval, end of options, words", f"eval -- {EDIT}", WRITE),
+    ("eval, end of options, no quotes", f"eval \\-- '{EDIT}'", WRITE),
+    ("eval, single dash", f"eval - '{EDIT}'", WRITE),
+    ("eval, end of options, wrapper", f"command eval -- '{EDIT}'", WRITE),
+    ("eval, end of options two times", f"eval -- -- '{EDIT}'", OTHER),
+    ("eval, dashes in the text", f"eval '-- {EDIT}'", OTHER),
+    ("eval, end of options, read", f"eval -- 'cat {REPO}/app.py'", READ),
+    ("eval, end of options, no command", "eval --", OTHER),
+    ("eval, end of options, no write", "eval -- echo ok", OTHER),
+    # a file that `python3 -c` gets as an argument
+    ("python -c, argument", f"python3 -c '{PY_ARG}' {REPO}/t.txt", WRITE),
+    ("python -c, argument, short name", f"python -c '{PY_ARG}' {REPO}/t.txt", WRITE),
+    ("python -c, argument, options", f"python3 -u -W ignore -c '{PY_ARG}' {REPO}/t.txt", WRITE),
+    ("python -c, argument, joined letters", f"python3 -Bc '{PY_ARG}' {REPO}/t.txt", WRITE),
+    ("python -c, argument, joined program", f"python3 -c'{PY_ARG}' {REPO}/t.txt", WRITE),
+    ("python -c, second argument", f"python3 -c '{PY_ARG.replace('[1]', '[2]')}' a {REPO}/t.txt", WRITE),
+    ("python -c, argument, in a shell", f"bash -c \"python3 -c '{PY_ARG.replace(chr(34), chr(92) + chr(34))}' {REPO}/t.txt\"", WRITE),
+    ("python -c, argument, no write", f"python3 -c 'print(1)' {REPO}/app.py", OTHER),
+    ("python -c, argument, read", f"python3 -c 'import sys; print(open(sys.argv[1]).read().replace(\"a\", \"b\"))' {REPO}/app.py", OTHER),
+    ("python -c, argument, no repo", f"python3 -c '{PY_ARG}' /dev/null", OTHER),
+    # no system call takes a path with a zero byte, so the guard refuses the command
+    ("zero byte in a path", "touch a\0b", WRITE),
+    ("zero byte in a path, then a write", f"cat a\0b; {EDIT}", WRITE),
+    ("zero byte in a folder", "cd a\0b", WRITE),
+    ("zero byte in a script path", "bash a\0b", WRITE),
+    ("zero byte in a program", "python3 -c 'a\0b'", WRITE),
+    ("half of a character in a path", "cat \ud800", WRITE),
     # normal commands of a bot
     ("bot command", "orca bot item list --json", ALLOWED),
     ("note with a heredoc", f"orca bot item set 5 --note \"$(cat <<'E'\n{EDIT}\nE\n)\"", OTHER),

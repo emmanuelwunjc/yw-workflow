@@ -10,9 +10,8 @@ from bot_delegation_allowlist import (
     mutating_write_targets,
 )
 from bot_delegation_lex import read_command
-from bot_delegation_options import Scan, Stdin, find_script_arg
+from bot_delegation_options import Scan, Stdin, eval_text, find_script_arg
 from bot_delegation_pywrite import program_writes, python_may_write
-from bot_delegation_quote import UnreadableText
 from bot_delegation_wrappers import skip_wrappers, splitters
 
 ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::?-[^}]*)?\}?$")
@@ -105,7 +104,7 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers):
     """
     try:
         return _analyze(cmd, Scan(bot_dir, helpers), str(effective_cwd), Stdin(), 0)
-    except UnreadableText:
+    except ValueError:  # UnreadableText, or a path that no system call takes, e.g. with a zero byte in it
         return ("deny_write", "command text that the guard cannot read")
 
 
@@ -196,7 +195,7 @@ def _analyze_segments(segments, cmd, scan, cwd, stdin, depth, folders, split):
 
         if base == "eval" or base in SHELL_NAMES:
             if base == "eval":
-                is_c, inline, script_arg = True, " ".join(args), None
+                is_c, inline, script_arg = True, eval_text(args), None
             else:
                 script_arg, is_c, inline = find_script_arg(args, base)
             programs = [(inline or "", stdin)] if is_c else []
@@ -223,8 +222,8 @@ def _analyze_segments(segments, cmd, scan, cwd, stdin, depth, folders, split):
             if is_c and inline and targets_code and python_may_write(args, inline, cmd if depth == 0 else ""):
                 return ("deny_write", "inline python write targeting ~/code/*")
             bodies = stdin.programs(scan, script_arg, "python", seg_cwd, *args)
-            if program_writes(bodies, args, seg_cwd, helpers):
-                return ("deny_write", "python heredoc write targeting ~/code/*")
+            if program_writes([*bodies, inline] if is_c else bodies, args, seg_cwd, helpers):  # an argument can be the file
+                return ("deny_write", "python program write targeting ~/code/*")
             if is_c or not scan.is_script(script_arg, seg_cwd):
                 all_allow, seg_allow = False, False
             prev_piped_allow = seg_allow

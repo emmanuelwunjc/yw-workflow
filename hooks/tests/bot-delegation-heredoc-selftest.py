@@ -42,6 +42,11 @@ def split_tag(op, close="$E"):
     return f"echo $'x\\'\ncat {op}\n' ; cat <<'N'\n{close}\n{EDIT}\n# '\nN\n"
 
 
+def nested(body, before='echo "$(', after=')"'):
+    """An inner command with an expansion in an expansion in its body, and a write after it."""
+    return f"{before}cat <<'N'\n{body}\n{after}; {EDIT}; {before}cat <<N\nN\n{after}"
+
+
 NOTE = "## Don't stop\n1) read it\n- it's `x` (a, b)\n### The reader's part (1\n# )\nSee: $(touch) and '\"'."
 
 # (label, command, wanted verdict)
@@ -65,6 +70,17 @@ CASES = [
     ("comment in a quoted command, then a read", "echo \"$(echo a # it's a read\n)\"; git status", OTHER),
     ("comment with a bracket, only text", 'echo "$( # 1)\n)"; echo done', OTHER),
     ("comment over two lines, then a read", "echo \"$(\n# don't\ncat ~/code/demo-repo/app.py\n)\"", READ),
+    # bash 3.2 counts each `${` and `$[` in quotes, also one in another one
+    ("expansion in an expansion", nested('"${x:-${y:-a}"\'"}"'), WRITE),
+    ("expansion in an expansion, no quotes", nested('"${x:-${y:-a}"\'"}"', "echo $(", ")"), WRITE),
+    ("expansion in an expansion, over two lines", nested('"$\\\n{x:-$\\\n{y:-a}"\'"}"'), WRITE),
+    ("expansion in an expansion, three deep", nested('"${x:-${y:-${z:-a}}"\'"}"'), WRITE),
+    ("older arithmetic in older arithmetic", nested('"$[1+$[2]+\'x]")\'+3]"'), WRITE),
+    ("index in older arithmetic", nested('"$[1+a[2]+\'x]")\'+3]"'), WRITE),
+    ("sign of older arithmetic in an expansion", nested('"${x:-\'\'$[}"'), WRITE),
+    ("expansion in older arithmetic", nested('"$[1+${y:-2}+\'x]")\'+3]"'), WRITE),
+    ("expansion in an expansion, only text", "echo \"$(cat <<'N'\n\"${x:-${y:-a}}\"\nN\n)\"; echo done", OTHER),
+    ("expansion in an expansion, then a read", 'echo "$(echo "${x:-${y:-a}}")"; cat ~/code/demo-repo/app.py', READ),
     # dash has no `$'...'`, so the `$` is a part of a heredoc tag
     ("dollar tag, dash", dollar("$'E'", "$E"), WRITE),
     ("dollar tag with a number, dash", dollar("$'\\x45'", "$\\x45"), WRITE),
@@ -96,6 +112,7 @@ LONG = {
     "many comment quotes in one command": 'echo "$(\n' + "# '\n" * 40000 + ')"',
     "many dollar tags": "cat <<$'E'\nx\nE\n" * 9000,
     "heredoc signs and no tag": "<<" * 100000,
+    "quoted commands that a comment closes": 'echo "' + "$( # (\n)" * 4000 + ")" * 4000 + '"',
     "one long tag with dollar signs": "<<" + "a$" * 100000,
 }
 
