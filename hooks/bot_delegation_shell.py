@@ -10,8 +10,10 @@ from bot_delegation_allowlist import (
     mutating_write_targets,
 )
 from bot_delegation_lex import read_command
-from bot_delegation_options import Scan, Stdin, eval_text, find_script_arg
+from bot_delegation_options import SHELL_NAMES, UNREADABLE, Scan, Stdin, find_script_arg, readable
+from bot_delegation_output import expand, output_readers
 from bot_delegation_pywrite import program_writes, python_may_write
+from bot_delegation_quote import show
 from bot_delegation_wrappers import skip_wrappers, splitters
 
 ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::?-[^}]*)?\}?$")
@@ -33,7 +35,6 @@ READ_CMDS = frozenset(
     "cat head tail less more nl bat grep egrep fgrep rg ag ack find fd ls ll tree "
     "stat file wc du diff cmp sed awk jq yq strings xxd hexdump od readlink realpath".split()
 )
-SHELL_NAMES = frozenset({"bash", "sh", "zsh"})
 # Used by bot-needs-you-guard.py. loose_heredocs() in bot_delegation_heredoc.py follows the same rules.
 HEREDOC_RE = re.compile(
     r"^(?P<head>[^\n]*?)<<-?\s*[\\'\"]?(?P<tag>\w+)['\"]?(?P<tail>[^\n]*)\n"
@@ -43,10 +44,16 @@ HEREDOC_RE = re.compile(
 CODE_REF_RE = re.compile(r"(?:~/|\$\{?HOME\}?/)code(?:/|$)")
 
 
+# A word that can be `-i`, because the guard cannot read all of it. The text after `-e` and `-f` is not a flag.
+HIDDEN_FLAG_RE = re.compile(rf"(?:-(?:[^\Wef]*|-(?:i[a-z-]*)?))?{UNREADABLE}")
+
+
 def _has_in_place_flag(args, stop_on_eval=False):
     i = 0
     while i < len(args):
         a = args[i]
+        if HIDDEN_FLAG_RE.match(a):
+            return True
         if a == "--" or not a.startswith("-"):
             break
         if not stop_on_eval and a in ("-e", "-f"):
@@ -97,6 +104,11 @@ def _is_git_branch_write(sub_args):
     return bool(pos) and not any(a in GIT_BRANCH_READ_FLAGS for a in sub_args)
 
 
+def eval_text(args):
+    """Return the text that `eval` runs. A first `--` ends its options. zsh does the same with a first `-`."""
+    return " ".join(args[1:] if args[:1] and args[0] in ("--", "-") else args)
+
+
 def analyze_shell(cmd, bot_dir, effective_cwd, helpers):
     """Analyze a shell command -> ('allowlist'|'deny_write'|'repo_read'|'other', detail).
 
@@ -108,17 +120,31 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers):
         return ("deny_write", "command text that the guard cannot read")
 
 
-def _analyze(cmd, scan, cwd, stdin, depth):
-    """Analyze a command or an inner command. Same result as analyze_shell."""
+def _analyze(cmd, scan, cwd, stdin, depth, expands=True):
+    """Analyze a command or an inner command, once for each place. Same result as analyze_shell.
+
+    expands: false for an inner command, because expand() finds it in the command around it.
+    """
+    return scan.answer((cmd, cwd, depth, stdin, expands), lambda: _analyze_once(readable(cmd), scan, cwd, stdin, depth, expands))
+
+
+def _analyze_once(cmd, scan, cwd, stdin, depth, expands):
+    """Analyze a command. Same result as analyze_shell."""
     if depth > 4 or not cmd.strip():
         return ("other", None)
     *_, extract_subshells, mask_process_subs, tokenize_shell, split_segments = scan.helpers
+    readers = output_readers(cmd) if expands else []  # first, because it refuses a command that takes too much time
     readings, nested, heredocs = read_command(cmd, extract_subshells, mask_process_subs, tokenize_shell)
+    programs = set()
     for head, bodies in heredocs:
         if os.path.basename((tokenize_shell(head) or [""])[0]) in SHELL_NAMES:
             nested += bodies
-    if heredocs:
-        stdin = Stdin((body for _, bodies in heredocs for body in bodies), stdin.bodies)
+            programs.update(bodies)
+    bodies = [body for _, bodies in heredocs for body in bodies]
+    outside = dict.fromkeys([*bodies, *stdin.bodies])
+    expanded, inputs = expand(readers, tokenize_shell, split_segments, outside, scan.repeat)
+    if heredocs or inputs:
+        stdin = Stdin([*bodies, *inputs], stdin.bodies)
     found, folders = set(), {cwd: None}  # each folder that the command goes to, in order
     for words in readings:
         segments = split_segments(words)
@@ -127,13 +153,17 @@ def _analyze(cmd, scan, cwd, stdin, depth):
             if cat == "deny_write":
                 return (cat, reason)
             found.add(cat)
+    for reading in expanded:
+        cat, reason = _analyze_expanded(reading, scan, cwd, stdin, depth, folders)
+        if cat == "deny_write":
+            return (cat, reason)
     for sub in dict.fromkeys(nested):
         for folder in folders:  # the inner command runs in one of them
             if sub in stdin.bodies and ("shell", folder, depth) in stdin.done:
                 continue
             if folder != cwd:
                 scan.repeat(len(sub))
-            cat, reason = _analyze(sub, scan, folder, stdin, depth + 1)
+            cat, reason = _analyze(sub, scan, folder, stdin, depth + 1, sub in programs)
             if cat == "deny_write":
                 return (cat, reason)
             if folder == cwd:  # in the other folders only a write counts
@@ -141,10 +171,31 @@ def _analyze(cmd, scan, cwd, stdin, depth):
     return ("repo_read" if "repo_read" in found else "other" if "other" in found else "allowlist", None)
 
 
+def _analyze_expanded(reading, scan, cwd, stdin, depth, folders):
+    """Analyze one reading of expand(), where the text of the inner commands is in its place. Only a write counts here."""
+    visited = []  # the folders of each command
+    for lists, outer in reading:
+        went = {}
+        for segments in lists:
+            words = [word for args, *_ in segments for word in args]
+            for folder in [cwd] if outer is None else visited[outer]:
+                if folder != cwd:
+                    scan.repeat(sum(map(len, words)))
+                went[folder] = None
+                for split in splitters(words):
+                    cat, reason = _analyze_segments(segments, None, scan, folder, stdin, depth, went, split)
+                    if cat == "deny_write":
+                        return (cat, reason)
+        visited.append(went)
+    folders.update(visited[0])
+    return ("other", None)
+
+
 def _analyze_segments(segments, cmd, scan, cwd, stdin, depth, folders, split):
     """Analyze the simple commands of one reading of `cmd`. Same result as analyze_shell.
 
     Adds each folder that the command goes to. split: how to read wrappers, see skip_wrappers().
+    `cmd` is None when the text of inner commands is in the simple commands.
     """
     bot_dir, helpers = scan.bot_dir, scan.helpers
     resolve_path, is_under, croot, is_mem_scratch, is_read_allow, *_ = helpers
@@ -172,7 +223,7 @@ def _analyze_segments(segments, cmd, scan, cwd, stdin, depth, folders, split):
         if not words:
             prev_piped_allow = False
             continue
-        cmd_word, args = words[0], words[1:]
+        cmd_word, args = readable(words[0]), words[1:]
         base = os.path.basename(cmd_word)
 
         if base in ("cd", "pushd"):
@@ -198,7 +249,7 @@ def _analyze_segments(segments, cmd, scan, cwd, stdin, depth, folders, split):
                 is_c, inline, script_arg = True, eval_text(args), None
             else:
                 script_arg, is_c, inline = find_script_arg(args, base)
-            programs = [(inline or "", stdin)] if is_c else []
+            programs = [(text, stdin) for text in dict.fromkeys([inline or "", show(inline or "")])] if is_c else []
             programs += [(body, Stdin()) for body in stdin.programs(scan, script_arg, "shell", seg_cwd, depth)]
             for program, its_stdin in programs:
                 cat, reason = _analyze(program, scan, seg_cwd, its_stdin, depth + 1)
@@ -219,7 +270,7 @@ def _analyze_segments(segments, cmd, scan, cwd, stdin, depth, folders, split):
                 or CODE_REF_RE.search(inline or "")
                 or str(croot) in (inline or "")
             )
-            if is_c and inline and targets_code and python_may_write(args, inline, cmd if depth == 0 else ""):
+            if is_c and inline and targets_code and cmd is not None and python_may_write(args, inline, cmd if depth == 0 else ""):
                 return ("deny_write", "inline python write targeting ~/code/*")
             bodies = stdin.programs(scan, script_arg, "python", seg_cwd, *args)
             if program_writes([*bodies, inline] if is_c else bodies, args, seg_cwd, helpers):  # an argument can be the file
@@ -246,6 +297,7 @@ def _analyze_segments(segments, cmd, scan, cwd, stdin, depth, folders, split):
             subcmd, sub_args, dirs = _git_info(args, seg_cwd, git_env_dirs, resolve_path)
             arg_hits = [a for a in sub_args if not a.startswith("-") and is_under(resolve_path(a, seg_cwd), croot)]
             targets_code = any(is_under(d, croot) for d in dirs) or bool(arg_hits)
+            readable(subcmd)  # it can also be `-C` and a folder
             if targets_code and (subcmd in GIT_WRITE_SUBS or (subcmd == "branch" and _is_git_branch_write(sub_args))):
                 return ("deny_write", f"git {subcmd} targeting ~/code/*")
             if targets_code:
