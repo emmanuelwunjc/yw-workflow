@@ -17,7 +17,7 @@ CONTINUED_RE = re.compile(r"(?:\\\n)+")
 # A sign that goes on after a continued line, e.g. `$` before `(`. Outside a string it can also be a heredoc tag,
 # and the closing quote of the tag can be on the next line. In a string, that quote ends the string.
 SIGN = r"[$<>(]{1,3}"
-OPEN_PIECE = r'"(?:\\.|[^"\\\n])*'
+OPEN_PIECE = r'\$?"(?:\\.|[^"\\\n])*'
 SPLIT_RE = {
     False: re.compile(rf"(?:{SIGN}|<<-?[ \t]*(?:{TAG_PIECE})*(?:{OPEN_PIECE})?)(?=\\\n)"),
     True: re.compile(rf"{SIGN}(?=\\\n)"),  # in a string or in a heredoc body
@@ -31,7 +31,7 @@ ANSI_RE = re.compile(r"\$'([^'\\]*(?:\\.[^'\\]*)*)'", re.S)
 # These make a heredoc tag quoted. The shell then expands nothing in the body.
 QUOTE_RE = re.compile(r"""[\\'"]""")
 # Arithmetic with no other parts in it: `$((1|2))`, or `$[1|2]` in the older form.
-NUMBER_RE = re.compile(r"""\$(?:\(\([^()'"`#$\\{}\n]*\)\)|\[[^]'"`#$\\{}\n]*\])""")
+NUMBER_RE = re.compile(r"""\$(?:\(\([^()'"`#$\\{}\n]*\)\)|\[[^]'"`#$\\{}]*\])""")
 # The escapes of `$'...'`. bash has `\cX` for a control character, and `\x{...}`.
 HEX = "[0-9A-Fa-f]"
 NUMBERS = rf"u({HEX}{{1,4}})|U({HEX}{{1,8}})|([0-7]{{1,3}})"
@@ -44,7 +44,7 @@ SAME = "\\'\"?"  # these stand for themselves after a backslash
 
 
 class UnreadableText(ValueError):
-    """The text has more split words than MOST_SPLITS. The guard then refuses the command."""
+    """The guard cannot read the text in the time it has, or as each shell does. It then refuses the command."""
 
 
 def hide(text):
@@ -118,11 +118,14 @@ def ansi_quote(text, start):
 def backtick_commands(text, start, double, body):
     """Return (the command in the backticks at start, its end). The shell removes one level of backslashes.
 
+    It also joins the continued lines before it reads the command. The text as typed is in the result too.
+
     double: in double quotes. body: in a heredoc body, where dash also removes the backslash of `\\"`.
     """
     found = BACKTICK_BODY_RE.match(text, start + 1)
     escapes = [BACKTICK_ESCAPE_RE] * (not double) + [DOUBLE_ESCAPE_RE] * (double or body)
-    return [escape.sub(r"\1", found[0]) for escape in escapes], found.end() + 1
+    texts = dict.fromkeys((found[0], join_lines(found[0])))
+    return [escape.sub(r"\1", text) for text in texts for escape in escapes], found.end() + 1
 
 
 def _continued(text):
@@ -165,6 +168,11 @@ class JoinedLines(Lines):
         # The line before can end with a comment and a backslash. The comment ends there, so a new line starts at `at`.
         found = self.first_line(kind, tag, at) or super().find(kind, tag, at)
         return found and tuple(at + 2 * bisect_right(self.after, at) for at in found)
+
+
+def both_lines(text):
+    """Return (the lines of a text, its lines after the continued ones are joined)."""
+    return (Lines(text), JoinedLines(text)) if CONTINUED in text else (Lines(text),) * 2
 
 
 def shell_words(text, tokenize_shell):

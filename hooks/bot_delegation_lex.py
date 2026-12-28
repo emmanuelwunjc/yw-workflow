@@ -5,58 +5,21 @@ read_command() gives more than one reading of a command. The guard refuses a wri
 Older rules stay as readings of their own: loose_heredocs(), and each reading with OLD. So a mistake
 in a newer rule can never make the guard permit a write that it refused before.
 """
-import re
-
-from bot_delegation_heredoc import HEREDOC_OP_RE, Lines, loose_heredocs, tag_text
+from bot_delegation_forms import (
+    ARITH, BASH3, BLANKS, BODY, BRANCH, BRANCH_RE, CASE_RE, CODE, DASH, DOUBLE, IN, INNER_RE, LEAK, LEVELS, NESTED,
+    NEWLINES_RE, NUMBER, OLD, OPENERS, PATTERN, PLAIN_RE, PROCESS, SINGLE, SOONER, SPECIAL, SUBSTITUTION, SUM_RE,
+    TAG_END, TEXT, WORD_BREAKS, ZSH, CaseWords, Commands, all_readings, read_heredoc,
+)
+from bot_delegation_heredoc import (
+    DASH_OP_RE, DOLLAR_QUOTE_RE, DOLLAR_TAG_RE, HEREDOC_OP_RE, Lines, bash3_command, bash3_differs, loose_heredocs,
+)
 from bot_delegation_quote import (
-    CONTINUED, FOREIGN, NUMBER_RE, QUOTE_RE, SPLIT_RE, JoinedLines, ansi_quote, backtick_commands, hide,
+    CONTINUED, FOREIGN, NUMBER_RE, SPLIT_RE, UnreadableText, ansi_quote, backtick_commands, both_lines, hide,
     join_lines, join_word, shell_words, show, show_word,
 )
 
-SPECIAL = frozenset("\\'\"`$(){}<>#\n")
-PLAIN_RE = re.compile(f"[^{re.escape(''.join(sorted(SPECIAL)))}]+")  # these characters open and close nothing
-LAST_SEPARATOR_RE = re.compile(r".*[\n;&|]", re.S)
-NEWLINES_RE = re.compile(r"\n*")
-CASE_RE = re.compile("case|esac")
-BRANCH_RE = re.compile("case|esac|;;&?|;&")  # in a branch, `;;` also ends the branch
-# Words that can stand before a command, e.g. `then case`, or before `esac`, e.g. `fi esac`.
-LEADS = r"then|do|else|elif|if|while|until|time(?:[ \t]+-p)?|fi|done|!"
-WIDE_LEADS = LEADS + r"|coproc|always|(?:repeat|function)[ \t]+[^ \t]+"  # only some shells have the new ones
-LEAD_RE, WIDE_LEAD_RE = (re.compile(rf"[ \t]*(?:(?:{words})[ \t]+)*") for words in (LEADS, WIDE_LEADS))
-EMPTY_CASE_RE = re.compile(r"(?:.*[ \t\n])?in[ \t\n]+", re.S)
-WORD_BREAKS = frozenset(" \t\n;&|()<>`")
-BLANKS = frozenset(" \t\n")
-OPENERS = frozenset("$<>(\"'")
-# What a character means depends on the innermost open part of the text.
-CODE, TEXT, DOUBLE, SINGLE = "code", "text", "double", "single"
-BODY = "body"  # a heredoc body with a plain tag: `$(...)` runs, and quotes are text
-ARITH, NUMBER = "arith", "number"  # `((1))` is a command, and `$((1))` is a part of a word
-# The shells, or two parts of one shell, do not agree on these forms, so each reading is tried:
-# LEAK: `$(cat <<E)` on one line. bash 5 takes the next lines as the body. Other shells run them.
-# NESTED: `((` opens arithmetic or two subshells.
-# PATTERN: `$(case a in a)`. bash 3.2 ends the substitution at the `)` of the pattern.
-# TAG_END: a line `E)` in a substitution. bash ends the heredoc there. zsh does not.
-# ANYWHERE: `case` after a word that is not in WIDE_LEAD_RE, e.g. `coproc NAME case`.
-# ZSH: `$'...'` with an escape that zsh and bash read in two ways.
-# OLD: the rules before the ones for quoted separators, `$'...'`, continued lines and heredoc bodies.
-# IN and BRANCH: the two parts of a `case`. IN holds the word and the patterns, and a `)` ends it.
-IN, BRANCH = "in", "esac"
-LEAK, NESTED, PATTERN, TAG_END = "leak", "nested", "pattern", "tag end"
-ANYWHERE, ZSH, OLD = "anywhere", "zsh", "old"
-LEVELS = 5  # analyze_shell() also stops at this depth
-SUBSTITUTION, PROCESS = "__SUBST__", " __PROCSUB__ "  # what stands in for a command that is read alone
 
-
-class _Commands:
-    """What the open parts of one command share: `$(...)` has its own, a plain `(...)` has not."""
-
-    def __init__(self, start=0, stand_in=""):
-        self.start, self.line = start, start  # where the command and its last line start in the output
-        self.stand_in = stand_in
-        self.waiting = []  # heredocs that wait for a newline
-
-
-class _Reader:
+class Reader(CaseWords):
     """One pass over a command, for one choice of the forms that have two readings."""
 
     def __init__(self, text, lines, flips, mode=CODE):
@@ -66,17 +29,28 @@ class _Reader:
         self.continued = self.new and CONTINUED in text
         self.splits, self.removed = 0, 0  # how many words were split over lines, and the characters removed for that
         self.middle = False  # a pattern continues on the next line
-        self.stack = [("", mode, _Commands())]  # (closing character, mode, commands)
+        self.stack = [("", mode, Commands())]  # (closing character, mode, commands)
         self.joined = -1  # a `#` at this index continues a word
         self.command_at = 0  # a command can start at this index
         self.plain_end = 0  # the end of the plain text that was found last
         self.brackets = 0  # how many open parts end at a `)`
+        self.copied = 0  # characters of heredoc bodies that end_open() took
+        self.ends = []  # (start, end) of each inner command. The end is None when it never closes.
+        self.sum_end = 0  # the end of the arithmetic that was found last
+        self.last_line = text.rfind("\n")  # with no line after it, a heredoc has no body
+        self.level = 0  # how many bash3_part() this one is in
 
     def read(self):
         """Fill out, docs, nested and doubts."""
         i = 0
         while i < len(self.text):
             i = self.step(i)
+        self.end_open(self.stack[0][2], len(self.text))
+        self.ends += {(commands.at, None) for *_, commands in self.stack if commands.stand_in}
+        if self.new and self.ends and bash3_differs(self.text, self.ends):
+            self.doubts.add(BASH3)
+        if self.new and DOLLAR_TAG_RE.search(join_lines(self.text)):
+            self.doubts.add(DASH)
         return self
 
     def step(self, i):
@@ -101,7 +75,7 @@ class _Reader:
                 return self.join(i)
             size = 2
             self.joined = i + size
-        elif self.new and ch == "$" and mode in (CODE, TEXT) and text.startswith(("'", '"'), i + 1):
+        elif self.new and ch == "$" and DASH not in self.flips and mode in (CODE, TEXT) and DOLLAR_QUOTE_RE.match(text, i):
             bash, zsh, end = (text[i + 1] == "'" and ansi_quote(text, i)) or ("", "", i + 1)
             if bash != zsh:
                 self.doubts.add(ZSH)
@@ -122,6 +96,9 @@ class _Reader:
             self.joined = number.end()
             self.out.append(SUBSTITUTION)
             return self.joined
+        elif BASH3 in self.flips and INNER_RE[mode == CODE].match(text, i) and (
+                NESTED in self.flips or not text.startswith("$((", i)):
+            return self.bash3_part(i, mode)
         elif ch in OPENERS and self.open_part(i, mode, commands):
             return i + len(self.out[-1])
         elif ch == "#" and mode in (CODE, ARITH, NUMBER) and i != self.joined and (i == 0 or text[i - 1] in WORD_BREAKS):
@@ -132,9 +109,16 @@ class _Reader:
         elif mode == CODE and text.startswith("<<<", i):
             size = 3
         elif ch == "<" and mode in (CODE, ARITH, NUMBER):
-            heredoc = HEREDOC_OP_RE.match(text, i)
+            heredoc = (DASH_OP_RE if DASH in self.flips else HEREDOC_OP_RE).match(text, i)
+            if heredoc and not self.new and DOLLAR_QUOTE_RE.search(heredoc["tag"]):
+                heredoc = None  # the older rules did not know this tag
+            elif self.new and mode == CODE and text.startswith("<<", i) and self.sum_end <= i < self.last_line and (
+                    not heredoc or text.startswith("(", heredoc.end())):
+                raise UnreadableText  # a tag of another form
             if heredoc and mode == CODE:
-                commands.waiting.append((tag_text(heredoc["tag"]), heredoc["dash"], bool(QUOTE_RE.search(heredoc["tag"]))))
+                doc, shells = read_heredoc(heredoc["tag"], heredoc["dash"], self.flips)
+                self.doubts.update(shells)
+                commands.waiting.append(doc)
                 return heredoc.end()
             if heredoc:
                 self.doubts.add(NESTED)
@@ -175,40 +159,12 @@ class _Reader:
         self.out.append(hide(piece) if self.new and mode != CODE else piece)
         return end
 
-    def can_start(self, i, at, closer):
-        """True when a command can start at `at`. The text from i to `at` is plain."""
-        text = self.text
-        if closer == IN:  # only `esac` counts here, after `in`, after `;;` or on a new line
-            return (self.command_at == i and not text[i:at].strip()) or bool(EMPTY_CASE_RE.fullmatch(text, i, at))
-        lead = WIDE_LEAD_RE if self.new else LEAD_RE
-        found = LAST_SEPARATOR_RE.match(text, i, at)
-        last = found.end() - 1 if found else -1
-        if last < 0 or (last == i and text[i - 1:i] in (">", "<")):  # `>|` and `>&` need a file name
-            return self.command_at == i and bool(lead.fullmatch(text, i, at))
-        return bool(lead.fullmatch(text, last + 1, at))
-
-    def case_word(self, word, closer, starts):
-        """Open, change or close a `case`. Return True when a command can start after the word."""
-        kind, commands, after = word[0], self.stack[-1][2], self.text[word.end():word.end() + 1]
-        if kind[0] == ";":
-            self.stack[-1] = (IN, CODE, commands)
-            return True
-        if kind == "case":
-            if self.new and not starts and closer != IN and after in BLANKS and self.text[word.start() - 1] in WORD_BREAKS:
-                self.doubts.add(ANYWHERE)
-                starts = ANYWHERE in self.flips
-            if starts and closer != IN and after in BLANKS:
-                self.stack.append((IN, CODE, commands))
-            return False
-        if starts and closer in (IN, BRANCH) and (not after or after in WORD_BREAKS):
-            self.stack.pop()
-            return True
-        return False
-
     def open_part(self, i, mode, commands):
         """Open the part that starts at i, if one does."""
         text, frames = self.text, None
         substitution = text.startswith("$(", i)
+        if NESTED in self.flips and i >= self.sum_end and (found := SUM_RE.match(text, i)):
+            self.sum_end = found.end()  # a `<<` in it is a shift
         if (text.startswith("$((", i) or (mode == CODE and text.startswith("((", i))) and NESTED not in self.flips:
             size = 3 if substitution else 2
             frames = [(")", NUMBER if substitution else ARITH, commands), (")", ARITH, commands)]
@@ -216,7 +172,7 @@ class _Reader:
                 self.doubts.add(NESTED)
         elif substitution or (mode == CODE and text.startswith(("<(", ">("), i)):
             size = 2
-            frames = [(")", CODE, _Commands(len(self.out) + 1, SUBSTITUTION if substitution else PROCESS))]
+            frames = [(")", CODE, Commands(len(self.out) + 1, SUBSTITUTION if substitution else PROCESS, i + size))]
         elif text.startswith("${", i):
             size, frames = 2, [("}", TEXT if mode in (CODE, TEXT) else DOUBLE, commands)]
         elif text[i] == '"' and mode != BODY:
@@ -247,6 +203,8 @@ class _Reader:
             elif closer == ")":
                 self.command_at = i + 1
             return i + 1
+        self.end_open(commands, i)
+        self.ends.append((commands.at, i))
         self.nested.append(self.command(commands.start))
         self.out[commands.start - 1:] = [commands.stand_in]
         if commands.waiting:
@@ -255,6 +213,43 @@ class _Reader:
                 outer.waiting.extend(commands.waiting)
         self.joined = i + 1
         return i + 1
+
+    def end_open(self, commands, end):
+        """Take the body of a heredoc with no closing line. The end of its command ends it, in bash 3.2 also a `)`."""
+        if not commands.open:
+            return
+        doc, start, line = commands.open
+        body = self.text[start:end]
+        self.copied += len(body)
+        if self.copied > LEVELS * len(self.text):  # one body can hold the next one, so a limit keeps the time linear
+            raise UnreadableText
+        if not doc.quoted:
+            self.bodies += {body, join_lines(body)}
+        doc.take(body)
+        self.docs.append((line, [doc.text]))
+
+    def bash3_part(self, i, mode):
+        """Read the inner command at i as bash 3.2 does: find its end, then read it alone. Return the index after it."""
+        self.out.append(SUBSTITUTION if self.text[i] == "$" else PROCESS)
+        start = i + 2
+        found = bash3_command(self.text, start, mode == DOUBLE, SOONER in self.flips)
+        if not found:  # bash 3.2 runs nothing from here on
+            return len(self.text)
+        inner, end, earlier = found
+        if earlier:
+            self.doubts.add(SOONER)
+        self.joined = end + 1
+        if self.level < LEVELS:
+            reader = type(self)(inner, both_lines(inner), self.flips)
+            reader.level = self.level + 1
+            reader.read()
+            inner = reader.command(0)
+            self.nested += reader.nested
+            self.docs += reader.docs
+            self.bodies += reader.bodies
+            self.doubts |= reader.doubts
+        self.nested.append(inner)
+        return end + 1
 
     def command(self, start):
         """Return the output from start on, as command text."""
@@ -270,25 +265,29 @@ class _Reader:
         return end
 
     def newline(self, i, commands):
-        """Take the bodies of the heredocs that wait. A heredoc that never closes stays in the text."""
-        bodies = []
-        for tag, dash, quoted in commands.waiting:
-            lines, start = self.lines[not quoted], i + 1 + self.removed
-            end = lines.find(dash, tag, start)
+        """Take the bodies of the heredocs that wait. A body with no closing line stays in the text, see end_open()."""
+        closed = []
+        for doc in commands.waiting:
+            lines, start = self.lines[not doc.quoted], i + 1 + self.removed
+            end = lines.find(doc.dash, doc.tag, start)
             if commands.stand_in:
-                sooner = lines.find(dash + ")", tag, start)
+                sooner = lines.find(doc.dash + ")", doc.tag, start)
                 if sooner and (not end or sooner < end):
                     self.doubts.add(TAG_END)
                     end = sooner if TAG_END in self.flips else end
             if end:
                 body = self.text[i + 1:end[0] - self.removed]
-                if self.new and not quoted:
-                    self.bodies.append(body)
-                    body = join_lines(body)
-                bodies.append(body)
+                if self.new and not doc.quoted:
+                    self.bodies += {body, join_lines(body)}
+                doc.take(body, self.new)
+                closed.append(doc)
                 i = end[1] - self.removed
-        if bodies:
-            self.docs.append((self.command(commands.line), bodies))
+            elif self.new and not commands.open:  # it takes all lines, so there is no second one
+                commands.open = (doc, i + 1, self.command(commands.line))
+                if BASH3 in self.flips:
+                    i = len(self.text)
+        if closed:
+            self.docs.append((self.command(commands.line), [doc.text for doc in closed]))
         commands.waiting.clear()
         row = self.text[self.text.rfind("\n", 0, i) + 1:i].strip()
         if row:
@@ -303,22 +302,18 @@ class _Reader:
         return i
 
 
-def _readings(text, lines, first):
-    """Return first, the usual reading, then a _Reader for each doubt alone, and one for all doubts together."""
-    readers, always, mode = [first], first.flips, first.stack[0][1]
-    for doubt in sorted(first.doubts):
-        readers.append(_Reader(text, lines, always | {doubt}, mode).read())
-    doubts = always.union(*(reader.doubts for reader in readers))
-    if len(doubts - always) > 1:
-        readers.append(_Reader(text, lines, doubts, mode).read())
-    return readers
-
-
-def _new_readings(text, mode=CODE):
-    """Return the readings of text by the rules of today."""
+def new_readings(text, mode=CODE, make=Reader):
+    """Return the readings of text by the rules of today. make: the class of the reader."""
     text = text.translate(FOREIGN)
-    lines = (Lines(text), JoinedLines(text)) if CONTINUED in text else (Lines(text),) * 2
-    return _readings(text, lines, _Reader(text, lines, frozenset(), mode).read())
+    return _read_all(text, both_lines(text), frozenset(), mode, make)
+
+
+def _read_all(text, lines, flips, mode=CODE, make=Reader):
+    """Return the readings that have flips in them."""
+    def read(doubts):
+        return make(text, lines, doubts, mode).read()
+
+    return all_readings(read(flips), read)
 
 
 def read_command(text, extract_subshells, mask_process_subs, tokenize_shell):
@@ -326,9 +321,9 @@ def read_command(text, extract_subshells, mask_process_subs, tokenize_shell):
     lines = Lines(text)
     loose, docs = loose_heredocs(text, lines)
     nested, words = list(extract_subshells(loose)), {}
-    new = _new_readings(text)
+    new = new_readings(text)
     lines = (lines, lines)
-    for reader in _readings(text, lines, _Reader(text, lines, frozenset({OLD})).read()) + new:
+    for reader in _read_all(text, lines, frozenset({OLD})) + new:
         nested += reader.nested
         docs += reader.docs
         clean = "".join(reader.out)
@@ -338,8 +333,9 @@ def read_command(text, extract_subshells, mask_process_subs, tokenize_shell):
                 words[clean] = [show_word(word) for word in words[clean]]
     bodies = {body for reader in new for body in reader.bodies}
     for _ in range(LEVELS):  # a body can have a heredoc in a `$(...)`
-        inner = [reader for body in bodies for reader in _new_readings(body, BODY)]
+        inner = [reader for body in bodies for reader in new_readings(body, BODY)]
         nested += [command for reader in inner for command in reader.nested]
+        docs += [doc for reader in inner for doc in reader.docs]
         bodies = {body for reader in inner for body in reader.bodies}
     masked, unclosed = mask_process_subs(loose)
     if unclosed:
