@@ -49,7 +49,7 @@ class Reader(CaseWords):
         self.ends += {(commands.at, None) for *_, commands in self.stack if commands.stand_in}
         if self.new and self.ends and bash3_differs(self.text, self.ends):
             self.doubts.add(BASH3)
-        if self.new and DOLLAR_TAG_RE.search(join_lines(self.text)):
+        if self.new and "$" in self.text and DOLLAR_TAG_RE.search(join_lines(self.text)):
             self.doubts.add(DASH)
         return self
 
@@ -64,6 +64,8 @@ class Reader(CaseWords):
             if self.continued and mode == CODE and text.startswith(CONTINUED, at) and text[at - 1] not in BLANKS:
                 return self.splice(i, at)
             return self.plain(i, self.plain_end, mode)
+        if ch == "\n" and mode == CODE:
+            return self.newline(i, commands)
         if ch == closer:
             return self.close_part(i)
         if mode == SINGLE:
@@ -92,21 +94,21 @@ class Reader(CaseWords):
             pass  # the first bracket of a pattern `(a)`
         elif ch in "{}" and i == self.command_at:
             self.command_at = i + 1
-        elif self.new and text.startswith(("$((", "$["), i) and (number := NUMBER_RE.match(text, i)):
+        elif ch == "$" and self.new and text.startswith(("$((", "$["), i) and (number := NUMBER_RE.match(text, i)):
             self.joined = number.end()
             self.out.append(SUBSTITUTION)
             return self.joined
-        elif BASH3 in self.flips and INNER_RE[mode == CODE].match(text, i) and (
+        elif ch in "$<>" and BASH3 in self.flips and INNER_RE[mode == CODE].match(text, i) and (
                 NESTED in self.flips or not text.startswith("$((", i)):
             return self.bash3_part(i, mode)
-        elif ch in OPENERS and self.open_part(i, mode, commands):
+        elif ch in OPENERS and (ch not in "<>" or text.startswith("(", i + 1)) and self.open_part(i, mode, commands):
             return i + len(self.out[-1])
         elif ch == "#" and mode in (CODE, ARITH, NUMBER) and i != self.joined and (i == 0 or text[i - 1] in WORD_BREAKS):
             if mode == CODE:
                 end = text.find("\n", i)
                 return len(text) if end < 0 else end
             self.doubts.add(NESTED)
-        elif mode == CODE and text.startswith("<<<", i):
+        elif ch == "<" and mode == CODE and text.startswith("<<<", i):
             size = 3
         elif ch == "<" and mode in (CODE, ARITH, NUMBER):
             heredoc = (DASH_OP_RE if DASH in self.flips else HEREDOC_OP_RE).match(text, i)
@@ -122,8 +124,6 @@ class Reader(CaseWords):
                 return heredoc.end()
             if heredoc:
                 self.doubts.add(NESTED)
-        elif mode == CODE and ch == "\n":
-            return self.newline(i, commands)
         piece = text[i:i + size]
         self.out.append(hide(piece) if self.new and (size == 2 or mode != CODE) and piece != "'" else piece)
         return i + size
@@ -224,8 +224,8 @@ class Reader(CaseWords):
         if self.copied > LEVELS * len(self.text):  # one body can hold the next one, so a limit keeps the time linear
             raise UnreadableText
         if not doc.quoted:
-            self.bodies += {body, join_lines(body)}
-        doc.take(body)
+            self.bodies += {body, join_lines(body)} if self.continued else {body}
+        doc.take(body, self.continued)
         self.docs.append((line, [doc.text]))
 
     def bash3_part(self, i, mode):
@@ -278,8 +278,8 @@ class Reader(CaseWords):
             if end:
                 body = self.text[i + 1:end[0] - self.removed]
                 if self.new and not doc.quoted:
-                    self.bodies += {body, join_lines(body)}
-                doc.take(body, self.new)
+                    self.bodies += {body, join_lines(body)} if self.continued else {body}
+                doc.take(body, self.continued)
                 closed.append(doc)
                 i = end[1] - self.removed
             elif self.new and not commands.open:  # it takes all lines, so there is no second one

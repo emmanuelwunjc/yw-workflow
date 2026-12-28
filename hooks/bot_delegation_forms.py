@@ -2,7 +2,7 @@
 """The parts of a command that bot_delegation_lex.py keeps while it reads: modes, readings and heredocs (stdlib, 3.9+)."""
 import re
 
-from bot_delegation_heredoc import DASH_PIECE_RE, DOUBLE_ESCAPE_RE, TAG_PIECE_RE
+from bot_delegation_heredoc import DASH_PIECE_RE, DOLLAR_QUOTE_RE, DOUBLE_ESCAPE_RE, TAG_PIECE_RE
 from bot_delegation_quote import HEX, QUOTE_RE, UnreadableText, join_lines
 
 # What a character means depends on the innermost open part of the text.
@@ -136,6 +136,8 @@ def tag_text(tag, shell=None):
 
     shell: ZSH, BASH3, DASH or None for the bash of today.
     """
+    if tag.isidentifier():  # letters, digits and `_` stand for themselves in all shells
+        return tag
     pieces = []
     for piece in (DASH_PIECE_RE if shell == DASH else TAG_PIECE_RE).findall(tag):
         if piece[0] == "\\":
@@ -156,6 +158,8 @@ def tag_text(tag, shell=None):
 
 def read_heredoc(tag, dash, flips):
     """Return (the heredoc for the reading with flips, the shells that close this tag in another way than bash does)."""
+    if not DOLLAR_QUOTE_RE.search(tag):  # all shells read this tag in the same way
+        return Heredoc(tag, dash, None), []
     docs = {shell: Heredoc(tag, dash, shell) for shell in (None, BASH3, ZSH)}
     others = [shell for shell in (BASH3, ZSH) if docs[shell].tag != docs[None].tag]
     if DASH in flips:
