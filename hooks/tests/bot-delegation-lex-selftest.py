@@ -17,11 +17,12 @@ from bot_delegation_rules import (  # noqa: E402
 )
 from bot_delegation_testkit import EnvFixture  # noqa: E402
 
-WRITE, OTHER, ALLOWED = "deny_write", "other", "allowlist"
+WRITE, READ, OTHER, ALLOWED = "deny_write", "repo_read", "other", "allowlist"
 FILE = "~/code/demo-repo/t.txt"
 EDIT = "touch ~/code/demo-repo/t.txt"
 BRANCH = 'echo "$(case a in a) echo " # " ;; esac)"'
 END = f'echo " # "; {EDIT}'
+FINE = "echo \"$(cat <<'M'\nIt's fine\nM\n)\""
 PY_EDIT = 'open("t.txt", "w").write("x")'
 
 TIME_LIMIT = 2.0  # seconds
@@ -38,7 +39,20 @@ LONG = {
     "quoted tags with no end": "x\\\ny; " + "cat <<\"a " * 22000,
     "comments before a body": "cat <<E # \\\nE\n" * 14000,
     "words over two lines": "echo $\\\n'a\\' # '; " * 990 + "echo a; " * 22500,
+    "one long body with no closing line": 'echo "$(cat <<E\n' + "a b\n" * 50000 + ')"',
+    "many bodies with no closing line": "".join(f'echo "$(cat <<E{n}\na\n)"\n' for n in range(9000)),
+    "closing lines after the bracket": 'echo "$(cat <<E\na\n)"\nE\n' * 9000,
+    "bodies with one bracket": 'echo "$(cat <<E\n)\nE\n)"\n' * 9000,
+    "one open quote in a body": "echo $(cat <<E\n'\nE\n)\n" + "echo $(a)\n" * 18000,
+    "inner commands in inner commands": "echo $(cat <<E\n)\nE\n" * 9000 + ")" * 9000,
 }
+
+
+def tag(text, closing, later):
+    """Return a command where the line `closing` ends the heredoc in one shell, and the line `later` in another."""
+    return f"cat <<$'{text}'\n'\n{closing}\n{EDIT}\n# '\n{later}\n"
+
+
 # (label, command, wanted verdict)
 CASES = [
     # options that take a value, in front of an inline program
@@ -216,6 +230,80 @@ CASES = [
     # the name of the orca command
     ("orca name with a default", "${ORCA_CLI_COMMAND:-orca} bot status", ALLOWED),
     ("orca name with a short default", "${ORCA_CLI_COMMAND-orca} bot status", ALLOWED),
+    # a heredoc body with no closing line: the end of the command ends it, in bash 3.2 also the bracket
+    ("python, no closing line", f"cd ~/code/demo-repo; python3 - <<NOPE\n{PY_EDIT}", WRITE),
+    ("python, tag with backslashes", f"cd ~/code/demo-repo; python3 - <<\\\"E\\\"\n{PY_EDIT}\nE", WRITE),
+    ("python in a substitution, no closing line", f"cd ~/code/demo-repo; echo \"$(python3 - <<NOPE\n{PY_EDIT}\n)\"", WRITE),
+    ("shell in a substitution, no closing line", f"echo \"$(bash <<NOPE\n{EDIT}\n)\"", WRITE),
+    ("quote in a body with no closing line", f"cat <<NOPE\nit's $({EDIT})\n", WRITE),
+    ("quote in a body, no closing line, in a substitution", f"echo \"$(cat <<NOPE\nit's $({EDIT}) it's\n)\"", WRITE),
+    ("quoted body with no closing line", f"cat <<'NOPE'\nit's $({EDIT})\n", READ),
+    ("text in a substitution, no closing line", "echo \"$(cat <<'NOPE'\na b\n)\"; git status", OTHER),
+    ("many bodies in bodies", "echo $(cat <<A\n" * 12 + ")" * 12, WRITE),  # too deep to read
+    # the closing line comes after the bracket
+    ("command after the bracket", f"echo \"$(cat <<N\nx\n)\"; {EDIT}\ncat <<N\nN\n", WRITE),
+    ("shell in a body, closing line after the bracket", f"cat <<E\n$(bash <<N\n{EDIT}\n)\ncat <<N\nN\nE\n", WRITE),
+    ("text, closing line after the bracket", f"echo \"$(cat <<'N'\n{EDIT}\n)\"\ncat <<N\nN\n", OTHER),
+    ("two inner commands with one tag", f"echo \"$(cat <<'N'\nx\n)\"; {EDIT}; echo \"$(cat <<N\nN\n)\"", WRITE),
+    ("two inner commands with one tag, tabs", f'echo "$(cat <<-N\n\tx\n)"; {EDIT}; echo "$(cat <<-N\n\tN\n)"', WRITE),
+    ("a bracket at the end", f'echo "$(cat <<N\nx\n)"; {EDIT}\nN\n)', WRITE),
+    ("process substitution", f"cat <(cat <<N\nx\n); {EDIT}; echo $(true\nN\n)", WRITE),
+    ("an inner command in an inner command", f'echo "$(echo "$(cat <<N\nx\n)"; {EDIT}; echo "$(cat <<N\nN\n)")"', WRITE),
+    ("a bracket in a body in a body", f"cat <<E\n$(cat <<'N'\nx\n) $({EDIT})\nN\n)\nE\n", WRITE),
+    ("a quote in a comment in a body", f"echo $(cat <<'N'\n# '\n); {EDIT}; echo $(cat <<N\n# '\nN\n) ", WRITE),
+    ("a brace in a body", f"echo \"$(cat <<'N'\n${{x\n)\"; {EDIT}; echo \"}}\nN\n)\"", WRITE),
+    ("a body that closes, then a short one", f"echo \"$(cat <<'N'\n{EDIT}\nN\n)\"\necho \"$(cat <<M\na\n)\"\ncat <<M\nM\n", OTHER),
+    ("a note with brackets in pairs", f"echo \"$(cat <<'E'\nIt's a note (a, b).\n- `{EDIT}`\nE\n)\"", OTHER),
+    ("a note with a list", "echo \"$(cat <<'E'\n1) read it\n2) it's done\nE\n)\"; git status", OTHER),
+    # a heredoc in the body of another one
+    ("python in a body", f"cd ~/code/demo-repo; cat <<E\n$(python3 - <<N\n{PY_EDIT}\nN\n)\nE\n", WRITE),
+    ("python in a body, no closing line", f"cd ~/code/demo-repo; cat <<E\n$(python3 - <<N\n{PY_EDIT}\n)\nE\n", WRITE),
+    # tags with a dollar sign
+    ("dollar sign and quotes, python", f"cd ~/code/demo-repo; python3 - <<$'E'\n{PY_EDIT}\nE\n", WRITE),
+    ("dollar sign and quotes, command after it", f"cat <<$'E'\nx\nE\n{EDIT}", WRITE),
+    ("dollar sign and quotes, escape", f"cat <<$'\\x45'\nx\nE\n{EDIT}", WRITE),
+    ("dollar sign and double quotes, bash", f'cat <<$"E"\nx\nE\n{EDIT}', WRITE),
+    ("dollar sign and double quotes, zsh", f'cat <<$"E"\nx\n$E\n{EDIT}', WRITE),
+    ("dollar sign and quotes, then a read", "cat <<$'E'\nit's\nE\ngit status", OTHER),
+    ("tag, letter with a backslash, zsh", tag("\\z", "z", "\\z"), WRITE),
+    ("tag, letter with a backslash, bash", tag("\\z", "\\z", "z"), WRITE),
+    ("tag, control character, zsh", tag("\\cE", "cE", "\x05"), WRITE),
+    ("tag, control character with a dash, zsh", tag("\\C-e", "\x05", "\\C-e"), WRITE),
+    ("tag, number of a character, bash 3.2", tag("\\u0045", "\\u0045", "E"), WRITE),
+    ("tag, long number of a character, bash 3.2", tag("\\U00000045", "\\U00000045", "E"), WRITE),
+    ("tag, number of a character, bash 5 and zsh", tag("\\u0045", "E", "\\u0045"), WRITE),
+    ("tag, character with no meaning, bash 5", tag("\\ue000", "\ue000", ";"), WRITE),
+    ("tag, delete character", f"cat <<'\x7f'\n'\n\1\x7f\n{EDIT}\n# '\n\x7f\n", WRITE),
+    ("tag, number of a character, then a read", "cat <<$'\\u0045'\nit's\nE\ngit status", OTHER),
+    # two rules together: each shell has its own set
+    ("a body in quotes, then a tag that closes first", f"{FINE}\n((true); echo \"$(cat <<'E-1')\"\n'\nE-1\n{EDIT}\n# '\n)", WRITE),
+    ("a body in quotes, then a tag with a bracket", f"{FINE}\n((true); echo $(cat <<$'E'\n'\nE); {EDIT}\n# '\nE\n)", WRITE),
+    ("a body in quotes, then a tag, zsh", f"cat <<$'\\u0045'\nE\n((true); {FINE}; " + tag("\\z", "z", "\\z") + ")", WRITE),
+    ("two escapes in a tag, bash 3.2", "((true); " + tag("\\u0045\\z", "\\u0045\\z", "E\\z") + ")", WRITE),
+    ("two escapes in a tag, bash 5", "((true); " + tag("\\u0045\\z", "E\\z", "Ez") + ")", WRITE),
+    ("two escapes in a tag, zsh", "((true); " + tag("\\u0045\\z", "Ez", "E\\z") + ")", WRITE),
+    ("an escape in a word, then a tag, bash 3.2", f"echo $'\\z'\n((true); " + tag("\\u0045", "\\u0045", "E") + ")", WRITE),
+    ("process substitution with a subshell", f"cat <((cat <<'N'\nx\n)); {EDIT}; echo \"$(cat <<N\nN\n)\"", WRITE),
+    ("process substitution with a subshell, output", f"echo a >((cat <<N\nx\n)); {EDIT}; echo $(true\nN\n)", WRITE),
+    # continued lines in a tag and in a body
+    ("dollar sign, tag over two lines, bash", f"cat <<$\"a\\\nb\"\n'\nab\n{EDIT}\n# '\n$ab\n", WRITE),
+    ("dollar sign, tag over two lines, zsh", f"cat <<$\"a\\\nb\"\n'\n$ab\n{EDIT}\n# '\nab\n", WRITE),
+    ("dollar sign, tag over two lines, python", f"cd ~/code/demo-repo; python3 - <<$\"a\\\nb\"\n{PY_EDIT}\nab\n", WRITE),
+    ("dollar sign, part of a tag over two lines", f"cat <<\"a\"$\"b\\\nc\"\n'\nabc\n{EDIT}\n# '\na$bc\n", WRITE),
+    ("inner command over two lines in a body", f"echo $(cat <<'N'\n\"$\\\n(echo '\")')\"\n); {EDIT}; echo $(cat <<N\nN\n)", WRITE),
+    ("the same in quotes", f"echo \"$(cat <<'N'\n\"$\\\n(echo '\")')\"\n)\"; {EDIT}; echo \"$(cat <<N\nN\n)\"", WRITE),
+    ("comment over two lines in a body", f"echo $(cat <<'N'\n# a \\\n'\n); {EDIT}; echo $(cat <<N\n# '\nN\n)", WRITE),
+    ("joined word with a number sign in a body", f"echo $(cat <<'N'\na\\\n# '\n); {EDIT}; echo $(cat <<N\nN\n)", OTHER),
+    ("joined closing line in a quoted body", f"echo $(cat <<'N'\nN\\\n\n{EDIT}\nN\n)", WRITE),
+    ("joined closing line in backticks", f"echo `cat <<'N'\nN\\\n\n{EDIT}\nN\n`", WRITE),
+    ("joined closing line in a body", f"cat <<E\n$(cat <<'N'\nN\\\n\n{EDIT}\nN\n)\nE\n", WRITE),
+    # tags of other forms, and arithmetic with the same sign
+    ("tag with an inner command", f"cat <<$(a)\n'\n$(a)\n{EDIT}\n# '\n", WRITE),
+    ("tag with brackets, zsh", f"((true); cat <<a(b)\n'\na(b)\n{EDIT}\n# '\n)", WRITE),
+    ("shift with brackets", "echo $((1 << (2))) $((1<<$((2)))); (( x = 1 << (2) ))\ngit status", OTHER),
+    # arithmetic over two lines
+    ("older arithmetic over two lines", f"touch $[1+\n2] {FILE}", WRITE),
+    ("older arithmetic over two lines, then a read", "echo $[1+\n2]; git status", OTHER),
 ]
 
 
