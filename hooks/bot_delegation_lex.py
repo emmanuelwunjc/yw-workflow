@@ -6,12 +6,14 @@ Older rules stay as readings of their own: loose_heredocs(), and each reading wi
 in a newer rule can never make the guard permit a write that it refused before.
 """
 from bot_delegation_forms import (
-    ARITH, BASH3, BLANKS, BODY, BRANCH, BRANCH_RE, CASE_RE, CODE, DASH, DOUBLE, IN, INNER_RE, LEAK, LEVELS, NESTED,
-    NEWLINES_RE, NUMBER, OLD, OPENERS, PATTERN, PLAIN_RE, PROCESS, SINGLE, SOONER, SPECIAL, SUBSTITUTION, SUM_RE,
-    TAG_END, TEXT, WORD_BREAKS, ZSH, CaseWords, Commands, all_readings, read_heredoc,
+    ARITH, BASH3, BLANKS, BODY, BRANCH, BRANCH_RE, CASE_RE, CLEAR_SUM_RE, CODE, DASH, DOUBLE, IN, INNER_RE, LEAK,
+    LEVELS, NESTED, NEWLINES_RE, NUMBER, OLD, OPENERS, PATTERN, PLAIN_RE, PROCESS, RUN, SINGLE, SPECIAL,
+    SUBSTITUTION, SUM_RE, TAG_END, TEXT, WORD_BREAKS, WORD_RE, ZSH, Bash3Parts, CaseWords, Commands, all_readings,
+    read_heredoc, unclear_tag,
 )
 from bot_delegation_heredoc import (
-    DASH_OP_RE, DOLLAR_QUOTE_RE, DOLLAR_TAG_RE, HEREDOC_OP_RE, Lines, bash3_command, bash3_differs, loose_heredocs,
+    BRACE_TAG_RE, DASH_OP_RE, DOLLAR_QUOTE_RE, DOLLAR_TAG_RE, HEREDOC_OP_RE, TAG_START_RE, Lines, bash3_differs,
+    loose_heredocs,
 )
 from bot_delegation_quote import (
     CONTINUED, FOREIGN, NUMBER_RE, SPLIT_RE, UnreadableText, ansi_quote, backtick_commands, both_lines, hide,
@@ -19,10 +21,10 @@ from bot_delegation_quote import (
 )
 
 
-class Reader(CaseWords):
+class Reader(CaseWords, Bash3Parts):
     """One pass over a command, for one choice of the forms that have two readings."""
 
-    def __init__(self, text, lines, flips, mode=CODE):
+    def __init__(self, text, lines, flips, mode=CODE, level=0):
         self.text, self.lines, self.flips, self.new = text, lines, flips, OLD not in flips
         self.out, self.docs, self.nested, self.doubts = [], [], [], set()
         self.bodies = []  # heredoc bodies that the shell expands
@@ -37,20 +39,29 @@ class Reader(CaseWords):
         self.copied = 0  # characters of heredoc bodies that end_open() took
         self.ends = []  # (start, end) of each inner command. The end is None when it never closes.
         self.sum_end = 0  # the end of the arithmetic that was found last
+        self.clear_end = 0  # the same for CLEAR_SUM_RE
         self.last_line = text.rfind("\n")  # with no line after it, a heredoc has no body
-        self.level = 0  # how many bash3_part() this one is in
+        self.level = level  # how many bash3_part() this one is in
+        self.runs = RUN in flips and mode != CODE  # the text is a word or a body that bash 3.2 runs
+        self.whole = (0, 0, 0, 0)  # the size of out, docs, nested and bodies after the last whole line
 
     def read(self):
         """Fill out, docs, nested and doubts."""
         i = 0
         while i < len(self.text):
             i = self.step(i)
+        dollar_tag = self.new and "$" in self.text and DOLLAR_TAG_RE.search(join_lines(self.text))
+        if DASH in self.flips and len(self.stack) > 1 and not dollar_tag:  # dash does not run a line with an open quote
+            for kept, size in zip((self.out, self.docs, self.nested, self.bodies), self.whole):
+                del kept[size:]
         self.end_open(self.stack[0][2], len(self.text))
         self.ends += {(commands.at, None) for *_, commands in self.stack if commands.stand_in}
         if self.new and self.ends and bash3_differs(self.text, self.ends):
             self.doubts.add(BASH3)
-        if self.new and "$" in self.text and DOLLAR_TAG_RE.search(join_lines(self.text)):
+        if dollar_tag:
             self.doubts.add(DASH)
+        if BASH3 in self.flips and "#" in self.text:
+            self.doubts.add(RUN)
         return self
 
     def step(self, i):
@@ -81,8 +92,12 @@ class Reader(CaseWords):
             bash, zsh, end = (text[i + 1] == "'" and ansi_quote(text, i)) or ("", "", i + 1)
             if bash != zsh:
                 self.doubts.add(ZSH)
+            if "'" in text[i + 2:end - 1]:  # dash ends the string at an escaped quote
+                self.doubts.add(DASH)
             self.out.append(zsh if ZSH in self.flips else bash)
             return end
+        elif RUN in self.flips and not self.runs and WORD_RE.match(text, i):
+            return self.bash3_word(i)
         elif ch == "`":
             return self.backtick(i, mode)
         elif ch == ")" and closer in (IN, BRANCH):
@@ -114,10 +129,15 @@ class Reader(CaseWords):
             heredoc = (DASH_OP_RE if DASH in self.flips else HEREDOC_OP_RE).match(text, i)
             if heredoc and not self.new and DOLLAR_QUOTE_RE.search(heredoc["tag"]):
                 heredoc = None  # the older rules did not know this tag
-            elif self.new and mode == CODE and text.startswith("<<", i) and self.sum_end <= i < self.last_line and (
-                    not heredoc or text.startswith("(", heredoc.end())):
-                raise UnreadableText  # a tag of another form
+            elif self.new and mode == CODE and text.startswith("<<", i) and i < self.last_line:
+                if unclear_tag(self, i, heredoc):
+                    raise UnreadableText
+            elif self.new and mode == ARITH and not heredoc and TAG_START_RE.match(text, i):
+                self.doubts |= {DASH} if i < self.clear_end else {DASH, NESTED}  # e.g. `((x << ${y}))`
             if heredoc and mode == CODE:
+                if DASH in self.flips and self.brackets > 1 and not (
+                        i < self.clear_end and BRACE_TAG_RE.match(heredoc["tag"])):
+                    self.doubts.add(NESTED)
                 doc, shells = read_heredoc(heredoc["tag"], heredoc["dash"], self.flips)
                 self.doubts.update(shells)
                 commands.waiting.append(doc)
@@ -132,6 +152,8 @@ class Reader(CaseWords):
         """Join the word at i, which goes on after the continued line at `at`. Return i, to read it again."""
         self.splits += 1
         self.text, size = join_word(self.text, at, self.splits)
+        if at == i + 1 and self.stack[-1][1] == CODE and self.text.startswith("((", i) and "<<" in self.text:
+            raise UnreadableText  # zsh reads two subshells here, and the other shells read arithmetic
         self.removed += size
         self.plain_end = i
         return i
@@ -163,9 +185,13 @@ class Reader(CaseWords):
         """Open the part that starts at i, if one does."""
         text, frames = self.text, None
         substitution = text.startswith("$(", i)
-        if NESTED in self.flips and i >= self.sum_end and (found := SUM_RE.match(text, i)):
+        two = NESTED in self.flips or DASH in self.flips  # `((` opens two subshells
+        if i >= self.clear_end and (found := CLEAR_SUM_RE.match(text, i)):
+            self.clear_end = found.end()
+        if two and i >= self.sum_end and (found := SUM_RE.match(text, i)):
             self.sum_end = found.end()  # a `<<` in it is a shift
-        if (text.startswith("$((", i) or (mode == CODE and text.startswith("((", i))) and NESTED not in self.flips:
+        if NESTED not in self.flips and (
+                text.startswith("$((", i) or (mode == CODE and not two and text.startswith("((", i))):
             size = 3 if substitution else 2
             frames = [(")", NUMBER if substitution else ARITH, commands), (")", ARITH, commands)]
             if self.new and substitution:  # the other reading makes it one word
@@ -228,29 +254,6 @@ class Reader(CaseWords):
         doc.take(body, self.continued)
         self.docs.append((line, [doc.text]))
 
-    def bash3_part(self, i, mode):
-        """Read the inner command at i as bash 3.2 does: find its end, then read it alone. Return the index after it."""
-        self.out.append(SUBSTITUTION if self.text[i] == "$" else PROCESS)
-        start = i + 2
-        found = bash3_command(self.text, start, mode == DOUBLE, SOONER in self.flips)
-        if not found:  # bash 3.2 runs nothing from here on
-            return len(self.text)
-        inner, end, earlier = found
-        if earlier:
-            self.doubts.add(SOONER)
-        self.joined = end + 1
-        if self.level < LEVELS:
-            reader = type(self)(inner, both_lines(inner), self.flips)
-            reader.level = self.level + 1
-            reader.read()
-            inner = reader.command(0)
-            self.nested += reader.nested
-            self.docs += reader.docs
-            self.bodies += reader.bodies
-            self.doubts |= reader.doubts
-        self.nested.append(inner)
-        return end + 1
-
     def command(self, start):
         """Return the output from start on, as command text."""
         text = "".join(self.out[start:])
@@ -297,6 +300,8 @@ class Reader(CaseWords):
             self.out.append("\n")
             i = end
         commands.line = len(self.out)
+        if commands is self.stack[0][2]:
+            self.whole = tuple(map(len, (self.out, self.docs, self.nested, self.bodies)))
         if not (self.middle and self.stack[-1][0] == IN):
             self.command_at = i
         return i

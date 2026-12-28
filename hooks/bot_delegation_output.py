@@ -9,15 +9,14 @@ import functools
 import itertools
 import re
 
-from bot_delegation_forms import BODY, CODE, DOUBLE, LEVELS, PROCESS, SOONER, SUBSTITUTION
-from bot_delegation_heredoc import bash3_command
+from bot_delegation_forms import BODY, CODE, DOUBLE, LEVELS, SUBSTITUTION
 from bot_delegation_lex import Reader, new_readings
 from bot_delegation_options import (
     CAN_FAIL, CLOSE_NAME, FILE, GRAMMAR, MOST_PROGRAMS, NAME_RE, OPEN_NAME, PIPES,
     PLACE_RE, UNREADABLE, command_words, distinct, fill, is_program, plain_redirections, reads_input, with_unset,
 )
 from bot_delegation_print import MOST_PRINTED, MOST_WAYS, Printed, certain
-from bot_delegation_quote import UnreadableText, both_lines, shell_words, show_word
+from bot_delegation_quote import UnreadableText, shell_words, show_word
 
 TYPED = {ord(ch): "?" for ch in (OPEN_NAME, CLOSE_NAME, UNREADABLE)}  # the same characters in the command as typed
 GOES_ON = PIPES | {"&&", "||"}  # after these, a new line does not end the command
@@ -38,8 +37,7 @@ class OutputReader(Reader):
     """
 
     def __init__(self, text, lines, flips, mode=CODE, level=0):
-        super().__init__(text, lines, flips, mode)
-        self.level = level  # how many inner commands that are read alone this one is in
+        super().__init__(text, lines, flips, mode, level)
         self.inner = []  # for each inner command, the innermost first: its text in each reading
         self.heredocs = []
         self.files = []  # the inner commands of `<(...)`
@@ -81,24 +79,9 @@ class OutputReader(Reader):
         self.name(distinct(map(self.adopt, readers)) or [UNREADABLE], True)
         return end
 
-    def bash3_part(self, i, mode):
-        """Same as in Reader, but the inner command gets a name."""
-        substitution, start = self.text[i] == "$", i + 2
-        self.out.append(SUBSTITUTION if substitution else PROCESS)
-        found = bash3_command(self.text, start, mode == DOUBLE, SOONER in self.flips)
-        if not found:  # bash 3.2 runs nothing from here on
-            return len(self.text)
-        inner, end, earlier = found
-        if earlier:
-            self.doubts.add(SOONER)
-        self.joined = end + 1
-        text = UNREADABLE
-        if self.level < LEVELS:
-            reader = OutputReader(inner, both_lines(inner), self.flips, CODE, self.level + 1).read()
-            self.doubts |= reader.doubts
-            text = self.adopt(reader)
-        self.name([text], substitution)
-        return end + 1
+    def keep(self, _inner, reader, substitution):
+        """Give a name to an inner command that was read alone."""
+        self.name([self.adopt(reader) if reader else UNREADABLE], substitution)
 
     def adopt(self, reader):
         """Take the inner commands and heredocs of a part that was read alone. Return its text."""

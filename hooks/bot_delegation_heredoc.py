@@ -6,22 +6,31 @@ from bisect import bisect_left
 
 TAG_PIECE = r"""\\.|\$'(?:\\.|[^'\\\n])*'|'[^'\n]*'|\$?"(?:\\.|[^"\\\n])*"|\$(?!['"({\[])|[^ \t\n;&|()<>'"\\$`]"""
 # dash has no `$'...'` and no `$"..."`. There the `$` is a part of the tag, and the quotes that follow are plain ones.
-DASH_PIECE = r"""\\.|'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\$(?![({\[])|[^ \t\n;&|()<>'"\\$`]"""
+# It also takes `${a}` and `$[a]` in a tag as they are.
+DASH_PIECE = r"""\\.|'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\$(?!\()|[^ \t\n;&|()<>'"\\$`]"""
 HEREDOC_OP_RE, DASH_OP_RE = (
     re.compile(rf"<<(?P<dash>-?)[ \t]*(?P<tag>(?:{piece})+)(?=[ \t\n;&|()<>]|\Z)") for piece in (TAG_PIECE, DASH_PIECE)
 )
 TAG_PIECE_RE, DASH_PIECE_RE = re.compile(TAG_PIECE), re.compile(DASH_PIECE)
 # A heredoc tag with `$'` or `$"`, found in the text alone. A string before it can hide it from the other readings.
 DOLLAR_TAG_RE = re.compile(rf"""<<-?[ \t]*(?:{DASH_PIECE})*?\$['"]""")
+# The start of a tag in any form.
+TAG_START_RE = re.compile(r"<<-?[ \t]*[^ \t\n;&|()<>]")
+# A tag that only dash can read, e.g. `<<${a}`. It can go on after a continued line.
+BRACE_TAG_RE = re.compile(r"(?:<<-?[ \t]*)?[^ \t\n;&|()<>]*(?:\$[{\[]|`)")
 DOLLAR_QUOTE_RE = re.compile(r"""\$['"]""")
 DOUBLE_ESCAPE_RE = re.compile(r'\\(["\\$`])')
 # What counts for bash 3.2 when it looks for the end of an inner command.
 JOIN_RE = re.compile(r"\\\n")  # a continued line
+ESCAPE_RE = re.compile(r"\\.", re.S)
 JOINS = r"(?:\\\n)*"
 BASH3_RE = re.compile(rf"""(?:\\\n)+|\\.|(?:\${JOINS})?'|[$<>]{JOINS}\(|\${JOINS}[{{\[]|["`()}}\[\]#]""", re.S)
 COMMENT_RE, LINE_RE = re.compile(r"(?:\\\n|[^\n])*"), re.compile(r"[^\n]*")  # a comment, with or without continued lines
 ANSI_END_RE = re.compile(r"(?:[^'\\]|\\.)*'?", re.S)  # the rest of a `$'...'`
 PAIRS = {"{": "}", "[": "]"}
+# The next part of a word for bash 3.2. A part that opens ends at its closing character.
+WORD_PART_RE = re.compile(rf"""(?:\\\n)+|\\.|\${JOINS}[({{\['"]|["'`$]|[^ \t\n;&|()<>"'`$\\]+""", re.S)
+CLOSERS = {'"': '"', '$"': '"', "`": "`", "$(": ")", "${": "}", "$[": "]"}
 LOOSE_OP_RE = re.compile(r"<<-?\s*[\\'\"]?(?P<tag>\w+)")
 
 
@@ -89,7 +98,7 @@ def loose_heredocs(text, lines):
     return "".join(out) + text[done:], docs
 
 
-def bash3_ends(text, start, double=False, stop=None, runs=False):
+def bash3_ends(text, start, double=False, stop=None, runs=False, closer=")"):
     """Return ({start of each inner command: its `)`}, where the search stopped, the continued lines that it joined,
     the starts that are in double quotes).
 
@@ -97,9 +106,11 @@ def bash3_ends(text, start, double=False, stop=None, runs=False):
     code here, and its lines are joined too. An inner command that never closes is not in the result.
     double: in double quotes, where a `#` starts no comment. stop: where the search stops at the latest.
     runs: search as bash 3.2 does when it runs a quoted command. A `#` then also starts a comment in an inner command
-    of a string or of backticks, and a backslash does not continue the comment.
+    of a string or of backticks, and a backslash does not continue the comment. `$'` is the same as `'`, because the
+    first search changed each `$'...'`. So the joined lines have the escaped quotes of these strings too.
+    closer: the character that ends the part at start, when that part is no inner command.
     """
-    ends, joins, quoted, stack, i = {}, [], set(), [(")", double, start)], start
+    ends, joins, quoted, stack, i = {}, [], set(), [(closer, double, start)], start
     stop = len(text) if stop is None else stop
     while stack:
         found = BASH3_RE.search(text, i, stop)
@@ -125,9 +136,10 @@ def bash3_ends(text, start, double=False, stop=None, runs=False):
         elif part in ("${", "$["):
             if closer in ('"', PAIRS[part[1]]):  # in code only round brackets count, and `${...}` does not count `$[`
                 stack.append((PAIRS[part[1]], double, None))
-        elif part == "$'":
+        elif part == "$'" and not runs:
             i = ANSI_END_RE.match(text, i, stop).end()
-        elif part == "'":
+            joins += _escaped_quotes(text, found.end(), i)
+        elif part in ("'", "$'"):
             i = text.find("'", i, stop) + 1 or stop
         elif part in ('"', "`"):
             stack.append((part, not runs, None))
@@ -163,26 +175,57 @@ def _first_search(text, start, double):
     return known[start, double]
 
 
-def bash3_command(text, start, double, sooner=False):
-    """Return (the text of the inner command at start as bash 3.2 keeps it, its `)`, True if a `)` comes sooner).
+def _escaped_quotes(text, start, end):
+    """Return where each escaped quote is in the `$'...'` that starts before start."""
+    return [found.start() for found in ESCAPE_RE.finditer(text, start, end) if found[0] == "\\'"]
 
-    Return None if it never closes. In double quotes bash 3.2 looks for the `)` two times. When it reads the line, a
-    `#` starts no comment there. When it runs the command, a `#` does. sooner: take the earlier `)` of the two.
+
+def _joined(text, joins, start, end):
+    """Return text[start:end] without the continued lines at joins. An escaped quote there gets out of its string."""
+    pieces, done = [], start
+    for at in joins[bisect_left(joins, start):bisect_left(joins, end)]:
+        pieces += [text[done:at], "" if text[at + 1] == "\n" else "'\\'$'"]
+        done = at + 2
+    return "".join(pieces) + text[done:end]
+
+
+def bash3_command(text, start, double, runs=False):
+    """Return (the text of the inner command at start as bash 3.2 keeps it, its `)`), or None if it never closes.
+
+    runs: the text is a word that bash3_word() gave, or a heredoc body. bash 3.2 then looks as it does at run time.
     """
+    if runs:
+        end = bash3_ends(text, start, runs=True)[0].get(start)
+        return None if end is None else (text[start:end], end)
     end, joins = _first_search(text, start, double)
-    if end is None:
-        return None
-    earlier = False
-    if double and text.find("#", start, end) >= 0:  # the second search stops at the first `)`, so the two take linear time
-        others, _, more, _ = bash3_ends(text, start, False, end, runs=True)
-        earlier = start in others
-    if earlier and sooner:
-        end, joins = others[start], more
-    else:  # the first search can have continued lines outside this command
-        joins = joins[bisect_left(joins, start):bisect_left(joins, end)]
-    if not joins:
-        return text[start:end], end, earlier
-    return "".join(text[a:b] for a, b in zip([start, *(at + 2 for at in joins)], [*joins, end])), end, earlier
+    return None if end is None else (_joined(text, joins, start, end), end)
+
+
+def bash3_word(text, start):
+    """Return (the rest of the word at start as bash 3.2 keeps it, its end), or None if a part of it never closes.
+
+    bash 3.2 looks for each `)` two times. When it reads the line, a `#` starts no comment in double quotes. That gives
+    the end of the word, and joins its continued lines. When it runs the word, a `#` does start a comment. So the
+    second `)` can come before the first one or after it, but not after the word.
+    """
+    i, joins = start, []
+    while found := WORD_PART_RE.match(text, i):
+        at, i = i, found.end()
+        part = found[0].replace("\\\n", "")
+        if part != found[0]:
+            joins += [join.start() for join in JOIN_RE.finditer(text, at, i)]
+        if part in CLOSERS:
+            begin = i
+            ends, i, more, _ = bash3_ends(text, begin, CLOSERS[part] == '"', closer=CLOSERS[part])
+            if begin not in ends:
+                return None
+            joins += more
+        elif part == "$'":
+            i = ANSI_END_RE.match(text, i).end()
+            joins += _escaped_quotes(text, found.end(), i)
+        elif part == "'":
+            i = text.find("'", i) + 1 or len(text)
+    return _joined(text, joins, start, i), i
 
 
 def bash3_differs(text, ends):
@@ -196,7 +239,7 @@ def bash3_differs(text, ends):
             if start >= done:
                 found, done, joins, _ = bash3_ends(text, start, double, runs=runs)
                 known.update(found)
-                if joins:
+                if any(text[at + 1] == "\n" for at in joins):
                     return True
             if known.get(start) != end:
                 return True
