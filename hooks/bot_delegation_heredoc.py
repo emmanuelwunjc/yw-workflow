@@ -47,10 +47,10 @@ class Lines:
     def index(self, kind):
         """Return {closing text: [(start of the line, end of the closing text)]}."""
         if kind not in self.indexes:
-            found, pos = {}, 0
+            found, pos, key, bracket = {}, 0, self.KEYS[kind], ")" in kind
             for row in self.text.split("\n"):
-                end = pos + (row.index(")") if ")" in kind and ")" in row else len(row))
-                found.setdefault(self.KEYS[kind](row), []).append((pos, end))
+                if not bracket or ")" in row:  # a line with no `)` has no key of that kind
+                    found.setdefault(key(row), []).append((pos, pos + (row.index(")") if bracket else len(row))))
                 pos += len(row) + 1
             self.indexes[kind] = found
         return self.indexes[kind]
@@ -147,17 +147,22 @@ def bash3_command(text, start, double, sooner=False):
     if start not in ends:
         return None
     end, earlier = ends[start], False
-    if double:  # the second search stops at the first `)`, so the two take linear time
+    if double and text.find("#", start, end) >= 0:  # the second search stops at the first `)`, so the two take linear time
         others, _, more = bash3_ends(text, start, False, end, runs=True)
         earlier = start in others
         if earlier and sooner:
             end, joins = others[start], more
+    if not joins:
+        return text[start:end], end, earlier
     return "".join(text[a:b] for a, b in zip([start, *(at + 2 for at in joins)], [*joins, end])), end, earlier
 
 
 def bash3_differs(text, ends):
     """True when bash 3.2 can read an inner command in another way. ends: [(its start, its `)` or None)]."""
-    for double, runs in ((False, False), (True, False), (False, True)):
+    if ")" not in text and "\\\n" not in text:  # no inner command closes, in any way
+        return False
+    ways = ((False, False), (True, False), (False, True))
+    for double, runs in ways if "#" in text else ways[:1]:  # the ways differ only at a `#`
         known, done = {}, -1
         for start, end in sorted(ends, key=lambda pair: pair[0]):
             if start >= done:
