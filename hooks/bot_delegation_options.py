@@ -55,6 +55,11 @@ def find_script_arg(args, shell=""):
     return (STDIN if stdin or operand is None or os.path.normpath(re.sub("/+", "/", operand)) in STDIN_PATHS else operand), False, None
 
 
+def eval_text(args):
+    """Return the text that `eval` runs. A first `--` ends its options. zsh does the same with a first `-`."""
+    return " ".join(args[1:] if args[:1] and args[0] in ("--", "-") else args)
+
+
 class Scan:
     """What all parts of one command share."""
 
