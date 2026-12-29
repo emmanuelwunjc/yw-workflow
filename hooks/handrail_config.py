@@ -150,7 +150,7 @@ VALUE_DEFAULTS = {
         "verdict_markers": [],
     },
     "pii_env_guard": {"allow_patterns": []},
-    "orca_bot": {"boss_bot": "", "boss_bot_names": [], "independent_bots": [], "allow_bot_item_cjk": False},
+    "orca_bot": {"boss_bot": "", "boss_bot_names": [], "independent_bots": [], "allow_bot_item_cjk": False, "cjk_bots": [], "cjk_repos": []},
     "issue_template_guard": {"exempt_labels": [], "label_templates": {}, "default_template": ""},
     "pr_template_guard": {"exempt_labels": [], "optional_sections": [], "default_template": ""},
     "module_size": {"split_trigger": 350, "hard_ceiling": 400, "legacy_exempt": []},

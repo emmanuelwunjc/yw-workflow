@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Self-test for agy tool_calls in turn_entries, ask_question and [orca_bot] config."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -113,22 +115,27 @@ def test_config(tmp):
     home.mkdir()
     repo.mkdir()
     os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
-    keys = ("boss_bot", "boss_bot_names", "allow_bot_item_cjk")
+    keys = ("boss_bot", "boss_bot_names", "allow_bot_item_cjk", "cjk_bots",
+            "cjk_repos")
     rules = ("bot_needs_you_guard", "bot_relay_sync_guard")
 
     policy = cfg.load(cwd=repo)
     check("rule defaults", all(policy.enabled(r) for r in rules))
     got = [policy.value("orca_bot", k) for k in keys]
-    check("orca_bot defaults", got == ["", [], False], got)
+    check("orca_bot defaults", got == ["", [], False, [], []], got)
 
     (home / ".handrail.toml").write_text(
         "[rules]\nbot_needs_you_guard = false\nbot_relay_sync_guard = false\n"
         '[orca_bot]\nboss_bot = "lead"\nboss_bot_names = ["lead", "chief"]\n'
-        "allow_bot_item_cjk = true\n", encoding="utf-8")
-    policy = cfg.load(cwd=repo)
+        'allow_bot_item_cjk = true\ncjk_bots = ["demo-bot"]\n'
+        'cjk_repos = ["demo-notes-repo"]\n', encoding="utf-8")
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        policy = cfg.load(cwd=repo)
+    check("no unknown key warning", "unknown key" not in err.getvalue(), err.getvalue())
     check("rule overrides", not any(policy.enabled(r) for r in rules))
     got = [policy.value("orca_bot", k) for k in keys]
-    check("orca_bot overrides", got == ["lead", ["lead", "chief"], True], got)
+    check("orca_bot overrides",
+          got == ["lead", ["lead", "chief"], True, ["demo-bot"], ["demo-notes-repo"]], got)
 
 
 def main():
