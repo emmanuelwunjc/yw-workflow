@@ -40,11 +40,11 @@ ALONE = HEAD + (
     "close the card in the same turn.")
 
 
-def _user_section():
+def user_section(home=None):
     """`[orca_bot]` from the user's own config file, or {}."""
     try:
         import handrail_config
-        paths = (Path.home() / n for n in handrail_config.BASENAMES)
+        paths = (Path(home or Path.home()) / n for n in handrail_config.BASENAMES)
         path = next((p for p in paths if os.path.lexists(p)), None)
         if path is not None and stat.S_ISREG(os.lstat(path).st_mode):
             parse = (json.loads if path.suffix == ".json"
@@ -62,7 +62,7 @@ def boss_names():
     override = os.environ.get("YW_BOSS_BOT", "").strip()
     if override:
         return [override]
-    section = _user_section()
+    section = user_section()
     extra = section.get("boss_bot_names")
     names = [section.get("boss_bot")] + (extra if isinstance(extra, list) else [])
     return [n.strip() for n in names if isinstance(n, str) and n.strip()]
@@ -70,7 +70,7 @@ def boss_names():
 
 def independent_folders():
     """Lower-cased folder names of the bots that ask the owner directly."""
-    entries = _user_section().get("independent_bots", [])
+    entries = user_section().get("independent_bots", [])
     if not isinstance(entries, list):
         sys.stderr.write("handrail: user [orca_bot] independent_bots is not a "
                          "list, ignoring it\n")
