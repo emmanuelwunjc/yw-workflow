@@ -3,7 +3,7 @@ name: orca-bot
 description: The general rules every Orca bot follows (which language goes where, how to hand work to workers, when an item is Needs you or Waiting, the boss-bot convention, how a bot home is laid out), plus a setup step that points a bot's home at them. Use when a bot loads it at the start of a session, when the owner says "set up the bot", "orca-bot setup <name>", or "add the bot rules", or right after `orca bot create`.
 origin: authored
 tags: [orca, bots, setup, language, workers]
-version: 1.8.0
+version: 1.9.0
 ---
 
 # Orca bot
@@ -50,15 +50,31 @@ The two memory files are not listed in `MEMORY.md`, because only
 
 ### 1. Language: an allow-list
 
-The owner's own language goes in two places only: the bot's reply to the owner
-in the Orca Home Chat, and the text of a `Needs you` card the owner answers
-(its comment, question and options). Everything else is English: Slack, GitHub
-and Linear threads (also ones the owner started), mail to agents and bots,
-worker specs, item titles and other item text, code, commits, PRs, issues,
-handoffs and every file.
+For every bot, the owner's own language goes in two places: the bot's reply to
+the owner in the Orca Home Chat, and the text of a `Needs you` card the owner
+answers (its comment, question and options). The one exception below adds
+places for names that the owner lists. Everything else is English: Slack,
+GitHub and Linear threads (also ones the owner started), mail to agents and
+bots, worker specs, item titles and other item text, code, commits, PRs,
+issues, handoffs and every file.
 
 Before you write, ask: "is the owner the reader, in my Home Chat or on a
-`Needs you` card?" Yes: the owner's language. Anything else: English.
+`Needs you` card?" Yes: the owner's language. No: use English, unless the
+exception covers the text.
+
+**Exception: `cjk_bots` and `cjk_repos`.** The owner sets both lists under
+`[orca_bot]` in their own `~/.handrail.toml` (see `docs/HOOKS.md`).
+
+- A bot on `cjk_bots` may use the owner's language in its own items, in the
+  files of its own home, and in notes and drafts outside a git repo. It may
+  also do so in the files of a repo on `cjk_repos`.
+- A session that works inside a repo on `cjk_repos` may use it in the files of
+  that same repo.
+- The nearest git repo decides. Another repo cloned inside a bot home or inside
+  a listed repo stays in English.
+- Code in all other repos, commits, PRs, issues, Slack and agent mail stay in
+  English. So do the homes of other bots, and other dot folders such as
+  `~/.claude`.
 
 The owner's language is a setting: the `disallowed` scripts of the hook. An
 owner who writes English everywhere has nothing to do. For Slack, the plugin hook
@@ -69,7 +85,7 @@ off by default. Turn it on, and set the scripts, in `~/.handrail.toml`
 
 Source: owner decision 2026-11-24, after a bot replied in a Slack thread in
 the wrong language on 2026-11-23. The card was added on 2026-12-14
-(issue #756).
+(issue #756), and the two lists on 2026-12-28 (issue #1214).
 
 ### 2. Workers
 
@@ -154,10 +170,11 @@ boss_bot_names = []              # other names the same boss goes by
 independent_bots = []            # folder names under ~/.orca/bots, any letter case
 ```
 
-The env `YW_BOSS_BOT` overrides both. The session-start contract reads no
-config inside a bot folder or a repo. With the setting in place, every bot gets
-the matching short contract from `bot-handover.py` at session start, with no
-edit to its `SOUL.md`. Source: issue #756, 2026-12-14.
+The env `YW_BOSS_BOT` overrides `boss_bot` and `boss_bot_names`. The
+session-start contract reads no config inside a bot folder or a repo. With the
+setting in place, every bot gets the matching short contract from
+`bot-handover.py` at session start, with no edit to its `SOUL.md`. Source:
+issue #756, 2026-12-14.
 
 - **One sidebar for the owner.** The boss bot holds every owner decision on its
   own right-sidebar `Needs you` list, as cards (Rule 5). A child or PM bot

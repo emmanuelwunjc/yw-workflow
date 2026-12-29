@@ -939,6 +939,24 @@ that writes Slack in more than one language would be blocked on every post. To
 change that, write `.handrail.toml` in a repo, or `~/.handrail.toml` for your
 machine.
 
+The `[orca_bot]` table in the example below holds two groups of keys.
+`boss_bot`, `boss_bot_names` and `independent_bots` come from your
+`~/.handrail.toml` or `~/.handrail.json`. Optional hooks in your own folder,
+e.g. an English-only check, read `allow_bot_item_cjk`, `cjk_bots` and
+`cjk_repos`. No hook in this repo reads these three keys.
+
+- Those hooks read the three keys from your own `~/.handrail.toml` only, and
+  only when it is a regular file. A repo config, a file in a bot home and
+  `~/.handrail.json` have no effect.
+- `handrail_config.py` registers the keys to stop the `unknown key` warning. A
+  caller of one of these keys reads the file directly (`os.lstat`, then
+  `stat.S_ISREG`, so a symlink does not count). It must not use
+  `handrail_config.load()`, because `load()` also merges the repo config.
+- An absent key, or a value of the wrong type, changes nothing.
+- `cjk_repos` takes the folder name of a repo's main checkout. A linked
+  worktree of that repo counts under the same name, whatever its own folder is
+  called.
+
 ```toml
 policy_doc = "ENGINEERING.md"     # cited in block messages when the file exists
 
@@ -954,6 +972,9 @@ bot_relay_sync_guard = true       # on by default
 boss_bot = "<bot name>"           # folder name or bot.json name, any letter case
 boss_bot_names = []               # other names the same boss goes by
 independent_bots = []             # folder names under ~/.orca/bots, any letter case
+allow_bot_item_cjk = false        # your own hook: boss bot item text in your language
+cjk_bots = []                     # folder names under ~/.orca/bots, any letter case
+cjk_repos = []                    # folder names of git repos, any letter case
 
 [git_safety]
 protected = ["main", "trunk"]
