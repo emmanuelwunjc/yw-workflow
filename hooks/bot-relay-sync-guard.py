@@ -6,7 +6,8 @@ is denied unless it names one: `--item <n>`, or `item:<n>` in the body. Only in
 the boss bot's home, outside subagents and workers. `--type status`, `--on`,
 `--on-client` and any failed check pass. `reply` names no target, so it is out.
 Off: `[rules] bot_relay_sync_guard = false`. Boss bot: `[orca_bot] boss_bot` /
-`boss_bot_names` in the user's own config, or env YW_BOSS_BOT.
+`boss_bot_names` in the user's own config, or env YW_BOSS_BOT. Mail to a bot on
+`[orca_bot] independent_bots` passes.
 """
 import json
 import os
@@ -21,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hook_io  # noqa: E402
 import handrail_config  # noqa: E402
+import bot_needs_you  # noqa: E402
 from bot_delegation_agy import is_agy_subagent  # noqa: E402
 from bot_delegation_shell import ORCA_CMD_RE, SHELL_NAMES  # noqa: E402
 from bot_relay_shell import shell_script, unwrap  # noqa: E402
@@ -265,13 +267,15 @@ def evaluate(payload, cwd=None, run=subprocess.run):
     relays = find_relays(command, base)
     if not relays:
         return None
-    names = bot_names(Path(os.path.abspath(base)))
+    home = Path(os.path.realpath(base))  # a linked home still sees its sibling bots
+    names = bot_names(home)
     if not names & boss_names() or not rule_enabled(base):
         return None
+    skipped = names | bot_needs_you.independent_names(home.parent)
     deadline = time.monotonic() + DEADLINE
     for flags, folder in relays:
         target = flags["--to"][len("bot:"):].strip()
-        if not target or target.casefold() in names:
+        if not target or target.casefold() in skipped:
             continue
         items = open_items(target, flags, run, deadline)
         if items and not cites_open_item(flags, folder, [str(n) for n, _ in items]):

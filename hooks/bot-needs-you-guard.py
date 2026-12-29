@@ -314,6 +314,8 @@ def evaluate(payload, run=subprocess.run):
 
     problems = [CHAT_ONLY] if not (asked or needs) and _asks_decision(message) else []
     if sends and own & _boss_names():
+        free = bot_needs_you.independent_names(home.parent)  # plain mail
+        sends = {s for s in sends if s[0].casefold() not in free}
         stale = [i for i in _open_items(names[0], run) or []
                  if str(i.get("number")) not in cleared
                  and any(_mentions(i, peer, item_id) for peer, item_id in sends)]

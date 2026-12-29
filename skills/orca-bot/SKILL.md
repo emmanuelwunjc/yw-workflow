@@ -3,7 +3,7 @@ name: orca-bot
 description: The general rules every Orca bot follows (which language goes where, how to hand work to workers, when an item is Needs you or Waiting, the boss-bot convention, how a bot home is laid out), plus a setup step that points a bot's home at them. Use when a bot loads it at the start of a session, when the owner says "set up the bot", "orca-bot setup <name>", or "add the bot rules", or right after `orca bot create`.
 origin: authored
 tags: [orca, bots, setup, language, workers]
-version: 1.7.0
+version: 1.8.0
 ---
 
 # Orca bot
@@ -151,6 +151,7 @@ Name it in the owner's own `~/.handrail.toml` (or `.handrail.json`):
 [orca_bot]
 boss_bot = "<bot name>"          # folder name or bot.json name, any letter case
 boss_bot_names = []              # other names the same boss goes by
+independent_bots = []            # folder names under ~/.orca/bots, any letter case
 ```
 
 The env `YW_BOSS_BOT` overrides both. The session-start contract reads no
@@ -171,6 +172,11 @@ edit to its `SOUL.md`. Source: issue #756, 2026-12-14.
   holds an open `Needs you` card (an older one, or one it asked directly) moves
   that item to `in-progress` or `done` with a comment, in the same turn it gets
   the decision. Source: issue #756, 2026-12-14.
+- **A bot on `independent_bots` asks the owner itself.** It holds its own
+  `Needs you` cards, and the boss relays nothing for it. The session-start
+  contract and the two relay guards treat it that way. Only the owner's own
+  config can name it. The boss stays the boss even when it is on the list.
+  Source: issue #1212, 2026-12-28.
 
 - A child bot names its boss in its purpose (`orca bot create --purpose`).
 - The boss gives a child work with
@@ -242,7 +248,8 @@ setup is a separate step.
   [skills/needs-you/SKILL.md](../needs-you/SKILL.md), which holds the live
   spend-limit procedure. Waiting is only for waits outside the bot, workers,
   and owner, e.g. CI or another team. Under a boss bot (Rule 3), a child's wait
-  on the boss is such a wait (added 2026-12-14). A reminder adds a comment to the item
+  on the boss is such a wait (added 2026-12-14). A bot on `independent_bots`
+  (Rule 3) is not under the boss. A reminder adds a comment to the item
   and never changes its status. Source: owner, 2026-11-24: a daily reminder
   moved 5 owner-blocked items from Needs you to Waiting, and the owner had to
   ask where they were.
@@ -276,7 +283,8 @@ setup is a separate step.
   in the right sidebar: `--status needs-you` with `--comment` (context that
   reads on its own), `--ask`, `--option` and `--recommended`, in the owner's
   language. A question written only in chat leaves nothing on a list. With a
-  boss bot set, only the boss holds the card (Rule 3). When the owner answers
+  boss bot set, only the boss holds the card, except that a bot on
+  `independent_bots` holds its own (Rule 3). When the owner answers
   in chat instead, update or close the card in the same turn. Source: owner,
   2026-11-24, changed 2026-12-14 (issue #756).
 - **Match a short reply when two asks are open.** When two or more asks to the
@@ -299,7 +307,8 @@ setup is a separate step.
   `needs-owner`. The item names the ticket in plain words and asks its one
   question, e.g. `"Cap retries at 5 or 10? (#12)"`. Under a
   boss bot (Rule 3), that item waits in `Waiting` while the boss holds the card
-  (added 2026-12-14). No
+  (added 2026-12-14). A bot on
+  `independent_bots` holds its own card instead (Rule 3). No
   owner-question item exists for a ticket without `needs-owner`. Any open
   question on an old grouped item (for example, one item per lane) moves to
   its ticket's own item, preserving any owner answer, and the old grouped item
