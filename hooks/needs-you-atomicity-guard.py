@@ -202,8 +202,8 @@ def _read_comment_files(paths, folder, heredoc_bodies):
         if raw == "-":
             texts.extend(heredoc_bodies)
             continue
-        joined = os.path.join(folder, os.path.expanduser(raw))
-        resolved = hook_io.native_path(joined)
+        native = hook_io.native_path(os.path.expanduser(raw))
+        resolved = os.path.join(folder, native)
         if _is_regular(resolved):
             try:
                 with open(resolved, "rb") as handle:
@@ -225,7 +225,8 @@ def find_needs_you_calls(command, base, depth=0):
         if not words:
             continue
         if len(words) == 2 and words[0] in ("cd", "pushd"):
-            folder = os.path.join(folder, os.path.expanduser(words[1].rstrip(")")))
+            target = hook_io.native_path(os.path.expanduser(words[1].rstrip(")")))
+            folder = os.path.join(folder, target)
             continue
         program = os.path.splitext(re.split(r"[\\/]", words[0])[-1].lower())[0]
         if program in SHELL_NAMES:
@@ -302,17 +303,5 @@ def main():
     return 0
 
 
-def _check_json_cli():
-    """Offline check entrypoint for skills/needs-you/ask.sh."""
-    data = json.loads(hook_io.read_input())
-    reason = check_atomicity(data.get("asks") or (), data.get("comments") or ())
-    if reason:
-        print(reason, file=sys.stderr)
-        return 1
-    return 0
-
-
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--check-json"]:
-        sys.exit(_check_json_cli())
     sys.exit(hook_io.run(main))

@@ -90,7 +90,7 @@ def shell_script(shell, args):
 def split_segments_heredocs(command):
     """Split on unquoted && || ; | & and newline. Return [(segment, [heredoc_bodies])]."""
     text = command.replace("\\\r\n", "").replace("\\\n", "")
-    segments, bodies_by_seg, current, heredocs, quote, i = [], {}, [], [], "", 0
+    segments, seps, bodies_by_seg, current, heredocs, quote, i = [], [], {}, [], [], "", 0
     while i < len(text):
         ch = text[i]
         if ch == "\\" and quote != "'":
@@ -112,6 +112,7 @@ def split_segments_heredocs(command):
             continue
         elif ch in "\n;|" or (ch == "&" and ">" not in text[max(i - 1, 0):i + 2]):
             segments.append("".join(current))
+            seps.append(ch)
             current = []
             i += 1
             if ch == "\n":
@@ -125,7 +126,15 @@ def split_segments_heredocs(command):
         current.append(ch)
         i += 1
     segments.append("".join(current))
-    return [(seg, bodies_by_seg.get(idx, [])) for idx, seg in enumerate(segments)]
+    seps.append("")
+    # Forward heredoc bodies from an upstream pipe producer (`cat <<EOF | cmd -`).
+    result = []
+    for idx, seg in enumerate(segments):
+        bodies = list(bodies_by_seg.get(idx, []))
+        if idx > 0 and seps[idx - 1] == "|":
+            bodies.extend(bodies_by_seg.get(idx - 1, []))
+        result.append((seg, bodies))
+    return result
 
 
 def split_segments(command):

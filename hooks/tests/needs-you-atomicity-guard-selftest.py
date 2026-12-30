@@ -23,7 +23,7 @@ import pre_dispatch  # noqa: E402
 import sync_global  # noqa: E402
 
 REAL_GIT_ROOT = guard.handrail_config._git_root
-ENV = ("HOME", "USERPROFILE", "YW_HOOK_WINDOWS", "ORCA_CLI_COMMAND")
+ENV = ("HOME", "USERPROFILE", "YW_HOOK_WINDOWS", "ORCA_CLI_COMMAND", "TEMP")
 
 
 def run_cli(payload, env=None, cwd=None):
@@ -135,9 +135,37 @@ class AtomicityGuardTests(unittest.TestCase):
         self.assertIsNotNone(self.eval_cmd(
             "orca bot item set 7 --status needs-you --comment-file - <<'EOF'\nQ1?\nQ2?\nEOF"
         ))
+        self.assertIsNotNone(self.eval_cmd(
+            "cat <<'EOF' | orca bot item set 7 --status needs-you --comment-file -\nQ1?\nQ2?\nEOF"
+        ))
         self.assertIsNone(self.eval_cmd(
             "orca bot item set 7 --status needs-you --comment-file - <<'EOF'\nContext only.\nEOF"
         ))
+
+    def test_windows_posix_paths_and_cd(self):
+        saved_win = guard.hook_io.WINDOWS
+        try:
+            guard.hook_io.WINDOWS = True
+            temp_dir = self.root / "temp"
+            sub = temp_dir / "sub"
+            sub.mkdir(parents=True)
+            (temp_dir / "c.txt").write_text("Q1?\nQ2?\n", encoding="utf-8")
+            (sub / "body.txt").write_text("Q1?\nQ2?\n", encoding="utf-8")
+            os.environ["TEMP"] = str(temp_dir)
+            self.assertIsNotNone(self.eval_cmd(
+                "orca bot item set 7 --status needs-you --comment-file /tmp/c.txt"
+            ))
+            self.assertIsNotNone(self.eval_cmd(
+                "cd /tmp/sub && orca bot item set 7 --status needs-you --comment-file body.txt"
+            ))
+            drive, tail = os.path.splitdrive(str(temp_dir / "c.txt"))
+            if drive:
+                posix_drive = "/" + drive[0].lower() + tail.replace("\\", "/")
+                self.assertIsNotNone(self.eval_cmd(
+                    f"orca bot item set 7 --status needs-you --comment-file {shlex.quote(posix_drive)}"
+                ))
+        finally:
+            guard.hook_io.WINDOWS = saved_win
 
     def test_false_positive_exemptions(self):
         good_asks = (
