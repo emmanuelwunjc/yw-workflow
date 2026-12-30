@@ -12,6 +12,15 @@ version: 1.0.0
 
 Paths: `<skill>` below is the folder that holds this file. `<bot-home>` is the bot's home folder, e.g. `~/.orca/bots/<bot>`.
 
+## 0. One decision per card
+
+Ask one atomic decision per `Needs you` card. Wait for the owner's reply before sending the next decision.
+
+- Pass `--ask` at most once per card and keep it to one question.
+- Never bundle numbered or bulleted sub-questions (`1)/2)`, `(1)/(2)`, ordinal items, or multiple section tags) or multi-decision phrases inside `--ask`.
+- When `--ask` is omitted, keep `--comment` and `--comment-file` free of bundled questions.
+- Both `hooks/needs-you-atomicity-guard.py` and `ask.sh` enforce this rule before any write runs.
+
 ## 1. Owner steps are clicks
 
 Before naming a step for the owner, ask: can an agent or this bot do this step, so the owner only clicks a prompt or picks an option? For example, an agent starts the setup script so the owner only clicks the system prompt, and the bot runs the local health check itself.

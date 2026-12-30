@@ -22,7 +22,8 @@ WORKER = [sys.executable, str(Path(__file__).resolve())]
 IN_PROCESS_GUARDS = frozenset((
     "bot-delegation-guard.py", "bot-handover.py", "bot-relay-sync-guard.py", "branch-name-guard.py",
     "issue-template-guard.py", "light-mode-only.py", "loop1-plan-guard.py", "memory-write-guard.py", "model-rule.py",
-    "no-ai-attribution.py", "no-email-send.py", "no-write-guard.py", "pii-env-guard.py", "pr-template-guard.py",
+    "needs-you-atomicity-guard.py", "no-ai-attribution.py", "no-email-send.py", "no-write-guard.py",
+    "pii-env-guard.py", "pr-template-guard.py",
     "require-code-review.py", "run-length-guard.py", "slack-language.py", "tmp-body-guard.py", "zsh-trap-guard.py"))
 _flag = None  # in the worker: YW_HOOK_WINDOWS when the modules of the guards were loaded
 

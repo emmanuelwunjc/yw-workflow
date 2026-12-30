@@ -94,6 +94,12 @@
           },
           {
             "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/needs-you-atomicity-guard.py",
+            "timeout": 60,
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/no-ai-attribution.py"
           },
           {
@@ -161,6 +167,12 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/pii-env-guard.py",
+            "timeout": 60,
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/needs-you-atomicity-guard.py",
             "timeout": 60,
             "onFailure": "block"
           }

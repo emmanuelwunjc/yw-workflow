@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Read what stands around a command for hooks/bot-relay-sync-guard.py.
+"""Read what stands around a command for bot shell PreToolUse guards.
 
 unwrap() drops the words before the program, such as assignments, `env` and
 `command` with their options. shell_script() returns the command string that
-`bash`, `sh` or `zsh` runs for `-c`. Pure Python 3.9+ stdlib module.
-Tests: hooks/tests/bot-relay-sync-guard-selftest.py
+`bash`, `sh` or `zsh` runs for `-c`. split_segments() splits commands outside
+quotes, comments, and heredoc bodies. Pure Python 3.9+ stdlib module.
+Tests: hooks/tests/bot-relay-sync-guard-selftest.py, hooks/tests/needs-you-atomicity-guard-selftest.py
 """
 import os
 import re
@@ -12,6 +13,7 @@ import re
 PREFIX_WORDS = ("env", "command", "exec", "time", "if", "then", "do", "else", "!")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 _OPENERS = re.compile(r"^(?:\$\(|[({])+")
+_HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
 
 
 def env_option(word, rest):
@@ -59,12 +61,13 @@ def option_letters(shell, word):
     return letters, letters.count("o") + letters.count("O")
 
 
-def shell_script(shell, args):
-    """The command string that <shell> runs for `-c`, or ""."""
+def shell_script_target(shell, args):
+    """Return (inline_script, script_file, remaining_args) for <shell>."""
     rest, runs_string = iter(args), False
     for word in rest:
         if word == "--":
             word = next(rest, "")
+            return (word, "", list(rest)) if runs_string else ("", word, list(rest))
         elif word.startswith("--"):
             if word in ("--rcfile", "--init-file"):  # the file is the next word
                 next(rest, "")
@@ -75,5 +78,56 @@ def shell_script(shell, args):
             for _ in range(values):
                 next(rest, "")
             continue
-        return word if runs_string else ""
-    return ""
+        return (word, "", list(rest)) if runs_string else ("", word, list(rest))
+    return "", "", []
+
+
+def shell_script(shell, args):
+    """The command string that <shell> runs for `-c`, or ""."""
+    return shell_script_target(shell, args)[0]
+
+
+def split_segments_heredocs(command):
+    """Split on unquoted && || ; | & and newline. Return [(segment, [heredoc_bodies])]."""
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    segments, bodies_by_seg, current, heredocs, quote, i = [], {}, [], [], "", 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            current.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t\n;|&"):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        elif (found := _HEREDOC.match(text, i)):
+            heredocs.append((len(segments), found.group(2)))
+            current.append(found.group(0))
+            i = found.end()
+            continue
+        elif ch in "\n;|" or (ch == "&" and ">" not in text[max(i - 1, 0):i + 2]):
+            segments.append("".join(current))
+            current = []
+            i += 1
+            if ch == "\n":
+                for seg_idx, word in heredocs:
+                    end = re.compile(r"^\t*%s[ \t\r]*$" % word, re.M).search(text, i)
+                    body = text[i:end.start()] if end else text[i:]
+                    bodies_by_seg.setdefault(seg_idx, []).append(body)
+                    i = end.end() + 1 if end else len(text)
+                heredocs = []
+            continue
+        current.append(ch)
+        i += 1
+    segments.append("".join(current))
+    return [(seg, bodies_by_seg.get(idx, [])) for idx, seg in enumerate(segments)]
+
+
+def split_segments(command):
+    """Split on unquoted && || ; | & and newline. Drop comments and heredoc bodies."""
+    return [seg for seg, _ in split_segments_heredocs(command)]

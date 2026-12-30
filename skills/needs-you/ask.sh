@@ -74,6 +74,46 @@ else:  # page <bot> <target ids and refs...>
             print("next", res["nextCursor"])
 PY
 
+IFS= read -r -d '' ATOMICITY_PY <<'PY' || true
+import importlib.util, pathlib, sys
+guard_path = sys.argv[1]
+n_asks = int(sys.argv[2])
+n_comments = int(sys.argv[3])
+asks = sys.argv[4:4 + n_asks]
+comments = list(sys.argv[4 + n_asks:4 + n_asks + n_comments])
+for fpath in sys.argv[4 + n_asks + n_comments:]:
+    try:
+        comments.append(pathlib.Path(fpath).read_bytes().decode("utf-8", errors="replace"))
+    except OSError:
+        pass
+spec = importlib.util.spec_from_file_location("needs_you_atomicity_guard", guard_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+reason = mod.check_atomicity(asks, comments)
+if reason:
+    print(f"needs-you: refused. {reason}", file=sys.stderr)
+    sys.exit(1)
+PY
+
+atomicity_check() {
+  local script_dir guard wguard f wf
+  local wfiles=()
+  script_dir=$(cd "$(dirname "$0")" && pwd)
+  guard="$script_dir/../../hooks/needs-you-atomicity-guard.py"
+  if [ -f "$guard" ]; then
+    wguard=$(cygpath -w "$guard" 2>/dev/null || printf '%s' "$guard")
+    for f in ${comment_files[@]+"${comment_files[@]}"}; do
+      wf=$(cygpath -w "$f" 2>/dev/null || printf '%s' "$f")
+      wfiles+=("$wf")
+    done
+    PYTHONUTF8=1 python3 -c "$ATOMICITY_PY" "$wguard" "${#asks[@]}" "${#comments[@]}" \
+      ${asks[@]+"${asks[@]}"} ${comments[@]+"${comments[@]}"} ${wfiles[@]+"${wfiles[@]}"}
+  elif [ "${#asks[@]}" -gt 1 ]; then
+    echo "needs-you: refused. One decision per card allows at most one --ask flag (got ${#asks[@]})." >&2
+    exit 1
+  fi
+}
+
 scan() { PYTHONUTF8=1 python3 -c "$SCAN" "$@" 2>/dev/null; }
 warn() { echo "needs-you: warning: duplicate check: $1." >&2; }
 
@@ -177,6 +217,9 @@ args=()
 reason=""
 needs=0
 text=""
+asks=()
+comments=()
+comment_files=()
 comment_file_resolved=""
 allow=0
 target=""    # item id, from the positional argument or --id
@@ -234,27 +277,45 @@ while [ $# -gt 0 ]; do
       shift 2
       continue
       ;;
-    --comment|--ask)
+    --comment)
       [ $# -ge 2 ] || { echo "needs-you: $1 needs text" >&2; exit 2; }
       text+=" $2"
       reftext+=" $2"
+      comments+=("$2")
       args+=("$1" "$2")
       shift 2
       continue
       ;;
-    --comment=*|--ask=*)
+    --ask)
+      [ $# -ge 2 ] || { echo "needs-you: $1 needs text" >&2; exit 2; }
+      text+=" $2"
+      reftext+=" $2"
+      asks+=("$2")
+      args+=("$1" "$2")
+      shift 2
+      continue
+      ;;
+    --comment=*)
       text+=" ${1#*=}"
       reftext+=" ${1#*=}"
+      comments+=("${1#*=}")
+      ;;
+    --ask=*)
+      text+=" ${1#*=}"
+      reftext+=" ${1#*=}"
+      asks+=("${1#*=}")
       ;;
     --comment-file)
       [ $# -ge 2 ] || { echo "needs-you: --comment-file needs a path" >&2; exit 2; }
       read_comment_file "$2"
+      comment_files+=("$comment_file_resolved")
       args+=("$1" "$comment_file_resolved")
       shift 2
       continue
       ;;
     --comment-file=*)
       read_comment_file "${1#*=}"
+      comment_files+=("$comment_file_resolved")
       args+=("--comment-file=$comment_file_resolved")
       shift
       continue
@@ -295,6 +356,7 @@ if [ "$needs" = 1 ]; then
     exit 1
   fi
   [ -z "$trimmed_reason" ] || echo "needs-you: agent cannot: $reason" >&2
+  atomicity_check
   target=${target#\#}
   [ "$allow" = 1 ] || dedup_check
 fi

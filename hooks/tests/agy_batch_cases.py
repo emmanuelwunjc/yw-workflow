@@ -26,9 +26,11 @@ GUARDS = {  # each Python guard that mode `pre` starts from the hooks folder
     "bot-delegation-guard.py", "model-rule.py", "no-write-guard.py", "no-ai-attribution.py", "branch-name-guard.py",
     "require-code-review.py", "slack-language.py", "zsh-trap-guard.py", "tmp-body-guard.py",
     "issue-template-guard.py", "pr-template-guard.py", "pii-env-guard.py", "bot-handover.py", "loop1-plan-guard.py",
-    "bot-relay-sync-guard.py", "no-email-send.py", "light-mode-only.py", "memory-write-guard.py", "run-length-guard.py"}
+    "bot-relay-sync-guard.py", "needs-you-atomicity-guard.py", "no-email-send.py", "light-mode-only.py",
+    "memory-write-guard.py", "run-length-guard.py"}
 REAL = {  # the rows that start each guard as a new Python. Together they start each guard of the list
-    "a text outside ASCII", "a fork", "a dark theme", "a bad memory line", "a Slack post, the repo turns the rule on"}
+    "a text outside ASCII", "a fork", "a dark theme", "a bad memory line", "a Slack post, the repo turns the rule on",
+    "a bundled needs-you card"}
 FORK_WORKER = Path(__file__).resolve().with_name("agy_fork_worker.py")
 MAIN = '\nif __name__ == "__main__":\n'
 LOG = """    import os
@@ -189,6 +191,8 @@ def cases(w):
         ("mail by a tool", "no-email-send.py", {"name": "mcp__gmail__send_message", "args": {"to": "x"}}),
         ("a dark theme", "light-mode-only.py",
          write(repo / "a.css", f"/* {HAN} */ @media (prefers-color-scheme: dark) {{}}")),
+        ("a bundled needs-you card", "needs-you-atomicity-guard.py",
+         shell("orca bot item set 7 --status needs-you --ask A --ask B")),
     ]
     return [(*row, repo) for row in in_repo] + [
         ("a Slack post, the repo turns the rule on", "slack-language.py",

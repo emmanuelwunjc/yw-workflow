@@ -93,7 +93,7 @@ def run(tmp):
         text = start(bot)
         check("boss by %s" % label, is_variant(text, BOSS), repr(text))
         check("boss by %s: card flags and relay" % label,
-              text is not None and "`--recommended`" in text
+              text is not None and "max 1 `--ask`" in text and "`--recommended`" in text
               and "`--item <id>`" in text and len(text.splitlines()) == 3)
     config(home, '[orca_bot]\nboss_bot_names = ["project bot"]\n')
     check("boss by boss_bot_names", is_variant(start(child), BOSS))
