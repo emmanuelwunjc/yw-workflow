@@ -3,7 +3,7 @@ name: orca-bot
 description: The general rules every Orca bot follows (which language goes where, how to hand work to workers, when an item is Needs you or Waiting, the boss-bot convention, how a bot home is laid out), plus a setup step that points a bot's home at them. Use when a bot loads it at the start of a session, when the owner says "set up the bot", "orca-bot setup <name>", or "add the bot rules", or right after `orca bot create`.
 origin: authored
 tags: [orca, bots, setup, language, workers]
-version: 1.9.0
+version: 1.10.0
 ---
 
 # Orca bot
@@ -131,6 +131,14 @@ the wrong language on 2026-11-23. The card was added on 2026-12-14
   Close the terminal after the worker's `worker_done`. The hook `model-rule.py`
   holds these role settings. Source: owner, 2026-12-02, 2026-12-03, and
   2026-12-04.
+- **A bot with its own worker model uses those flags.** The owner can give one
+  bot a table `[orca_bot.worker_models.<bot folder>]` in their own
+  `~/.handrail.toml`, with `agent`, `model` and an optional `effort` (see
+  `docs/HOOKS.md`). That bot may then start its workers with exactly those
+  flags. It may also run `orca orchestration worker-start` without `--terminal`
+  to make the worktree and the worker in one step. Orca then picks a chat or a
+  terminal. Reviewers and each other bot keep the active preset. Source: owner,
+  2026-12-29 (issue #1216).
 - **Verify live terminals before any worker launch or post-restart relaunch.**
   An Orca server restart notice can leave an older PTY terminal worker alive.
   Before starting or relaunching any worker or operational job, check

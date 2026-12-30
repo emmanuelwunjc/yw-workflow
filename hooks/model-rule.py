@@ -44,7 +44,9 @@ Misses: a command inside a script file, a start that another program runs (e.g.
 holds `orca`, `orca terminal create --command ...`, a project automation
 (no `--bot`), and agents the Workflow tool starts.
 
-A config that cannot load leaves the defaults in force.
+A config that cannot load leaves the defaults in force. A bot in the user's
+`[orca_bot.worker_models]` may also start workers with its own agent, model and
+effort (bot_worker_models.py), on each start form above.
 Switch: `[rules] model_rule = false` in ~/.handrail.toml.
 Self-test: model-rule-selftest.py.
 """
@@ -64,6 +66,7 @@ try:
 except Exception as exc:
     print(f"Blocked: model-rule.py cannot load hook_io.py ({type(exc).__name__}).", file=sys.stderr)
     sys.exit(2)
+import bot_worker_models
 import handrail_config
 import yw_models
 try:
@@ -366,15 +369,6 @@ def _orca_calls_ctx(command, depth=0, exported_esc=None, cwd=None):
             yield from _orca_calls_ctx(body, depth + 1, exported_esc=sub_esc, cwd=sub_cwd)
 
 
-def orca_calls(command, depth=0):
-    """(subcommand pair, argument list) for each orca start the command runs.
-
-    Raises ValueError when the quoting cannot be read.
-    """
-    for pair, call_args, _, _ in _orca_calls_ctx(command, depth=depth):
-        yield pair, call_args
-
-
 def flags(args):
     found = {}
     for i, arg in enumerate(args):
@@ -560,8 +554,8 @@ def _send_problem(args):
     return None
 
 
-def problem(pair, args, cwd, effective, escalate_ref=None):
-    """The reason to block one orca call, or None."""
+def problem(pair, args, cwd, effective, escalate_ref=None, own=()):
+    """The reason to block one orca call, or None. `own`: the worker specs of this one bot."""
     if pair == ("orchestration", "send"):
         return _send_problem(args)
     if "--help" in args or "-h" in args:
@@ -574,6 +568,9 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
             return None
         target = found.get("--name") or re.split(r"[/:\\]", found.get("--worktree", "").rstrip("/\\"))[-1]
         keys = workspace_roles(target)
+        own = list(own) if "worker" in keys else []
+        if any(bot_worker_models.fits(spec, found) for spec in own):
+            return None
         scope_ctx = yw_models_scopes.build_scope_ctx(pair, found, cwd) if (yw_models_scopes and effective.get("scoped_overrides")) else None
         allowed = _allowed_specs(effective, keys, scope_ctx)
         remote = (yw_models_scopes.remote_target(found)[0] if yw_models_scopes is not None
@@ -585,9 +582,9 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
             handled, esc_reason = _escalation_decision(called, found, keys, escalate_ref, cwd, effective, False, scope_ctx=scope_ctx)
             if handled:
                 return esc_reason
-            return "%s on a remote server needs %s." % (called, " or ".join(_unique_rendered(allowed, format_auto_flags)))
+            return "%s on a remote server needs %s." % (called, " or ".join(_unique_rendered(allowed + own, format_auto_flags)))
         chat_specs = [s for s in allowed if s["surface"] == "chat"]
-        term_specs = [s for s in allowed if s["surface"] != "chat"]
+        term_specs = [s for s in allowed if s["surface"] != "chat"] + own
         if chat_specs and not term_specs:
             return "%s without --terminal needs %s." % (called, " or ".join(_unique_rendered(chat_specs, format_auto_flags)))
         if chat_specs:
@@ -655,6 +652,9 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
         return None
     name = workspace_name(pair, found, cwd)
     keys = workspace_roles(name)
+    own = list(own) if "worker" in keys else []
+    if any(bot_worker_models.fits(spec, found) for spec in own):
+        return None
     scope_ctx = yw_models_scopes.build_scope_ctx(pair, found, cwd) if (yw_models_scopes and effective.get("scoped_overrides")) else None
     allowed = _allowed_specs(effective, keys, scope_ctx)
     if any(matches_role(found, spec, require_surface=True) for spec in allowed):
@@ -662,12 +662,12 @@ def problem(pair, args, cwd, effective, escalate_ref=None):
     handled, esc_reason = _escalation_decision(called, found, keys, escalate_ref, cwd, effective, True, scope_ctx=scope_ctx)
     if handled:
         return esc_reason
-    opts = _unique_rendered(allowed, yw_models.format_flags)
+    opts = _unique_rendered(allowed + own, yw_models.format_flags)
     label = " or ".join(keys)
     return "%s: the %s role needs %s." % (called, label, " or ".join(opts))
 
 
-def check_bash(command, cwd, effective):
+def check_bash(command, cwd, effective, own=()):
     try:
         calls = list(_orca_calls_ctx(command, cwd=cwd))
     except ValueError:
@@ -675,7 +675,7 @@ def check_bash(command, cwd, effective):
             return ["the model rule hook cannot read the quoting of this orca command: "
                     "simplify it, e.g. put long text in a file."]
         return []
-    return [p for p in (problem(pair, args, seg_cwd, effective, escalate_ref=esc) for pair, args, esc, seg_cwd in calls) if p]
+    return [p for p in (problem(pair, args, seg_cwd, effective, escalate_ref=esc, own=own) for pair, args, esc, seg_cwd in calls) if p]
 
 
 def extract_call(payload, agy_mode=False):
@@ -748,7 +748,7 @@ def evaluate(payload, home=None, effective=None, on=None, agy_mode=False):
     if not on:
         return {"decision": "allow"}
     if kind == "shell":
-        found = check_bash(data, cwd, effective)
+        found = check_bash(data, cwd, effective, bot_worker_models.allowed(payload, effective["efforts"], home=home))
         if found:
             return {"decision": "deny", "reason": "Blocked by the model rule: " + " ".join(found)}
         return {"decision": "allow"}
