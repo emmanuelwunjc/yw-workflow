@@ -582,7 +582,7 @@ def problem(pair, args, cwd, effective, escalate_ref=None, own=()):
             handled, esc_reason = _escalation_decision(called, found, keys, escalate_ref, cwd, effective, False, scope_ctx=scope_ctx)
             if handled:
                 return esc_reason
-            return "%s on a remote server needs %s." % (called, " or ".join(_unique_rendered(allowed, format_auto_flags)))
+            return "%s on a remote server needs %s." % (called, " or ".join(_unique_rendered(allowed + own, format_auto_flags)))
         chat_specs = [s for s in allowed if s["surface"] == "chat"]
         term_specs = [s for s in allowed if s["surface"] != "chat"] + own
         if chat_specs and not term_specs:

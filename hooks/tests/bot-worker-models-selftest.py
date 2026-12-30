@@ -132,6 +132,7 @@ class Forms(Base):
         bad = CREATE + "--agent claude --model opus"
         self.assertIn(SPEC, self.assertHeld(bad))
         self.assertIn(SPEC, self.assertHeld(START + "--agent claude --model opus"))
+        self.assertIn(SPEC, self.assertHeld(START + "--on sample-server --agent claude --model opus"))
         self.assertNotIn(SPEC, self.assertHeld(bad, start="demo-bot"))
         self.assertNotIn(SPEC, self.assertHeld(bad.replace("fix-color", "review-color")))
 
@@ -221,7 +222,7 @@ class Config(Base):
         for text in ('[orca_bot]\nworker_models = ["solo-bot"]\n', '[orca_bot.worker_models]\nsolo-bot = "gemini-4-neon"\n',
                      toml({}), toml({"agent": "antigravity"}), toml(dict(ENTRY, model="")), toml(dict(ENTRY, agent=7)),
                      toml(dict(ENTRY, effort="hgih")), toml(dict(ENTRY, efort="high")), toml(dict(ENTRY, model=["a"])),
-                     toml() + toml(name="Solo-Bot")):
+                     toml(dict(ENTRY, surface="terminal")), toml() + toml(name="Solo-Bot")):
             with self.subTest(text):
                 self.config(text)
                 self.held(lines=1)

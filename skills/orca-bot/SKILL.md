@@ -137,7 +137,8 @@ the wrong language on 2026-11-23. The card was added on 2026-12-14
   `docs/HOOKS.md`). That bot may then start its workers with exactly those
   flags. It may also run `orca orchestration worker-start` without `--terminal`
   to make the worktree and the worker in one step. Orca then picks a chat or a
-  terminal. Reviewers and each other bot keep the active preset.
+  terminal. Reviewers and each other bot keep the active preset. Source: owner,
+  2026-12-29 (issue #1216).
 - **Verify live terminals before any worker launch or post-restart relaunch.**
   An Orca server restart notice can leave an older PTY terminal worker alive.
   Before starting or relaunching any worker or operational job, check
