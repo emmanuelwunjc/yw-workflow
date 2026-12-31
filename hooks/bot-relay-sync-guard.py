@@ -12,7 +12,6 @@ Off: `[rules] bot_relay_sync_guard = false`. Boss bot: `[orca_bot] boss_bot` /
 import json
 import os
 import re
-import shlex
 import stat
 import subprocess
 import sys
@@ -26,6 +25,7 @@ import bot_needs_you  # noqa: E402
 from bot_delegation_agy import is_agy_subagent  # noqa: E402
 from bot_delegation_shell import ORCA_CMD_RE, SHELL_NAMES  # noqa: E402
 from bot_relay_shell import shell_script, unwrap  # noqa: E402
+from gh_shell_split import Redir, split_commands  # noqa: E402
 
 RULE = "bot_relay_sync_guard"
 DEADLINE = 5.0
@@ -36,7 +36,7 @@ MAX_DEPTH = 4  # `-c` strings inside `-c` strings
 SHELL_TOOLS = {"Bash": "command", "run_command": "CommandLine"}
 SUBAGENT_KEYS = ("agent_id", "agentId", "parentConversationId", "parent_conversation_id")
 BOOLEAN_FLAGS = ("--json", "--full", "--help", "--interrupt")
-_HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
+_SENTINEL_RE = re.compile(r"__HEREDOC_\d+__")
 
 
 def _is_regular(path):
@@ -94,43 +94,16 @@ def rule_enabled(cwd):
         return False
 
 
-def split_segments(command):
-    """Split on unquoted && || ; | & and newline. Drop comments and heredoc bodies."""
-    text = command.replace("\\\r\n", "").replace("\\\n", "")
-    segments, current, heredocs, quote, i = [], [], [], "", 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "\\" and quote != "'":
-            current.append(text[i:i + 2])
+def _strip_redirs(raw_tokens, heredocs):
+    args, i = [], 0
+    while i < len(raw_tokens):
+        tok = raw_tokens[i]
+        if isinstance(tok, Redir):
             i += 2
             continue
-        if quote:
-            quote = "" if ch == quote else quote
-        elif ch in "'\"":
-            quote = ch
-        elif ch == "#" and (i == 0 or text[i - 1] in " \t\n;|&"):
-            end = text.find("\n", i)
-            i = len(text) if end < 0 else end
-            continue
-        elif (found := _HEREDOC.match(text, i)):
-            heredocs.append(found.group(2))
-            current.append(found.group(0))
-            i = found.end()
-            continue
-        elif ch in "\n;|" or (ch == "&" and ">" not in text[max(i - 1, 0):i + 2]):
-            segments.append("".join(current))
-            current = []
-            i += 1
-            if ch == "\n":
-                for word in heredocs:
-                    end = re.compile(r"^\t*%s[ \t\r]*$" % word, re.M).search(text, i)
-                    i = end.end() + 1 if end else len(text)
-                heredocs = []
-            continue
-        current.append(ch)
+        args.append(_SENTINEL_RE.sub(lambda m: heredocs.get(m[0], m[0]), tok))
         i += 1
-    segments.append("".join(current))
-    return segments
+    return args
 
 
 def parse_flags(words):
@@ -154,34 +127,46 @@ def skip_flags(words, at):
 
 def find_relays(command, base, depth=0):
     """Return (flags, folder) for each send to a bot on this computer."""
-    relays, folder = [], str(base)
-    for segment in split_segments(command):
-        try:
-            words = shlex.split(segment)
-        except ValueError:
-            continue
-        words, here = unwrap(words, folder)
-        if not words:
-            continue
-        if len(words) == 2 and words[0] == "cd":
-            folder = os.path.join(folder, os.path.expanduser(words[1].rstrip(")")))
-        program = os.path.splitext(re.split(r"[\\/]", words[0])[-1].lower())[0]
-        if program in SHELL_NAMES and depth < MAX_DEPTH:
-            relays += find_relays(shell_script(program, words[1:]), here, depth + 1)
-            continue
-        if program != "orca" and not ORCA_CMD_RE.match(words[0]):
-            continue
-        group = skip_flags(words, 1)
-        verb = skip_flags(words, group + 1)
-        if words[group:group + 1] != ["orchestration"] or words[verb:verb + 1] != ["send"]:
-            continue
-        words[-1] = words[-1].rstrip(")")
-        # In command order, so a later flag wins, as in `orca`.
-        flags = parse_flags(words[1:group] + words[group + 1:verb] + words[verb + 1:])
-        if (flags.get("--to", "").startswith("bot:") and flags.get("--type") != "status"
-                and flags.get("--help", "false") == "false"  # `orca` reads only this as off
-                and not any(f in flags for f in ("--on", "--on-client"))):
-            relays.append((flags, here))
+    relays, seen = [], set()
+    for items, heredocs in split_commands(command):
+        folder, saved = str(base), []
+        for raw_tokens, prev_op, next_op in items:
+            if raw_tokens in ("(", "$("):
+                saved.append(folder)
+                continue
+            if raw_tokens == ")":
+                if saved:
+                    folder = saved.pop()
+                continue
+            args = _strip_redirs(raw_tokens, heredocs)
+            words, here = unwrap(args, folder)
+            if not words:
+                continue
+            if len(words) == 2 and words[0] == "cd" and prev_op not in ("|", "|&") and next_op not in ("|", "|&"):
+                folder = os.path.join(folder, os.path.expanduser(words[1]))
+            program = os.path.splitext(re.split(r"[\\/]", words[0])[-1].lower())[0]
+            if program in SHELL_NAMES and depth < MAX_DEPTH:
+                for item in find_relays(shell_script(program, words[1:]), here, depth + 1):
+                    key = (tuple(sorted(item[0].items())), item[1])
+                    if key not in seen:
+                        seen.add(key)
+                        relays.append(item)
+                continue
+            if program != "orca" and not ORCA_CMD_RE.match(words[0]):
+                continue
+            group = skip_flags(words, 1)
+            verb = skip_flags(words, group + 1)
+            if words[group:group + 1] != ["orchestration"] or words[verb:verb + 1] != ["send"]:
+                continue
+            # In command order, so a later flag wins, as in `orca`.
+            flags = parse_flags(words[1:group] + words[group + 1:verb] + words[verb + 1:])
+            if (flags.get("--to", "").startswith("bot:") and flags.get("--type") != "status"
+                    and flags.get("--help", "false") == "false"  # `orca` reads only this as off
+                    and not any(f in flags for f in ("--on", "--on-client"))):
+                key = (tuple(sorted(flags.items())), here)
+                if key not in seen:
+                    seen.add(key)
+                    relays.append((flags, here))
     return relays
 
 

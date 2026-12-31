@@ -304,20 +304,7 @@ class AtomicityGuardTests(unittest.TestCase):
             self.assertIsNone(self.eval_cmd(cmd), cmd)
 
     def test_wrappers_and_subshells(self):
-        for cmd in (
-            "env FOO=1 orca --json bot item set 7 --status needs-you --ask 'A? B?'",
-            "bash -c 'orca bot item set 7 --status needs-you --ask \"A? B?\"'",
-            "(orca bot item set 7 --status=needs-you --ask 'A? B?')",
-            '"${ORCA_CLI_COMMAND:-orca}" bot item set 7 --status needs-you --ask "A? B?"',
-            "/usr/local/bin/orca bot item set 7 --status needs-you --ask 'A? B?'",
-            "orca.exe bot item set 7 --status needs-you --ask 'A? B?'",
-            "bash /x/skills/needs-you/ask.sh 7 --status needs-you --ask 'A? B?'",
-            "out=$(orca bot item set 7 --status needs-you --ask 'Keep A? Or pick B?')",
-            "res=$(orca bot item set 7 --status needs-you --ask 'Keep A? Or pick B?' --json) && echo $res",
-            'out="$(orca bot item set 7 --status needs-you --ask \'Keep A? Or pick B?\')"',
-            "while true; do orca bot item set 7 --status needs-you --ask 'A? B?'; done",
-            "echo $((1 << 2)) && orca bot item set 7 --status needs-you --ask 'A? B?'",
-        ):
+        for cmd in cases.WRAPPER_CMDS:
             self.assertIsNotNone(self.eval_cmd(cmd), cmd)
 
         os.environ["ORCA_CLI_COMMAND"] = "/opt/bin/orca-custom"

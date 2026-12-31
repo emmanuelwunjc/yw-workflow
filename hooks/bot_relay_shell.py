@@ -11,7 +11,6 @@ import re
 
 PREFIX_WORDS = ("env", "command", "exec", "time", "if", "then", "do", "else", "while", "until", "!")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
-_ASSIGN_OPEN = re.compile(r"^[A-Za-z_]\w*=(?:\$\(|[({])+(.*)$")
 _PS_ASSIGN = re.compile(r"^\$[A-Za-z_][\w:]*$")
 _PS_ASSIGN_EQ = re.compile(r"^\$[A-Za-z_][\w:]*=(.*)$")
 _OPENERS = re.compile(r"^(?:\$\(|[({])+")
@@ -43,11 +42,6 @@ def unwrap(words, folder):
             continue
         if (ps_eq := _PS_ASSIGN_EQ.match(raw)):
             rest = ps_eq.group(1)
-            if not rest:
-                continue
-            raw = rest
-        if (open_assign := _ASSIGN_OPEN.match(raw)):
-            rest = open_assign.group(1)
             if not rest:
                 continue
             raw = rest
