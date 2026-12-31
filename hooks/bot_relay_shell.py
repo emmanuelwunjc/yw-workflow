@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Read what stands around a command for the relay sync guard and the other shell readers.
+"""Read what stands around a command for bot shell PreToolUse guards and other shell readers.
 
 unwrap() drops the words before the program, such as assignments, `env` and
 `command` with their options. shell_script() returns the command string that
 `bash`, `sh` or `zsh` runs for `-c`. eval_text() returns what `eval` runs.
 Pure Python 3.9+ stdlib module.
-Tests: hooks/tests/bot-relay-sync-guard-selftest.py
+Tests: hooks/tests/bot-relay-sync-guard-selftest.py, hooks/tests/needs-you-atomicity-guard-selftest.py
 """
 import os
 import re
 
-PREFIX_WORDS = ("env", "command", "exec", "time", "if", "then", "do", "else", "!")
+PREFIX_WORDS = ("env", "command", "exec", "time", "if", "then", "do", "else", "while", "until", "!")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
+_PS_ASSIGN = re.compile(r"^\$[A-Za-z_][\w:]*$")
+_PS_ASSIGN_EQ = re.compile(r"^\$[A-Za-z_][\w:]*=(.*)$")
 _OPENERS = re.compile(r"^(?:\$\(|[({])+")
 
 
@@ -40,7 +42,16 @@ def unwrap(words, folder):
     """Drop what stands before the program. Return (words, the folder it runs in)."""
     words, wrapper = list(words), ""
     while words:
-        word = _OPENERS.sub("", words.pop(0))
+        raw = words.pop(0)
+        if _PS_ASSIGN.match(raw) and words[:1] == ["="]:
+            words.pop(0)
+            continue
+        if (ps_eq := _PS_ASSIGN_EQ.match(raw)):
+            rest = ps_eq.group(1)
+            if not rest:
+                continue
+            raw = rest
+        word = _OPENERS.sub("", raw)
         name = os.path.basename(word)
         if not word or _ASSIGNMENT.match(word):
             continue
@@ -65,12 +76,13 @@ def option_letters(shell, word):
     return letters, letters.count("o") + letters.count("O")
 
 
-def shell_script(shell, args):
-    """The command string that <shell> runs for `-c`, or ""."""
+def shell_script_target(shell, args):
+    """Return (inline_script, script_file, remaining_args) for <shell>."""
     rest, runs_string = iter(args), False
     for word in rest:
         if word == "--":
             word = next(rest, "")
+            return (word, "", list(rest)) if runs_string else ("", word, list(rest))
         elif word.startswith("--"):
             if word in ("--rcfile", "--init-file"):  # the file is the next word
                 next(rest, "")
@@ -81,5 +93,10 @@ def shell_script(shell, args):
             for _ in range(values):
                 next(rest, "")
             continue
-        return word if runs_string else ""
-    return ""
+        return (word, "", list(rest)) if runs_string else ("", word, list(rest))
+    return "", "", []
+
+
+def shell_script(shell, args):
+    """The command string that <shell> runs for `-c`, or ""."""
+    return shell_script_target(shell, args)[0]

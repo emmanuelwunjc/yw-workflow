@@ -147,6 +147,7 @@ class GuardTests(unittest.TestCase):
         for command in (
                 "cd /x && " + SEND, "true; " + SEND, "a || " + SEND, "a | " + SEND,
                 "echo hi\n" + SEND, "(cd /x && %s)" % SEND, "X=1 " + SEND,
+                'D="$(date)" ' + SEND, "out=$(%s)" % SEND,
                 SEND.replace("--to bot:peer", "--to=bot:peer"),
                 SEND.replace("orca ", '"$ORCA_CLI_COMMAND" ', 1),
                 SEND.replace(" --type", " \\\n --type") + " 2>&1",

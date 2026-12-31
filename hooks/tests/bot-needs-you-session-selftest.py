@@ -93,7 +93,7 @@ def run(tmp):
         text = start(bot)
         check("boss by %s" % label, is_variant(text, BOSS), repr(text))
         check("boss by %s: card flags and relay" % label,
-              text is not None and "`--recommended`" in text
+              text is not None and "one decision per `--ask`" in text and "`--recommended`" in text
               and "`--item <id>`" in text and len(text.splitlines()) == 3)
     config(home, '[orca_bot]\nboss_bot_names = ["project bot"]\n')
     check("boss by boss_bot_names", is_variant(start(child), BOSS))
@@ -118,7 +118,7 @@ def run(tmp):
         got = start(new)
         check("standalone: %s" % label, is_variant(got, ALONE), repr(got))
         check("standalone: %s: three lines" % label,
-              got is not None and len(got.splitlines()) == 3)
+              got is not None and "one decision per `--ask`" in got and len(got.splitlines()) == 3)
 
     # trust boundary: a bot writes a config in its own folder
     spoof = '[orca_bot]\nboss_bot = "builder"\nboss_bot_names = ["builder"]\n'

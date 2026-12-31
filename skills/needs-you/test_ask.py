@@ -9,6 +9,7 @@ Run: python3 skills/needs-you/test_ask.py
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ASK = HERE / "ask.sh"
 SKILL = HERE / "SKILL.md"
-BASH = "/bin/bash" if pathlib.Path("/bin/bash").exists() else "bash"
+BASH = "/bin/bash" if pathlib.Path("/bin/bash").exists() else shutil.which("bash") or "bash"
 failures = []
 
 
@@ -52,10 +53,20 @@ def make_fake_orca(tmp, exit_code=0):
 
 
 def run_ask(bindir, log, args, stdin_text=None, capture_file=None, cwd=None):
+    path_parts = [str(bindir), "/usr/bin", "/bin"]
+    py3 = shutil.which("python3")
+    if py3:
+        py3_dir = str(pathlib.Path(py3).parent)
+        if py3_dir not in path_parts:
+            path_parts.append(py3_dir)
     env = {
-        "PATH": f"{bindir}:/usr/bin:/bin",
+        "PATH": os.pathsep.join(path_parts),
         "ORCA_FAKE_LOG": str(log),
     }
+    if os.name == "nt":
+        for var in ("TEMP", "TMP", "TMPDIR"):
+            if os.environ.get(var):
+                env[var] = os.environ[var]
     if capture_file is not None:
         env["ORCA_CAPTURE_COMMENT_FILE"] = str(capture_file)
     return subprocess.run(
@@ -113,6 +124,42 @@ with tempfile.TemporaryDirectory() as d:
     res = run_ask(bindir, log, ["42", "--status", "needs-you", "--comment-file", "-"],
                   stdin_text="Please run the installer.\n")
     check("refuses manual step from stdin --comment-file -", res.returncode == 1 and not log.exists())
+
+    print("atomicity guard refusals and allowances in ask.sh")
+    for label, bad_args in (
+        ("multiple question marks", ["42", "--status", "needs-you", "--ask", "Pick A? Or B?"]),
+        ("full-width question marks", ["42", "--status", "needs_you", "--ask", "Pick A\uff1f Or B\uff1f"]),
+        ("numbered bundling", ["42", "--status", "needs-you", "--ask", "1) Pick A 2) Pick B?"]),
+        ("extra question in comment with ask",
+         ["42", "--status", "needs-you", "--comment", "Also drop old?", "--ask", "Merge today?"]),
+        ("extra question in comment with ask lacking question mark",
+         ["42", "--status", "needs-you", "--comment", "Also drop old?", "--ask", "Choose option A"]),
+        ("bundled first ask with clean second ask",
+         ["42", "--status", "needs-you", "--ask", "First? Second?", "--ask", "Valid?"]),
+        ("omitted --ask with 2 questions", ["42", "--status", "needs-you", "--comment", "Q1? Q2?"]),
+        ("ask without --status", ["42", "--ask", "Pick A? Or B?"]),
+    ):
+        if log.exists():
+            log.unlink()
+        res = run_ask(bindir, log, bad_args)
+        check(f"refuses {label}", res.returncode == 1 and not log.exists(), res.stderr.strip())
+
+    for label, ok_args in (
+        ("multiple separate --ask flags",
+         ["42", "--status", "needs-you", "--ask", "Pick A?", "--option", "1", "--option", "2",
+          "--ask", "Pick B?", "--option", "X", "--option", "Y"]),
+        ("comment list with multi and options",
+         ["42", "--status", "needs-you", "--comment", "Context:\n- Item 1\n- Item 2",
+          "--ask", "Choose channels?", "--option", "A", "--option", "B", "--multi"]),
+        ("single leading badge with single choice",
+         ["42", "--status", "needs-you", "--ask",
+          "\u3010\u8fdb\u5ea6 2/6\u3011\u4fdd\u7559\u65b9\u6848A\u8fd8\u662fB\uff1f",
+          "--option", "A", "--option", "B"]),
+    ):
+        if log.exists():
+            log.unlink()
+        res = run_ask(bindir, log, ok_args)
+        check(f"allows {label}", res.returncode == 0, res.stderr.strip())
 
     print("clicks-only guard allowances and passthrough")
     if log.exists():

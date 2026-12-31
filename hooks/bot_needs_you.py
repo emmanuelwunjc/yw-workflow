@@ -18,8 +18,8 @@ HEAD = "[bot-handover] Needs you contract: "
 BOSS = HEAD + (
     "you are the boss bot, so your right-sidebar `Needs you` list is the one "
     "place the owner answers.\n"
-    "Put every owner decision on a card (`--ask`, `--option`, "
-    "`--recommended`) in the owner's language, with its own context. A card "
+    "Put every owner decision on a card (one decision per `--ask`, with its own "
+    "`--option` and `--recommended`) in the owner's language, with its own context. A card "
     "replaces a chat-only question.\n"
     "When the owner answers, relay it to the owning bot (add `--item <id>` "
     "when that bot has an item), then update or close your card.")
@@ -32,8 +32,9 @@ CHILD = HEAD + (
     "When it relays the answer and you hold an open `Needs you` item, move "
     "that item to `in-progress` or `done` with a comment in the same turn.")
 ALONE = HEAD + (
-    "put every owner decision on a right-sidebar `Needs you` card (`--ask`, "
-    "`--option`, `--recommended`). A card replaces a chat-only question.\n"
+    "put every owner decision on a right-sidebar `Needs you` card (one decision "
+    "per `--ask`, with its own `--option` and `--recommended`). A card replaces a "
+    "chat-only question.\n"
     "Make it read on its own: the context, the choices and your pick, in the "
     "owner's language.\n"
     "When the owner answers, pass it to whoever waits on it and update or "
