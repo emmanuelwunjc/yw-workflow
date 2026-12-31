@@ -15,6 +15,7 @@ from bot_delegation_output import expand, output_readers
 from bot_delegation_pywrite import program_writes, python_may_write
 from bot_delegation_quote import show
 from bot_delegation_wrappers import skip_wrappers, splitters
+from bot_relay_shell import eval_text
 
 ORCA_CMD_RE = re.compile(r"^\$\{?ORCA_CLI_COMMAND(?::?-[^}]*)?\}?$")
 GIT_WRITE_SUBS = frozenset(
@@ -102,11 +103,6 @@ def _is_git_branch_write(sub_args):
         if not a.startswith("-") and a not in GIT_BRANCH_READ_FLAGS:
             pos.append(a)
     return bool(pos) and not any(a in GIT_BRANCH_READ_FLAGS for a in sub_args)
-
-
-def eval_text(args):
-    """Return the text that `eval` runs. A first `--` ends its options. zsh does the same with a first `-`."""
-    return " ".join(args[1:] if args[:1] and args[0] in ("--", "-") else args)
 
 
 def analyze_shell(cmd, bot_dir, effective_cwd, helpers):

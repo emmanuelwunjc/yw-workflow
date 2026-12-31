@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 import json, os, re, subprocess
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from bot_delegation_wrappers import ONLY_PRINTS_RE, skip_options
+from bot_relay_shell import eval_text, shell_script
 from gh_shell_split import Redir, split_commands
 
 _WRAPPERS = {"env", "command", "exec", "nohup", "nice", "timeout", "sudo"}
@@ -210,6 +212,9 @@ def unwrap_cmd(args, env_vars, cwd):
                 elif a.startswith("-"): i += 1
                 elif (am := _ASSIGN_RE.match(a)): local_env[am.group(1)], i = am.group(2), i + 1
                 else: break
+        elif prog in ("command", "exec"):
+            if prog == "command" and ONLY_PRINTS_RE.match(" ".join(args[i:i + 3])): return [], local_env, local_cwd
+            i, _ = skip_options(prog, args, i, "", None, None)
         elif prog in ("timeout", "nice", "sudo"):
             two = {"-k", "-s", "--kill-after", "--signal", "-n", "-u", "-g"}
             while i < len(args) and args[i].startswith("-"):
@@ -334,7 +339,7 @@ def iter_gh_commands(command, initial_cwd, depth=0, env_vars=None, want="gh"):
     readings, seen = split_commands(command), set()
     for items, heredocs in readings:
         found = set()
-        for prog, args, *state in _walk(items, heredocs, env, cwd, {*_SHELLS, want}):
+        for prog, args, *state in _walk(items, heredocs, env, cwd, {*_SHELLS, "eval", want}):
             cmd_env, cmd_cwd, hfiles, stdin_txt = state
             if len(readings) > 1:
                 key = (prog, tuple(_SENTINEL_RE.sub(lambda m: heredocs.get(m[0], m[0]), a) for a in args), cmd_cwd, stdin_txt, hfiles.stamp,
@@ -343,6 +348,6 @@ def iter_gh_commands(command, initial_cwd, depth=0, env_vars=None, want="gh"):
                 found.add(key)
             if prog == want:
                 yield args, cmd_env, cmd_cwd, heredocs, hfiles, stdin_txt
-            elif len(args) >= 2 and re.fullmatch(r"-[a-zA-Z]*c", args[0]):
-                yield from iter_gh_commands(args[1], cmd_cwd, depth + 1, cmd_env, want)
+            elif (script := eval_text(args) if prog == "eval" else shell_script(prog, args)):
+                yield from iter_gh_commands(script, cmd_cwd, depth + 1, cmd_env, want)
         seen |= found

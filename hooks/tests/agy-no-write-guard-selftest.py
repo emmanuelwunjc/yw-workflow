@@ -23,7 +23,7 @@ for folder in (plugin, tools):
     folder.mkdir(parents=True)
 quiet_guards(hooks)
 for name in ("no-write-guard.py", "no_write_scan.py", "no_write_targets.py", "no_write_data.json",
-             "no_write_lex.py", "hook_io.py", "gh_shell_lib.py", "gh_shell_split.py", "gh_shell_lex.py", "handrail_config.py"):
+             "no_write_lex.py", "hook_io.py", "gh_shell_lib.py", "gh_shell_split.py", "gh_shell_lex.py", "bot_relay_shell.py", "bot_delegation_wrappers.py", "bot_delegation_quote.py", "bot_delegation_heredoc.py", "handrail_config.py"):
     shutil.copy(HOOKS / name, hooks / name)
 shutil.copy(ROOT / "tools" / "local_review.py", tools)
 for name in installed.COPIED:

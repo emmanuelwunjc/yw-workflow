@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Read what stands around a command for bot shell PreToolUse guards.
+"""Read what stands around a command for bot shell PreToolUse guards and other shell readers.
 
 unwrap() drops the words before the program, such as assignments, `env` and
 `command` with their options. shell_script() returns the command string that
-`bash`, `sh` or `zsh` runs for `-c`. Pure Python 3.9+ stdlib module.
+`bash`, `sh` or `zsh` runs for `-c`. eval_text() returns what `eval` runs.
+Pure Python 3.9+ stdlib module.
 Tests: hooks/tests/bot-relay-sync-guard-selftest.py, hooks/tests/needs-you-atomicity-guard-selftest.py
 """
 import os
@@ -14,6 +15,11 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 _PS_ASSIGN = re.compile(r"^\$[A-Za-z_][\w:]*$")
 _PS_ASSIGN_EQ = re.compile(r"^\$[A-Za-z_][\w:]*=(.*)$")
 _OPENERS = re.compile(r"^(?:\$\(|[({])+")
+
+
+def eval_text(args):
+    """Return the text that `eval` runs. A first `--` ends its options. zsh does the same with a first `-`."""
+    return " ".join(args[1:] if args[:1] and args[0] in ("--", "-") else args)
 
 
 def env_option(word, rest):
