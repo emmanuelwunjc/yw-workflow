@@ -13,19 +13,20 @@ packed inside a single `--ask`, any unquoted question in `--comment` or
 `--option` labels, and `--multi` are never restricted.
 
 Command matching: matches `orca`, `orca.exe`, `orca.cmd`, full paths to `orca`,
-`ORCA_CMD_RE` (`${ORCA_CLI_COMMAND:-orca}` / `$ORCA_CLI_COMMAND`), and
-`skills/needs-you/ask.sh`, including inside `bash`/`sh`/`zsh -c` (up to
-MAX_DEPTH). Wrappers handled: `env`, `command`, `exec`, `time`,
-`if`/`then`/`do`/`else`/`!`. Out of scope: `timeout`, `nohup`, `xargs`, `eval`,
-external script files, unexpanded variable values in command/flag values,
-`agy` `_from_workflow` raw-text scripts, and a second decision in `--comment`
-written without a question mark.
+the basename of `$ORCA_CLI_COMMAND`, `ORCA_CMD_RE` (`${ORCA_CLI_COMMAND:-orca}` /
+`$ORCA_CLI_COMMAND`), and `skills/needs-you/ask.sh`, including inside
+`bash`/`sh`/`zsh -c` (up to MAX_DEPTH). Wrappers handled: `env`, `command`,
+`exec`, `time`, `if`/`then`/`do`/`else`/`!`. Out of scope: `timeout`, `nohup`,
+`xargs`, `eval`, external script files, unexpanded variable values in
+command/flag values, `agy` `_from_workflow` raw-text scripts, and a second
+decision in `--comment` written without a question mark.
 
-Comment-file policy: missing or unreadable `--comment-file` paths (including a
-file written or overwritten earlier in the same command) are skipped at
-PreToolUse time; callers should write `--comment-file` in its own separate tool
-call (`ask.sh` checks readability at runtime). `--comment-file -` reads heredoc
-bodies (direct or piped upstream).
+Comment-file policy: `ask.sh` runs the full check on file content at runtime;
+for a direct `orca` call, missing or unreadable `--comment-file` paths,
+non-heredoc stdin (`--comment-file -`), and files written in the same command
+(same-command writes detected for `>` and `>>` redirects only) cannot be read
+at PreToolUse time. Callers should write `--comment-file` in its own separate
+tool call. `--comment-file -` reads heredoc bodies (direct or piped upstream).
 
 Fail-open: unexpected errors and unreadable configs warn on stderr and allow
 the call inside this hook and `ask.sh` (in `agy`, a worker crash or timeout
@@ -47,7 +48,7 @@ import handrail_config  # noqa: E402
 import hook_io  # noqa: E402
 from bot_delegation_shell import ORCA_CMD_RE, SHELL_NAMES  # noqa: E402
 from bot_relay_shell import shell_script_target, split_segments_heredocs, unwrap  # noqa: E402
-from claude_md_prose import prose_only, strip_url_query_marks  # noqa: E402
+from needs_you_atomicity_rules import check_atomicity  # noqa: E402
 
 RULE = "needs_you_atomicity_guard"
 MAX_DEPTH = 4
@@ -57,55 +58,6 @@ BOOLEAN_FLAGS = frozenset((
     "--json", "--help", "-h", "--full", "--multi", "--force", "--allow-duplicate",
 ))
 
-_QMARK_RE = re.compile(r"[?\uff1f]")
-_URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+", re.IGNORECASE)
-_LEAD_BADGE_RE = re.compile(r"^\s*\u3010[^\u3011\n]*\d+/\d+[^\u3011\n]*\u3011")
-_PAREN_EXAMPLE_RE = re.compile(
-    r"[\uff08(]\s*(?:e\.g\.|for\s+example|such\s+as|\u4f8b\u5982|\u6bd4\u5982|\u793a\u4f8b|\u4e3e\u4f8b|\u5982[\uff1a:])"
-    r"[^()\uff08\uff09\n]{0,200}[)\uff09]",
-    re.IGNORECASE,
-)
-_BLOCKQUOTE_LINE_RE = re.compile(r"(?m)^\s*>.*$")
-_QUOTED_SPAN_RE = re.compile(
-    r'"[^"\n]*"'
-    r"|(?<![A-Za-z0-9_])'(?:(?<=[A-Za-z0-9_])'(?=[A-Za-z0-9_])|[^'\n])*'(?![A-Za-z0-9_])"
-    r'|\u201c[^\u201d\n]*\u201d|\u2018[^\u2019\n]*\u2019'
-    r'|\u300c[^\u300d\n]*\u300d|\u300e[^\u300f\n]*\u300f'
-)
-
-_PAREN_NUM_RE = re.compile(r"[\uff08(]\s*\d{1,2}\s*[)\uff09]")
-_RIGHT_PAREN_NUM_RE = re.compile(r"(?<![0-9\uff10-\uff19A-Za-z.(\uff08])\d{1,2}\s*[)\uff09]")
-_CN_ENUM_NUM_RE = re.compile(r"(?<![0-9\uff10-\uff19.\u7b2c])\d{1,2}\s*\u3001(?!\s*\d)")
-_DOT_NUM_RE = re.compile(r"(?:^|[\s;\uff1b\n])\d{1,2}[.\uff0e](?=\s+\S)")
-_CIRCLED_RE = re.compile(r"[\u2460-\u2473]")
-_ORDINAL_ITEM_RE = re.compile(
-    r"\u7b2c[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\d]+"
-    r"[\u9879\u6761\u70b9\u95ee\u6b65\u4ef6\u4e8b]"
-)
-_Q_LABEL_RE = re.compile(r"(?:\u95ee\u9898|\bQ)\s*\d{1,2}(?:[\uff1a:\s.\uff0e]|$)", re.IGNORECASE)
-_TAG_RE = re.compile(r"\u3010[^\]\u3011\n]+\u3011")
-_BULLET_LINE_RE = re.compile(r"(?m)^\s*[-*\u2022]\s+\S")
-
-_BUNDLER_RES = (
-    re.compile(
-        r"(?:\u4e00\u5e76|\u4e00\u8d77|\u987a\u4fbf|\u540c\u65f6|\u4e00\u5757\u513f?)"
-        r"\s*(?:\u628a.{0,12})?"
-        r"(?:\u5b9a|\u9009|\u786e\u8ba4|\u62cd\u677f|\u51b3\u5b9a|\u56de\u590d|\u5b9a\u4e0b|\u9009\u597d|\u6572\u5b9a)"
-    ),
-    re.compile(
-        r"\u8fd9\s*(?:[\u4e24\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u51e0\u591a]|[2-9]|\d{2,})"
-        r"\s*[\u4e2a\u9879\u6761\u70b9\u7ec4]\s*"
-        r"(?:\u95ee\u9898|\u51b3\u5b9a|\u51b3\u7b56|\u4e8b\u9879|\u4e8b\u60c5|\u90fd|\u4e00\u8d77|\u5206\u522b)"
-    ),
-    re.compile(
-        r"\u5206\u522b\s*(?:\u9009|\u5b9a|\u786e\u8ba4|\u51b3\u5b9a|\u62cd\u677f|\u56de\u590d|\u8bf4\u4e00\u4e0b)"
-    ),
-    re.compile(
-        r"\b(?:both|all\s+\d+|two|three|multiple|several)\s+(?:questions|decisions)\b",
-        re.IGNORECASE,
-    ),
-)
-
 
 def _is_regular(path):
     """True for a regular file on disk; symlinks, directories, and FIFOs return False."""
@@ -113,81 +65,6 @@ def _is_regular(path):
         return stat.S_ISREG(os.lstat(path).st_mode)
     except (OSError, ValueError):
         return False
-
-
-def _clean_for_scan(text, strip_badge=False):
-    """Remove code blocks, inline code, URLs, optional leading badge, and parenthetical examples."""
-    cleaned = strip_url_query_marks(prose_only(text))
-    cleaned = _URL_RE.sub(" ", cleaned)
-    if strip_badge:
-        cleaned = _LEAD_BADGE_RE.sub("", cleaned, count=1)
-    return _PAREN_EXAMPLE_RE.sub(" ", cleaned)
-
-
-def _clean_comment_for_questions(text):
-    """Strip code, URLs, examples, blockquotes, and quoted spans before counting comment questions."""
-    cleaned = _clean_for_scan(text, strip_badge=False)
-    cleaned = _BLOCKQUOTE_LINE_RE.sub(" ", cleaned)
-    return _QUOTED_SPAN_RE.sub(" ", cleaned)
-
-
-def _check_single_ask(ask):
-    """Return a block reason when one `--ask` text packs multiple decisions, else None."""
-    cleaned = _clean_for_scan(ask, strip_badge=True)
-    q_count = len(_QMARK_RE.findall(cleaned))
-    if q_count >= 2:
-        return (
-            "needs-you-atomicity-guard: an --ask question contains multiple questions (%d question marks). "
-            "Put each decision in its own --ask flag, or ask one decision at a time and wait for the answer."
-            % q_count
-        )
-    numbered_hits = sum(
-        len(rx.findall(cleaned))
-        for rx in (
-            _PAREN_NUM_RE, _RIGHT_PAREN_NUM_RE, _CN_ENUM_NUM_RE,
-            _DOT_NUM_RE, _CIRCLED_RE, _ORDINAL_ITEM_RE, _Q_LABEL_RE,
-        )
-    )
-    if numbered_hits >= 2 or len(_TAG_RE.findall(cleaned)) >= 2 or len(_BULLET_LINE_RE.findall(cleaned)) >= 2:
-        return (
-            "needs-you-atomicity-guard: an --ask question bundles multiple numbered or tagged items. "
-            "Put each decision in its own --ask flag, or ask one decision at a time."
-        )
-    if any(rx.search(cleaned) for rx in _BUNDLER_RES):
-        return (
-            "needs-you-atomicity-guard: an --ask question uses a multi-decision bundler phrase. "
-            "Put each decision in its own --ask flag, or ask one decision at a time."
-        )
-    return None
-
-
-def check_atomicity(asks, comments=()):
-    """Return a block reason when a card packs multiple decisions into one question, else None."""
-    non_empty_asks = [a for a in asks if isinstance(a, str) and a.strip()]
-    for ask in non_empty_asks:
-        reason = _check_single_ask(ask)
-        if reason:
-            return reason
-
-    combined = "\n".join(c for c in comments if isinstance(c, str) and c.strip())
-    if not combined:
-        return None
-    comment_q = len(_QMARK_RE.findall(_clean_comment_for_questions(combined)))
-    if non_empty_asks:
-        if comment_q >= 1:
-            return (
-                "needs-you-atomicity-guard: --comment/--comment-file contains an unquoted question mark "
-                "alongside --ask. Move any question into its own --ask flag, or wrap non-question text "
-                "(such as error or log output) in code spans or quotes so --comment holds context only."
-            )
-        return None
-    if comment_q >= 2:
-        return (
-            "needs-you-atomicity-guard: --ask was omitted and --comment/--comment-file contains "
-            "%d unquoted questions. Put each decision in its own --ask flag and keep only context in --comment."
-            % comment_q
-        )
-    return None
 
 
 def _is_ask_sh(word, folder):
@@ -243,7 +120,43 @@ def _parse_set_flags(words):
     return status, is_help, asks, comments, comment_files
 
 
-def _read_comment_files(paths, folder, heredoc_bodies):
+_REDIRECT_TOKEN_RE = re.compile(r"^(?:\d+)?>>?(.*)$")
+
+
+def _norm_path(raw, folder):
+    native = hook_io.native_path(os.path.expanduser(raw))
+    return os.path.normcase(os.path.realpath(os.path.join(folder, native)))
+
+
+def _redirect_targets(words, folder):
+    """Return normalized paths written by > or >> redirects in a command segment."""
+    targets, i = set(), 0
+    while i < len(words):
+        match = _REDIRECT_TOKEN_RE.match(words[i])
+        if match:
+            target = match.group(1) or (words[i + 1] if i + 1 < len(words) else "")
+            if target and not target.startswith("&"):
+                targets.add(_norm_path(target, folder))
+            if not match.group(1):
+                i += 1
+        i += 1
+    return targets
+
+
+def _is_orca_binary(word):
+    base = re.split(r"[\\/]", word)[-1].lower()
+    program = os.path.splitext(base)[0]
+    custom = (os.environ.get("ORCA_CLI_COMMAND") or "").strip()
+    custom_base = re.split(r"[\\/]", custom)[-1].lower() if custom else ""
+    custom_stem = os.path.splitext(custom_base)[0] if custom_base else ""
+    return (
+        program == "orca"
+        or (bool(custom_base) and (base == custom_base or program == custom_stem))
+        or bool(ORCA_CMD_RE.match(word))
+    )
+
+
+def _read_comment_files(paths, folder, heredoc_bodies, written_paths):
     texts = []
     for raw in paths:
         if raw == "-":
@@ -251,6 +164,8 @@ def _read_comment_files(paths, folder, heredoc_bodies):
             continue
         native = hook_io.native_path(os.path.expanduser(raw))
         resolved = os.path.join(folder, native)
+        if os.path.normcase(os.path.realpath(resolved)) in written_paths:
+            continue
         if _is_regular(resolved):
             try:
                 with open(resolved, "rb") as handle:
@@ -262,12 +177,13 @@ def _read_comment_files(paths, folder, heredoc_bodies):
 
 def find_needs_you_calls(command, base, depth=0):
     """Return [(asks, comments)] for each `Needs you` set call or `--ask` update in `command`."""
-    calls, folder = [], str(base)
+    calls, folder, written = [], str(base), set()
     for segment, bodies in split_segments_heredocs(command):
         try:
             words = shlex.split(segment)
         except ValueError:
             continue
+        written.update(_redirect_targets(words, folder))
         words, here = unwrap(words, folder)
         if not words:
             continue
@@ -287,14 +203,14 @@ def find_needs_you_calls(command, base, depth=0):
                 continue
         elif _is_ask_sh(words[0], here):
             pass
-        elif program == "orca" or ORCA_CMD_RE.match(words[0]):
+        elif _is_orca_binary(words[0]):
             if not _is_orca_item_set(words):
                 continue
         else:
             continue
         status, is_help, asks, comments, comment_files = _parse_set_flags(words[1:])
         if not is_help and (status == "needs-you" or (not status and bool(asks))):
-            all_comments = comments + _read_comment_files(comment_files, here, bodies)
+            all_comments = comments + _read_comment_files(comment_files, here, bodies, written)
             calls.append((asks, all_comments))
     return calls
 

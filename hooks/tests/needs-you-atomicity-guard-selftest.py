@@ -151,6 +151,14 @@ class AtomicityGuardTests(unittest.TestCase):
             "orca bot item set 7 --status needs-you --comment \"The owners' view? It's unclear.\" "
             "--ask 'Ship today?'"
         ))
+        self.assertIsNotNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --comment \"The users' quota failed. Should we retry? "
+            "Check the owners' settings.\" --ask 'Ship today?'"
+        ))
+        self.assertIsNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --comment \"The users' quota failed. "
+            "Check the owners' settings.\" --ask 'Ship today?'"
+        ))
         self.assertIsNone(self.eval_cmd(
             "orca bot item set 7 --status needs-you --comment \"It's broken. That's all.\" --ask 'Ship today?'"
         ))
@@ -187,6 +195,13 @@ class AtomicityGuardTests(unittest.TestCase):
         ))
         self.assertIsNone(self.eval_cmd(
             "orca bot item set 7 --status needs-you --comment-file - <<'EOF'\nContext only.\nEOF"
+        ))
+        cfile.write_text("Old question?\n", encoding="utf-8")
+        self.assertIsNone(self.eval_cmd(
+            "echo 'Context.' > c.txt && orca bot item set 7 --status needs-you --ask 'Ship today?' --comment-file c.txt"
+        ))
+        self.assertIsNone(self.eval_cmd(
+            "printf 'Q1?\\nQ2?\\n' | orca bot item set 7 --status needs-you --comment-file -"
         ))
 
     def test_allows_comment_lists_options_multi_and_watchdog_alerts(self):
@@ -279,6 +294,10 @@ class AtomicityGuardTests(unittest.TestCase):
         ):
             self.assertIsNotNone(self.eval_cmd(cmd), cmd)
 
+        os.environ["ORCA_CLI_COMMAND"] = "/opt/bin/orca-custom"
+        self.assertIsNotNone(self.eval_cmd(
+            "orca-custom bot item set 7 --status needs-you --ask 'A? B?'"
+        ))
         sub = self.cwd / "sub"
         sub.mkdir()
         (sub / "body.txt").write_text("Q1?\nQ2?\n", encoding="utf-8")
