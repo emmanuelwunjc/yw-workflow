@@ -64,11 +64,15 @@ git log --oneline origin/main..HEAD
 
 Before you change code:
 
-- **Shell readers:** `hooks/bot_relay_shell.py` and `hooks/bot_delegation_shell.py` are separate readers of command text, on purpose. `hooks/message_files.py` uses the reader of the no-write guard, so a change there changes both. Search the importers before you change one of these.
-- **Guard tests:** A test that expects an allowed call also passes when the guard does not see the command. Pair it with a refused case.
+- **Shell readers:** `hooks/bot_relay_shell.py`, `hooks/bot_delegation_shell.py` and `hooks/gh_shell_split.py` (with `hooks/gh_shell_lex.py`) are separate readers of command text. `hooks/message_files.py` uses the reader of the no-write guard, so a change there changes both. Search the importers before you change one of these.
+- **`gh` reader:** Shell families read some text differently, so it reads such text once for each family. Live shells are the reference for each row of `hooks/tests/gh-shell-split-selftest.py`. The values are written out, so the test needs no shell.
+- **Delegation guard reader:** Put a new reading beside the older ones, and add its name to `LATER` in `hooks/bot_delegation_forms.py`. The strictest reading counts. An edit to an older rule can remove a refusal. Where shells print different results, the output evaluator keeps each possible text.
+- **Delegation guard speed:** Each shortcut depends on one sign in the text (`$`, `#`, `)`, `(` or a newline). A new reading that does not need that sign must change the shortcut too. A fast computer stays below the time limit of the self-test, so compare processor time with `main`.
+- **User config keys:** A hook that uses a list of bots or repos from `~/.handrail.toml` reads that file itself. `handrail_config.load()` also merges the repo config, so a repo could add a name.
+- **Guard tests:** A test that expects an allowed call also passes when the guard does not see the command. Pair it with a refused case. The relay guard allows each call when the user config cannot be parsed.
 - **Fast self-tests** fork the process through `hooks/tests/fork_run.py`. Fork only while the process has one thread. `threading.active_count()` is not enough proof (`skills/space-cleanup/fork_start.py` says why).
 - **Stand-ins for `gh`:** Several self-tests have their own. Search all of `hooks/tests/` before you change the calls of the merge check.
-- **Split before you add:** `hooks/memory-write-guard.py` is near the module size limit, and `hooks/require-code-review.py` is over it. In `require-code-review.py`, the `_dedupe` comment on the number of `gh` calls is old. Correct it with the next edit.
+- **Split before you add:** `hooks/memory-write-guard.py`, `hooks/bot-needs-you-guard.py` and the delegation guard modules and their tests are near the module size limit (`wc -l hooks/bot*delegation* hooks/tests/bot-delegation*`), and `hooks/require-code-review.py` is over it. Do not join lines or delete comments to make room. In `require-code-review.py`, the `_dedupe` comment on the number of `gh` calls is old. Correct it with the next edit.
 - **Module size check:** `python3 tools/check_module_size.py` compares commits, so run it after the commit. If `main` moved, rebase first.
 - **Clean test environment:** Some tests read the settings of the computer that runs them. The Verification block of `#1191` shows how to remove them.
 - **Plan guard:** It refuses `gh pr create` when the `--body-file` path holds a shell variable. Write the path as text.
@@ -83,6 +87,8 @@ Before you change code:
 Waits on the owner:
 
 - Items labeled `needs-owner` (`gh issue list --label needs-owner --state open`).
+- Each owner who wants a different worker model for one bot, or wants bots and repos that write in their language, adds the keys to their own `~/.handrail.toml` (`docs/HOOKS.md` names them). Only the owner edits that file.
+- For the owner to check: `cjk_repos` takes the folder name of the main checkout of a repo, so a linked worktree of a listed repo counts too (PR `#1215`).
 - A Python 3.9 CI job is the full proof of the 3.9 promise. It costs CI time, so only the owner can approve it. To approve, tell any session "add the Python 3.9 CI job". That session opens the ticket.
 
 ## Read next
