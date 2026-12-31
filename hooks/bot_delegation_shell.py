@@ -14,6 +14,7 @@ from bot_delegation_options import SHELL_NAMES, UNREADABLE, Scan, Stdin, find_sc
 from bot_delegation_output import expand, output_readers
 from bot_delegation_pywrite import program_writes, python_may_write
 from bot_delegation_quote import show
+from bot_delegation_scan import split_too, unmarked_too
 from bot_delegation_wrappers import skip_wrappers, splitters
 from bot_relay_shell import eval_text
 
@@ -110,10 +111,13 @@ def analyze_shell(cmd, bot_dir, effective_cwd, helpers):
 
     A command can have more than one reading. The strictest answer counts.
     """
-    try:
-        return _analyze(cmd, Scan(bot_dir, helpers), str(effective_cwd), Stdin(), 0)
-    except ValueError:  # UnreadableText, or a path that no system call takes, e.g. with a zero byte in it
-        return ("deny_write", "command text that the guard cannot read")
+    def read():
+        try:
+            return _analyze(cmd, Scan(bot_dir, helpers), str(effective_cwd), Stdin(), 0)
+        except ValueError:  # UnreadableText, or a path that no system call takes, e.g. with a zero byte in it
+            return ("deny_write", "command text that the guard cannot read")
+
+    return split_too(read)
 
 
 def _analyze(cmd, scan, cwd, stdin, depth, expands=True):
@@ -121,7 +125,8 @@ def _analyze(cmd, scan, cwd, stdin, depth, expands=True):
 
     expands: false for an inner command, because expand() finds it in the command around it.
     """
-    return scan.answer((cmd, cwd, depth, stdin, expands), lambda: _analyze_once(readable(cmd), scan, cwd, stdin, depth, expands))
+    found = scan.answer((cmd, cwd, depth, stdin, expands), lambda: _analyze_once(readable(cmd), scan, cwd, stdin, depth, expands))
+    return unmarked_too(cmd, found, lambda plain: _analyze(plain, scan, cwd, stdin, depth, expands))
 
 
 def _analyze_once(cmd, scan, cwd, stdin, depth, expands):
