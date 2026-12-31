@@ -2,18 +2,18 @@
 """Shared shell-command parsing, heredoc/body-file reading, and `gh api` helpers."""
 from __future__ import annotations
 from dataclasses import dataclass, field
-import json, os, re, shlex, subprocess
+import json, os, re, subprocess
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from gh_shell_split import Redir, split_commands
+
 _WRAPPERS = {"env", "command", "exec", "nohup", "nice", "timeout", "sudo"}
-_CMD_SEPS = {";", "&&", "||", "|", "&", "(", "{", "then", "do", "else", "elif"}
 _SHELLS = {"sh", "bash", "zsh"}
 _CD_FLAGS = frozenset("LPe@")
 _GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])(?:/(.*))?$")
-_HEREDOC_HDR = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z0-9_.-]+)\2")
-_CAT_SUB = re.compile(r"\$\(\s*cat\s+<<(__HEREDOC_\d+__)\s*\)")
 _VAR_REF = re.compile(r"^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))$")
 _ASSIGN_RE = re.compile(r"^([A-Za-z_]\w*)=(.*)$")
+_SENTINEL_RE = re.compile(r"__HEREDOC_\d+__")
 _SAFE_REPO_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
 _SSH_SCP_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")
 _API_VAL_FLAGS = (
@@ -33,6 +33,15 @@ class GhApiCall:
     has_body_field: bool = False
     labels: list[str] = field(default_factory=list)
     error: str | None = None
+
+
+class _Files(dict):
+    """The temp files a command writes. `stamp` changes with each write, so equal stamps mean equal files."""
+    stamp = 0
+
+    def __setitem__(self, path, text):
+        super().__setitem__(path, text)
+        self.stamp = hash((self.stamp, path, text))
 
 
 def normalize_repo(raw: str | None) -> str | None:
@@ -75,35 +84,6 @@ def origin_repo(cwd):
         return normalize_repo(done.stdout.strip()) if done.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         return None
-
-
-def extract_heredocs(command):
-    """Replace heredoc bodies with __HEREDOC_k__ sentinels before shlex."""
-    lines = command.replace("\r\n", "\n").splitlines(keepends=True)
-    out, bodies, i, idx = [], {}, 0, 0
-    while i < len(lines):
-        line, in_sq, has_hd = lines[i], False, False
-        for j, ch in enumerate(line):
-            if ch == "'" and (j == 0 or line[j - 1] != "\\"): in_sq = not in_sq
-            elif ch == "#" and not in_sq and (j == 0 or line[j - 1].isspace()): break
-            elif not in_sq and line[j:j + 2] == "<<" and line[j:j + 3] != "<<<": has_hd = True; break
-        if not has_hd:
-            out.append(line); i += 1; continue
-        pending = []
-        def _repl(m):
-            nonlocal idx
-            s = f"__HEREDOC_{idx}__"; idx += 1
-            pending.append((s, m.group(1) == "-", m.group(3)))
-            return f"<<{s}"
-        out.append(_HEREDOC_HDR.sub(_repl, line)); i += 1
-        for sentinel, strip_tabs, delim in pending:
-            buf = []
-            while i < len(lines):
-                cur = lines[i].rstrip("\r\n"); i += 1
-                if (cur.lstrip("\t") if strip_tabs else cur) == delim: break
-                buf.append(cur.lstrip("\t") if strip_tabs else cur)
-            bodies[sentinel] = "\n".join(buf)
-    return _CAT_SUB.sub(r"\1", "".join(out)), bodies
 
 
 def _is_windows(windows=None):
@@ -192,10 +172,10 @@ def strip_redirs(tokens, env_vars, cwd, heredocs, hfiles):
     args, cmd_hd, redir_out, stdin_txt, i = [], None, [], None, 0
     while i < len(tokens):
         tok = tokens[i]
-        if tok in ("<<", "<<-") and i + 1 < len(tokens):
+        if not isinstance(tok, Redir):
+            args.append(tok); i += 1
+        elif tok in ("<<", "<<-") and i + 1 < len(tokens):
             cmd_hd, i = heredocs.get(tokens[i + 1], cmd_hd), i + 2
-        elif tok.startswith("<<") and tok[2:] in heredocs:
-            cmd_hd, i = heredocs[tok[2:]], i + 1
         elif tok in (">", ">>", ">|") and i + 1 < len(tokens):
             redir_out.append(tokens[i + 1]); i += 2
         elif tok == "<" and i + 1 < len(tokens):
@@ -307,43 +287,62 @@ def parse_gh_api_call(args, env_vars, cwd, heredocs, hfiles, stdin_txt, allowed_
     return GhApiCall(eff_method, norm, repo, title, body, has_body_field, labels, err)
 
 
-def iter_gh_commands(command, initial_cwd, depth=0, env_vars=None, want="gh"):
-    """Yield `(args_after_gh, env_vars, cwd, heredocs, hfiles, stdin_txt)` in command position.
-
-    `want` names another program (e.g. `git`) to yield the same way."""
-    if not command or depth > 3: return
-    cleaned, heredocs = extract_heredocs(command)
-    lex = shlex.shlex(cleaned, posix=True, punctuation_chars=";|&()<>"); lex.whitespace_split = True
-    try: tokens = list(lex)
-    except ValueError: return
-    cmds, cur, prev_op = [], [], None
-    for tok in tokens:
-        if tok in _CMD_SEPS:
-            if cur: cmds.append((cur, prev_op)); cur = []
-            prev_op = tok
-        else: cur.append(tok)
-    if cur: cmds.append((cur, prev_op))
-    cur_env, cur_cwd = dict(os.environ if env_vars is None else env_vars), join_cwd(str(initial_cwd or os.getcwd()), ".")
-    dir_stack, hfiles, prev_pipe = [], {}, None
-    for raw_cmd, prev_op in cmds:
+def _walk(items, heredocs, cur_env, cur_cwd, programs):
+    """Yield `(program, args, env, cwd, hfiles, stdin_txt)` for each command that runs one of `programs`."""
+    dir_stack, hfiles, prev_pipe, saved = [], _Files(), None, []
+    own = False  # a group copies the variables only when it changes them
+    for raw_cmd, prev_op, next_op in items:
+        if raw_cmd in ("(", "$("):
+            saved.append((raw_cmd, cur_env, cur_cwd, dir_stack, own, prev_pipe))
+            own = False
+            continue
+        if raw_cmd == ")":
+            opener, cur_env, cur_cwd, dir_stack, own, pipe = saved.pop()
+            if opener == "$(": prev_pipe = pipe  # a substitution feeds no pipe
+            continue
+        # A pipeline member runs in its own shell: its state does not persist.
+        isolated = prev_op in ("|", "|&") or next_op in ("|", "|&")
         args, stdin_txt = strip_redirs(raw_cmd, cur_env, cur_cwd, heredocs, hfiles)
-        if prev_op == "|" and stdin_txt is None: stdin_txt = prev_pipe
+        if prev_op in ("|", "|&") and stdin_txt is None: stdin_txt = prev_pipe
         p0 = os.path.basename(args[0]) if args else ""
         prev_pipe = (" ".join(t for t in args[1:] if t not in ("-n", "-e", "-E")) if p0 == "echo"
                      else (args[1].replace("\\n", "\n") if p0 == "printf" and len(args) >= 2 and "%" not in args[1] else None))
         if not args: continue
-        if len(args) == 1 and (am := _ASSIGN_RE.match(args[0])): cur_env[am.group(1)] = am.group(2); continue
-        if args[0] == "export":
-            for item in args[1:]:
-                if (am := _ASSIGN_RE.match(item)): cur_env[am.group(1)] = am.group(2)
+        assigned = args if len(args) == 1 and _ASSIGN_RE.match(args[0]) else args[1:] if args[0] == "export" else None
+        if assigned is not None:
+            if isolated: continue
+            if not own: cur_env, own = dict(cur_env), True
+            cur_env.update(am.groups() for item in assigned if (am := _ASSIGN_RE.match(item)))
             continue
         if args[0] in ("cd", "pushd", "popd"):
+            if isolated: continue
+            if args[0] != "cd": dir_stack = list(dir_stack)  # an outer group can hold the same list
             cur_cwd = _step_dir_builtin(args, cur_cwd, dir_stack)
             continue
         cmd, cmd_env, cmd_cwd = unwrap_cmd(args, cur_env, cur_cwd)
-        if not cmd: continue
-        prog = os.path.basename(cmd[0])
-        if prog in _SHELLS and len(cmd) >= 3 and re.fullmatch(r"-[a-zA-Z]*c", cmd[1]):
-            yield from iter_gh_commands(cmd[2], cmd_cwd, depth + 1, cmd_env, want)
-        elif prog == want:
-            yield cmd[1:], cmd_env, cmd_cwd, heredocs, hfiles, stdin_txt
+        if cmd and (prog := os.path.basename(cmd[0])) in programs:
+            yield prog, cmd[1:], cmd_env, cmd_cwd, hfiles, stdin_txt
+
+
+def iter_gh_commands(command, initial_cwd, depth=0, env_vars=None, want="gh"):
+    """Yield `(args_after_gh, env_vars, cwd, heredocs, hfiles, stdin_txt)` in command position.
+
+    `want` names another program (e.g. `git`) to yield the same way. When the shell families
+    read the text differently, the calls of each one are here, and an equal call is here once."""
+    if not command or depth > 3: return
+    env, cwd = dict(os.environ if env_vars is None else env_vars), join_cwd(str(initial_cwd or os.getcwd()), ".")
+    readings, seen = split_commands(command), set()
+    for items, heredocs in readings:
+        found = set()
+        for prog, args, *state in _walk(items, heredocs, env, cwd, {*_SHELLS, want}):
+            cmd_env, cmd_cwd, hfiles, stdin_txt = state
+            if len(readings) > 1:
+                key = (prog, tuple(_SENTINEL_RE.sub(lambda m: heredocs.get(m[0], m[0]), a) for a in args), cmd_cwd, stdin_txt, hfiles.stamp,
+                       hash(frozenset(cmd_env.items())))
+                if key in seen: continue
+                found.add(key)
+            if prog == want:
+                yield args, cmd_env, cmd_cwd, heredocs, hfiles, stdin_txt
+            elif len(args) >= 2 and re.fullmatch(r"-[a-zA-Z]*c", args[0]):
+                yield from iter_gh_commands(args[1], cmd_cwd, depth + 1, cmd_env, want)
+        seen |= found

@@ -203,6 +203,27 @@ class AtomicityGuardTests(unittest.TestCase):
         self.assertIsNone(self.eval_cmd(
             "printf 'Q1?\\nQ2?\\n' | orca bot item set 7 --status needs-you --comment-file -"
         ))
+        self.assertIsNotNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --ask 'Ship today?' --comment-file - < c.txt"
+        ))
+        self.assertIsNotNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --comment \"The '90s quota failed? Check the owners' settings.\" --ask 'Ship today?'"
+        ))
+        self.assertIsNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --comment \"The '90s quota passed. Check the owners' settings.\" --ask 'Ship today?'"
+        ))
+
+    def test_symlinked_comment_file(self):
+        real = self.cwd / "real.txt"
+        real.write_text("Extra question?\n", encoding="utf-8")
+        link = self.cwd / "link.txt"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            self.skipTest("this computer cannot create symlinks")
+        self.assertIsNotNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --ask 'Ship today?' --comment-file link.txt"
+        ))
 
     def test_allows_comment_lists_options_multi_and_watchdog_alerts(self):
         self.assertIsNone(self.eval_cmd(
@@ -291,6 +312,11 @@ class AtomicityGuardTests(unittest.TestCase):
             "/usr/local/bin/orca bot item set 7 --status needs-you --ask 'A? B?'",
             "orca.exe bot item set 7 --status needs-you --ask 'A? B?'",
             "bash /x/skills/needs-you/ask.sh 7 --status needs-you --ask 'A? B?'",
+            "out=$(orca bot item set 7 --status needs-you --ask 'Keep A? Or pick B?')",
+            "res=$(orca bot item set 7 --status needs-you --ask 'Keep A? Or pick B?' --json) && echo $res",
+            'out="$(orca bot item set 7 --status needs-you --ask \'Keep A? Or pick B?\')"',
+            "while true; do orca bot item set 7 --status needs-you --ask 'A? B?'; done",
+            "echo $((1 << 2)) && orca bot item set 7 --status needs-you --ask 'A? B?'",
         ):
             self.assertIsNotNone(self.eval_cmd(cmd), cmd)
 
@@ -321,6 +347,8 @@ class AtomicityGuardTests(unittest.TestCase):
         for cmd in (
             "& 'C:\\Program Files\\Orca\\orca.exe' bot item set 7 --status needs-you --ask 'A? B?'",
             "ORCA.CMD bot item set 7 --status needs-you --ask @'\nQ1?\nQ2?\n'@",
+            "$r = orca bot item set 7 --status needs-you --ask 'Keep A? Or pick B?'",
+            "& $env:ORCA_CLI_COMMAND bot item set 7 --status needs-you --ask 'Keep A? Or pick B?'",
         ):
             done = run_cli(
                 {"tool_name": "PowerShell", "cwd": str(self.cwd), "tool_input": {"command": cmd}},
@@ -329,6 +357,7 @@ class AtomicityGuardTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             out = json.loads(done.stdout)
             self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", cmd)
+            self.assertIsNotNone(self.eval_cmd(cmd, tool_name="PowerShell"), cmd)
 
         bad = run_cli(b"{not json")
         self.assertEqual(bad.returncode, 0)

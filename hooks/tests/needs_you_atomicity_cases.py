@@ -12,6 +12,9 @@ BUNDLED_ASKS = (
     "\u7b2c\u4e00\u9879\u9009A\uff0c\u7b2c\u4e8c\u9879\u9009B\uff1f",
     "\u95ee\u98981: A \u95ee\u98982: B\uff1f",
     "\u3010\u989c\u8272\u3011\u9ed1 \u3010\u957f\u5ea6\u3011\u77ed\uff1f",
+    "(a) Color (b) Size?",
+    "A. Color B. Size?",
+    "First, keep A. Second, deploy B?",
     "Choose:\n- A\n- B",
     "1. First\n2. Second?",
 )
@@ -23,6 +26,7 @@ BUNDLER_PHRASES = (
     "\u5206\u522b\u9009\u4e00\u4e0b\uff1f",
     "Answer both questions?",
     "Decide all 3 questions?",
+    "\u8981\u4e0d\u8981\u5220\u65e7\u8868\uff1b\u4ee5\u53ca\u662f\u5426\u91cd\u542f\u670d\u52a1\uff1f",
 )
 
 RULE_PAIRS = (
@@ -38,6 +42,7 @@ RULE_PAIRS = (
     ("Answer both questions?", "Both options work, pick A?"),
     ("\u8fd9\u4e24\u9879\u4e00\u5e76\u5b9a\u4e0b\u5417\uff1f", "\u8fd9\u4e24\u4e2a\u65b9\u6848\u9009\u54ea\u4e2a\uff1f"),
     ("\u987a\u4fbf\u786e\u8ba4\u4e0b\u4e00\u6b65\uff1f", "\u8bf7\u786e\u8ba4\u4e0b\u4e00\u6b65\uff1f"),
+    ("The log says \"Retry?\" every minute. Disable that job?", "The log says Retry every minute. Disable that job?"),
 )
 
 GOOD_ASKS = (
@@ -50,6 +55,19 @@ GOOD_ASKS = (
     "Which option (e.g. 'A?' or 'B?') should we pick?",
     "Which option (for example, 'A?' or 'B?') should we pick?",
     "Which option (such as 'A?' or 'B?') should we pick?",
+    "The cap is 20. The retry count is 3. Raise the cap?",
+    "Keep the cap (now 5) or raise it (to 8)?",
+    "Move the launch from Q1 to Q2 or keep it?",
+    "\u7b2c1\u6b65\u5df2\u5b8c\u6210\uff0c\u5f00\u59cb\u7b2c2\u6b65\u5417\uff1f",
+    "\u9009\u3010\u65b9\u6848A\u3011\u8fd8\u662f\u3010\u65b9\u6848B\u3011\uff1f",
+    "Close the thread that raised two questions?",
+    "\u8fd9\u4e24\u4e2a\u90fd\u5220\u6389\u5417\uff1f",
+    "\u8fd9\u51e0\u4e2a\u68c0\u67e5\u90fd\u8fc7\u4e86\uff0c\u73b0\u5728\u5408\u5e76\u5417\uff1f",
+    "\u987a\u4fbf\u5b9a\u65f6\u5907\u4efd\u5417\uff1f",
+    "\u6309\u673a\u5668\u4eba\u5206\u522b\u5b9a\u65f6\u8dd1\u5417\uff1f",
+    "Keep (a) or (b)?",
+    "First, check if the second step works?",
+    "\u652f\u6301\u6697\u8272\u4ee5\u53ca\u5bfc\u51fa\u5417\uff1f",
 )
 
 BAD_PARENS = (

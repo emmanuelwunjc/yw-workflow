@@ -18,6 +18,7 @@ _FAST_SUB = re.compile(r"\b(?:pr|api)\b")
 
 def main():
     payload = hook_io.event_or_exit(__file__)
+    hook_io.from_powershell(payload)
     if payload.get("tool_name") != "Bash":
         sys.exit(0)
     cmd = str((payload.get("tool_input") or {}).get("command") or "")

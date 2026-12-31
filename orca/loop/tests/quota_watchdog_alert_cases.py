@@ -287,3 +287,19 @@ def owed_entry_without_text(w):
     rc, out, _ = w.helper()
     check("a queued entry whose comment is not text is left out, and the new alert is written",
           (rc, sent_lines(out), "owed_alerts" in w.state()), (0, BOTH_SENT[1:], False))
+
+
+@h.case
+def legacy_owed_alert_question_sanitized(w):
+    seed_state(w, {"owed_alert": {
+        "comment": "WARNING: failed (exit 2: Unknown flag? Keep `hint?`)",
+        "pending_bots": ["Gemini Bot"],
+    }})
+    hit_chat(w)
+    rc, out, _ = w.helper()
+    writes = ("\n" + w.log()).split("\nbot item set 501 ")[1:]
+    check("legacy owed_alert unquoted ? is sanitized while backticked ? stays intact",
+          (rc, sent_lines(out),
+           "Unknown flag. Keep `hint?`" in (writes[0] if writes else ""),
+           "owed_alert" in w.state()),
+          (0, BOTH_SENT, True, False))

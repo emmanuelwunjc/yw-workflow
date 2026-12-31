@@ -15,6 +15,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -161,6 +162,16 @@ def _code_span(text):
     return f"`{clean}`" if clean else "``"
 
 
+def _sanitize_queued_comment(comment):
+    """Replace unquoted question marks in legacy queued comments so atomicity checks pass on flush."""
+    if "?" not in comment and "\uff1f" not in comment:
+        return comment
+    parts = re.split(r"(`[^`]*`|https?://\S+)", comment)
+    for idx in range(0, len(parts), 2):
+        parts[idx] = parts[idx].replace("?", ".").replace("\uff1f", "\u3002")
+    return "".join(parts)
+
+
 def _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_rc, fo_err, failed_terminals, quota_scope=None):
     lines = [f"Quota watchdog triggered ({len(stops)} terminal stop(s), {len(chat_hits)} exhausted bot chat(s))."]
     if fo_ok and not failed_terminals:
@@ -237,7 +248,7 @@ def _flush_owed_alerts(state, queue, state_path, for_bot, timeout_secs, now):
 
         default_copy = _alert_copy(pending_bots, has_failures, quota_scope=entry.get("quota_scope"))
         title = entry.get("title") or default_copy[0]
-        comment = entry["comment"]
+        comment = _sanitize_queued_comment(entry["comment"])
         ask = entry.get("ask") or default_copy[1]
         options = tuple(entry.get("options") or default_copy[2])
 

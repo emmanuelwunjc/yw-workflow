@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 from guard_harness import (CJK, FAILED, FOOTER, GH, MERGE, ORCH, PRIVATE, ROOT, blocked, check, drain,
-                           expect, repo, stand_in)
+                           expect, git, repo, stand_in)
 
 with tempfile.TemporaryDirectory() as tmp:
     top = Path(tmp)
@@ -146,7 +146,45 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("passes", "PowerShell: separate needs-you asks", "needs-you-atomicity-guard",
            "orca bot item set 7 --status needs-you --ask 'Keep A?' --ask 'Pick B?'", py, tool="PowerShell")
 
+    # The plan and template checks read a PowerShell call as Bash text. `strict` has templates, `lax` has none.
+    template = "## ELI5\n\n## Testing\n"
+    good, bad = "'## ELI5\nSmall change.\n\n## Testing\nAll pass.'", "'no sections'"
+    offline = {"YW_PR_TEMPLATE_NO_REMOTE": "1", "YW_ISSUE_TEMPLATE_NO_REMOTE": "1"}
+    for name in ("strict", "lax"):
+        repo(top / name, "feat/x")
+        git("-C", str(top / name), "remote", "add", "origin", f"https://github.com/acme/{name}.git")
+    (top / "strict" / ".github" / "ISSUE_TEMPLATE").mkdir(parents=True)
+    (top / "strict" / ".github" / "pull_request_template.md").write_text(template)
+    (top / "strict" / ".github" / "ISSUE_TEMPLATE" / "t.md").write_text(f"---\nname: T\nabout: t\n---\n\n{template}")
+    asked = top / "asked.log"
+    failing = stand_in(top / "failing-gh", "gh", f"echo \"$*\" >> '{asked}'\nexit 1")
+
+    def both(want, guard, command):
+        """One command as the PowerShell tool and as a marked call. Both read the same."""
+        for tool, extra in (("PowerShell", {}), ("Bash", mark)):
+            event = {"tool_name": tool, "session_id": "t", "cwd": str(top / "strict"),
+                     "tool_input": {"command": command}, **extra}
+            expect(want, f"{tool} {guard}: {command[:60]!r}", guard, command, top / "strict", event=event,
+                   path_dir=failing, **offline)
+
+    pair = "Push-Location ..\\lax\ngit status\nPop-Location\n"
+    for guard, noun in (("pr-template-guard", "pr"), ("issue-template-guard", "issue")):
+        head = f"gh {noun} create -t t"
+        for want, command in (("passes", f"{head} `\n-b {good}"), ("blocks", f"{head} `\n-b {bad}"),
+                              ("passes", f"{head} -b @'\n## ELI5\nit's small.\n\n## Testing\nAll pass.\n'@"),
+                              ("blocks", f"Get-Date\n{head} -b {bad}"), ("blocks", f"{pair}{head} -b {bad}"),
+                              ("blocks", f"{pair.strip()}; {head} -b {bad}".replace("\n", "; ")),
+                              ("passes", f"{pair}{head} -b {good}"),
+                              ("passes", f"Push-Location ..\\lax\n{head} -b '## ELI5\nText.'\nPop-Location")):
+            both(want, guard, command)
+    if os.name != "nt":
+        for command in ("gh issue `\ndevelop 5", f"{pair}gh issue develop 5"):
+            both("blocks", "loop1-plan-guard", command)
+
     drain()
+    if os.name != "nt":
+        text = asked.read_text() if asked.exists() else ""
+        check("acme/strict" in text and "acme/lax" not in text, "PowerShell loop1-plan-guard: asks for the session repo")
 
 groups = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
 handlers = [h for group in groups for h in group["hooks"] if "git-safety-guard.sh" in h["command"]]

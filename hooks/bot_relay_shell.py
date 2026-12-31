@@ -3,17 +3,18 @@
 
 unwrap() drops the words before the program, such as assignments, `env` and
 `command` with their options. shell_script() returns the command string that
-`bash`, `sh` or `zsh` runs for `-c`. split_segments() splits commands outside
-quotes, comments, and heredoc bodies. Pure Python 3.9+ stdlib module.
+`bash`, `sh` or `zsh` runs for `-c`. Pure Python 3.9+ stdlib module.
 Tests: hooks/tests/bot-relay-sync-guard-selftest.py, hooks/tests/needs-you-atomicity-guard-selftest.py
 """
 import os
 import re
 
-PREFIX_WORDS = ("env", "command", "exec", "time", "if", "then", "do", "else", "!")
+PREFIX_WORDS = ("env", "command", "exec", "time", "if", "then", "do", "else", "while", "until", "!")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
+_ASSIGN_OPEN = re.compile(r"^[A-Za-z_]\w*=(?:\$\(|[({])+(.*)$")
+_PS_ASSIGN = re.compile(r"^\$[A-Za-z_][\w:]*$")
+_PS_ASSIGN_EQ = re.compile(r"^\$[A-Za-z_][\w:]*=(.*)$")
 _OPENERS = re.compile(r"^(?:\$\(|[({])+")
-_HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
 
 
 def env_option(word, rest):
@@ -36,7 +37,21 @@ def unwrap(words, folder):
     """Drop what stands before the program. Return (words, the folder it runs in)."""
     words, wrapper = list(words), ""
     while words:
-        word = _OPENERS.sub("", words.pop(0))
+        raw = words.pop(0)
+        if _PS_ASSIGN.match(raw) and words[:1] == ["="]:
+            words.pop(0)
+            continue
+        if (ps_eq := _PS_ASSIGN_EQ.match(raw)):
+            rest = ps_eq.group(1)
+            if not rest:
+                continue
+            raw = rest
+        if (open_assign := _ASSIGN_OPEN.match(raw)):
+            rest = open_assign.group(1)
+            if not rest:
+                continue
+            raw = rest
+        word = _OPENERS.sub("", raw)
         name = os.path.basename(word)
         if not word or _ASSIGNMENT.match(word):
             continue
@@ -85,58 +100,3 @@ def shell_script_target(shell, args):
 def shell_script(shell, args):
     """The command string that <shell> runs for `-c`, or ""."""
     return shell_script_target(shell, args)[0]
-
-
-def split_segments_heredocs(command):
-    """Split on unquoted && || ; | & and newline. Return [(segment, [heredoc_bodies])]."""
-    text = command.replace("\\\r\n", "").replace("\\\n", "")
-    segments, seps, bodies_by_seg, current, heredocs, quote, i = [], [], {}, [], [], "", 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "\\" and quote != "'":
-            current.append(text[i:i + 2])
-            i += 2
-            continue
-        if quote:
-            quote = "" if ch == quote else quote
-        elif ch in "'\"":
-            quote = ch
-        elif ch == "#" and (i == 0 or text[i - 1] in " \t\n;|&"):
-            end = text.find("\n", i)
-            i = len(text) if end < 0 else end
-            continue
-        elif (found := _HEREDOC.match(text, i)):
-            heredocs.append((len(segments), found.group(2)))
-            current.append(found.group(0))
-            i = found.end()
-            continue
-        elif ch in "\n;|" or (ch == "&" and ">" not in text[max(i - 1, 0):i + 2]):
-            segments.append("".join(current))
-            seps.append(ch)
-            current = []
-            i += 1
-            if ch == "\n":
-                for seg_idx, word in heredocs:
-                    end = re.compile(r"^\t*%s[ \t\r]*$" % word, re.M).search(text, i)
-                    body = text[i:end.start()] if end else text[i:]
-                    bodies_by_seg.setdefault(seg_idx, []).append(body)
-                    i = end.end() + 1 if end else len(text)
-                heredocs = []
-            continue
-        current.append(ch)
-        i += 1
-    segments.append("".join(current))
-    seps.append("")
-    # Forward heredoc bodies from an upstream pipe producer (`cat <<EOF | cmd -`).
-    result = []
-    for idx, seg in enumerate(segments):
-        bodies = list(bodies_by_seg.get(idx, []))
-        if idx > 0 and seps[idx - 1] == "|":
-            bodies.extend(bodies_by_seg.get(idx - 1, []))
-        result.append((seg, bodies))
-    return result
-
-
-def split_segments(command):
-    """Split on unquoted && || ; | & and newline. Drop comments and heredoc bodies."""
-    return [seg for seg, _ in split_segments_heredocs(command)]
