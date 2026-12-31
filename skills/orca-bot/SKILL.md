@@ -304,14 +304,16 @@ setup is a separate step.
 - **Mark a finished item done in the same turn.** A PR merged or a ticket
   closed makes its item done at once. Never set it to Waiting to stop the
   "nothing is running" line. Source: owner, 2026-11-24.
-- **Ask the owner once, on a card.** Every owner decision is a `Needs you` card
-  in the right sidebar: `--status needs-you` with `--comment` (context that
-  reads on its own), `--ask`, `--option` and `--recommended`, in the owner's
-  language. A question written only in chat leaves nothing on a list. With a
-  boss bot set, only the boss holds the card, except that a bot on
-  `independent_bots` holds its own (Rule 3). When the owner answers
-  in chat instead, update or close the card in the same turn. Source: owner,
-  2026-11-24, changed 2026-12-14 (issue #756).
+- **Ask the owner once, on a card (one decision per question).** Every owner
+  decision is a `Needs you` card in the right sidebar: `--status needs-you`
+  with `--comment` (context that reads on its own), one or more `--ask` flags
+  (one atomic decision per `--ask`, never packing multiple decisions into one
+  question, checked by `needs-you-atomicity-guard.py`), `--option`, and
+  `--recommended`, in the owner's language. A question written only in chat
+  leaves nothing on a list. With a boss bot set, only the boss holds the card,
+  except that a bot on `independent_bots` holds its own (Rule 3). When the
+  owner answers in chat instead, update or close the card in the same turn.
+  Source: owner, 2026-11-24, changed 2026-12-14 (issue #756) and 2026-12-30.
 - **Match a short reply when two asks are open.** When two or more asks to the
   owner are open (a chat question, a Needs you item, a card), act on a short
   reply (one word, a number, `"yes"`, `"ignore"`) only when it quotes or clearly

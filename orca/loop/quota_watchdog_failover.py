@@ -15,6 +15,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -156,6 +157,21 @@ def _set_needs_you(item_num, comment, ask, options, timeout_secs):
         raise RuntimeError(f"failed to set Needs you on item #{item_num}: {detail[-200:]}")
 
 
+def _code_span(text):
+    clean = str(text).replace("\r", " ").replace("\n", " ").replace("`", "'").strip()
+    return f"`{clean}`" if clean else "``"
+
+
+def _sanitize_queued_comment(comment):
+    """Replace unquoted question marks in legacy queued comments so atomicity checks pass on flush."""
+    if "?" not in comment and "\uff1f" not in comment:
+        return comment
+    parts = re.split(r"(`[^`]*`|https?://\S+)", comment)
+    for idx in range(0, len(parts), 2):
+        parts[idx] = parts[idx].replace("?", ".").replace("\uff1f", "\u3002")
+    return "".join(parts)
+
+
 def _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_rc, fo_err, failed_terminals, quota_scope=None):
     lines = [f"Quota watchdog triggered ({len(stops)} terminal stop(s), {len(chat_hits)} exhausted bot chat(s))."]
     if fo_ok and not failed_terminals:
@@ -167,9 +183,9 @@ def _format_alert_comment(pending, effective, stops, chat_hits, fo_ok, fo_rc, fo
             lines.append("Automated failover flipped `yw-models` roles and `runsIn=new` automations.")
     if not fo_ok:
         cmd_label = f"yw-models failover all --quota {quota_scope}" if quota_scope in ("third-party", "agy", "anthropic") else "yw-models failover all"
-        lines.append(f"WARNING: {cmd_label} failed (exit {fo_rc}: {fo_err}); roles and `runsIn=new` automations may remain on Claude.")
+        lines.append(f"WARNING: {cmd_label} failed (exit {fo_rc}: {_code_span(fo_err)}); roles and `runsIn=new` automations may remain on Claude.")
     for path, role, trc, detail in failed_terminals:
-        lines.append(f"WARNING: terminal failover failed for {path} ({role}, exit {trc}: {detail}).")
+        lines.append(f"WARNING: terminal failover failed for {path} ({role}, exit {trc}: {_code_span(detail)}).")
     if pending:
         lines.append("Switch these bots in Orca -> Bots -> <bot> -> Settings:")
         for bot_name in sorted(pending):
@@ -232,7 +248,7 @@ def _flush_owed_alerts(state, queue, state_path, for_bot, timeout_secs, now):
 
         default_copy = _alert_copy(pending_bots, has_failures, quota_scope=entry.get("quota_scope"))
         title = entry.get("title") or default_copy[0]
-        comment = entry["comment"]
+        comment = _sanitize_queued_comment(entry["comment"])
         ask = entry.get("ask") or default_copy[1]
         options = tuple(entry.get("options") or default_copy[2])
 

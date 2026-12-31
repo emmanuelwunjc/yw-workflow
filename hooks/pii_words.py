@@ -95,7 +95,7 @@ def _without_redirects(words):
 def nested_scripts(command):
     """The script text of each `sh`, `bash` or `zsh` `-c` call and of each `eval`."""
     scripts = []
-    for items, heredocs in split_commands(command):
+    for items, _ in split_commands(command):
         for words, _, _ in items:
             if isinstance(words, str):  # a group marker
                 continue
@@ -107,8 +107,6 @@ def nested_scripts(command):
                 script = eval_text(words[1:])
             else:
                 continue
-            for sentinel, body in heredocs.items():
-                script = script.replace(sentinel, body)
             if script and script not in scripts:
                 scripts.append(script)
     return scripts

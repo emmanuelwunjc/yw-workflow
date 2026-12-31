@@ -24,10 +24,16 @@ HOOKS = ROOT / "hooks"
 sys.path[:0] = [str(HOOKS), str(ROOT / "agy")]
 
 import handrail_config  # noqa: E402
+import pre_dispatch  # noqa: E402
 import sync_global  # noqa: E402
 
-MEMORY, RELAY, NEEDS = "memory-write-guard.py", "bot-relay-sync-guard.py", "bot-needs-you-guard.py"
-RULES = ("memory_write_guard", "bot_relay_sync_guard", "bot_needs_you_guard")
+MEMORY, RELAY, NEEDS, ATOMIC = (
+    "memory-write-guard.py",
+    "bot-relay-sync-guard.py",
+    "bot-needs-you-guard.py",
+    "needs-you-atomicity-guard.py",
+)
+RULES = ("memory_write_guard", "bot_relay_sync_guard", "bot_needs_you_guard", "needs_you_atomicity_guard")
 EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 ASK = "I can do either.\n\nShould I merge it now?"
 
@@ -70,6 +76,8 @@ class WiringTests(unittest.TestCase):
             self.assertIn(MEMORY, wired("PreToolUse", tool))
             self.assertNotIn(RELAY, wired("PreToolUse", tool))
         self.assertIn(RELAY, wired("PreToolUse", "Bash"))
+        self.assertIn(ATOMIC, wired("PreToolUse", "Bash"))
+        self.assertIn(ATOMIC, wired("PreToolUse", "PowerShell"))
         self.assertNotIn(MEMORY, wired("PreToolUse", "Bash"))
         self.assertIn(NEEDS, wired("Stop"))
 
@@ -77,14 +85,31 @@ class WiringTests(unittest.TestCase):
         for tool in EDIT_TOOLS:
             self.assertIn(MEMORY, agy_guards(tool))
             self.assertNotIn(RELAY, agy_guards(tool))
+            self.assertNotIn(ATOMIC, agy_guards(tool))
         self.assertIn(RELAY, agy_guards("Bash"))
+        self.assertIn(ATOMIC, agy_guards("Bash"))
+        self.assertIn(ATOMIC, pre_dispatch.IN_PROCESS_GUARDS)
         self.assertNotIn(MEMORY, agy_guards("Bash"))
         self.assertNotIn(MEMORY, agy_guards("Bash", _from_workflow=True))
+        with tempfile.TemporaryDirectory() as tmp:
+            off_home = Path(tmp)
+            (off_home / ".handrail.toml").write_text("[rules]\nneeds_you_atomicity_guard = false\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(off_home), "USERPROFILE": str(off_home)}):
+                policy = handrail_config.load(cwd=str(off_home))
+                off_guards = [
+                    g.name for g in agy._global_pre_guards(
+                        {"hooks": HOOKS},
+                        {"tool_name": "Bash", "tool_input": {}, "cwd": str(off_home)},
+                        hc=handrail_config,
+                        policy=policy,
+                    )
+                ]
+                self.assertNotIn(ATOMIC, off_guards)
 
     def test_config_and_sync(self):
         hooks_json = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))
         self.assertFalse(sync_global._audit_unmapped_claude_hooks({}, hooks_json))
-        for name in (MEMORY, RELAY, NEEDS):
+        for name in (MEMORY, RELAY, NEEDS, ATOMIC):
             self.assertIn(name, sync_global.PORTABLE_CLAUDE_HOOKS)
         for rule in RULES:
             self.assertIs(handrail_config.DEFAULTS.get(rule), True, rule)

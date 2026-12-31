@@ -12,6 +12,16 @@ version: 1.0.0
 
 Paths: `<skill>` below is the folder that holds this file. `<bot-home>` is the bot's home folder, e.g. `~/.orca/bots/<bot>`.
 
+## 0. One decision per question
+
+Ask one atomic decision per `--ask` flag on a `Needs you` card. A card may carry several separate `--ask` flags (each with its own `--option` and `--recommended`).
+
+- Keep each `--ask` flag to one decision and one question mark (ASCII `?` or full-width U+FF1F).
+- Never bundle numbered or bulleted sub-questions (`1)/2)`, `(1)/(2)`, full-width numbered forms, ordinal items, or multiple section tags) or multi-decision phrases inside a single `--ask`.
+- Context lists and bullets in `--comment` and `--comment-file` are allowed. Keep extra unquoted questions out of `--comment` alongside `--ask`, and when `--ask` is omitted keep `--comment` and `--comment-file` to at most one question.
+- When passing `--comment-file <path>`, write the file in its own separate tool call before calling `ask.sh` or `orca bot item set`; rewriting an existing path in the same command makes PreToolUse inspect the prior file.
+- Both `hooks/needs-you-atomicity-guard.py` and `ask.sh` check this before `orca bot item set` runs (and warn and allow if the check itself errors).
+
 ## 1. Owner steps are clicks
 
 Before naming a step for the owner, ask: can an agent or this bot do this step, so the owner only clicks a prompt or picks an option? For example, an agent starts the setup script so the owner only clicks the system prompt, and the bot runs the local health check itself.

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Self-test: the forms of a write or command that hooks/pii-env-guard.py reads."""
+import json
 import os
 import shlex
 import sys
@@ -155,7 +156,28 @@ with tempfile.TemporaryDirectory(dir=outside_scratch()) as tmp:
 
     # A leading word that only the guard's own test drops.
     case("blocks", f"1A=2 {gh}", top, "Bash")
+
+    # A nested script runs in the folders of the outer command.
+    (top / "sub").mkdir()
+    (top / "sub" / "m.txt").write_text(KEY, encoding="utf-8")
+    inner = "gh issue create --title t --body-file m.txt"
+    case("blocks", f"cd sub && bash -c {shlex.quote(inner)}", top, "Bash")
+
+    # A script inside a script is read as a command, so its message file is read.
+    inner = "gh issue create --title t --body-file sub/m.txt"
+    case("blocks", f"bash -c {shlex.quote('bash -c ' + shlex.quote(inner))}", top, "Bash")
+
+    # A redirect in front of the shell does not hide its script.
+    home = "/" + "Users" + "/somebody/notes"
+    inner = f'gh issue create --title t --body "see {home}"'
+    case("blocks", f">/dev/null bash -c {shlex.quote(inner)}", top, "Bash")
     drain()
+
+entries = [(group.get("matcher", ""), hook)
+           for group in json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+           for hook in group["hooks"] if hook["command"].endswith("/pii-env-guard.py")]
+check(any("MultiEdit" in matcher.split("|") and hook.get("onFailure") == "block" for matcher, hook in entries),
+      "hooks.json runs the guard for MultiEdit and blocks on a failure")
 
 pii_words.shell_script = lambda shell, args: "shell stub"
 pii_words.eval_text = lambda args: "eval stub"
