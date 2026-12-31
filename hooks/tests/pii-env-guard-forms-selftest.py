@@ -171,6 +171,9 @@ with tempfile.TemporaryDirectory(dir=outside_scratch()) as tmp:
     home = "/" + "Users" + "/somebody/notes"
     inner = f'gh issue create --title t --body "see {home}"'
     case("blocks", f">/dev/null bash -c {shlex.quote(inner)}", top, "Bash")
+
+    # A script from a here-document is read with its body.
+    case("blocks", f"""eval "$(cat <<'E'\necho {KEY} > app.py\nE\n)\"""", top, "Bash")
     drain()
 
 entries = [(group.get("matcher", ""), hook)
