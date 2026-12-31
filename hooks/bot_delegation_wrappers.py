@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find the command behind wrappers such as `env` or `timeout`, for bot_delegation_shell.py (stdlib, 3.9+)."""
+"""Find the command behind wrappers such as `env` or `timeout`, for bot_delegation_shell.py and gh_shell_lib.py (stdlib, 3.9+)."""
 import os
 import re
 import shlex
@@ -100,7 +100,7 @@ def _option(name, word):
     return "", None
 
 
-def _skip_options(name, words, i, folder, resolve_path, split):
+def skip_options(name, words, i, folder, resolve_path, split):
     """Return (index after the options of the wrapper, the folder that its command runs in)."""
     target = ""  # the last one counts
     while i < len(words) and words[i].startswith("-"):
@@ -140,7 +140,7 @@ def skip_wrappers(words, folder, resolve_path, split=split_as_env):
             if name == "command" and ONLY_PRINTS_RE.match(" ".join(words[i:i + 3])):
                 break
             in_shell = in_shell and name in IN_SHELL
-            i, new_folder = _skip_options(name, words, i, folder, resolve_path, split)
+            i, new_folder = skip_options(name, words, i, folder, resolve_path, split)
             moves += new_folder != folder
             folder = new_folder
             if moves > MOST_MOVES:

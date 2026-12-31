@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Read what stands around a command for hooks/bot-relay-sync-guard.py.
+"""Read what stands around a command for the relay sync guard and the other shell readers.
 
 unwrap() drops the words before the program, such as assignments, `env` and
 `command` with their options. shell_script() returns the command string that
-`bash`, `sh` or `zsh` runs for `-c`. Pure Python 3.9+ stdlib module.
+`bash`, `sh` or `zsh` runs for `-c`. eval_text() returns what `eval` runs.
+Pure Python 3.9+ stdlib module.
 Tests: hooks/tests/bot-relay-sync-guard-selftest.py
 """
 import os
@@ -12,6 +13,11 @@ import re
 PREFIX_WORDS = ("env", "command", "exec", "time", "if", "then", "do", "else", "!")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 _OPENERS = re.compile(r"^(?:\$\(|[({])+")
+
+
+def eval_text(args):
+    """Return the text that `eval` runs. A first `--` ends its options. zsh does the same with a first `-`."""
+    return " ".join(args[1:] if args[:1] and args[0] in ("--", "-") else args)
 
 
 def env_option(word, rest):
