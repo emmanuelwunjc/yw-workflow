@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook (Write, Edit, NotebookEdit, Bash): block hardcoded PII,
+"""PreToolUse hook (Write, Edit, MultiEdit, NotebookEdit, Bash): block hardcoded PII,
 secrets, cloud identifiers, and concrete sensitive env assignments.
 
 Blocks newly added content containing:
@@ -22,8 +22,8 @@ Blocks newly added content containing:
   6. Home folder paths with a user name, in GitHub write commands only
      (hooks/pii_home.py).
 
-Diff-aware on Edit: compares matches in new_string against old_string so
-leaving or removing existing lines passes.
+Diff-aware on Edit and MultiEdit: compares matches in new_string against
+old_string, for each edit on its own, so leaving or removing existing lines passes.
 
 Skips /tmp and /private/tmp scratch files and untracked .env / .env.local
 files for direct file writes. Blocks staging or committing .env / .env.local
@@ -52,7 +52,6 @@ Self-test: ./hooks/pii-env-guard-selftest.py
 import json
 import os
 import re
-import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -68,13 +67,14 @@ try:
 except Exception:  # a missing or broken config must not disarm the guard
     handrail_config = None
 import pii_home
-from pii_words import _skip_options, _strip_prefixes, _unescaped_user, _words_of
+from pii_words import _skip_options, _strip_prefixes, _unescaped_user, _words_of, nested_scripts
+from pii_paths import _is_scratch_path, _is_untracked_env_file, _resolve_path, is_local_env_path
 from pii_shell import (_find_unquoted_heredocs, _read_shell_word, _read_shell_word_info,
                        _shell_lines_without_heredocs, _split_pipelines)
 
 RULE = "pii_env_guard"
 READ_LIMIT = 1_000_000
-SCRATCH_DIRS = (Path("/tmp"), Path("/private/tmp"), *hook_io.scratch_dirs())
+NEST_DEPTH = 4  # nested shells and `eval` that are read as commands
 
 ALLOWED_EMAIL_DOMAINS = {
     "example.com", "example.edu", "example.org", "example.net",
@@ -206,8 +206,6 @@ UNQUOTED_YAML_ENV_RE = re.compile(
     re.MULTILINE,
 )
 
-LOCAL_ENV_RE = re.compile(r"^\.env(?:\.local|\.[A-Za-z0-9_-]+\.local)?$")
-
 SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
 GIT_WRITES = {"commit", "tag", "notes", "merge", "revert"}
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
@@ -225,49 +223,6 @@ FD_DUP_TARGET_RE = re.compile(r"^(?:\d+-?|-)$")
 FD_DUP_EXEMPT_RE = re.compile(r"^&(?:\d+-?|-)$")
 REDIRECT_OP_RE = re.compile(r"^(?:\d*>>?[|!]?|&>>?[|!]?|<)")
 REDIRECT_ONLY_RE = re.compile(r"^(?:\d*>>?[|!]?|&>>?[|!]?|>&|<)$")
-
-
-def _is_scratch_path(path):
-    if not path:
-        return False
-    try:
-        resolved = Path(path).expanduser().resolve()
-    except (OSError, ValueError):
-        return False
-    return any(resolved.is_relative_to(d.resolve()) for d in SCRATCH_DIRS)
-
-
-def is_local_env_path(path):
-    """True for .env, .env.local, and .env.<name>.local; False for .env.example."""
-    if not path:
-        return False
-    return bool(LOCAL_ENV_RE.match(Path(path).name))
-
-
-def _resolve_path(path, cwd):
-    p = Path(__import__("hook_io").native_path(path)).expanduser()
-    if not p.is_absolute():
-        p = Path(cwd or os.getcwd()) / p
-    return p
-
-
-def _is_git_tracked(path, cwd):
-    full = _resolve_path(path, cwd)
-    parent = full.parent
-    if not parent.exists():
-        return False
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(parent), "ls-files", "--error-unmatch", "--", full.name],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=5,
-        )
-        return done.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def _is_untracked_env_file(path, cwd):
-    return is_local_env_path(path) and not _is_git_tracked(path, cwd)
 
 
 def _is_allowed_email(local, domain, full_text, end_pos):
@@ -857,13 +812,25 @@ def _target_is_exempt(target, bases):
     )
 
 
-def _check_bash(command, cwd, allow_regexes=()):
+def _check_bash(command, cwd, allow_regexes=(), depth=0, outer_bases=()):
+    """Check the command, then each script that a nested shell or `eval` in it runs."""
+    hits, bases = _check_command(command, cwd, allow_regexes, outer_bases)
+    for script in nested_scripts(command):
+        if depth < NEST_DEPTH:
+            hits += _check_bash(script, cwd, allow_regexes, depth + 1, bases)
+        else:
+            hits += find_matches(script, allow_regexes)
+    return hits
+
+
+def _check_command(command, cwd, allow_regexes, outer_bases):
+    """Return (hits, the folders that the command can run in)."""
     shell_text, has_heredoc = _shell_lines_without_heredocs(command)
     # Both splitters: only the new one splits at `&` and `(`, only the old one keeps `$(cat f)` whole.
     parts = SEGMENT_SPLIT.split(shell_text) + _split_pipelines(shell_text, split_commands=True)
     segments = [s for s in parts if s.strip()]
     base = Path(cwd or os.getcwd())
-    bases = [base]
+    bases = [base, *(b for b in outer_bases if b != base)]
     cur = base
     for d in _cd_targets(shell_text):
         if d in ("-", ""):
@@ -921,7 +888,7 @@ def _check_bash(command, cwd, allow_regexes=()):
                     if is_gh_text:
                         hits.extend(pii_home.text_hits(text, allow_regexes))
                     break
-        return hits
+        return hits, bases
 
     # Not a git/gh write: check file redirects, tee, or heredocs writing to repo files.
     targets = _redirect_targets(shell_text)
@@ -945,7 +912,7 @@ def _check_bash(command, cwd, allow_regexes=()):
     if has_non_exempt or has_unexempt_heredoc:
         hits.extend(find_matches(command, allow_regexes))
 
-    return hits
+    return hits, bases
 
 
 def _check_payload(payload, allow_regexes=()):
@@ -966,15 +933,14 @@ def _check_payload(payload, allow_regexes=()):
             return []
         return find_matches(str(inp.get("content") or ""), allow_regexes)
 
-    if tool == "Edit":
+    if tool in ("Edit", "MultiEdit"):
         path = str(inp.get("file_path") or "")
         if (path and _is_scratch_path(_resolve_path(path, cwd))) or _is_untracked_env_file(path, cwd):
             return []
-        return _added_matches(
-            str(inp.get("old_string") or ""),
-            str(inp.get("new_string") or ""),
-            allow_regexes,
-        )
+        edits = [inp] if tool == "Edit" else inp.get("edits") or []
+        # Each edit on its own: a value that one edit removes does not excuse another.
+        return [hit for edit in edits for hit in _added_matches(
+            str(edit.get("old_string") or ""), str(edit.get("new_string") or ""), allow_regexes)]
 
     if tool == "NotebookEdit":
         path = str(inp.get("notebook_path") or inp.get("file_path") or "")
@@ -1010,7 +976,7 @@ def _load_policy(cwd):
 
 def main():
     payload = hook_io.event_or_exit(__file__)
-    if payload.get("tool_name") not in ("Write", "Edit", "NotebookEdit", "Bash"):
+    if payload.get("tool_name") not in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"):
         sys.exit(0)
 
     # Fast pass before loading config (handrail_config.load shells out to git).
