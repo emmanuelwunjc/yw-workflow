@@ -344,7 +344,7 @@ class PrTemplateGuardTests(unittest.TestCase):
         import hook as agy_hook
         fake_hooks = self.root / "agy_hooks"
         fake_hooks.mkdir()
-        for fname in ("pr-template-guard.py", "pr_cmd_parser.py", "gh_shell_lib.py", "gh_shell_split.py", "gh_shell_lex.py",
+        for fname in ("pr-template-guard.py", "pr_cmd_parser.py", "gh_shell_lib.py", "gh_shell_split.py", "gh_shell_lex.py", "bot_relay_shell.py", "bot_delegation_wrappers.py", "bot_delegation_quote.py", "bot_delegation_heredoc.py",
                       "pr_template_lookup.py", "pr_template_validate.py",
                       "issue_template_lookup.py", "handrail_config.py", "hook_io.py"):
             shutil.copy2(HOOKS_DIR / fname, fake_hooks / fname)
