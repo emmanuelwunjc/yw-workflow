@@ -50,7 +50,7 @@ PORTABLE_CLAUDE_HOOKS = {
     "issue-template-guard.py",
     "issue_cmd_parser.py", "issue_template_lookup.py", "pii_words.py",
     "issue_template_validate.py", "issue_atomicity.py",
-    "gh_shell_lib.py",
+    "gh_shell_lib.py", "gh_shell_split.py", "gh_shell_lex.py",
     "pr-template-guard.py",
     "pr_cmd_parser.py",
     "pr_template_lookup.py",
