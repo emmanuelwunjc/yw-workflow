@@ -89,6 +89,20 @@ class WiringTests(unittest.TestCase):
         self.assertIn(ATOMIC, agy_guards("Bash"))
         self.assertNotIn(MEMORY, agy_guards("Bash"))
         self.assertNotIn(MEMORY, agy_guards("Bash", _from_workflow=True))
+        with tempfile.TemporaryDirectory() as tmp:
+            off_home = Path(tmp)
+            (off_home / ".handrail.toml").write_text("[rules]\nneeds_you_atomicity_guard = false\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(off_home), "USERPROFILE": str(off_home)}):
+                policy = handrail_config.load(cwd=str(off_home))
+                off_guards = [
+                    g.name for g in agy._global_pre_guards(
+                        {"hooks": HOOKS},
+                        {"tool_name": "Bash", "tool_input": {}, "cwd": str(off_home)},
+                        hc=handrail_config,
+                        policy=policy,
+                    )
+                ]
+                self.assertNotIn(ATOMIC, off_guards)
 
     def test_config_and_sync(self):
         hooks_json = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))

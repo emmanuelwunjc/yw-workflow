@@ -139,7 +139,7 @@ def rows():
         command_row("zsh-trap-guard.py", "for v in $VAR; do :; done"),
         command_row("run-length-guard.py", "go test -fuzz=FuzzParse ./p", "go test -fuzz=FuzzParse -fuzztime=9s ./p"),
         command_row("needs-you-atomicity-guard.py",
-                    "orca bot item set 7 --status needs-you --ask A --ask B",
+                    "orca bot item set 7 --status needs-you --ask 'Keep A? Or pick B?'",
                     "orca bot item set 7 --status needs-you --ask 'Keep A?'"),
         command_row("issue-template-guard.py", "gh issue create -t x", "gh issue list"),
         command_row("pr-template-guard.py", "gh pr create -t x", "gh pr list"),

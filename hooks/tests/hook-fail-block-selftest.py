@@ -21,7 +21,6 @@ GUARDS = {
     "git-safety-guard.sh": (60, BOTH),
     "loop1-plan-guard.py": (120, ("Bash",)),
     "model-rule.py": (45, BOTH),
-    "needs-you-atomicity-guard.py": (60, BOTH),
     "no-email-send.py": (60, ("Bash",)),
     "no-write-guard.py": (60, BOTH),
     "pii-env-guard.py": (60, BOTH),

@@ -1,11 +1,21 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: enforce one atomic decision per Orca `Needs you` card.
+"""PreToolUse hook: enforce one atomic decision per question on a `Needs you` card.
 
-Intercepts `orca bot item set ... --status needs-you` and `needs-you/ask.sh`
-calls in Bash and PowerShell. Refuses multiple `--ask` flags, multiple question
-marks, numbered or bulleted multi-item bundling, explicit multi-decision
-bundlers, and multi-question `--comment` / `--comment-file` payloads when
-`--ask` is omitted.
+Intercepts `orca bot item set` (with `--status needs-you`, `--status needs_you`,
+or `--ask` when `--status` is omitted) and `skills/needs-you/ask.sh` in Bash,
+PowerShell, and `run_command`. Allows multiple separate `--ask` flags on one
+card. Refuses multiple questions (ASCII `?` or full-width U+FF1F), numbered or
+tagged sub-items (including full-width digits), or multi-decision bundler
+phrases packed inside a single `--ask`, extra unquoted questions in `--comment`
+or `--comment-file` alongside `--ask`, or multiple questions in `--comment` /
+`--comment-file` when `--ask` is omitted. Comment lists, `--option` labels,
+and `--multi` are never restricted.
+
+Wrappers handled: `env`, `command`, `exec`, `time`, `if`/`then`/`do`/`else`/`!`,
+and `bash`/`sh`/`zsh -c`. `timeout`, `nohup`, `xargs`, `eval`, and other shell
+script files are out of scope. Missing or unreadable `--comment-file` paths are
+skipped at PreToolUse time (`ask.sh` checks file readability at runtime).
+Unexpected errors and unreadable configs warn on stderr and allow the call.
 
 Switch (user config only): `[rules] needs_you_atomicity_guard = false`.
 Tests: hooks/tests/needs-you-atomicity-guard-selftest.py
@@ -28,11 +38,12 @@ from claude_md_prose import prose_only, strip_url_query_marks  # noqa: E402
 RULE = "needs_you_atomicity_guard"
 MAX_DEPTH = 4
 MAX_BODY_BYTES = 262144
-SHELL_TOOLS = {"Bash": "command", "run_command": "CommandLine"}
+SHELL_TOOLS = {"Bash": "command", "PowerShell": "command", "run_command": "CommandLine"}
 BOOLEAN_FLAGS = frozenset((
     "--json", "--help", "-h", "--full", "--multi", "--force", "--allow-duplicate",
 ))
 
+_QMARK_RE = re.compile(r"[?\uff1f]")
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+", re.IGNORECASE)
 _LEAD_BADGE_RE = re.compile(r"^\s*\u3010[^\u3011\n]*\d+/\d+[^\u3011\n]*\u3011")
 _PAREN_EXAMPLE_RE = re.compile(
@@ -40,17 +51,22 @@ _PAREN_EXAMPLE_RE = re.compile(
     r"[^()\uff08\uff09\n]{0,200}[)\uff09]",
     re.IGNORECASE,
 )
+_BLOCKQUOTE_LINE_RE = re.compile(r"(?m)^\s*>.*$")
+_QUOTED_SPAN_RE = re.compile(
+    r'"[^"\n]*"|\'[^\'\n]*\'|\u201c[^\u201d\n]*\u201d|\u2018[^\u2019\n]*\u2019'
+    r'|\u300c[^\u300d\n]*\u300d|\u300e[^\u300f\n]*\u300f'
+)
 
 _PAREN_NUM_RE = re.compile(r"[\uff08(]\s*\d{1,2}\s*[)\uff09]")
-_RIGHT_PAREN_NUM_RE = re.compile(r"(?<![0-9A-Za-z.(\uff08])\d{1,2}\s*[)\uff09]")
-_CN_ENUM_NUM_RE = re.compile(r"(?<![0-9.\u7b2c])\d{1,2}\s*\u3001(?!\s*\d)")
-_DOT_NUM_RE = re.compile(r"(?:^|[\s;\uff1b\n])\d{1,2}\.(?=\s+\S)")
+_RIGHT_PAREN_NUM_RE = re.compile(r"(?<![0-9\uff10-\uff19A-Za-z.(\uff08])\d{1,2}\s*[)\uff09]")
+_CN_ENUM_NUM_RE = re.compile(r"(?<![0-9\uff10-\uff19.\u7b2c])\d{1,2}\s*\u3001(?!\s*\d)")
+_DOT_NUM_RE = re.compile(r"(?:^|[\s;\uff1b\n])\d{1,2}[.\uff0e](?=\s+\S)")
 _CIRCLED_RE = re.compile(r"[\u2460-\u2473]")
 _ORDINAL_ITEM_RE = re.compile(
     r"\u7b2c[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\d]+"
     r"[\u9879\u6761\u70b9\u95ee\u6b65\u4ef6\u4e8b]"
 )
-_Q_LABEL_RE = re.compile(r"(?:\u95ee\u9898|\bQ)\s*\d{1,2}(?:[\uff1a:.\s]|$)", re.IGNORECASE)
+_Q_LABEL_RE = re.compile(r"(?:\u95ee\u9898|\bQ)\s*\d{1,2}(?:[\uff1a:\s.\uff0e]|$)", re.IGNORECASE)
 _TAG_RE = re.compile(r"\u3010[^\]\u3011\n]+\u3011")
 _BULLET_LINE_RE = re.compile(r"(?m)^\s*[-*\u2022]\s+\S")
 
@@ -92,53 +108,69 @@ def _clean_for_scan(text, strip_badge=False):
     return _PAREN_EXAMPLE_RE.sub(" ", cleaned)
 
 
-def check_atomicity(asks, comments=()):
-    """Return a block reason string when a Needs you update bundles decisions, else None."""
-    if len(asks) > 1:
+def _clean_comment_for_questions(text):
+    """Strip code, URLs, examples, blockquotes, and quoted spans before counting comment questions."""
+    cleaned = _clean_for_scan(text, strip_badge=False)
+    cleaned = _BLOCKQUOTE_LINE_RE.sub(" ", cleaned)
+    return _QUOTED_SPAN_RE.sub(" ", cleaned)
+
+
+def _check_single_ask(ask):
+    """Return a block reason when one `--ask` text packs multiple decisions, else None."""
+    cleaned = _clean_for_scan(ask, strip_badge=True)
+    q_count = len(_QMARK_RE.findall(cleaned))
+    if q_count >= 2:
         return (
-            "needs-you-atomicity-guard: one decision per card allows at most one --ask flag "
-            "(got %d). Ask one atomic question per card, then wait for the answer before asking the next."
-            % len(asks)
+            "needs-you-atomicity-guard: an --ask question contains multiple questions (%d question marks). "
+            "Put each decision in its own --ask flag, or ask one decision at a time and wait for the answer."
+            % q_count
         )
+    numbered_hits = sum(
+        len(rx.findall(cleaned))
+        for rx in (
+            _PAREN_NUM_RE, _RIGHT_PAREN_NUM_RE, _CN_ENUM_NUM_RE,
+            _DOT_NUM_RE, _CIRCLED_RE, _ORDINAL_ITEM_RE, _Q_LABEL_RE,
+        )
+    )
+    if numbered_hits >= 2 or len(_TAG_RE.findall(cleaned)) >= 2 or len(_BULLET_LINE_RE.findall(cleaned)) >= 2:
+        return (
+            "needs-you-atomicity-guard: an --ask question bundles multiple numbered or tagged items. "
+            "Put each decision in its own --ask flag, or ask one decision at a time."
+        )
+    if any(rx.search(cleaned) for rx in _BUNDLER_RES):
+        return (
+            "needs-you-atomicity-guard: an --ask question uses a multi-decision bundler phrase. "
+            "Put each decision in its own --ask flag, or ask one decision at a time."
+        )
+    return None
+
+
+def check_atomicity(asks, comments=()):
+    """Return a block reason when a card packs multiple decisions into one question, else None."""
     non_empty_asks = [a for a in asks if isinstance(a, str) and a.strip()]
-    if non_empty_asks:
-        cleaned = _clean_for_scan(non_empty_asks[0], strip_badge=True)
-        q_count = len(re.findall(r"[?\uff1f]", cleaned))
-        if q_count >= 2:
-            return (
-                "needs-you-atomicity-guard: --ask contains multiple questions (%d question marks). "
-                "Split into separate Needs you updates with one atomic question each."
-                % q_count
-            )
-        numbered_hits = sum(
-            len(rx.findall(cleaned))
-            for rx in (
-                _PAREN_NUM_RE, _RIGHT_PAREN_NUM_RE, _CN_ENUM_NUM_RE,
-                _DOT_NUM_RE, _CIRCLED_RE, _ORDINAL_ITEM_RE, _Q_LABEL_RE,
-            )
-        )
-        if numbered_hits >= 2 or len(_TAG_RE.findall(cleaned)) >= 2 or len(_BULLET_LINE_RE.findall(cleaned)) >= 2:
-            return (
-                "needs-you-atomicity-guard: --ask bundles multiple numbered or tagged items. "
-                "Ask one atomic decision per card."
-            )
-        if any(rx.search(cleaned) for rx in _BUNDLER_RES):
-            return (
-                "needs-you-atomicity-guard: --ask uses a multi-decision bundler phrase. "
-                "Ask one atomic decision per card."
-            )
-        return None
+    ask_q_total = 0
+    for ask in non_empty_asks:
+        reason = _check_single_ask(ask)
+        if reason:
+            return reason
+        ask_q_total += len(_QMARK_RE.findall(_clean_for_scan(ask, strip_badge=True)))
 
     combined = "\n".join(c for c in comments if isinstance(c, str) and c.strip())
     if not combined:
         return None
-    cleaned_comment = _clean_for_scan(combined, strip_badge=False)
-    q_count = len(re.findall(r"[?\uff1f]", cleaned_comment))
-    if q_count >= 2:
+    comment_q = len(_QMARK_RE.findall(_clean_comment_for_questions(combined)))
+    if non_empty_asks:
+        if comment_q >= 2 or (comment_q >= 1 and ask_q_total + comment_q >= 2):
+            return (
+                "needs-you-atomicity-guard: --comment/--comment-file contains an extra unquoted question "
+                "alongside --ask. Put each decision in its own --ask flag and keep only context in --comment."
+            )
+        return None
+    if comment_q >= 2:
         return (
             "needs-you-atomicity-guard: --ask was omitted and --comment/--comment-file contains "
-            "%d questions. Put one atomic decision in --ask and keep only context in --comment."
-            % q_count
+            "%d questions. Put each decision in its own --ask flag and keep only context in --comment."
+            % comment_q
         )
     return None
 
@@ -214,7 +246,7 @@ def _read_comment_files(paths, folder, heredoc_bodies):
 
 
 def find_needs_you_calls(command, base, depth=0):
-    """Return [(asks, comments)] for each `--status needs-you` set call in `command`."""
+    """Return [(asks, comments)] for each `Needs you` set call or `--ask` update in `command`."""
     calls, folder = [], str(base)
     for segment, bodies in split_segments_heredocs(command):
         try:
@@ -246,7 +278,7 @@ def find_needs_you_calls(command, base, depth=0):
         else:
             continue
         status, is_help, asks, comments, comment_files = _parse_set_flags(words[1:])
-        if not is_help and status == "needs-you":
+        if not is_help and (status == "needs-you" or (not status and bool(asks))):
             all_comments = comments + _read_comment_files(comment_files, here, bodies)
             calls.append((asks, all_comments))
     return calls
@@ -267,16 +299,17 @@ def rule_enabled(cwd):
         return handrail_config.load(cwd=cwd).enabled(RULE)
     except Exception as exc:
         sys.stderr.write(
-            "handrail: config unreadable (%s), enforcing %s defaults\n"
+            "handrail: config unreadable (%s), %s allows the call\n"
             % (handrail_config.safe_error(exc), RULE)
         )
-        return True
+        return False
 
 
 def evaluate(payload, cwd=None):
     """Return a deny reason string for one PreToolUse payload, or None to allow."""
     command = _command_of(payload) if isinstance(payload, dict) else ""
-    if "needs" not in command.lower():
+    lowered = command.lower()
+    if "needs" not in lowered and "--ask" not in lowered:
         return None
     base = cwd or payload.get("cwd") or os.getcwd()
     calls = find_needs_you_calls(command, base)
@@ -291,7 +324,14 @@ def evaluate(payload, cwd=None):
 
 def main():
     payload = hook_io.event_or_exit(__file__)
-    reason = evaluate(payload)
+    try:
+        reason = evaluate(payload)
+    except Exception as exc:
+        sys.stderr.write(
+            "%s: check failed (%s), allowing call\n"
+            % (RULE, handrail_config.safe_error(exc))
+        )
+        return 0
     if reason:
         print(json.dumps({
             "hookSpecificOutput": {

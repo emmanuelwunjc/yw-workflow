@@ -192,7 +192,7 @@ def cases(w):
         ("a dark theme", "light-mode-only.py",
          write(repo / "a.css", f"/* {HAN} */ @media (prefers-color-scheme: dark) {{}}")),
         ("a bundled needs-you card", "needs-you-atomicity-guard.py",
-         shell("orca bot item set 7 --status needs-you --ask A --ask B")),
+         shell("orca bot item set 7 --status needs-you --ask 'Keep A? Or pick B?'")),
     ]
     return [(*row, repo) for row in in_repo] + [
         ("a Slack post, the repo turns the rule on", "slack-language.py",

@@ -25,7 +25,7 @@ import handrail_config  # noqa: E402
 import bot_needs_you  # noqa: E402
 from bot_delegation_agy import is_agy_subagent  # noqa: E402
 from bot_delegation_shell import ORCA_CMD_RE, SHELL_NAMES  # noqa: E402
-from bot_relay_shell import shell_script, split_segments, unwrap  # noqa: E402
+from bot_relay_shell import shell_script, unwrap  # noqa: E402
 
 RULE = "bot_relay_sync_guard"
 DEADLINE = 5.0
@@ -36,6 +36,7 @@ MAX_DEPTH = 4  # `-c` strings inside `-c` strings
 SHELL_TOOLS = {"Bash": "command", "run_command": "CommandLine"}
 SUBAGENT_KEYS = ("agent_id", "agentId", "parentConversationId", "parent_conversation_id")
 BOOLEAN_FLAGS = ("--json", "--full", "--help", "--interrupt")
+_HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
 
 
 def _is_regular(path):
@@ -91,6 +92,45 @@ def rule_enabled(cwd):
     except Exception as exc:
         _warn("config unreadable", exc)
         return False
+
+
+def split_segments(command):
+    """Split on unquoted && || ; | & and newline. Drop comments and heredoc bodies."""
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    segments, current, heredocs, quote, i = [], [], [], "", 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            current.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t\n;|&"):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        elif (found := _HEREDOC.match(text, i)):
+            heredocs.append(found.group(2))
+            current.append(found.group(0))
+            i = found.end()
+            continue
+        elif ch in "\n;|" or (ch == "&" and ">" not in text[max(i - 1, 0):i + 2]):
+            segments.append("".join(current))
+            current = []
+            i += 1
+            if ch == "\n":
+                for word in heredocs:
+                    end = re.compile(r"^\t*%s[ \t\r]*$" % word, re.M).search(text, i)
+                    i = end.end() + 1 if end else len(text)
+                heredocs = []
+            continue
+        current.append(ch)
+        i += 1
+    segments.append("".join(current))
+    return segments
 
 
 def parse_flags(words):

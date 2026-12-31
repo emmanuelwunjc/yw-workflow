@@ -12,14 +12,14 @@ version: 1.0.0
 
 Paths: `<skill>` below is the folder that holds this file. `<bot-home>` is the bot's home folder, e.g. `~/.orca/bots/<bot>`.
 
-## 0. One decision per card
+## 0. One decision per question
 
-Ask one atomic decision per `Needs you` card. Wait for the owner's reply before sending the next decision.
+Ask one atomic decision per `--ask` flag on a `Needs you` card. A card may carry several separate `--ask` flags (each with its own `--option` and `--recommended`).
 
-- Pass `--ask` at most once per card and keep it to one question.
-- Never bundle numbered or bulleted sub-questions (`1)/2)`, `(1)/(2)`, ordinal items, or multiple section tags) or multi-decision phrases inside `--ask`.
-- When `--ask` is omitted, keep `--comment` and `--comment-file` free of bundled questions.
-- Both `hooks/needs-you-atomicity-guard.py` and `ask.sh` enforce this rule before any write runs.
+- Keep each `--ask` flag to one decision and one question mark (ASCII `?` or full-width U+FF1F).
+- Never bundle numbered or bulleted sub-questions (`1)/2)`, `(1)/(2)`, full-width numbered forms, ordinal items, or multiple section tags) or multi-decision phrases inside a single `--ask`.
+- Context lists and bullets in `--comment` and `--comment-file` are allowed. Keep extra unquoted questions out of `--comment` alongside `--ask`, and when `--ask` is omitted keep `--comment` and `--comment-file` to at most one question.
+- Both `hooks/needs-you-atomicity-guard.py` and `ask.sh` check this before `orca bot item set` runs (and warn and allow if the check itself errors).
 
 ## 1. Owner steps are clicks
 

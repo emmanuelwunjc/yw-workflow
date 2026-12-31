@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "hooks" / "needs-you-atomicity-guard.py"
@@ -19,6 +20,7 @@ guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 
 import handrail_config  # noqa: E402
+import hook_io  # noqa: E402
 import pre_dispatch  # noqa: E402
 import sync_global  # noqa: E402
 
@@ -70,27 +72,36 @@ class AtomicityGuardTests(unittest.TestCase):
         }
         return guard.evaluate(payload, cwd=str(cwd or self.cwd))
 
-    def test_blocks_multiple_asks(self):
+    def test_allows_multiple_separate_asks(self):
         for cmd in (
-            "orca bot item set 7 --status needs-you --ask 'Q1?' --option A --ask 'Q2?' --option B",
-            "orca bot item set 7 --status=needs-you --ask='First?' --ask='Second?'",
+            "orca bot item set 7 --status needs-you --ask 'Keep option A?' --option Yes --option No "
+            "--ask 'Deploy today?' --option Now --option Later",
+            "orca bot item set 7 --status=needs_you --ask='First choice?' --ask='Second choice?'",
             "bash skills/needs-you/ask.sh 7 --status needs-you --ask 'One?' --ask 'Two?'",
+            "orca bot item set 7 --ask 'Re-send one question?' --option A --option B",
         ):
-            self.assertIn("at most one --ask", self.eval_cmd(cmd) or "", cmd)
+            self.assertIsNone(self.eval_cmd(cmd), cmd)
 
     def test_blocks_multiple_question_marks(self):
         for cmd in (
             "orca bot item set 7 --status needs-you --ask 'Keep A? Or switch to B?'",
+            "orca bot item set 7 --status needs_you --ask 'Keep A? Or switch to B?'",
+            "orca bot item set 7 --ask 'Keep A? Or switch to B?'",
+            "orca bot item set 7 --status needs-you --ask 'Pick A\uff1f Pick B\uff1f'",
             "orca bot item set 7 --status needs-you --ask '\u9009A\u5417\uff1f\u8fd8\u662fB\uff1f'",
+            "orca bot item set 7 --status needs-you --ask 'First?' --ask 'Second? Third?'",
         ):
             self.assertIn("multiple questions", self.eval_cmd(cmd) or "", cmd)
 
     def test_blocks_numbered_and_tagged_bundling(self):
         bundled_asks = (
             "1) \u9009A 2) \u9009B\uff1f",
+            "\uff11\uff09\u65b9\u6848A \uff12\uff09\u65b9\u6848B\uff1f",
             "1\u3001\u5f00\u53c9 2\u3001\u889c\u5b50\uff1f",
+            "\uff11\u3001\u7532 \uff12\u3001\u4e59\uff1f",
             "(1) \u989c\u8272 (2) \u5c3a\u7801\uff1f",
-            "\uff081\uff09A \uff082\uff09B\uff1f",
+            "\uff08\uff11\uff09A \uff08\uff12\uff09B\uff1f",
+            "\uff11\uff0e A \uff12\uff0e B\uff1f",
             "\u2460 \u65b9\u6848A \u2461 \u65b9\u6848B\uff1f",
             "\u7b2c\u4e00\u9879\u9009A\uff0c\u7b2c\u4e8c\u9879\u9009B\uff1f",
             "\u95ee\u98981: A \u95ee\u98982: B\uff1f",
@@ -113,9 +124,18 @@ class AtomicityGuardTests(unittest.TestCase):
             cmd = f"orca bot item set 7 --status needs-you --ask {shlex.quote(phrase)}"
             self.assertIn("multi-decision bundler", self.eval_cmd(cmd) or "", phrase)
 
-    def test_omitted_ask_checks_comment_and_comment_file(self):
+    def test_comment_and_comment_file_rules(self):
         self.assertIsNotNone(self.eval_cmd(
             "orca bot item set 7 --status needs-you --comment 'First? Second?'"
+        ))
+        self.assertIsNotNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --comment 'Also run cleanup?' --ask 'Ship today?'"
+        ))
+        self.assertIsNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --comment 'Log said \"Why?\" yesterday.' --ask 'Ship today?'"
+        ))
+        self.assertIsNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --comment '> Quoted question?\nContext.' --ask 'Ship today?'"
         ))
         self.assertIsNone(self.eval_cmd(
             "orca bot item set 7 --status needs-you --comment 'Only one question?'"
@@ -132,6 +152,10 @@ class AtomicityGuardTests(unittest.TestCase):
         self.assertIsNotNone(self.eval_cmd(
             "orca bot item set 7 --status needs-you --ask '' --comment-file c.txt"
         ))
+        cfile.write_text("Extra question?\n", encoding="utf-8")
+        self.assertIsNotNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --ask 'Ship today?' --comment-file c.txt"
+        ))
         self.assertIsNotNone(self.eval_cmd(
             "orca bot item set 7 --status needs-you --comment-file - <<'EOF'\nQ1?\nQ2?\nEOF"
         ))
@@ -141,6 +165,38 @@ class AtomicityGuardTests(unittest.TestCase):
         self.assertIsNone(self.eval_cmd(
             "orca bot item set 7 --status needs-you --comment-file - <<'EOF'\nContext only.\nEOF"
         ))
+
+    def test_allows_comment_lists_options_multi_and_watchdog_alerts(self):
+        self.assertIsNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you "
+            "--comment 'Tried:\n1. Path A failed\n2. Path B timed out\n- Bot 1\n- Bot 2' "
+            "--ask 'Pick channels?' --option '1. Alpha' --option '2. Beta' --option 'Both?' --multi"
+        ))
+        alert_comment = (
+            "Quota watchdog triggered (1 terminal stop(s), 2 exhausted bot chat(s)).\n"
+            "WARNING: yw-models failover all failed (exit 1: lock held).\n"
+            "WARNING: terminal failover failed for /work/a (worker, exit 2: busy).\n"
+            "Switch these bots in Orca -> Bots -> <bot> -> Settings:\n"
+            "- Alpha Bot: antigravity/gemini-4 (Home)\n"
+            "- Beta Bot: antigravity/gemini-4 (Home)"
+        )
+        watchdog_asks = (
+            ("Resolve the failed failover and switch listed Claude bot Home Chats in Orca?",
+             ("Resolved and switched", "Retry failover")),
+            ("Switch listed Claude bot Home Chats to Antigravity Gemini in Orca bot settings?",
+             ("Switched in Orca UI", "Keep on Claude")),
+            ("Acknowledge agy quota failover to Claude?",
+             ("Acknowledged", "Reset to Antigravity")),
+            ("Check the failed quota failover above and recover the listed target?",
+             ("Recovered", "Retry failover")),
+        )
+        for ask, options in watchdog_asks:
+            cmd = (
+                f"orca bot item set 501 --status needs-you --comment {shlex.quote(alert_comment)} "
+                f"--ask {shlex.quote(ask)} --option {shlex.quote(options[0])} "
+                f"--option {shlex.quote(options[1])} --recommended 1"
+            )
+            self.assertIsNone(self.eval_cmd(cmd), ask)
 
     def test_windows_posix_paths_and_cd(self):
         saved_win = guard.hook_io.WINDOWS
@@ -183,20 +239,20 @@ class AtomicityGuardTests(unittest.TestCase):
 
     def test_non_needs_you_and_help_pass(self):
         for cmd in (
-            "orca bot item set 7 --status waiting --ask 'Q1?' --ask 'Q2?'",
+            "orca bot item set 7 --status waiting --ask 'Q1? Q2?'",
             "orca bot item set 7 --status in-progress --comment 'A? B?'",
-            "orca bot item set --help --status needs-you --ask 'Q1?' --ask 'Q2?'",
-            "echo 'orca bot item set 7 --status needs-you --ask A --ask B'",
+            "orca bot item set --help --status needs-you --ask 'Q1? Q2?'",
+            "echo 'orca bot item set 7 --status needs-you --ask \"Q1? Q2?\"'",
         ):
             self.assertIsNone(self.eval_cmd(cmd), cmd)
 
     def test_wrappers_and_subshells(self):
         for cmd in (
-            "env FOO=1 orca --json bot item set 7 --status needs-you --ask 'A?' --ask 'B?'",
-            "bash -c 'orca bot item set 7 --status needs-you --ask A --ask B'",
-            "(orca bot item set 7 --status=needs-you --ask 'A?' --ask 'B?')",
-            '"${ORCA_CLI_COMMAND:-orca}" bot item set 7 --status needs-you --ask A --ask B',
-            "bash /x/skills/needs-you/ask.sh 7 --status needs-you --ask A --ask B",
+            "env FOO=1 orca --json bot item set 7 --status needs-you --ask 'A? B?'",
+            "bash -c 'orca bot item set 7 --status needs-you --ask \"A? B?\"'",
+            "(orca bot item set 7 --status=needs-you --ask 'A? B?')",
+            '"${ORCA_CLI_COMMAND:-orca}" bot item set 7 --status needs-you --ask "A? B?"',
+            "bash /x/skills/needs-you/ask.sh 7 --status needs-you --ask 'A? B?'",
         ):
             self.assertIsNotNone(self.eval_cmd(cmd), cmd)
 
@@ -207,9 +263,21 @@ class AtomicityGuardTests(unittest.TestCase):
             "cd sub && orca bot item set 7 --status needs-you --comment-file body.txt"
         ))
 
-    def test_windows_powershell_and_cli_fail_closed(self):
+    def test_unreadable_comment_file_and_fail_open(self):
+        self.assertIsNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --ask 'Ship today?' --comment-file missing.txt"
+        ))
+        (self.home / ".handrail.toml").write_text("[rules\n", encoding="utf-8")
+        self.assertIsNone(self.eval_cmd(
+            "orca bot item set 7 --status needs-you --ask 'A? B?'"
+        ))
+        with mock.patch.object(guard, "evaluate", side_effect=RuntimeError("boom")):
+            with mock.patch.object(guard.hook_io, "event_or_exit", return_value={"tool_name": "Bash"}):
+                self.assertEqual(guard.main(), 0)
+
+    def test_windows_powershell_and_cli_unreadable(self):
         for cmd in (
-            "& 'C:\\Program Files\\Orca\\orca.exe' bot item set 7 --status needs-you --ask 'A?' --ask 'B?'",
+            "& 'C:\\Program Files\\Orca\\orca.exe' bot item set 7 --status needs-you --ask 'A? B?'",
             "ORCA.CMD bot item set 7 --status needs-you --ask @'\nQ1?\nQ2?\n'@",
         ):
             done = run_cli(
@@ -227,7 +295,7 @@ class AtomicityGuardTests(unittest.TestCase):
     def test_config_ratchet(self):
         repo_cfg = self.cwd / ".handrail.toml"
         repo_cfg.write_text("[rules]\nneeds_you_atomicity_guard = false\n", encoding="utf-8")
-        cmd = "orca bot item set 7 --status needs-you --ask A --ask B"
+        cmd = "orca bot item set 7 --status needs-you --ask 'A? B?'"
         self.assertIsNotNone(self.eval_cmd(cmd))
         (self.home / ".handrail.toml").write_text(
             "[rules]\nneeds_you_atomicity_guard = false\n", encoding="utf-8"
@@ -244,7 +312,8 @@ class AtomicityGuardTests(unittest.TestCase):
                 if h.get("command", "").endswith("/needs-you-atomicity-guard.py")
             ]
             self.assertEqual(len(found), 1, tool)
-            self.assertEqual(found[0].get("onFailure"), "block")
+            self.assertNotIn("onFailure", found[0], tool)
+        self.assertNotIn("needs-you-atomicity-guard.py", hook_io.CHECKS)
         self.assertIs(handrail_config.DEFAULTS.get("needs_you_atomicity_guard"), True)
         self.assertIn("needs-you-atomicity-guard.py", pre_dispatch.IN_PROCESS_GUARDS)
         self.assertIn("needs-you-atomicity-guard.py", sync_global.PORTABLE_CLAUDE_HOOKS)

@@ -141,6 +141,11 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         print("  SKIP: PowerShell merge cases (Windows cannot run the gh stand-in)")
 
+    expect("blocks", "PowerShell: bundled needs-you ask", "needs-you-atomicity-guard",
+           "orca bot item set 7 --status needs-you --ask 'Keep A? Or pick B?'", py, tool="PowerShell")
+    expect("passes", "PowerShell: separate needs-you asks", "needs-you-atomicity-guard",
+           "orca bot item set 7 --status needs-you --ask 'Keep A?' --ask 'Pick B?'", py, tool="PowerShell")
+
     drain()
 
 groups = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
@@ -148,7 +153,7 @@ handlers = [h for group in groups for h in group["hooks"] if "git-safety-guard.s
 check(any(h.get("if") == "PowerShell(*git*)" for h in handlers), "hooks.json runs the guard if PowerShell(*git*)")
 groups = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
 for name in ("git-safety-guard.sh", "require-code-review.py", "no-ai-attribution.py", "model-rule.py",
-             "pii-env-guard.py"):
+             "pii-env-guard.py", "needs-you-atomicity-guard.py"):
     runs = any(re.fullmatch(g["matcher"].replace("*", ".*"), "PowerShell")
                and any(name in h["command"] and h.get("if", "PowerShell(").startswith("PowerShell(")
                        for h in g["hooks"]) for g in groups)

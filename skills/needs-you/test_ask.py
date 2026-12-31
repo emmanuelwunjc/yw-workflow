@@ -125,27 +125,37 @@ with tempfile.TemporaryDirectory() as d:
                   stdin_text="Please run the installer.\n")
     check("refuses manual step from stdin --comment-file -", res.returncode == 1 and not log.exists())
 
-    print("atomicity guard refusals and exemptions in ask.sh")
+    print("atomicity guard refusals and allowances in ask.sh")
     for label, bad_args in (
-        ("multiple --ask", ["42", "--status", "needs-you", "--ask", "Pick A?", "--ask", "Pick B?"]),
         ("multiple question marks", ["42", "--status", "needs-you", "--ask", "Pick A? Or B?"]),
+        ("full-width question marks", ["42", "--status", "needs_you", "--ask", "Pick A\uff1f Or B\uff1f"]),
         ("numbered bundling", ["42", "--status", "needs-you", "--ask", "1) Pick A 2) Pick B?"]),
+        ("extra question in comment with ask",
+         ["42", "--status", "needs-you", "--comment", "Also drop old?", "--ask", "Merge today?"]),
         ("omitted --ask with 2 questions", ["42", "--status", "needs-you", "--comment", "Q1? Q2?"]),
+        ("ask without --status", ["42", "--ask", "Pick A? Or B?"]),
     ):
         if log.exists():
             log.unlink()
         res = run_ask(bindir, log, bad_args)
         check(f"refuses {label}", res.returncode == 1 and not log.exists(), res.stderr.strip())
 
-    if log.exists():
-        log.unlink()
-    res = run_ask(
-        bindir, log,
-        ["42", "--status", "needs-you", "--ask",
-         "\u3010\u8fdb\u5ea6 2/6\u3011\u4fdd\u7559\u65b9\u6848A\u8fd8\u662fB\uff1f",
-         "--option", "A", "--option", "B"],
-    )
-    check("allows single leading badge with single choice", res.returncode == 0, res.stderr.strip())
+    for label, ok_args in (
+        ("multiple separate --ask flags",
+         ["42", "--status", "needs-you", "--ask", "Pick A?", "--option", "1", "--option", "2",
+          "--ask", "Pick B?", "--option", "X", "--option", "Y"]),
+        ("comment list with multi and options",
+         ["42", "--status", "needs-you", "--comment", "Context:\n- Item 1\n- Item 2",
+          "--ask", "Choose channels?", "--option", "A", "--option", "B", "--multi"]),
+        ("single leading badge with single choice",
+         ["42", "--status", "needs-you", "--ask",
+          "\u3010\u8fdb\u5ea6 2/6\u3011\u4fdd\u7559\u65b9\u6848A\u8fd8\u662fB\uff1f",
+          "--option", "A", "--option", "B"]),
+    ):
+        if log.exists():
+            log.unlink()
+        res = run_ask(bindir, log, ok_args)
+        check(f"allows {label}", res.returncode == 0, res.stderr.strip())
 
     print("clicks-only guard allowances and passthrough")
     if log.exists():

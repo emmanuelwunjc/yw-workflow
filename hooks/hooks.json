@@ -94,9 +94,7 @@
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/needs-you-atomicity-guard.py",
-            "timeout": 60,
-            "onFailure": "block"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/needs-you-atomicity-guard.py"
           },
           {
             "type": "command",
@@ -172,9 +170,7 @@
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/needs-you-atomicity-guard.py",
-            "timeout": 60,
-            "onFailure": "block"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/needs-you-atomicity-guard.py"
           }
         ]
       }

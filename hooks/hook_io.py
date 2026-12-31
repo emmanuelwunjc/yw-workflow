@@ -274,9 +274,6 @@ CHECKS = {
     "model-rule.py": lambda event, guard: _fork(event) or guard["SUBCOMMAND"].search(_command(event)),
     "pii-env-guard.py": lambda event, guard: (event.get("tool_name") in ("Write", "Edit", "NotebookEdit")
                                               or re.search(r"\b(?:git|gh|tee)\b|>|<<", _command(event))),
-    "needs-you-atomicity-guard.py": lambda event, guard: re.search(
-        r"(?:\bbot\s+item\s+set\b|ask\.sh\b)", _command(event), re.I
-    ),
 }
 
 

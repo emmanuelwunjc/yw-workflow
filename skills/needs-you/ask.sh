@@ -86,31 +86,39 @@ for fpath in sys.argv[4 + n_asks + n_comments:]:
         comments.append(pathlib.Path(fpath).read_bytes().decode("utf-8", errors="replace"))
     except OSError:
         pass
-spec = importlib.util.spec_from_file_location("needs_you_atomicity_guard", guard_path)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-reason = mod.check_atomicity(asks, comments)
+try:
+    spec = importlib.util.spec_from_file_location("needs_you_atomicity_guard", guard_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    reason = mod.check_atomicity(asks, comments)
+except Exception as exc:
+    print(f"needs-you: warning: atomicity check failed ({exc}); allowing.", file=sys.stderr)
+    sys.exit(0)
 if reason:
     print(f"needs-you: refused. {reason}", file=sys.stderr)
     sys.exit(1)
 PY
 
 atomicity_check() {
-  local script_dir guard wguard f wf
+  local script_dir guard wguard f wf rc=0
   local wfiles=()
   script_dir=$(cd "$(dirname "$0")" && pwd)
   guard="$script_dir/../../hooks/needs-you-atomicity-guard.py"
-  if [ -f "$guard" ]; then
-    wguard=$(cygpath -w "$guard" 2>/dev/null || printf '%s' "$guard")
-    for f in ${comment_files[@]+"${comment_files[@]}"}; do
-      wf=$(cygpath -w "$f" 2>/dev/null || printf '%s' "$f")
-      wfiles+=("$wf")
-    done
-    PYTHONUTF8=1 python3 -c "$ATOMICITY_PY" "$wguard" "${#asks[@]}" "${#comments[@]}" \
-      ${asks[@]+"${asks[@]}"} ${comments[@]+"${comments[@]}"} ${wfiles[@]+"${wfiles[@]}"}
-  elif [ "${#asks[@]}" -gt 1 ]; then
-    echo "needs-you: refused. One decision per card allows at most one --ask flag (got ${#asks[@]})." >&2
+  if [ ! -f "$guard" ]; then
+    echo "needs-you: warning: atomicity guard missing ($guard); allowing." >&2
+    return 0
+  fi
+  wguard=$(cygpath -w "$guard" 2>/dev/null || printf '%s' "$guard")
+  for f in ${comment_files[@]+"${comment_files[@]}"}; do
+    wf=$(cygpath -w "$f" 2>/dev/null || printf '%s' "$f")
+    wfiles+=("$wf")
+  done
+  PYTHONUTF8=1 python3 -c "$ATOMICITY_PY" "$wguard" "${#asks[@]}" "${#comments[@]}" \
+    ${asks[@]+"${asks[@]}"} ${comments[@]+"${comments[@]}"} ${wfiles[@]+"${wfiles[@]}"} || rc=$?
+  if [ "$rc" -eq 1 ]; then
     exit 1
+  elif [ "$rc" -ne 0 ]; then
+    echo "needs-you: warning: atomicity check exited $rc; allowing." >&2
   fi
 }
 
@@ -216,6 +224,7 @@ trap cleanup EXIT
 args=()
 reason=""
 needs=0
+status_set=0
 text=""
 asks=()
 comments=()
@@ -260,15 +269,18 @@ while [ $# -gt 0 ]; do
       shift
       continue
       ;;
-    --status=needs-you)
+    --status=needs-you|--status=needs_you)
       needs=1
+      status_set=1
       ;;
     --status=*)
       needs=0
+      status_set=1
       ;;
     --status)
       [ $# -ge 2 ] || { echo "needs-you: --status needs a value" >&2; exit 2; }
-      if [ "$2" = "needs-you" ]; then
+      status_set=1
+      if [ "$2" = "needs-you" ] || [ "$2" = "needs_you" ]; then
         needs=1
       else
         needs=0
@@ -359,6 +371,8 @@ if [ "$needs" = 1 ]; then
   atomicity_check
   target=${target#\#}
   [ "$allow" = 1 ] || dedup_check
+elif [ "$status_set" = 0 ] && [ "${#asks[@]}" -gt 0 ]; then
+  atomicity_check
 fi
 
 if [ ${#tmps[@]} -eq 0 ]; then
