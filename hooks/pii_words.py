@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """The words of one command part, for hooks/pii-env-guard.py.
 
-Splits the part and drops what can stand in front of the command. Also reads
-the user name of an address that follows a string escape.
+Splits the part and drops what can stand in front of the command. Finds the
+script text of a nested shell or `eval`. Also reads the user name of an address
+that follows a string escape.
 """
+import os
 import re
 import shlex
+
+from bot_delegation_wrappers import skip_wrappers
+from bot_relay_shell import eval_text, shell_script
+from gh_shell_split import Redir, split_commands
 
 # Words and shell keywords that can stand in front of a command without
 # changing what it is.
@@ -53,6 +59,16 @@ def _skip_options(words, i, with_value, collect=None):
 
 
 def _strip_prefixes(words):
+    while True:
+        before = words
+        # Assignments, keywords and wrappers with their options. No folder is needed here.
+        words = skip_wrappers(words, ".", lambda value, folder: None)[0]
+        words = _strip_own(words)
+        if words == before:
+            return words
+
+
+def _strip_own(words):
     while words:
         target = PS_ASSIGNMENT.match(words[0])
         if ASSIGNMENT.match(words[0]) or words[0] in PREFIX_WORDS:
@@ -65,3 +81,34 @@ def _strip_prefixes(words):
         else:
             break
     return words
+
+
+def _without_redirects(words):
+    rest = iter(words)
+    for word in rest:
+        if isinstance(word, Redir):
+            next(rest, None)  # its target
+        else:
+            yield word
+
+
+def nested_scripts(command):
+    """The script text of each `sh`, `bash` or `zsh` `-c` call and of each `eval`."""
+    scripts = []
+    for items, heredocs in split_commands(command):
+        for words, _, _ in items:
+            if isinstance(words, str):  # a group marker
+                continue
+            words = _strip_prefixes(list(_without_redirects(words)))
+            name = os.path.basename(words[0]) if words else ""
+            if name in ("sh", "bash", "zsh"):
+                script = shell_script(name, words[1:])
+            elif name == "eval":
+                script = eval_text(words[1:])
+            else:
+                continue
+            for sentinel, body in heredocs.items():
+                script = script.replace(sentinel, body)
+            if script and script not in scripts:
+                scripts.append(script)
+    return scripts
