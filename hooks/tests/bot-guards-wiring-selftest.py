@@ -24,6 +24,7 @@ HOOKS = ROOT / "hooks"
 sys.path[:0] = [str(HOOKS), str(ROOT / "agy")]
 
 import handrail_config  # noqa: E402
+import pre_dispatch  # noqa: E402
 import sync_global  # noqa: E402
 
 MEMORY, RELAY, NEEDS, ATOMIC = (
@@ -87,6 +88,7 @@ class WiringTests(unittest.TestCase):
             self.assertNotIn(ATOMIC, agy_guards(tool))
         self.assertIn(RELAY, agy_guards("Bash"))
         self.assertIn(ATOMIC, agy_guards("Bash"))
+        self.assertIn(ATOMIC, pre_dispatch.IN_PROCESS_GUARDS)
         self.assertNotIn(MEMORY, agy_guards("Bash"))
         self.assertNotIn(MEMORY, agy_guards("Bash", _from_workflow=True))
         with tempfile.TemporaryDirectory() as tmp:

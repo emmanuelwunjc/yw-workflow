@@ -4,18 +4,32 @@
 Intercepts `orca bot item set` (with `--status needs-you`, `--status needs_you`,
 or `--ask` when `--status` is omitted) and `skills/needs-you/ask.sh` in Bash,
 PowerShell, and `run_command`. Allows multiple separate `--ask` flags on one
-card. Refuses multiple questions (ASCII `?` or full-width U+FF1F), numbered or
-tagged sub-items (including full-width digits), or multi-decision bundler
-phrases packed inside a single `--ask`, extra unquoted questions in `--comment`
-or `--comment-file` alongside `--ask`, or multiple questions in `--comment` /
-`--comment-file` when `--ask` is omitted. Comment lists, `--option` labels,
-and `--multi` are never restricted.
+card (reading all repeated `--ask`, `--comment`, and `--comment-file` flags).
+Refuses multiple questions (ASCII `?` or full-width U+FF1F), numbered or tagged
+sub-items (including full-width digits), or multi-decision bundler phrases
+packed inside a single `--ask`, any unquoted question in `--comment` or
+`--comment-file` alongside `--ask`, or two or more unquoted questions in
+`--comment` / `--comment-file` when `--ask` is omitted. Comment lists,
+`--option` labels, and `--multi` are never restricted.
 
-Wrappers handled: `env`, `command`, `exec`, `time`, `if`/`then`/`do`/`else`/`!`,
-and `bash`/`sh`/`zsh -c`. `timeout`, `nohup`, `xargs`, `eval`, and other shell
-script files are out of scope. Missing or unreadable `--comment-file` paths are
-skipped at PreToolUse time (`ask.sh` checks file readability at runtime).
-Unexpected errors and unreadable configs warn on stderr and allow the call.
+Command matching: matches `orca`, `orca.exe`, `orca.cmd`, full paths to `orca`,
+`ORCA_CMD_RE` (`${ORCA_CLI_COMMAND:-orca}` / `$ORCA_CLI_COMMAND`), and
+`skills/needs-you/ask.sh`, including inside `bash`/`sh`/`zsh -c` (up to
+MAX_DEPTH). Wrappers handled: `env`, `command`, `exec`, `time`,
+`if`/`then`/`do`/`else`/`!`. Out of scope: `timeout`, `nohup`, `xargs`, `eval`,
+external script files, unexpanded variable values in command/flag values,
+`agy` `_from_workflow` raw-text scripts, and a second decision in `--comment`
+written without a question mark.
+
+Comment-file policy: missing or unreadable `--comment-file` paths (including a
+file written or overwritten earlier in the same command) are skipped at
+PreToolUse time; callers should write `--comment-file` in its own separate tool
+call (`ask.sh` checks readability at runtime). `--comment-file -` reads heredoc
+bodies (direct or piped upstream).
+
+Fail-open: unexpected errors and unreadable configs warn on stderr and allow
+the call inside this hook and `ask.sh` (in `agy`, a worker crash or timeout
+outside the hook still denies).
 
 Switch (user config only): `[rules] needs_you_atomicity_guard = false`.
 Tests: hooks/tests/needs-you-atomicity-guard-selftest.py
@@ -47,13 +61,15 @@ _QMARK_RE = re.compile(r"[?\uff1f]")
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+", re.IGNORECASE)
 _LEAD_BADGE_RE = re.compile(r"^\s*\u3010[^\u3011\n]*\d+/\d+[^\u3011\n]*\u3011")
 _PAREN_EXAMPLE_RE = re.compile(
-    r"[\uff08(]\s*(?:e\.g\.|i\.e\.|\u4f8b\u5982|\u6bd4\u5982|\u793a\u4f8b|\u4e3e\u4f8b|\u5982[\uff1a:\s])"
+    r"[\uff08(]\s*(?:e\.g\.|for\s+example|such\s+as|\u4f8b\u5982|\u6bd4\u5982|\u793a\u4f8b|\u4e3e\u4f8b|\u5982[\uff1a:])"
     r"[^()\uff08\uff09\n]{0,200}[)\uff09]",
     re.IGNORECASE,
 )
 _BLOCKQUOTE_LINE_RE = re.compile(r"(?m)^\s*>.*$")
 _QUOTED_SPAN_RE = re.compile(
-    r'"[^"\n]*"|\'[^\'\n]*\'|\u201c[^\u201d\n]*\u201d|\u2018[^\u2019\n]*\u2019'
+    r'"[^"\n]*"'
+    r"|(?<![A-Za-z0-9_])'(?:(?<=[A-Za-z0-9_])'(?=[A-Za-z0-9_])|[^'\n])*'(?![A-Za-z0-9_])"
+    r'|\u201c[^\u201d\n]*\u201d|\u2018[^\u2019\n]*\u2019'
     r'|\u300c[^\u300d\n]*\u300d|\u300e[^\u300f\n]*\u300f'
 )
 
@@ -148,28 +164,27 @@ def _check_single_ask(ask):
 def check_atomicity(asks, comments=()):
     """Return a block reason when a card packs multiple decisions into one question, else None."""
     non_empty_asks = [a for a in asks if isinstance(a, str) and a.strip()]
-    ask_q_total = 0
     for ask in non_empty_asks:
         reason = _check_single_ask(ask)
         if reason:
             return reason
-        ask_q_total += len(_QMARK_RE.findall(_clean_for_scan(ask, strip_badge=True)))
 
     combined = "\n".join(c for c in comments if isinstance(c, str) and c.strip())
     if not combined:
         return None
     comment_q = len(_QMARK_RE.findall(_clean_comment_for_questions(combined)))
     if non_empty_asks:
-        if comment_q >= 2 or (comment_q >= 1 and ask_q_total + comment_q >= 2):
+        if comment_q >= 1:
             return (
-                "needs-you-atomicity-guard: --comment/--comment-file contains an extra unquoted question "
-                "alongside --ask. Put each decision in its own --ask flag and keep only context in --comment."
+                "needs-you-atomicity-guard: --comment/--comment-file contains an unquoted question mark "
+                "alongside --ask. Move any question into its own --ask flag, or wrap non-question text "
+                "(such as error or log output) in code spans or quotes so --comment holds context only."
             )
         return None
     if comment_q >= 2:
         return (
             "needs-you-atomicity-guard: --ask was omitted and --comment/--comment-file contains "
-            "%d questions. Put each decision in its own --ask flag and keep only context in --comment."
+            "%d unquoted questions. Put each decision in its own --ask flag and keep only context in --comment."
             % comment_q
         )
     return None
@@ -202,7 +217,7 @@ def _is_orca_item_set(words):
 
 
 def _parse_set_flags(words):
-    """Parse --status, --ask, --comment, --comment-file, and --help/-h from invocation args."""
+    """Parse all repeated --ask/--comment/--comment-file flags plus --status and --help/-h."""
     status, is_help = "", False
     asks, comments, comment_files = [], [], []
     rest = iter(words)

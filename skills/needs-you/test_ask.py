@@ -132,6 +132,10 @@ with tempfile.TemporaryDirectory() as d:
         ("numbered bundling", ["42", "--status", "needs-you", "--ask", "1) Pick A 2) Pick B?"]),
         ("extra question in comment with ask",
          ["42", "--status", "needs-you", "--comment", "Also drop old?", "--ask", "Merge today?"]),
+        ("extra question in comment with ask lacking question mark",
+         ["42", "--status", "needs-you", "--comment", "Also drop old?", "--ask", "Choose option A"]),
+        ("bundled first ask with clean second ask",
+         ["42", "--status", "needs-you", "--ask", "First? Second?", "--ask", "Valid?"]),
         ("omitted --ask with 2 questions", ["42", "--status", "needs-you", "--comment", "Q1? Q2?"]),
         ("ask without --status", ["42", "--ask", "Pick A? Or B?"]),
     ):
