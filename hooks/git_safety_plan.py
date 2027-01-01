@@ -6,7 +6,6 @@ import json
 import os
 import re
 import sys
-import threading
 
 import git_push_rule
 import git_safety_path
@@ -143,22 +142,13 @@ def plan(cmd: str, cwd: str) -> dict:
     return result if result["action"] == "deny" else judge(cmd, cwd, result)
 
 
-def _too_slow() -> None:
-    reason = "git-safety-guard: this command takes too long to read, so it is refused. Run the git command on its own."
-    sys.stdout.write(json.dumps({"action": "deny", "reason": reason}))
-    sys.stdout.flush()
-    os._exit(0)  # the work on the main thread cannot be stopped in another way
-
-
-def main() -> None:
+def main(left: float = _LIMIT) -> None:  # `left` is what git-safety-guard.sh has left
     event = json.loads(hook_io.read_input())
-    limit = threading.Timer(_LIMIT, _too_slow)
-    limit.daemon = True
-    limit.start()
+    limit = git_safety_path.time_limit(min(_LIMIT, left))
     result = plan((event.get("tool_input") or {}).get("command") or "", event.get("cwd") or os.getcwd())
     limit.cancel()
     print(json.dumps(result))
 
 
 if __name__ == "__main__":
-    main()
+    main(float(sys.argv[1]) if sys.argv[1:] else _LIMIT)

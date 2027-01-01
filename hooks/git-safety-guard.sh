@@ -14,14 +14,28 @@
 # something this hook is supposed to protect.
 set -uo pipefail
 
+# One deadline for the whole guard, in seconds from its start, inside its 60 s hook limit. At the
+# first number the command is refused, in either plan or in a check. At the second the reminders stop.
+DENY_LIMIT=40
+NOTE_LIMIT=45
+((SECONDS >= 0)) || SECONDS=0
+
 # A closed stdin is opened on /dev/null, so it reads as empty input.
 { : 3<&0; } 2>/dev/null || exec </dev/null
 input="$(cat)"
 
-# An early end, before jq and python3 start: the command can be read, and no part of
-# the input holds git in any letter case. Other input goes on to the checks below.
+# True when no letter case of git is left after the quote marks, `\` and `$` are removed.
+# With no answer from tr or grep, this is false and the command is read.
+no_git() {
+  local bare
+  bare="$(printf '%s' "$1" | LC_ALL=C tr -d '"'\''\\$')" || return 1
+  [ "$(printf '%s' "$bare" | LC_ALL=C grep -ci git 2>/dev/null)" = 0 ]
+}
+
+# An early end, before jq and python3 start: the command can be read, and no word of the
+# input can be git. Other input goes on to the checks below.
 # grep checks the command: a Bash pattern takes minutes for a long one.
-if [[ "$input" != *[Gg][Ii][Tt]* && "$input" != *'\u'* ]] && printf '%s' "$input" |
+if [[ "$input" != *'\u'* ]] && no_git "$input" && printf '%s' "$input" |
   LC_ALL=C grep -qzE '^[[:space:]]*\{.*"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*".*\}[[:space:]]*$' 2>/dev/null; then
   exit 0
 fi
@@ -83,7 +97,7 @@ fields="$(printf '%s' "$input" | jq -rs '
 [[ "$fields" == cmd=*event_cwd=* ]] && eval "$fields" || refuse_unread jq
 [ -z "$cmd" ] && exit 0
 # The computer can find a program by a name in another letter case.
-case "$cmd" in *[Gg][Ii][Tt]*) ;; *) exit 0 ;; esac
+no_git "$cmd" && exit 0
 
 start_dir="${event_cwd:-$PWD}"
 marker="${TMPDIR:-/tmp}/claude-git-status-seen-${sid}"
@@ -130,6 +144,8 @@ note() {
 
 check_denies() {
   local dir="$1" c_raw="$2" n_raw="$3" branch c_cmd n_cmd aliases
+  ((SECONDS < DENY_LIMIT)) ||
+    deny "git-safety-guard: this command takes too long to check, so it is refused. Run the git command on its own."
   branch="$(git -C "$dir" branch --show-current 2>/dev/null || true)"
   aliases="$(git -C "$dir" config --get-regexp '^alias\.' 2>/dev/null || true)"
   # Both forms get expanded: c_raw keeps global flags such as -c, n_raw drops them.
@@ -147,7 +163,7 @@ check_denies() {
   if printf '%s' "$n_cmd" | grep -Eq 'git +commit[^;&|]*--no-gpg-sign\b'; then
     deny "CLAUDE.md: never bypass commit signing (--no-gpg-sign) unless explicitly requested by the user."
   fi
-  if printf '%s' "$c_cmd" | grep -Eq 'core\.hooksPath' && printf '%s' "$n_cmd" | grep -Eq 'git +(commit|push)\b'; then
+  if printf '%s' "$c_cmd" | grep -Eiq 'core\.hooksPath' && printf '%s' "$n_cmd" | grep -Eq 'git +(commit|push)\b'; then
     deny "CLAUDE.md: setting core.hooksPath disables local git hooks the same way --no-verify does. Same rule applies: don't, unless the user explicitly asked for it."
   fi
 
@@ -192,6 +208,7 @@ check_denies() {
 
 check_notes() {
   local dir="$1" raw="$2" n_cmd="$3" dirty
+  ((SECONDS < NOTE_LIMIT)) || return 0
   # Remember that a status check happened this session, for rule 4 below.
   if printf '%s' "$n_cmd" | grep -Eq '(^|[;&|]) *git +status\b'; then
     touch "$marker" 2>/dev/null || true
@@ -213,11 +230,11 @@ check_notes() {
   fi
 }
 
-plan="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/git_safety_path.py" 2>/dev/null || true)"
+plan="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/git_safety_path.py" "$((DENY_LIMIT - SECONDS))" 2>/dev/null || true)"
 # A command with `$` gets a second plan, which judges its other forms too. With no second plan, a
 # commit or push is refused.
 if [[ "$cmd" == *'$'* && "$plan" != *'"action": "deny"'* ]]; then
-  if more="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/git_safety_plan.py" 2>/dev/null)" && [ -n "$more" ]; then
+  if more="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/git_safety_plan.py" "$((DENY_LIMIT - SECONDS))" 2>/dev/null)" && [ -n "$more" ]; then
     plan="$more"
   elif [[ "$cmd" == *push* || "$cmd" == *commit* ]]; then
     deny "git-safety-guard: cannot read this command, so it is refused. Run the git command on its own."
