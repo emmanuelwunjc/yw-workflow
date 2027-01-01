@@ -10,7 +10,7 @@ It runs `git config`, `git symbolic-ref`, `git rev-parse` and
 """
 from __future__ import annotations
 
-import fnmatch, os, re, subprocess
+import fnmatch, functools, os, re, subprocess
 
 import hook_io
 
@@ -58,7 +58,13 @@ def name_of(word: str) -> str:
 
 def git(folder: str, cvals: list, *args: str) -> tuple[int, str]:
     flags = [f for v in cvals if CONFIG_KEY.match(v) for f in ("-c", v)]
-    done = subprocess.run(["git", "-C", folder, *flags, *args], capture_output=True, encoding="utf-8",
+    return answer(("git", "-C", folder, *flags, *args))
+
+
+@functools.lru_cache(maxsize=None)
+def answer(command: tuple) -> tuple[int, str]:
+    """One start for each question of a command: the guard only reads, so each reading shares the answer."""
+    done = subprocess.run(command, capture_output=True, encoding="utf-8",
                           errors="replace", stdin=subprocess.DEVNULL, timeout=10)
     return done.returncode, done.stdout
 

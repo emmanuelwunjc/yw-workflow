@@ -12,11 +12,12 @@ import os, re
 from itertools import takewhile
 
 import hook_io
-from git_push_target import (CONFIG_KEY, REPO_ENV, Refused, _branch, _target, changes, dynamic, git, name_of, push,
+from git_push_target import (CONFIG_KEY, REPO_ENV, Refused, _branch, _target, answer, changes, dynamic, git, name_of, push,
                              read_config, text_of, unclear)
 from git_push_text import (_INERT, PLUMBING, _env_splits, _messages, _one_push, _only_cat, _substitutions, read_options,
                            shell_operands, splits)
 from git_safety_path import _ASSIGN_RE, _SHELLS, _reads_stdin, _resolve_path, _strip_prefix, _tokenize, _walk_commands
+from git_safety_words import plain_quotes
 
 _SHELL_NAMES = _SHELLS | {"pwsh", "powershell", "cmd"}
 # Git commands that no alias can replace, so their alias is not looked up.
@@ -27,6 +28,15 @@ _BUILTIN = set("add am apply bisect blame branch cat-file check-ignore cherry-pi
 _PUSH_TEXT = re.compile(r"git\b.*\bpush\b", re.DOTALL | re.IGNORECASE)
 
 
+_REPO_ADVICE = ("CLAUDE.md: a variable picks the repository or the settings of this commit, so its branch cannot be "
+                "checked. Use git -C <folder> and remove the variable, also a GIT_CONFIG one.")
+
+
+def _repo_var(word: str) -> bool:
+    """True when `word`, a name with or with no value, is a variable in REPO_ENV."""
+    return (word if "=" in word else f"{word}=").startswith(REPO_ENV)
+
+
 class Scan:
     """One command line. `whole` is its text, for the rules about text that cannot be read."""
 
@@ -35,6 +45,9 @@ class Scan:
         self.branch = {}  # the branch that an earlier part of the command moves to; None: unknown
         self.set_up = False  # an earlier part changes the push settings
         self.env = False  # an earlier part exports a GIT_ variable
+        self.repo_env = False  # an earlier part sets a variable in REPO_ENV
+        self.plain = False  # this is the reading with no `$` on a `$'...'` quote
+        self.quoted = False  # a text of this command has such a quote
         self.alone = False
         self.git_dir = None  # the words of an exported GIT_DIR
         self.configs = {}
@@ -43,7 +56,22 @@ class Scan:
         return bool(_PUSH_TEXT.search(self.whole))
 
     def text(self, text: str, dirs: list, depth: int, message: bool = False) -> None:
-        """Check each command in shell text. `message`: a command takes the output of this text as text."""
+        """Check each command in shell text. `message`: a command takes the output of this text as text.
+
+        A command with a `$'...'` quote, here or in a nested text, is read a second time without that `$`.
+        Each reading starts from the same state.
+        """
+        self._text(text, dirs, depth, message)
+        if not depth and self.quoted:
+            again = type(self)(plain_quotes(self.whole), self.start)
+            again.plain, again.configs = True, self.configs
+            again._text(text, dirs, depth, message)
+
+    def _text(self, text: str, dirs: list, depth: int, message: bool) -> None:
+        other = plain_quotes(text)
+        self.quoted = self.quoted or other != text
+        if self.plain:
+            text = other
         if depth > 5:
             raise unclear("too many levels of aliases or shells")
         bodies = []
@@ -87,6 +115,7 @@ class Scan:
     def command(self, words: list, dirs: list, err: str | None, assigns: list, depth: int) -> None:
         if not words:
             self.env = self.env or any(a.startswith("GIT_") for a in assigns)
+            self.repo_env = self.repo_env or any(map(_repo_var, assigns))
             return
         head = text_of(words[0])
         name = name_of(head)
@@ -106,6 +135,7 @@ class Scan:
                 raise unclear(f"{name} reads its commands from another command")
         elif name in ("export", "declare", "typeset"):
             self.env = self.env or any(text_of(w).startswith("GIT_") for w in args)
+            self.repo_env = self.repo_env or any(_repo_var(text_of(w)) for w in args)
             for parts in args:
                 if text_of(parts).startswith("GIT_DIR="):
                     self.git_dir = _strip_prefix(parts, len("GIT_DIR="))
@@ -181,6 +211,8 @@ class Scan:
             self.known(err, hidden, assigns)
             for folder in dirs:
                 push(self, folder, rest, cvals, assigns)
+        elif sub == "commit" and (self.repo_env or any(map(_repo_var, assigns))):
+            raise Refused(_REPO_ADVICE)
         elif sub in PLUMBING and self.plumbing(sub, rest, dirs, err, hidden, assigns):
             return
         elif sub in ("checkout", "switch"):
@@ -307,6 +339,7 @@ class Scan:
 def check(cmd: str, cwd: str) -> str | None:
     """The reason to refuse `cmd`, run in `cwd`, or None."""
     start = os.path.normpath(cwd)
+    answer.cache_clear()  # the repository can change between two commands of one process
     try:
         Scan(cmd, start).text(cmd, [start], 0)
     except Refused as reason:
