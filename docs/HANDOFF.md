@@ -86,7 +86,7 @@ Before you change code:
 1. `parallel`: Take open tickets that have no linked branch, no open blocker, and no `needs-owner` or `wayfinder:grilling` label. Take `P0`, then `P1`, first:
    `gh issue list --state open --label P1 --limit 100`
    `gh issue list --state open --limit 500 --json number,title,labels`
-2. `parallel`: `#1092` (commit rules of the git guard). Its plan was revised after `#1232` and needs one passed review before the build.
+2. `parallel`: `#1092` (commit rules of the git guard). Before the build, its plan must take the second plan of `#1232` into account and pass a plan review.
 3. A ticket with the label `needs-plan-review` needs a passed plan review on the ticket before the build.
 
 Waits on the owner:
