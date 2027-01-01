@@ -214,6 +214,15 @@ check_notes() {
 }
 
 plan="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/git_safety_path.py" 2>/dev/null || true)"
+# A command with `$` gets a second plan, which judges its other forms too. With no second plan, a
+# commit or push is refused.
+if [[ "$cmd" == *'$'* && "$plan" != *'"action": "deny"'* ]]; then
+  if more="$(printf '%s' "$input" | "$PY" "$SCRIPT_DIR/git_safety_plan.py" 2>/dev/null)" && [ -n "$more" ]; then
+    plan="$more"
+  elif [[ "$cmd" == *push* || "$cmd" == *commit* ]]; then
+    deny "git-safety-guard: cannot read this command, so it is refused. Run the git command on its own."
+  fi
+fi
 # One jq call for the whole plan. hit_* hold one row per (command, directory).
 action="" reason=""
 fallback_dirs=() hit_dirs=() hit_check=() hit_norm=()
