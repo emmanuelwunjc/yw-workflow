@@ -243,6 +243,23 @@ with tempfile.TemporaryDirectory(dir=outside_temp(), prefix=".push-selftest-") a
                 check(('"deny"' in done.stdout) is want and done.returncode == 0,
                       f"{module} {fault}: {command!r} refused is {want}")
 
+    print("=== with no second plan, a commit or push that holds `$` is refused ===")
+    for fault in ("crashes", "is absent"):
+        for module in ("git_safety_plan.py", "bot_delegation_lex.py", "bot_delegation_quote.py",
+                       "bot_delegation_forms.py", "bot_delegation_heredoc.py"):
+            copy = top / f"two-{fault[:2]}-{module[:-3]}"
+            shutil.copytree(GUARD.parent, copy, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+            if fault == "crashes":
+                (copy / module).write_text("raise SystemExit(1)\n", encoding="utf-8")
+            else:
+                (copy / module).unlink(missing_ok=True)
+            for command, want in (('git commit -m "$x"', True), ("git status $x", False)):
+                event = json.dumps({"tool_name": "Bash", "cwd": str(feat), "tool_input": {"command": command}})
+                done = subprocess.run([BASH, str(copy / GUARD.name)], input=event, cwd=feat, capture_output=True,
+                                      encoding="utf-8", timeout=60)
+                check(('"deny"' in done.stdout) is want and done.returncode == 0,
+                      f"{module} {fault}: {command!r} refused is {want}")
+
     print("=== hooks.json starts the guard for each git command ===")
     groups = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     for tool in ("Bash", "PowerShell"):
