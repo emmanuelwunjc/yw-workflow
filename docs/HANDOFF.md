@@ -70,6 +70,7 @@ Before you change code:
 - **`gh` reader:** Shell families read some text differently, so it reads such text once for each family. Live shells are the reference for each row of `hooks/tests/gh-shell-split-selftest.py`. The values are written out, so the test needs no shell. The reader keeps the commands before an unfinished quote, so it needs no refusal for that case. Split `gh_shell_lib.py` before you add to it.
 - **Delegation guard reader:** Put a new reading beside the older ones, and add its name to `LATER` in `hooks/bot_delegation_forms.py`. The strictest reading counts. An edit to an older rule can remove a refusal. Where shells print different results, the output evaluator keeps each possible text.
   Rules for expansions go in `hooks/bot_delegation_expand.py` (the words of a command) and `hooks/bot_delegation_scan.py` (the text before the split), and `hooks/bot_delegation_options.py` imports both. A second reading of a whole command can only add a refusal (`refusal_of_either`). Keep it that way.
+- **Git guard second plan:** When a command holds `$`, `hooks/git-safety-guard.sh` also runs `hooks/git_safety_plan.py`, which reads it with the shared reader of the delegation guard. A change to that reader also changes the git guard. The second plan only adds refusals. Keep it that way.
 - **Delegation guard speed:** Each shortcut depends on one sign in the text (`$`, `#`, `)`, `(` or a newline). A new reading that does not need that sign must change the shortcut too. Compare processor time with `main` after a change.
 - **User config keys:** A hook that uses a list of bots or repos from `~/.handrail.toml` reads that file itself, and does not use the merged result of `handrail_config.load()`.
 - **Guard tests:** A test that expects an allowed call also passes when the guard does not see the command. Pair it with a refused case. Run each new row against the earlier code too, because a row can pass there and record no change.
@@ -85,7 +86,8 @@ Before you change code:
 1. `parallel`: Take open tickets that have no linked branch, no open blocker, and no `needs-owner` or `wayfinder:grilling` label. Take `P0`, then `P1`, first:
    `gh issue list --state open --label P1 --limit 100`
    `gh issue list --state open --limit 500 --json number,title,labels`
-2. A ticket with the label `needs-plan-review` needs a passed plan review on the ticket before the build.
+2. `parallel`: `#1092` (commit rules of the git guard). Its plan was revised after `#1232` and needs one passed review before the build.
+3. A ticket with the label `needs-plan-review` needs a passed plan review on the ticket before the build.
 
 Waits on the owner:
 
