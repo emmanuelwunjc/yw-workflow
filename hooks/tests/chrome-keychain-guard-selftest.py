@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as tmp:
     forms = [
         "google-chrome {a} --dump-dom about:blank",
         BIN + " {a}",
-        "HOME=/x " + BIN + " {a}",
+        "HOME=/x USERPROFILE=/x " + BIN + " {a}",
         "timeout 30 " + BIN + " {a}",
         f'CHROME={BIN}; "$CHROME" {{a}}',
         f'C={BIN}; "$C" {{a}}',
