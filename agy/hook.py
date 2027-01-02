@@ -182,7 +182,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
         if p.get("english_only") and _rule_enabled(hc, policy, "english_only", True):
             guards.append(p["english_only"])
         if hooks_dir:
-            for opt, key in (("pii-env-guard.py", "pii_env_guard"), ("light-mode-only.py", "light_mode_only"), ("memory-write-guard.py", "memory_write_guard")):
+            for opt, key in (("pii-env-guard.py", "pii_env_guard"), ("light-mode-only.py", "light_mode_only"), ("memory-write-guard.py", "memory_write_guard"), ("chrome-keychain-guard.py", "chrome_keychain")):
                 if _rule_enabled(hc, policy, key, True):
                     add_optional(hooks_dir / opt)
     elif tool == "Bash":
@@ -207,7 +207,7 @@ def _global_pre_guards(p, payload, hc=None, policy=None):
                     ("branch-name-guard.py", "branch_name_guard", True),
                     ("require-code-review.py", "require_review", True),
                     ("slack-language.py", "slack_language", False),
-                    ("zsh-trap-guard.py", "zsh_traps", True),
+                    ("zsh-trap-guard.py", "zsh_traps", True), ("chrome-keychain-guard.py", "chrome_keychain", True),
                     ("tmp-body-guard.py", "tmp_body_path", True),
                     ("issue-template-guard.py", "issue_template_guard", True),
                     ("pr-template-guard.py", "pr_template_guard", True),

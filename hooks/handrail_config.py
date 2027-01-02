@@ -71,7 +71,7 @@ DEFAULTS = {
     "context_handoff": True,
     "bot_handover": True,
     "bot_delegation_guard": True,
-    "zsh_traps": True,
+    "zsh_traps": True, "chrome_keychain": True,
     "tmp_body_path": True,
     "issue_template_guard": True,
     "pr_template_guard": True,
