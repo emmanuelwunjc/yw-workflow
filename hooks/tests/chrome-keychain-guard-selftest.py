@@ -28,7 +28,7 @@ def check(name, ok, detail=""):
 
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
-    env = dict(os.environ, HOME=tmp)
+    env = dict(os.environ, HOME=tmp, USERPROFILE=tmp)
 
     def hook(tool, tool_input):
         event = {"tool_name": tool, "tool_input": tool_input, "cwd": tmp}
