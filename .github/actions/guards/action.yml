@@ -120,6 +120,15 @@ runs:
         fi
         exit "$status"
 
+    # Scripts and tests that a PR adds or changes: no headless Chrome start
+    # without --use-mock-keychain. scan skips files that are not code.
+    - name: chrome-keychain
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ ! -s "$YW_TMP/yw-changed.txt" ]; then echo "no non-removed files changed"; exit 0; fi
+        xargs -a "$YW_TMP/yw-changed.txt" -d '\n' "$YW_HOOKS/chrome-keychain-guard.py" scan
+
     - name: no-close-needs-owner
       shell: bash
       env:

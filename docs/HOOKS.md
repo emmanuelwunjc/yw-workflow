@@ -138,6 +138,7 @@ plugin path only.
 | **no-email-send.py** | PreToolUse, `Bash` and connector tools (`mcp__*`) (plus `agy` `pre`) | Blocks mail sends and lets drafts pass. See [The mail check](#the-mail-check). |
 | **no-ai-attribution.py** | PreToolUse | Keeps AI-generation footers, session URLs and the triage skill's AI disclaimer out of anything people read, commit messages included. Also blocks a co-author trailer at an anthropic.com address. A co-author trailer that names a person passes. It also reads the message file of a git or gh command. The file must be named after its own flag (`-F path`, `--file`, `--body-file`, `--notes-file`, `--input`, or `flag=path`). For gh, it also reads `key=@path`. When such a flag reads `-`, it reads a `<` or `<>` file. It does not read piped input. The hook must also find the file. It reads the file as it is before the command runs, even when the same command writes or changes it. This is a best-effort check. CI also scans some published text: see [CI guards](#ci-guards) below. |
 | **run-length-guard.py** | PreToolUse, `Bash` | Issue #1123. Refuses a command that loops over seeds, a fuzz loop, and a fuzz run with no short time limit. See [Run length](#run-length). Switch: `[rules] run_length_guard`. |
+| **chrome-keychain-guard.py** | PreToolUse, guards action | A headless Chrome start with no `--use-mock-keychain` can open a macOS keychain window. Refuses such a start in a Bash command, in a script file that the command runs, and in a written or edited code file. Refuses a library option that removes the switch. Details: "Chrome keychain guard" below. Switch: `[rules] chrome_keychain`. |
 | **zsh-trap-guard.py** | PreToolUse | The Bash tool runs commands under zsh. Blocks an unbraced `$name:` before a letter zsh reads as a modifier (`$s:refs` applies `:r`, so write `${s}:refs`), and `for v in $VAR`, which zsh does not split into words. Ignores single-quoted text and quoted heredocs. Switch: `[rules] zsh_traps`. |
 | **tmp-body-guard.py** | PreToolUse | Every session shares `/tmp`. Blocks `gh pr create\|edit\|comment\|review`, `gh issue create\|edit\|comment` and `git commit` when the `--body-file`, `-F` or `--file` path sits directly under `/tmp`, `/private/tmp` or `$TMPDIR` with no random part, e.g. `/tmp/pr.md`. Allows a `mktemp` name, an unresolved variable, a path under `/private/tmp/claude-*/`, a path outside the temp dirs, and inline text. The docstring lists what it misses. Switch: `[rules] tmp_body_path`. |
 | **issue-template-guard.py** | PreToolUse | Blocks `gh issue create\|new` and `gh api` POST `repos/.../issues` calls missing `## ELI5` or required `.github/ISSUE_TEMPLATE/` sections (`.md` headings, bold-key templates, and `.yml`/`.yaml` Issue Forms, rejecting untouched default/placeholder text). Resolves local checkouts first (`cwd`, `origin`, `projects.json`) and falls back to one bounded `gh api graphql` lookup with a 1-hour cache. Built-in exempt labels (`tracker`, `wayfinder:map`, `wayfinder:grilling`, `wayfinder:ticket`) skip template-specific sections while keeping `ELI5` mandatory. When a body includes a `## Files` or `### Files` section (outside code fences and HTML comments), also blocks issues listing more than 4 deduplicated non-test source files matching `module_size_lib.CODE_SUFFIXES` (excluding `tests/`, `test_*.py`, `*_test.py`, `*-selftest.*`, `*.test.*`, `*.spec.*`, and directories ending in `/`) unless a structured exemption (`Split exemption:`, `Cannot be split:`, `Mechanical rename:`, or `Mechanical deletion:` followed by at least 15 non-whitespace characters of rationale) is present outside fences and comments; atomicity checks skip `tracker`, `layer`, `type:tracker`, `type:layer`, `wayfinder:*`, repo `exempt_labels`, and titles starting with `Tracker:`, `Layer:`, or `Map:`. Known misses: `gh api graphql` `createIssue`, `gh issue edit --body`, scripts/aliases, `--recover`, and remote-only `.handrail.toml` settings when no local checkout exists. Settings: `[rules] issue_template_guard` and `[issue_template_guard] exempt_labels`, `label_templates`, `default_template`. |
@@ -465,6 +466,7 @@ not overwrite each other's file lists.
 | `no-close-needs-owner` | the PR body (outside fenced code blocks and inline code) and each closed ticket's labels via the GitHub API | a GitHub auto-closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) targeting `#n`, `owner/repo#n`, or an issue URL whose ticket carries `needs-owner`, `wayfinder:grilling` or `needs-plan-review` (write `Refs #n` instead), or a failed issue lookup |
 | `loop1-gate` | the PR body, the PR's changed files, and each closed ticket's state, labels and comments, via `hooks/loop1-plan-guard.py check-pr` | a large PR (see [The size of a pull request](#the-size-of-a-pull-request)) that closes no ticket in the same repo, or in another repo of the same owner, outside HTML comments, or closes a ticket that is not open, that carries `needs-plan-review` or whose newest plan verdict is not `PASS` from `yiming-reviewer[bot]`, or an unreadable answer. The step reads tickets with `github.token`, so a ticket in another repo must be readable with that token. |
 | `review-gate` | the PR's changed files (paginated `gh api`) and `tools/review_verdict.py` | a large PR (see [The size of a pull request](#the-size-of-a-pull-request)) with no `COMMENTED` review whose first line is `PASS` from `yiming-reviewer[bot]` on the current PR head diff. An approval, `CHANGES_REQUESTED`, `BLOCK`, `REVIEW`, a PASS from the author, a stale head diff or a base branch change at or after the PASS fails. So does an unreadable answer (`unknown`), which the local hook only warns about |
+| `chrome-keychain` | changed code files (`chrome-keychain-guard.py scan`) | a headless Chrome start with no `--use-mock-keychain`, or a library option that removes the switch (see [Chrome keychain guard](#chrome-keychain-guard)) |
 | `module-size` | changed code files and policy files (`.handrail.toml`, `.handrail.json`, `CLAUDE.md`, `AGENTS.md`) read from the PR `--base` commit via `git ls-tree` and `git show` in `tools/check_module_size.py`, plus strict validation of `HEAD` policy files (with NUL-delimited rename detection and shallow-clone base fetch) | a new code file above the `--base` `hard_ceiling`, a non-exempt edit pushing above or staying neutral/growing above `hard_ceiling`, a `legacy_exempt` file growing above `hard_ceiling`, invalid or conflicting `HEAD` policy files, a symlinked or non-regular `HEAD` policy path (including directories and `160000` submodules), or a missing base commit or git read failure. When `--base` policy is invalid (malformed, conflicting, or non-regular mode `120000`/`040000`/`160000`, never a git error) and `HEAD` policy is valid, CI warns and falls back to built-in default limits so a repair PR can merge. A reviewer can lift some size refusals: see "Size exemption" below |
 
 #### The size of a pull request
@@ -1068,3 +1070,28 @@ path printed in a warning has every other character replaced with `?`. A
 parser's error contributes its type and never its message, since a TOML key is
 arbitrary text and quoting the file back is how the file gets to speak.
 
+## Chrome keychain guard
+
+`hooks/chrome_keychain.py` holds the rule. `hooks/chrome-keychain-guard.py` is the hook and the `scan <files>` check.
+
+Playwright, Puppeteer, ChromeDriver (Selenium), chrome-launcher and agent-browser add `--use-mock-keychain` by themselves. So only two things are faults:
+
+- A direct start: the file or command names the browser program, has `--headless`, and has no `--use-mock-keychain`.
+- A library option that removes the switch, e.g. `ignoreDefaultArgs: true`.
+
+For a false match, put the comment `chrome-keychain: allow <reason>` on the line. `package.json` takes no comment, so add the switch there.
+
+The guard does not cover:
+
+- A start by a person in a terminal, by a scheduled job, or by another agent tool.
+- A script that an agent runs indirectly (`pytest`, `npm test`, `make`).
+- A program name or flag that comes from a variable set elsewhere, or from a config file.
+- A file with two starts where only one has the switch.
+- A command that writes a script and then runs it.
+- A command in backticks, `find -exec`, and a script that a shell gets from a pipe (`cat x.sh | bash`).
+- An opt-out list that a variable holds.
+- `agent-browser --profile <name>`, which uses the real keychain on purpose.
+- Edge, Brave and other Chromium-based browsers.
+- Files that a person writes by hand in a repo that does not run the `guards` action.
+
+A Playwright Test config with `args` in a `launchOptions` object is refused, although the library adds the switch.

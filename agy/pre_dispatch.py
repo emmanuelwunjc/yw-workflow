@@ -20,7 +20,7 @@ WORKER = [sys.executable, str(Path(__file__).resolve())]
 # The guards that may share a process. Before you add one, check that it does not change os.environ or the
 # folder, sets no signal or exit handler, and writes only to sys.stdout and sys.stderr.
 IN_PROCESS_GUARDS = frozenset((
-    "bot-delegation-guard.py", "bot-handover.py", "bot-relay-sync-guard.py", "branch-name-guard.py",
+    "bot-delegation-guard.py", "bot-handover.py", "bot-relay-sync-guard.py", "branch-name-guard.py", "chrome-keychain-guard.py",
     "issue-template-guard.py", "light-mode-only.py", "loop1-plan-guard.py", "memory-write-guard.py", "model-rule.py",
     "needs-you-atomicity-guard.py", "no-ai-attribution.py", "no-email-send.py", "no-write-guard.py",
     "pii-env-guard.py", "pr-template-guard.py",

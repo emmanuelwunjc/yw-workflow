@@ -27,7 +27,7 @@ GUARDS = {  # each Python guard that mode `pre` starts from the hooks folder
     "require-code-review.py", "slack-language.py", "zsh-trap-guard.py", "tmp-body-guard.py",
     "issue-template-guard.py", "pr-template-guard.py", "pii-env-guard.py", "bot-handover.py", "loop1-plan-guard.py",
     "bot-relay-sync-guard.py", "needs-you-atomicity-guard.py", "no-email-send.py", "light-mode-only.py",
-    "memory-write-guard.py", "run-length-guard.py"}
+    "memory-write-guard.py", "run-length-guard.py", "chrome-keychain-guard.py"}
 REAL = {  # the rows that start each guard as a new Python. Together they start each guard of the list
     "a text outside ASCII", "a fork", "a dark theme", "a bad memory line", "a Slack post, the repo turns the rule on",
     "a bundled needs-you card"}
