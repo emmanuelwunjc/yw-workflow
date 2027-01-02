@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Find a headless Chrome start that can open the macOS keychain window.
 
 A Chrome program that gets --headless and no --use-mock-keychain can ask for the
