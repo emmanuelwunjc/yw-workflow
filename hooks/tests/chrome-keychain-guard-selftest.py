@@ -121,6 +121,17 @@ with tempfile.TemporaryDirectory() as tmp:
     write(False, "t.sh", f"npx playwright install chromium  # then {HL}\n")
     write(False, "cli.py", f'@click.option("{HL}/--headed")\ndef run(browser="chrome"): pass\n')
 
+    # The name with no flag next to it: an address or a line break comes first.
+    for name, text in (("t.sh", "chromium about:blank {a}"), ("t.sh", 'chromium "file:///x.html" {a}'),
+                       ("t.sh", "chromium \\\n  {a}"), ("t.sh", "HOME=$(mktemp -d) chromium \\\n  {a}"),
+                       ("package.json", '{{"scripts": {{"t": "chromium http://x {a}"}}}}'),
+                       ("ci.yml", "    run: chromium https://x {a}"),
+                       ("s.py", 'os.system("chromium about:blank {a}")'),
+                       ("s.py", 'os.system(f"chromium {{url}} {a}")'),
+                       ("s.py", 'n = total // 2; run(["{app}", "{a}"])')):
+        write(True, name, text.format(a=HL, app=APP) + "\n")
+    write(True, "s.js", f"go('{APP}', '{HL}') // not {FLAG}\n")
+
     # An option with a value does not hide the script.
     for command in ("bash -euo pipefail sub/bad.sh", "bash -o errexit sub/bad.sh", "python3 -W ignore bad.py",
                     "python3 -X dev bad.py", "node -r dotenv/config bad.py", "uv run bad.py",

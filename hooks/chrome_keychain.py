@@ -31,7 +31,7 @@ MAX_BYTES = 1_000_000
 EXEMPT = re.compile(r"chrome-keychain: allow[ \t]+[^\s\"']")
 COMMENT = re.compile(r"[ \t]*(?:#(?!!)|//|/\*|\*(?:[ \t/]|$))")
 # A comment after code. The first group keeps a string that holds `#` or `//`.
-TRAILING = re.compile(r"""('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")|(?<=[ \t;])(?:#|//[ \t]).*""")
+TRAILING = re.compile(r"""('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")|(?<=[ \t;])(?:#|//[ \t](?!.*--headless)).*""")
 HEADLESS = re.compile(r"--headless(?![\w/-])")
 # The text names the browser program: a path, a program name, or a variable or helper that holds one.
 MARKER = re.compile(
@@ -40,7 +40,10 @@ MARKER = re.compile(
     r"|\bchrome_path\b|['\"`](?:chrome|chromium)['\"`]"
     # the bare name with a flag or a variable after it, and a path that ends in it
     r"|(?<![\w.=-])(?<!browser )(?<!install )(?:chrome|chromium)[ \t]+(?:--?[a-z]|[\"']?\$)"
-    r"|/(?:chrome|chromium)(?![\w./-])")
+    r"|/(?:chrome|chromium)(?![\w./-])"
+    # the bare name at the start of a command, of a string or of a package.json script, and before a line break
+    r"|(?m:(?:^|[;&|(]|\brun:)[ \t]*(?:chrome|chromium)[ \t])|\"[ \t]*:[ \t]*\"(?:chrome|chromium) "
+    r"|['\"`](?:chrome|chromium)[ \t]|(?m:(?:chrome|chromium)[ \t]+\\$)")
 LAUNCH_LIBRARY = re.compile(r"playwright|puppeteer|chrome-?launcher", re.I)
 TOKEN = re.compile(r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|[()\[\]{}]|--headless(?![\w/-])""")
 ADD_ARGUMENT = frozenset(("add_argument", "add_arguments", "addArguments"))
