@@ -30,15 +30,19 @@ MAX_BYTES = 1_000_000
 
 EXEMPT = re.compile(r"chrome-keychain: allow[ \t]+[^\s\"']")
 COMMENT = re.compile(r"[ \t]*(?:#(?!!)|//|/\*|\*(?:[ \t/]|$))")
-HEADLESS = re.compile(r"--headless(?![\w-])")
+# A comment after code. The first group keeps a string that holds `#` or `//`.
+TRAILING = re.compile(r"""('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")|(?<=[ \t;])(?:#|//[ \t]).*""")
+HEADLESS = re.compile(r"--headless(?![\w/-])")
 # The text names the browser program: a path, a program name, or a variable or helper that holds one.
 MARKER = re.compile(
     r"Google(?:\\)? Chrome|Chromium\.app|google-chrome|chromium-browser|chrome-headless-shell|headless_shell"
     r"|\bCHROM(?:E|IUM)(?:_(?:BIN|PATH|EXE|BINARY))?\b|\bchrom(?:e|ium)(?:_path|_bin|_binary|_exe)?\(\)"
     r"|\bchrome_path\b|['\"`](?:chrome|chromium)['\"`]"
-    r"|(?m:(?:^|[;&|(]|\brun:)[ \t]*(?:chrome|chromium)[ \t])|\"[ \t]*:[ \t]*\"(?:chrome|chromium) ")
+    # the bare name with a flag or a variable after it, and a path that ends in it
+    r"|(?<![\w.=-])(?<!browser )(?<!install )(?:chrome|chromium)[ \t]+(?:--?[a-z]|[\"']?\$)"
+    r"|/(?:chrome|chromium)(?![\w./-])")
 LAUNCH_LIBRARY = re.compile(r"playwright|puppeteer|chrome-?launcher", re.I)
-TOKEN = re.compile(r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|[()\[\]{}]|--headless(?![\w-])""")
+TOKEN = re.compile(r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|[()\[\]{}]|--headless(?![\w/-])""")
 ADD_ARGUMENT = frozenset(("add_argument", "add_arguments", "addArguments"))
 LAUNCH = frozenset(("launch", "launch_persistent_context", "launchPersistentContext"))
 OPT_OUT_TRUE = re.compile(
@@ -52,7 +56,7 @@ PROGRAM = re.compile(r"(?:Google Chrome(?: for Testing| Canary| Beta| Dev)?|Chro
 UNSET = re.compile(r"\$\{?CHROM(?:E|IUM)(?:_(?:BIN|PATH))?\}?")
 VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 # Words in front of a program that the shared reader leaves there.
-LEADS = hook_io.SHELL_PREFIXES | {"xvfb-run", "open", "setsid", "caffeinate", "stdbuf", "gtimeout", "arch"}
+LEADS = hook_io.SHELL_PREFIXES | {"xargs", "xvfb-run", "open", "setsid", "caffeinate", "stdbuf", "gtimeout", "arch"}
 SHELLS = frozenset(("sh", "bash", "zsh", "dash"))
 INTERPRETER = re.compile(r"python[\d.]*|node|bun|deno|ruby|tsx")
 
@@ -87,7 +91,7 @@ def _direct_headless(code):
 def scan_text(text):
     """[(line number, message)] for the text of one script."""
     lines = text.split("\n")
-    code = "\n".join("" if COMMENT.match(line) else line for line in lines)
+    code = "\n".join("" if COMMENT.match(line) else TRAILING.sub(lambda m: m[1] or "", line) for line in lines)
     places = []
     if FLAG not in code:
         if MARKER.search(code):
@@ -136,6 +140,15 @@ def _code_faults(code, where):
     return [f"{where}, line {number}: {message}" for number, message in scan_text(code)]
 
 
+def _takes_value(base, option):
+    """True when the next word belongs to this option, so it is not the script."""
+    if base in SHELLS:
+        return bool(re.fullmatch(r"-[a-zA-Z]*[oO]", option))
+    if base.startswith("python"):
+        return option in ("-W", "-X")
+    return option in ("-r", "--require", "--import", "--loader")
+
+
 def _run_faults(program, args, env, cwd, stdin, depth):
     """The faults of one command whose program is known."""
     base = os.path.basename(program)
@@ -148,6 +161,11 @@ def _run_faults(program, args, env, cwd, stdin, depth):
             if PROGRAM.fullmatch(os.path.basename(word)) or UNSET.fullmatch(word) or os.path.basename(word) in SHELLS:
                 return _run_faults(word, args[i + 1:], env, cwd, stdin, depth)
         return []
+    if base in ("uv", "poetry") and args[:1] == ["run"] and len(args) > 1:
+        rest = args[1:]
+        if rest[0].endswith(".py"):
+            return _script_faults(gh_shell_lib.join_cwd(cwd, rest[0]))
+        return _run_faults(rest[0], rest[1:], env, cwd, stdin, depth)
     if base == "eval":
         return command_faults(" ".join(args), cwd, depth + 1)
     shell = base in SHELLS
@@ -155,7 +173,11 @@ def _run_faults(program, args, env, cwd, stdin, depth):
         return _script_faults(gh_shell_lib.join_cwd(cwd, args[0])) if args else []
     if not shell and not INTERPRETER.fullmatch(base):
         return []
+    skip = False
     for i, word in enumerate(args):
+        if skip:
+            skip = False
+            continue
         inline = re.fullmatch(r"-[a-z]*c", word) if shell or base.startswith("python") else word in ("-e", "--eval")
         if inline and i + 1 < len(args):
             return command_faults(args[i + 1], cwd, depth + 1) if shell else _code_faults(args[i + 1], base)
@@ -163,6 +185,7 @@ def _run_faults(program, args, env, cwd, stdin, depth):
             return []
         if word == "-":
             break
+        skip = _takes_value(base, word)
         if not word.startswith("-"):
             return _script_faults(gh_shell_lib.join_cwd(cwd, word))
     if stdin is None:
@@ -177,7 +200,7 @@ def command_faults(command, cwd, depth=0):
     command = "\n".join(line for line in command.split("\n") if not EXEMPT.search(line))
     found = []
     for items, heredocs in gh_shell_split.split_commands(command):
-        words = [word for item in items for word in item[0] if isinstance(item[0], list)]
+        words = [word for tokens, *_ in items if isinstance(tokens, list) for word in tokens]
         for name, args, env, where, _, stdin in gh_shell_lib._walk(items, heredocs, {}, str(cwd), _Any()):
             args = [part for word in args for part in (_expand(word, env).split() if word.startswith("$") else [word])]
             path = next((w for w in words if "/" in w and os.path.basename(w) == name), None)

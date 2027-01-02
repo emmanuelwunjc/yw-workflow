@@ -34,7 +34,8 @@ with tempfile.TemporaryDirectory() as tmp:
         event = {"tool_name": tool, "tool_input": tool_input, "cwd": tmp}
         done = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True,
                               text=True, env=env, cwd=tmp)
-        return done.returncode == 2 or '"deny"' in done.stdout, done.stdout + done.stderr
+        out = done.stdout + done.stderr
+        return done.returncode == 2 and "Blocked by chrome-keychain-guard" in out, out
 
     def expect(label, want, tool, tool_input):
         got, out = hook(tool, tool_input)
@@ -105,6 +106,26 @@ with tempfile.TemporaryDirectory() as tmp:
     write(True, "env.js", f"spawn(process.env.CHROME_PATH, ['{HL}=new'])\n")
     write(False, "comment.py", f'# "{APP}" {HL}\n')
     write(False, "office.py", f'run(["soffice", "{HL}"])\n')
+
+    # The program name alone, in each position of a file.
+    for name, text in (("t.sh", 'HOME="$tmp" USERPROFILE="$tmp" chromium {a} x'), ("t.sh", "timeout 30 chromium {a}"),
+                       ("t.sh", "exec chromium {a}"), ("t.sh", "xvfb-run chromium {a}"),
+                       ("t.sh", "if x; then chromium {a}; fi"), ("t.sh", "/usr/bin/chromium {a}"),
+                       ("s.py", 'os.system("chromium {a} x")'), ("s.js", "execSync('chromium {a} x')"),
+                       ("s.py", 'run(["/usr/bin/chromium", "{a}"])'), ("Makefile", "t:\n\t@chromium {a} x"),
+                       ("package.json", '{{"scripts": {{"t": "cross-env A=1 chromium {a} x"}}}}'),
+                       ("ci.yml", "    run: xvfb-run chromium {a} x"),
+                       ("t.sh", "chromium {a}  # no " + FLAG + " here")):
+        write(True, name, text.format(a=HL) + "\n")
+    write(False, "t.sh", f"pytest --browser chromium {HL}\n")
+    write(False, "t.sh", f"npx playwright install chromium  # then {HL}\n")
+    write(False, "cli.py", f'@click.option("{HL}/--headed")\ndef run(browser="chrome"): pass\n')
+
+    # An option with a value does not hide the script.
+    for command in ("bash -euo pipefail sub/bad.sh", "bash -o errexit sub/bad.sh", "python3 -W ignore bad.py",
+                    "python3 -X dev bad.py", "node -r dotenv/config bad.py", "uv run bad.py",
+                    "uv run python bad.py", "poetry run python3 bad.py", f"echo x | xargs chromium {HL}"):
+        bash(True, command)
 
     # Launch libraries add the switch by themselves.
     write(False, "pw.js", f"const {{chromium}} = require('playwright')\nawait chromium.launch({{ args: ['{HL}=new'] }})\n")
